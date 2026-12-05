@@ -173,6 +173,22 @@ class WordwayViewModel(
     fun failModelPackDownload(packId: String): CoreResult<ModelPack> =
         core.failModelPackDownload(packId).also { result -> applyResult(result) }
 
+    fun failModelPackDownload(
+        packId: String,
+        reason: String,
+    ): CoreResult<ModelPack> =
+        core.failModelPackDownload(packId = packId, reason = reason).also { result -> applyResult(result) }
+
+    fun reconcileModelPackStorage(
+        installedPackIdsOnDisk: Set<String>,
+        partialBytesByPackId: Map<String, Long> = emptyMap(),
+    ) {
+        core.reconcileModelPackStorage(
+            installedPackIdsOnDisk = installedPackIdsOnDisk,
+            partialBytesByPackId = partialBytesByPackId,
+        )
+    }
+
     fun removeModelPack(packId: String): CoreResult<Unit> =
         core.removeModelPack(packId).also { result -> applyResult(result) }
 

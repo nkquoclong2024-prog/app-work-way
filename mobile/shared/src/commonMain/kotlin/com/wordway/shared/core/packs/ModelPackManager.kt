@@ -7,6 +7,7 @@ import com.wordway.shared.core.ModelPack
 import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.ModelPackTier
 import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.WordwayEndpointConfig
 import com.wordway.shared.db.WordwayDatabase
 import kotlinx.serialization.Serializable
 
@@ -19,12 +20,32 @@ data class ModelPackDescriptor(
     val version: String,
     val sizeBytes: Long,
     val checksumSha256: String,
-)
+    val fileName: String = "$id.litertlm",
+    val localFileName: String = "$id.litertlm",
+    val downloadUrl: String = "",
+    val licenseSpdx: String = "Apache-2.0",
+    val requiresCustomMirror: Boolean = false,
+    val customMirrorNoticeVi: String? = null,
+) {
+    /**
+     * Resolves the effective download URL for this pack.
+     * When a valid HTTP(S) [mirrorBaseUrl] is configured, overrides the default URL with
+     * `<mirrorBaseUrl>/<fileName>`; otherwise returns [downloadUrl] (or `null` if blank).
+     */
+    fun resolveDownloadUrl(mirrorBaseUrl: String?): String? {
+        val normalizedMirror = WordwayEndpointConfig.normalizeModelPackBaseUrl(mirrorBaseUrl)
+        if (normalizedMirror.isNotEmpty()) {
+            return "$normalizedMirror/$fileName"
+        }
+        return downloadUrl.trim().ifEmpty { null }
+    }
+}
 
 @Serializable
 data class ModelPackEntry(
     val descriptor: ModelPackDescriptor,
     val installedState: ModelPack?,
+    val lastErrorReason: String? = null,
 ) {
     val status: ModelPackStatus
         get() = installedState?.status ?: ModelPackStatus.NOT_DOWNLOADED
@@ -55,8 +76,17 @@ data class NetworkPolicy(
 object ModelPackCatalog {
     const val CORE_OFFLINE_PACK_ID = "core-offline-v1"
     const val PRONUNCIATION_PAM_EN_PACK_ID = "pam-en-v1"
+    const val PAM_CUSTOM_MIRROR_NOTICE_VI =
+        "Gói PAM Offline cần máy chủ mirror nội bộ hoặc dùng AI đám mây"
 
     private const val MEGABYTE = 1024L * 1024L
+
+    private const val KOKORO_FILE_NAME = "kokoro_int8_fp16.litertlm"
+    private const val KOKORO_DOWNLOAD_URL =
+        "https://huggingface.co/litert-community/Kokoro-82M/resolve/main/kokoro_int8_fp16.litertlm"
+    private const val KOKORO_SIZE_BYTES = 294_783_298L
+    private const val KOKORO_SHA256 =
+        "e7b931ee5d4b7104012a838c9eee240d19ea69cb3ca269041a3274f83dbb7fa1"
 
     val entries: List<ModelPackDescriptor> =
         listOf(
@@ -66,8 +96,14 @@ object ModelPackCatalog {
                 targetLanguage = null,
                 displayName = "Gói lõi Offline (VLM + ASR/TTS Việt–Anh)",
                 version = "1.0.0",
-                sizeBytes = 3072L * MEGABYTE,
-                checksumSha256 = "sha256-core-offline-v1-placeholder-m0",
+                sizeBytes = 2_588_147_712L,
+                checksumSha256 = "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
+                fileName = "gemma-4-E2B-it.litertlm",
+                localFileName = "$CORE_OFFLINE_PACK_ID.litertlm",
+                downloadUrl =
+                    "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+                licenseSpdx = "Apache-2.0",
+                requiresCustomMirror = false,
             ),
             ModelPackDescriptor(
                 id = targetLanguagePackId(TargetLanguage.EN),
@@ -75,8 +111,14 @@ object ModelPackCatalog {
                 targetLanguage = TargetLanguage.EN,
                 displayName = "Gói giọng & ASR Tiếng Anh nâng cao",
                 version = "1.0.0",
-                sizeBytes = 120L * MEGABYTE,
-                checksumSha256 = "sha256-lang-en-v1-placeholder-m0",
+                sizeBytes = 162_766_856L,
+                checksumSha256 = "465e0083cd61188772aed76160b07af0dcf59057497d7659f43f3f2b13a174a1",
+                fileName = "pocket_tts_en_int8.litertlm",
+                localFileName = "${targetLanguagePackId(TargetLanguage.EN)}.litertlm",
+                downloadUrl =
+                    "https://huggingface.co/litert-community/pocket-tts/resolve/main/pocket_tts_en_int8.litertlm",
+                licenseSpdx = "CC-BY-4.0",
+                requiresCustomMirror = false,
             ),
             ModelPackDescriptor(
                 id = targetLanguagePackId(TargetLanguage.JA),
@@ -84,8 +126,13 @@ object ModelPackCatalog {
                 targetLanguage = TargetLanguage.JA,
                 displayName = "Gói ngôn ngữ Tiếng Nhật (TTS + ASR)",
                 version = "1.0.0",
-                sizeBytes = 160L * MEGABYTE,
-                checksumSha256 = "sha256-lang-ja-v1-placeholder-m0",
+                sizeBytes = KOKORO_SIZE_BYTES,
+                checksumSha256 = KOKORO_SHA256,
+                fileName = KOKORO_FILE_NAME,
+                localFileName = "${targetLanguagePackId(TargetLanguage.JA)}.litertlm",
+                downloadUrl = KOKORO_DOWNLOAD_URL,
+                licenseSpdx = "Apache-2.0",
+                requiresCustomMirror = false,
             ),
             ModelPackDescriptor(
                 id = targetLanguagePackId(TargetLanguage.KO),
@@ -93,8 +140,13 @@ object ModelPackCatalog {
                 targetLanguage = TargetLanguage.KO,
                 displayName = "Gói ngôn ngữ Tiếng Hàn (TTS + ASR)",
                 version = "1.0.0",
-                sizeBytes = 150L * MEGABYTE,
-                checksumSha256 = "sha256-lang-ko-v1-placeholder-m0",
+                sizeBytes = KOKORO_SIZE_BYTES,
+                checksumSha256 = KOKORO_SHA256,
+                fileName = KOKORO_FILE_NAME,
+                localFileName = "${targetLanguagePackId(TargetLanguage.KO)}.litertlm",
+                downloadUrl = KOKORO_DOWNLOAD_URL,
+                licenseSpdx = "Apache-2.0",
+                requiresCustomMirror = false,
             ),
             ModelPackDescriptor(
                 id = targetLanguagePackId(TargetLanguage.ZH),
@@ -102,8 +154,13 @@ object ModelPackCatalog {
                 targetLanguage = TargetLanguage.ZH,
                 displayName = "Gói ngôn ngữ Tiếng Trung (TTS + ASR)",
                 version = "1.0.0",
-                sizeBytes = 170L * MEGABYTE,
-                checksumSha256 = "sha256-lang-zh-v1-placeholder-m0",
+                sizeBytes = KOKORO_SIZE_BYTES,
+                checksumSha256 = KOKORO_SHA256,
+                fileName = KOKORO_FILE_NAME,
+                localFileName = "${targetLanguagePackId(TargetLanguage.ZH)}.litertlm",
+                downloadUrl = KOKORO_DOWNLOAD_URL,
+                licenseSpdx = "Apache-2.0",
+                requiresCustomMirror = false,
             ),
             ModelPackDescriptor(
                 id = targetLanguagePackId(TargetLanguage.FR),
@@ -111,8 +168,14 @@ object ModelPackCatalog {
                 targetLanguage = TargetLanguage.FR,
                 displayName = "Gói ngôn ngữ Tiếng Pháp (TTS + ASR)",
                 version = "1.0.0",
-                sizeBytes = 140L * MEGABYTE,
-                checksumSha256 = "sha256-lang-fr-v1-placeholder-m0",
+                sizeBytes = 127_090_696L,
+                checksumSha256 = "6885614825d59fa5b48eb32d5f79ee11b4ea2b0a603d2508354ba88005b200eb",
+                fileName = "pocket_tts_fr_int8.litertlm",
+                localFileName = "${targetLanguagePackId(TargetLanguage.FR)}.litertlm",
+                downloadUrl =
+                    "https://huggingface.co/litert-community/pocket-tts/resolve/main/pocket_tts_fr_int8.litertlm",
+                licenseSpdx = "CC-BY-4.0",
+                requiresCustomMirror = false,
             ),
             ModelPackDescriptor(
                 id = PRONUNCIATION_PAM_EN_PACK_ID,
@@ -121,7 +184,13 @@ object ModelPackCatalog {
                 displayName = "Gói chấm phát âm Tiếng Anh (PAM Offline)",
                 version = "1.0.0",
                 sizeBytes = 180L * MEGABYTE,
-                checksumSha256 = "sha256-pam-en-v1-placeholder-m0",
+                checksumSha256 = "pending-pam-mirror-v1",
+                fileName = "pam-en-v1.litertlm",
+                localFileName = "$PRONUNCIATION_PAM_EN_PACK_ID.litertlm",
+                downloadUrl = "",
+                licenseSpdx = "Apache-2.0",
+                requiresCustomMirror = true,
+                customMirrorNoticeVi = PAM_CUSTOM_MIRROR_NOTICE_VI,
             ),
         )
 
@@ -141,12 +210,22 @@ class ModelPackManager(
     private val currentPacks: () -> List<ModelPack>,
     private val refreshState: () -> Unit,
 ) {
+    private val failureReasonsByPackId = mutableMapOf<String, String>()
+
     fun catalog(): List<ModelPackEntry> {
         val persistedById = currentPacks().associateBy { it.id }
         return ModelPackCatalog.entries.map { descriptor ->
+            val state = persistedById[descriptor.id]
+            val errorReason =
+                if (state?.status == ModelPackStatus.FAILED) {
+                    failureReasonsByPackId[descriptor.id]
+                } else {
+                    null
+                }
             ModelPackEntry(
                 descriptor = descriptor,
-                installedState = persistedById[descriptor.id],
+                installedState = state,
+                lastErrorReason = errorReason,
             )
         }
     }
@@ -172,6 +251,7 @@ class ModelPackManager(
         val resumedBytes =
             if (existing != null &&
                 existing.version == descriptor.version &&
+                existing.checksumSha256.equals(descriptor.checksumSha256, ignoreCase = true) &&
                 existing.downloadedBytes in 0L..descriptor.sizeBytes
             ) {
                 existing.downloadedBytes
@@ -190,6 +270,7 @@ class ModelPackManager(
             )
         }
 
+        failureReasonsByPackId.remove(packId)
         val pack =
             persistPack(
                 descriptor = descriptor,
@@ -215,6 +296,7 @@ class ModelPackManager(
             )
         }
 
+        failureReasonsByPackId.remove(packId)
         val pack =
             persistPack(
                 descriptor = descriptor,
@@ -236,6 +318,7 @@ class ModelPackManager(
             return CoreResult.Success(existing)
         }
 
+        failureReasonsByPackId.remove(packId)
         val pack =
             persistPack(
                 descriptor = descriptor,
@@ -255,6 +338,7 @@ class ModelPackManager(
 
         val matches = actualChecksumSha256.trim().equals(descriptor.checksumSha256, ignoreCase = true)
         if (!matches) {
+            failureReasonsByPackId[packId] = "Checksum SHA-256 không khớp"
             persistPack(
                 descriptor = descriptor,
                 downloadedBytes = 0L,
@@ -263,6 +347,7 @@ class ModelPackManager(
             return CoreResult.Failure(CoreError.ModelPackChecksumMismatch(packId))
         }
 
+        failureReasonsByPackId.remove(packId)
         val pack =
             persistPack(
                 descriptor = descriptor,
@@ -272,11 +357,22 @@ class ModelPackManager(
         return CoreResult.Success(pack)
     }
 
-    fun failDownload(packId: String): CoreResult<ModelPack> {
+    fun failDownload(packId: String): CoreResult<ModelPack> = failModelPackDownload(packId = packId, reason = "")
+
+    fun failModelPackDownload(
+        packId: String,
+        reason: String = "",
+    ): CoreResult<ModelPack> {
         val descriptor =
             ModelPackCatalog.descriptorFor(packId)
                 ?: return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
         val existing = currentPacks().firstOrNull { it.id == packId }
+        val normalizedReason = reason.trim()
+        if (normalizedReason.isNotEmpty()) {
+            failureReasonsByPackId[packId] = normalizedReason
+        } else {
+            failureReasonsByPackId.remove(packId)
+        }
         val pack =
             persistPack(
                 descriptor = descriptor,
@@ -286,12 +382,92 @@ class ModelPackManager(
         return CoreResult.Success(pack)
     }
 
+    fun reconcileModelPackStorage(
+        installedPackIdsOnDisk: Set<String>,
+        partialBytesByPackId: Map<String, Long> = emptyMap(),
+    ) {
+        val persisted = currentPacks()
+        var changed = false
+        for (pack in persisted) {
+            val descriptor = ModelPackCatalog.descriptorFor(pack.id)
+            val sizeBytes = descriptor?.sizeBytes ?: pack.sizeBytes
+            val checksum = descriptor?.checksumSha256 ?: pack.checksumSha256
+            val version = descriptor?.version ?: pack.version
+            val tier = descriptor?.tier ?: pack.tier
+            val targetLang = descriptor?.targetLanguage ?: pack.targetLanguage
+
+            when (pack.status) {
+                ModelPackStatus.INSTALLED -> {
+                    if (pack.id !in installedPackIdsOnDisk) {
+                        failureReasonsByPackId.remove(pack.id)
+                        database.modelPacksQueries.upsertModelPack(
+                            id = pack.id,
+                            learner_id = learnerId,
+                            tier = tier.name,
+                            target_language = targetLang?.isoCode,
+                            version = version,
+                            size_bytes = sizeBytes,
+                            downloaded_bytes = 0L,
+                            checksum_sha256 = checksum,
+                            status = ModelPackStatus.NOT_DOWNLOADED.name,
+                            updated_at_utc_ms = clock.utcMs,
+                        )
+                        changed = true
+                    }
+                }
+                ModelPackStatus.DOWNLOADING -> {
+                    val partialBytes = (partialBytesByPackId[pack.id] ?: 0L).coerceIn(0L, sizeBytes)
+                    failureReasonsByPackId.remove(pack.id)
+                    database.modelPacksQueries.upsertModelPack(
+                        id = pack.id,
+                        learner_id = learnerId,
+                        tier = tier.name,
+                        target_language = targetLang?.isoCode,
+                        version = version,
+                        size_bytes = sizeBytes,
+                        downloaded_bytes = partialBytes,
+                        checksum_sha256 = checksum,
+                        status = ModelPackStatus.PAUSED.name,
+                        updated_at_utc_ms = clock.utcMs,
+                    )
+                    changed = true
+                }
+                ModelPackStatus.PAUSED -> {
+                    val diskBytes = partialBytesByPackId[pack.id]
+                    if (diskBytes != null) {
+                        val clamped = diskBytes.coerceIn(0L, sizeBytes)
+                        if (clamped != pack.downloadedBytes || sizeBytes != pack.sizeBytes) {
+                            database.modelPacksQueries.upsertModelPack(
+                                id = pack.id,
+                                learner_id = learnerId,
+                                tier = tier.name,
+                                target_language = targetLang?.isoCode,
+                                version = version,
+                                size_bytes = sizeBytes,
+                                downloaded_bytes = clamped,
+                                checksum_sha256 = checksum,
+                                status = ModelPackStatus.PAUSED.name,
+                                updated_at_utc_ms = clock.utcMs,
+                            )
+                            changed = true
+                        }
+                    }
+                }
+                ModelPackStatus.NOT_DOWNLOADED, ModelPackStatus.FAILED -> Unit
+            }
+        }
+        if (changed) {
+            refreshState()
+        }
+    }
+
     fun removePack(packId: String): CoreResult<Unit> {
         if (ModelPackCatalog.descriptorFor(packId) == null &&
             currentPacks().none { it.id == packId }
         ) {
             return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
         }
+        failureReasonsByPackId.remove(packId)
         database.modelPacksQueries.deleteModelPackById(id = packId, learner_id = learnerId)
         refreshState()
         return CoreResult.Success(Unit)
