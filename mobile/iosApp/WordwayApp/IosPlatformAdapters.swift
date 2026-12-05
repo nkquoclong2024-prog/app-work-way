@@ -1286,7 +1286,7 @@ final class IosModelPackDownloader: ObservableObject {
         connectivityChecker.isOnWifi
     }
 
-    func installedModelUrl(descriptor: ModelPackDescriptor) -> URL? {
+    nonisolated func installedModelUrl(descriptor: ModelPackDescriptor) -> URL? {
         let target = storageDir.appendingPathComponent(descriptor.localFileName)
         guard FileManager.default.fileExists(atPath: target.path),
               let attrs = try? FileManager.default.attributesOfItem(atPath: target.path),
@@ -1295,6 +1295,10 @@ final class IosModelPackDownloader: ObservableObject {
             return nil
         }
         return target
+    }
+
+    nonisolated func installedModelFile(descriptor: ModelPackDescriptor) -> URL? {
+        installedModelUrl(descriptor: descriptor)
     }
 
     func partFileUrl(descriptor: ModelPackDescriptor) -> URL {
@@ -1787,5 +1791,301 @@ final class IosModelPackDownloader: ObservableObject {
             return "Bộ nhớ trống không đủ để tải gói model (cần thêm \(neededMb) MB)."
         }
         return "Không thể bắt đầu tải gói model."
+    }
+}
+
+// MARK: - M8 Symmetric iOS LiteRT-LM On-Device Gemma 4 Inference Bridge
+
+/// Hook satisfied by a native Swift LiteRT-LM engine (e.g., `#if canImport(LiteRTLM)` on
+/// physical Xcode builds) or a test double returning raw Gemma 4 bilingual JSON output.
+typealias LiteRtSwiftEngineHandler = (
+    _ modelUrl: URL,
+    _ prompt: String,
+    _ photoData: Data?,
+    _ askId: String
+) async throws -> String
+
+/// Symmetric iOS on-device inference adapter implementing `IosOnDeviceInferenceBridge`.
+///
+/// - Checks whether `core-offline-v1` (`gemma-4-E2B-it.litertlm`) exists on disk via
+///   `IosModelPackDownloader.installedModelFile(descriptor:)`.
+/// - Delegates prompt construction and canonical contract-validated JSON parsing to shared KMP
+///   `LiteRtBilingualPromptCodec`.
+/// - Exposes an injectable `LiteRtSwiftEngineHandler` hook (plus `#if canImport(LiteRTLM)` ready
+///   path for physical iOS builds) and falls back cleanly to `DemoOnDeviceInferencePort` when
+///   unpacked, on Simulator, or if native initialization fails.
+final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
+    static let defaultModelVersion = "gemma-4-e2b-litert-lm"
+
+    private let modelFileProvider: () -> URL?
+    private let engineHandler: LiteRtSwiftEngineHandler?
+    private let modelVersion: String
+    private let lock = NSLock()
+    private var activeTasks: [String: Task<Void, Never>] = [:]
+    private var cancelledAskIds: Set<String> = []
+
+    init(
+        modelFileProvider: @escaping () -> URL?,
+        engineHandler: LiteRtSwiftEngineHandler? = nil,
+        modelVersion: String = IosLiteRtInferenceAdapter.defaultModelVersion
+    ) {
+        self.modelFileProvider = modelFileProvider
+        self.engineHandler = engineHandler
+        self.modelVersion = modelVersion
+        super.init()
+    }
+
+    convenience init(
+        modelPackDownloader: IosModelPackDownloader,
+        engineHandler: LiteRtSwiftEngineHandler? = nil,
+        modelVersion: String = IosLiteRtInferenceAdapter.defaultModelVersion
+    ) {
+        self.init(
+            modelFileProvider: {
+                guard let descriptor = ModelPackCatalog.shared.descriptorFor(
+                    packId: ModelPackCatalog.shared.CORE_OFFLINE_PACK_ID
+                ) else {
+                    return nil
+                }
+                return modelPackDownloader.installedModelFile(descriptor: descriptor)
+            },
+            engineHandler: engineHandler,
+            modelVersion: modelVersion
+        )
+    }
+
+    func streamInference(
+        input: OnDeviceInferenceInput,
+        onEvent: @escaping (EngineAskEvent) -> Void,
+        onFallbackToDemo: @escaping () -> Void,
+        onComplete: @escaping () -> Void
+    ) {
+        let req = input.request
+        let askId = req.askId
+
+        if isCancelled(askId) {
+            clearCancellation(askId)
+            onEvent(
+                EngineAskEventFailed(
+                    askId: askId,
+                    idempotencyKey: req.idempotencyKey,
+                    failure: EngineFailureCancelled(message: "Engine request cancelled")
+                )
+            )
+            onComplete()
+            return
+        }
+
+        guard let modelUrl = modelFileProvider(),
+              FileManager.default.isReadableFile(atPath: modelUrl.path) else {
+            onFallbackToDemo()
+            return
+        }
+
+        guard let activeHandler = resolveEngineHandler() else {
+            onFallbackToDemo()
+            return
+        }
+
+        let prompt = LiteRtBilingualPromptCodec.shared.buildAskPrompt(input: input)
+        let targetVersion = modelVersion
+
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else {
+                onComplete()
+                return
+            }
+            defer {
+                self.removeActiveTask(for: askId)
+                self.clearCancellation(askId)
+            }
+
+            if Task.isCancelled || self.isCancelled(askId) {
+                onEvent(
+                    EngineAskEventFailed(
+                        askId: askId,
+                        idempotencyKey: req.idempotencyKey,
+                        failure: EngineFailureCancelled(message: "Engine request cancelled")
+                    )
+                )
+                onComplete()
+                return
+            }
+
+            let photoData = Self.loadPhotoDataIfApplicable(input: input)
+
+            do {
+                let rawOutput = try await activeHandler(modelUrl, prompt, photoData, askId)
+                if Task.isCancelled || self.isCancelled(askId) {
+                    onEvent(
+                        EngineAskEventFailed(
+                            askId: askId,
+                            idempotencyKey: req.idempotencyKey,
+                            failure: EngineFailureCancelled(message: "Engine request cancelled")
+                        )
+                    )
+                    onComplete()
+                    return
+                }
+
+                let parsed = LiteRtBilingualPromptCodec.shared.parseAskOutput(
+                    rawText: rawOutput,
+                    request: req,
+                    modelVersion: targetVersion
+                )
+
+                for segment in parsed.response.segments {
+                    if Task.isCancelled || self.isCancelled(askId) {
+                        onEvent(
+                            EngineAskEventFailed(
+                                askId: askId,
+                                idempotencyKey: req.idempotencyKey,
+                                failure: EngineFailureCancelled(message: "Engine request cancelled")
+                            )
+                        )
+                        onComplete()
+                        return
+                    }
+                    onEvent(
+                        EngineAskEventSegment(
+                            askId: askId,
+                            responseId: parsed.response.responseId,
+                            segment: segment
+                        )
+                    )
+                }
+
+                onEvent(EngineAskEventResponseCompleted(response: parsed.response))
+                onEvent(
+                    EngineAskEventCardCandidatesReady(
+                        askId: askId,
+                        responseId: parsed.response.responseId,
+                        candidates: parsed.cardCandidates
+                    )
+                )
+                onComplete()
+            } catch is CancellationError {
+                onEvent(
+                    EngineAskEventFailed(
+                        askId: askId,
+                        idempotencyKey: req.idempotencyKey,
+                        failure: EngineFailureCancelled(message: "Engine request cancelled")
+                    )
+                )
+                onComplete()
+            } catch {
+                if self.isCancelled(askId) {
+                    onEvent(
+                        EngineAskEventFailed(
+                            askId: askId,
+                            idempotencyKey: req.idempotencyKey,
+                            failure: EngineFailureCancelled(message: "Engine request cancelled")
+                        )
+                    )
+                    onComplete()
+                } else {
+                    onFallbackToDemo()
+                }
+            }
+        }
+        setActiveTask(task, for: askId)
+    }
+
+    func cancel(askId: String) {
+        lock.lock()
+        cancelledAskIds.insert(askId)
+        let running = activeTasks.removeValue(forKey: askId)
+        lock.unlock()
+        running?.cancel()
+    }
+
+    func close() {
+        lock.lock()
+        let tasks = Array(activeTasks.values)
+        activeTasks.removeAll()
+        cancelledAskIds.removeAll()
+        lock.unlock()
+        for task in tasks {
+            task.cancel()
+        }
+    }
+
+    private func resolveEngineHandler() -> LiteRtSwiftEngineHandler? {
+        if let injected = engineHandler {
+            return injected
+        }
+        #if canImport(LiteRTLM) && !targetEnvironment(simulator)
+        return { modelUrl, prompt, photoData, askId in
+            try await Self.runLinkedLiteRtLm(
+                modelUrl: modelUrl,
+                prompt: prompt,
+                photoData: photoData,
+                askId: askId
+            )
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    #if canImport(LiteRTLM) && !targetEnvironment(simulator)
+    private static func runLinkedLiteRtLm(
+        modelUrl: URL,
+        prompt: String,
+        photoData: Data?,
+        askId: String
+    ) async throws -> String {
+        throw NSError(
+            domain: "com.wordway.litert",
+            code: 501,
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "Link physical LiteRTLM Swift engine handler for \(modelUrl.lastPathComponent) (askId=\(askId))"
+            ]
+        )
+    }
+    #endif
+
+    private static func loadPhotoDataIfApplicable(input: OnDeviceInferenceInput) -> Data? {
+        if let scenarioId = input.request.scenarioId,
+           !scenarioId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return nil
+        }
+        guard let rawUri = input.effectivePhotoUri?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawUri.isEmpty,
+              !rawUri.lowercased().hasPrefix("demo://") else {
+            return nil
+        }
+        if let url = URL(string: rawUri), url.isFileURL {
+            return try? Data(contentsOf: url)
+        }
+        if FileManager.default.fileExists(atPath: rawUri) {
+            return try? Data(contentsOf: URL(fileURLWithPath: rawUri))
+        }
+        return nil
+    }
+
+    private func isCancelled(_ askId: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelledAskIds.contains(askId)
+    }
+
+    private func clearCancellation(_ askId: String) {
+        lock.lock()
+        cancelledAskIds.remove(askId)
+        lock.unlock()
+    }
+
+    private func setActiveTask(_ task: Task<Void, Never>, for askId: String) {
+        lock.lock()
+        activeTasks[askId] = task
+        lock.unlock()
+    }
+
+    private func removeActiveTask(for askId: String) {
+        lock.lock()
+        activeTasks.removeValue(forKey: askId)
+        lock.unlock()
     }
 }

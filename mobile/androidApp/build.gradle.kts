@@ -107,6 +107,16 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
+        // litertlm-android 0.20.1 ships Kotlin 2.4.0 metadata while KMP/SKIE remains on Kotlin 2.2.21.
+        freeCompilerArgs.add("-Xskip-metadata-version-check")
+    }
+}
+
+configurations.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "org.jetbrains.kotlin") {
+            useVersion(libs.versions.kotlin.get())
+        }
     }
 }
 
@@ -123,6 +133,7 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.mlkit.face.detection)
+    implementation(libs.litertlm.android)
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(kotlin("test"))

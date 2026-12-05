@@ -7,6 +7,7 @@ Before signing production Google Play / App Store builds for **Wordway v1.0**, L
 | Component | Upstream / Scope | License | Status / Obligations |
 | :--- | :--- | :--- | :--- |
 | **Google AI Edge Gallery (XR Language Teacher reference)** | Architecture reference for dual-pass camera+audio learning loop | Apache 2.0 | Preserve copyright/Apache 2.0 notice in `NOTICE` / About screen; do NOT imply Google endorsement or use Google branding/logos. |
+| **Google AI Edge LiteRT-LM (`litertlm-android` 0.20.1 / iOS runtime)** | `mobile/androidApp`, `mobile/iosApp` primary offline VLM runtime (`ADR-0002`) | Apache 2.0 | Standard Apache 2.0 attribution included in OSS notices bundle (`THIRD_PARTY_NOTICE.txt`). |
 | **Kotlin Multiplatform, SQLDelight, Jetpack Compose, Ktor** | `mobile/shared`, `mobile/androidApp` | Apache 2.0 | Standard Apache 2.0 attribution included in OSS notices bundle. |
 | **SKIE (Touchlab)** | Swift/Kotlin coroutine & sealed-class interop | Apache 2.0 | Standard Apache 2.0 notice. |
 | **Node.js, Ajv, Scalar OpenAPI Parser, Vitest** | `server/` | MIT | Standard MIT notices (runtime dependencies only in production container). |
@@ -19,9 +20,10 @@ Before signing production Google Play / App Store builds for **Wordway v1.0**, L
 
 | Asset | Tier / Target | Upstream License | Pre-GA Verification Required |
 | :--- | :--- | :--- | :--- |
-| **Gemma 4 (multimodal VLM)** | Offline Core (`CORE_OFFLINE`) & Cloud GPU | Gemma Terms of Use | Confirm commercial mobile redistribution & acceptable-use disclosures in Terms of Service + model notice screen. |
+| **Gemma 4 E2B IT (`gemma-4-E2B-it.litertlm`)** | Offline Core (`CORE_OFFLINE`) & Cloud GPU | Apache 2.0 | Retain Apache 2.0 notice & acceptable-use disclosures in Terms of Service + model notice screen; checksum pinned in `ModelPackCatalog`. |
 | **Parakeet-TDT 0.6B (ASR)** | Offline Core / Target Language packs | CC-BY-4.0 / NVIDIA Open Model License (verify exact checkpoint) | Confirm exact Hugging Face checkpoint license before uploading signed model pack manifest. |
-| **Kokoro-82M / PocketTTS / Phonon (TTS)** | Offline Core / Target Language packs | Apache 2.0 / MIT (verify exact checkpoint) | Verify exact checkpoint weights license & checksum pinned in `ModelPackManifest`. |
+| **Kokoro-82M (`kokoro_int8_fp16.litertlm`)** | Offline Target Language speech packs (`JA`, `KO`, `ZH`) | Apache 2.0 | Retain Apache 2.0 notice; checksum pinned in `ModelPackCatalog`. |
+| **Pocket-TTS (`pocket_tts_en_int8.litertlm` / `pocket_tts_fr_int8.litertlm`)** | Offline Target Language speech packs (`EN`, `FR`) | CC-BY-4.0 | Retain CC-BY-4.0 attribution notice in app About screen / `NOTICE`; checksum pinned in `ModelPackCatalog`. |
 | **`facebook/wav2vec2-lv-60-espeak-cv-ft`** | Cloud PAM (`inference/`) | Apache 2.0 | Permitted for commercial server inference; keep Apache 2.0 notice. |
 | **`speechocean762`** | Internal PAM calibration benchmark | Apache 2.0 | Benchmark/training reference only; supplement with consented Vietnamese learner dataset (30–50 speakers) per Appendix B. |
 

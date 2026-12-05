@@ -19,6 +19,7 @@ final class WordwayStore: ObservableObject {
     private let backendHandle: WordwayIosBackendHandle
     private let httpTransport: IosHttpTransport
     private let attestationProvider: IosDeviceCheckAttestationProvider
+    private let liteRtAdapter: IosLiteRtInferenceAdapter
     let tts = IosTextToSpeechAdapter()
     let cameraController = IosCameraController()
     let audioRecorder = IosAudioRecorderAdapter()
@@ -62,19 +63,23 @@ final class WordwayStore: ObservableObject {
             cloudBaseUrl: resolvedConfig.cloudBaseUrl ?? "",
             attestationPlatform: resolvedConfig.attestationPlatform ?? attestation.attestationPlatform
         )
+        let downloader = IosModelPackDownloader(mirrorBaseUrl: resolvedConfig.modelPackBaseUrl)
+        let inferenceAdapter = IosLiteRtInferenceAdapter(modelPackDownloader: downloader)
         let handle = WordwayIosFactory.shared.createConfiguredBackend(
             databaseName: databaseName,
             endpointConfig: resolvedConfig,
             cloudBridge: transport,
             momentsBridge: transport,
             deviceIdProvider: { IosDeviceIdStore.getOrCreateDeviceId() },
-            attestationBridge: attestation
+            attestationBridge: attestation,
+            onDeviceInferenceBridge: inferenceAdapter,
+            onDeviceInferencePort: nil
         )
         self.endpointConfig = handle.endpointConfig
         self.backendHandle = handle
         self.httpTransport = transport
         self.attestationProvider = attestation
-        let downloader = IosModelPackDownloader(mirrorBaseUrl: handle.endpointConfig.modelPackBaseUrl)
+        self.liteRtAdapter = inferenceAdapter
         self.modelPackDownloader = downloader
         let vm = handle.viewModel
         self.viewModel = vm
@@ -111,6 +116,7 @@ final class WordwayStore: ObservableObject {
 
     deinit {
         modelPackDownloader.cancelAll()
+        liteRtAdapter.close()
         stateTask?.cancel()
         viewModel.close()
     }

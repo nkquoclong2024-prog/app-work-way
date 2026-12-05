@@ -404,8 +404,10 @@ stage "Mobile Release Endpoints, Android Signing & GitHub Secrets"
 say "Configure production API URLs and Android .aab signing keys for Google Play Closed Testing."
 ask WORDWAY_CLOUD_BASE_URL "Public Cloud API base URL (e.g. https://cloud.wordway.app):"
 ask WORDWAY_MOMENTS_BASE_URL "Public Moments API base URL (e.g. https://moments.wordway.app/api/moments/v1):"
+ask WORDWAY_MODEL_PACK_BASE_URL "Optional ModelPack CDN mirror base URL (Enter for Hugging Face default):"
 write_env WORDWAY_CLOUD_BASE_URL "$WORDWAY_CLOUD_BASE_URL"
 write_env WORDWAY_MOMENTS_BASE_URL "$WORDWAY_MOMENTS_BASE_URL"
+[[ -n "${WORDWAY_MODEL_PACK_BASE_URL:-}" ]] && write_env WORDWAY_MODEL_PACK_BASE_URL "$WORDWAY_MODEL_PACK_BASE_URL"
 if confirm "Configure Android Release Keystore paths/passwords now?"; then
   note "Tip: generate one with: keytool -genkey -v -keystore wordway-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias wordway"
   ask WORDWAY_KEYSTORE_PATH "Absolute path to Android release .jks keystore:"
@@ -421,6 +423,7 @@ fi
 if confirm "Sync release endpoint variables & Android signing secrets to GitHub Actions via gh?"; then
   [[ -n "${WORDWAY_CLOUD_BASE_URL:-}" ]] && set_var WORDWAY_CLOUD_BASE_URL "$WORDWAY_CLOUD_BASE_URL"
   [[ -n "${WORDWAY_MOMENTS_BASE_URL:-}" ]] && set_var WORDWAY_MOMENTS_BASE_URL "$WORDWAY_MOMENTS_BASE_URL"
+  [[ -n "${WORDWAY_MODEL_PACK_BASE_URL:-}" ]] && set_var WORDWAY_MODEL_PACK_BASE_URL "$WORDWAY_MODEL_PACK_BASE_URL"
   [[ -n "${WORDWAY_KEYSTORE_PASSWORD:-}" ]] && set_secret WORDWAY_KEYSTORE_PASSWORD "$WORDWAY_KEYSTORE_PASSWORD"
   [[ -n "${WORDWAY_KEY_ALIAS:-}" ]] && set_secret WORDWAY_KEY_ALIAS "$WORDWAY_KEY_ALIAS"
   [[ -n "${WORDWAY_KEY_PASSWORD:-}" ]] && set_secret WORDWAY_KEY_PASSWORD "$WORDWAY_KEY_PASSWORD"
