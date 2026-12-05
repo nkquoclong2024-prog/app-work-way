@@ -59,13 +59,15 @@
 -dontwarn androidx.camera.**
 
 # ------------------------------------------------------------------------------
-# Google ML Kit Face Detection & Play Services
+# Google ML Kit Face Detection, Play Integrity & Play Services
 # ------------------------------------------------------------------------------
 -keep class com.google.mlkit.** { *; }
 -keep class com.google.android.gms.vision.** { *; }
 -keep class com.google.android.gms.internal.mlkit_vision_face.** { *; }
+-keep class com.google.android.play.core.integrity.** { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
+-dontwarn com.google.android.play.core.integrity.**
 
 # ------------------------------------------------------------------------------
 # Android Activity, Jetpack Compose, and AppWidget Components

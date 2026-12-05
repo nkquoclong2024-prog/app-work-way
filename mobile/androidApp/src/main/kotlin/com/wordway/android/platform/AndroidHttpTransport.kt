@@ -1,6 +1,7 @@
 package com.wordway.android.platform
 
 import com.wordway.shared.core.WordwayEndpointConfig
+import com.wordway.shared.core.engine.CloudEngine
 import com.wordway.shared.core.engine.CloudHttpRequest
 import com.wordway.shared.core.engine.CloudHttpResponse
 import com.wordway.shared.core.engine.CloudHttpTransport
@@ -36,6 +37,7 @@ import java.util.UUID
  */
 class AndroidHttpTransport(
     cloudBaseUrl: String = "",
+    private val attestationPlatform: String = CloudEngine.ATTESTATION_PLATFORM_ANDROID,
     private val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
     private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -49,7 +51,7 @@ class AndroidHttpTransport(
     override fun streamAsk(request: CloudHttpRequest): Flow<CloudSseFrame> =
         flow {
             val targetUrl = resolveCloudUrl(request.path)
-            val connection = openConnection(targetUrl, request.method, request.headers)
+            val connection = openCloudConnection(targetUrl, request.method, request.headers)
             try {
                 if (request.jsonBody != null) {
                     writeJsonBody(connection, request.jsonBody!!)
@@ -116,7 +118,7 @@ class AndroidHttpTransport(
 
     override suspend fun cancelAsk(request: CloudHttpRequest): CloudHttpResponse =
         withContext(ioDispatcher) {
-            val connection = openConnection(resolveCloudUrl(request.path), request.method, request.headers)
+            val connection = openCloudConnection(resolveCloudUrl(request.path), request.method, request.headers)
             try {
                 val statusCode = connection.responseCode
                 val body = readResponseBody(connection, statusCode)
@@ -137,7 +139,7 @@ class AndroidHttpTransport(
 
     override suspend fun assessPronunciation(request: CloudHttpRequest): CloudHttpResponse =
         withContext(ioDispatcher) {
-            val connection = openConnection(resolveCloudUrl(request.path), request.method, request.headers)
+            val connection = openCloudConnection(resolveCloudUrl(request.path), request.method, request.headers)
             try {
                 if (request.jsonBody != null) {
                     writeJsonBody(connection, request.jsonBody!!)
@@ -173,9 +175,11 @@ class AndroidHttpTransport(
                 }
 
             try {
+                val binaryBody = request.binaryBody
                 val jsonBody = request.jsonBody
-                if (jsonBody != null) {
-                    writeJsonBody(connection, jsonBody)
+                when {
+                    binaryBody != null -> writeBinaryBody(connection, binaryBody)
+                    jsonBody != null -> writeJsonBody(connection, jsonBody)
                 }
                 val statusCode = connection.responseCode
                 val body = if (statusCode == 204) "" else readResponseBody(connection, statusCode)
@@ -189,9 +193,39 @@ class AndroidHttpTransport(
             }
         }
 
+    override suspend fun uploadPresignedPhoto(
+        uploadUrl: String,
+        contentType: String,
+        bytes: ByteArray,
+    ): MomentsRawHttpResponse =
+        execute(
+            MomentsRawHttpRequest(
+                method = "PUT",
+                url = uploadUrl,
+                headers = mapOf("Content-Type" to contentType),
+                binaryBody = bytes,
+            ),
+        )
+
     private fun resolveCloudUrl(path: String): String {
         val normalizedPath = if (path.startsWith("/")) path else "/$path"
         return "$cloudOrigin$normalizedPath"
+    }
+
+    private fun openCloudConnection(
+        url: String,
+        method: String,
+        headers: Map<String, String>,
+    ): HttpURLConnection {
+        val hasPlatformHeader =
+            headers.keys.any { it.equals(CloudEngine.HEADER_ATTESTATION_PLATFORM, ignoreCase = true) }
+        val effectiveHeaders =
+            if (hasPlatformHeader || attestationPlatform.isBlank()) {
+                headers
+            } else {
+                headers + (CloudEngine.HEADER_ATTESTATION_PLATFORM to attestationPlatform)
+            }
+        return openConnection(url, method, effectiveHeaders)
     }
 
     private fun openConnection(
@@ -219,6 +253,18 @@ class AndroidHttpTransport(
             connection.setRequestProperty(key, value)
         }
         return connection
+    }
+
+    private fun writeBinaryBody(
+        connection: HttpURLConnection,
+        payload: ByteArray,
+    ) {
+        connection.doOutput = true
+        connection.setFixedLengthStreamingMode(payload.size)
+        connection.outputStream.use { out ->
+            out.write(payload)
+            out.flush()
+        }
     }
 
     private fun writeJsonBody(

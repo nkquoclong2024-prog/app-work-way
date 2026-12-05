@@ -18,7 +18,7 @@ final class WordwayStore: ObservableObject {
     let endpointConfig: WordwayEndpointConfig
     private let backendHandle: WordwayIosBackendHandle
     private let httpTransport: IosHttpTransport
-    private let attestationProvider: IosAttestationProvider
+    private let attestationProvider: IosDeviceCheckAttestationProvider
     let tts = IosTextToSpeechAdapter()
     let cameraController = IosCameraController()
     let audioRecorder = IosAudioRecorderAdapter()
@@ -47,13 +47,22 @@ final class WordwayStore: ObservableObject {
         databaseName: String = "wordway.db",
         endpointConfig: WordwayEndpointConfig = WordwayEndpointConfig.fromBundleAndEnvironment()
     ) {
-        let transport = IosHttpTransport(cloudBaseUrl: endpointConfig.cloudBaseUrl ?? "")
-        let attestation = IosAttestationProvider(
+        let attestation = IosDeviceCheckAttestationProvider(
             devAttestationSecret: WordwayEndpointConfig.devAttestationSecret()
+        )
+        let resolvedConfig = WordwayEndpointConfig.companion.fromRaw(
+            cloudBaseUrl: endpointConfig.cloudBaseUrl,
+            momentsBaseUrl: endpointConfig.momentsBaseUrl,
+            appVersion: endpointConfig.appVersion,
+            attestationPlatform: endpointConfig.attestationPlatform ?? attestation.attestationPlatform
+        )
+        let transport = IosHttpTransport(
+            cloudBaseUrl: resolvedConfig.cloudBaseUrl ?? "",
+            attestationPlatform: resolvedConfig.attestationPlatform ?? attestation.attestationPlatform
         )
         let handle = WordwayIosFactory.shared.createConfiguredBackend(
             databaseName: databaseName,
-            endpointConfig: endpointConfig,
+            endpointConfig: resolvedConfig,
             cloudBridge: transport,
             momentsBridge: transport,
             deviceIdProvider: { IosDeviceIdStore.getOrCreateDeviceId() },

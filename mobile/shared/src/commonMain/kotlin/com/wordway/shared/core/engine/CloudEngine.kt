@@ -133,18 +133,46 @@ object CloudSseParser {
 }
 
 /**
+ * Runtime configuration for [CloudEngine] speaking `/api/cloud/v1` (ADR-0003).
+ */
+data class CloudEngineConfig(
+    val appVersion: String,
+    val attestationPlatform: String? = null,
+    val maxVisualFollowUpTurns: Int = LocalEngine.DEFAULT_MAX_FOLLOW_UP_TURNS,
+    val maxScenarioTurns: Int = CloudEngine.DEFAULT_MAX_SCENARIO_TURNS,
+)
+
+/**
  * Shared KMP CloudEngine speaking contracts/openapi/cloud-v1.yaml (ADR-0001, ADR-0003).
- * Stateless server protocol: sends X-Device-Id, X-App-Version, X-App-Attestation, Idempotency-Key,
- * and re-sends compressed photo + bounded session_context on follow-ups (<= 3) or Scenarios (<= 10).
+ * Stateless server protocol: sends X-Device-Id, X-App-Version, X-App-Attestation,
+ * X-Attestation-Platform, Idempotency-Key, and re-sends compressed photo + bounded
+ * session_context on follow-ups (<= 3) or Scenarios (<= 10).
  */
 class CloudEngine(
     private val transport: CloudHttpTransport,
     private val deviceIdProvider: () -> String,
     private val appVersion: String,
     private val attestationProvider: AppAttestationProvider,
+    attestationPlatform: String? = null,
     private val maxVisualFollowUpTurns: Int = LocalEngine.DEFAULT_MAX_FOLLOW_UP_TURNS,
     private val maxScenarioTurns: Int = DEFAULT_MAX_SCENARIO_TURNS,
 ) : StreamingEngine {
+    constructor(
+        transport: CloudHttpTransport,
+        deviceIdProvider: () -> String,
+        attestationProvider: AppAttestationProvider,
+        config: CloudEngineConfig,
+    ) : this(
+        transport = transport,
+        deviceIdProvider = deviceIdProvider,
+        appVersion = config.appVersion,
+        attestationProvider = attestationProvider,
+        attestationPlatform = config.attestationPlatform,
+        maxVisualFollowUpTurns = config.maxVisualFollowUpTurns,
+        maxScenarioTurns = config.maxScenarioTurns,
+    )
+
+    private val normalizedAttestationPlatform: String? = normalizeAttestationPlatform(attestationPlatform)
     private val json =
         Json {
             ignoreUnknownKeys = false
@@ -468,12 +496,15 @@ class CloudEngine(
         if (deviceId.isEmpty() || token.isNullOrEmpty()) {
             return null
         }
-        return mapOf(
-            HEADER_DEVICE_ID to deviceId,
-            HEADER_APP_VERSION to appVersion,
-            HEADER_APP_ATTESTATION to token,
-            HEADER_IDEMPOTENCY_KEY to idempotencyKey,
-        )
+        return buildMap {
+            put(HEADER_DEVICE_ID, deviceId)
+            put(HEADER_APP_VERSION, appVersion)
+            put(HEADER_APP_ATTESTATION, token)
+            normalizedAttestationPlatform?.let { platform ->
+                put(HEADER_ATTESTATION_PLATFORM, platform)
+            }
+            put(HEADER_IDEMPOTENCY_KEY, idempotencyKey)
+        }
     }
 
     private fun resolveVisualPhoto(incomingPhoto: String?): String? {
@@ -578,7 +609,20 @@ class CloudEngine(
         const val HEADER_DEVICE_ID = "X-Device-Id"
         const val HEADER_APP_VERSION = "X-App-Version"
         const val HEADER_APP_ATTESTATION = "X-App-Attestation"
+        const val HEADER_ATTESTATION_PLATFORM = "X-Attestation-Platform"
         const val HEADER_IDEMPOTENCY_KEY = "Idempotency-Key"
+        const val ATTESTATION_PLATFORM_ANDROID = "android"
+        const val ATTESTATION_PLATFORM_IOS = "ios"
         const val DEFAULT_MAX_SCENARIO_TURNS = 10
+
+        fun normalizeAttestationPlatform(raw: String?): String? {
+            val normalized = raw?.trim()?.lowercase() ?: return null
+            return when (normalized) {
+                ATTESTATION_PLATFORM_ANDROID,
+                ATTESTATION_PLATFORM_IOS,
+                -> normalized
+                else -> null
+            }
+        }
     }
 }

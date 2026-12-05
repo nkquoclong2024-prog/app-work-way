@@ -135,6 +135,16 @@ interface MomentsTransport {
         photo: SquarePhotoPayload,
     ): MomentsTransportResult<MediaUploadTicket>
 
+    /**
+     * Uploads compressed, blurred square photo bytes via HTTP PUT to the presigned S3/R2
+     * [MediaUploadTicket.uploadUrl] before creating the Moment (PRD §8.3).
+     * Skips binary PUT gracefully for synthetic/demo `local://` or `demo://` URLs.
+     */
+    suspend fun uploadSquarePhoto(
+        ticket: MediaUploadTicket,
+        photo: SquarePhotoPayload,
+    ): MomentsTransportResult<Unit> = MomentsTransportResult.Success(Unit)
+
     suspend fun createMoment(
         accessToken: String,
         payload: CreateMomentPayload,

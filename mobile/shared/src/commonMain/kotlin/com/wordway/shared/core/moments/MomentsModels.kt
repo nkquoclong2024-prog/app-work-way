@@ -8,6 +8,7 @@ import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.CardOrigin
 import com.wordway.shared.core.cards.LocalDateCodec
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /** Supported v1.0 Moments sign-in providers; SMS OTP is explicitly forbidden (F-71, ADR-0004). */
 @Serializable
@@ -118,7 +119,39 @@ data class SquarePhotoPayload(
     val sha256: String,
     val exifStripped: Boolean = true,
     val facePlateBlurApplied: Boolean = true,
+    @Transient
+    val photoBytes: ByteArray? = null,
 ) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SquarePhotoPayload) return false
+        return localUri == other.localUri &&
+            contentType == other.contentType &&
+            widthPx == other.widthPx &&
+            heightPx == other.heightPx &&
+            byteSize == other.byteSize &&
+            sha256 == other.sha256 &&
+            exifStripped == other.exifStripped &&
+            facePlateBlurApplied == other.facePlateBlurApplied &&
+            (
+                (photoBytes == null && other.photoBytes == null) ||
+                    (photoBytes != null && other.photoBytes != null && photoBytes.contentEquals(other.photoBytes))
+            )
+    }
+
+    override fun hashCode(): Int {
+        var result = localUri.hashCode()
+        result = 31 * result + contentType.hashCode()
+        result = 31 * result + widthPx
+        result = 31 * result + heightPx
+        result = 31 * result + byteSize
+        result = 31 * result + sha256.hashCode()
+        result = 31 * result + exifStripped.hashCode()
+        result = 31 * result + facePlateBlurApplied.hashCode()
+        result = 31 * result + (photoBytes?.contentHashCode() ?: 0)
+        return result
+    }
+
     fun validateFor(visibility: MomentVisibility): String? {
         if (localUri.trim().isEmpty()) {
             return "Photo URI must not be blank"

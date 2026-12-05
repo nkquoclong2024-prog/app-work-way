@@ -2,6 +2,7 @@ package com.wordway.shared.core
 
 import android.content.Context
 import com.wordway.shared.core.engine.AppAttestationProvider
+import com.wordway.shared.core.engine.CloudEngine
 import com.wordway.shared.core.engine.CloudHttpTransport
 import com.wordway.shared.core.engine.Engine
 import com.wordway.shared.core.engine.LocalEngine
@@ -33,10 +34,15 @@ fun createConfiguredAndroidWordwayCore(
     attestationProvider: AppAttestationProvider,
     databaseName: String = "wordway.db",
 ): WordwayCore {
+    val effectiveConfig =
+        endpointConfig.copy(
+            attestationPlatform =
+                endpointConfig.attestationPlatform ?: CloudEngine.ATTESTATION_PLATFORM_ANDROID,
+        )
     val wiring =
         WordwayBackendWiring.build(
             localEngine = localEngine,
-            config = endpointConfig,
+            config = effectiveConfig,
             cloudTransportFactory = cloudTransportFactory,
             momentsHttpClientFactory = momentsHttpClientFactory,
             deviceIdProvider = deviceIdProvider,

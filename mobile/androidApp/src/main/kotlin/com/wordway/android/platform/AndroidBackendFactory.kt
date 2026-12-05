@@ -1,14 +1,16 @@
 package com.wordway.android.platform
 
+import com.wordway.android.BuildConfig
 import com.wordway.shared.core.WordwayBackendWiring
 import com.wordway.shared.core.WordwayBackendWiringResult
 import com.wordway.shared.core.WordwayEndpointConfig
 import com.wordway.shared.core.engine.AppAttestationProvider
+import com.wordway.shared.core.engine.CloudEngine
 import com.wordway.shared.core.engine.StreamingEngine
 
 /**
  * Android composition helper wiring [WordwayEndpointConfig] to [AndroidHttpTransport]
- * and [AndroidAttestationProvider] via shared KMP [WordwayBackendWiring].
+ * and [AndroidPlayIntegrityProvider] via shared KMP [WordwayBackendWiring].
  *
  * Defaults cleanly to 100% offline-first `LocalEngine` and `InMemoryDemoMomentsTransport`
  * whenever Cloud / Moments URLs are blank.
@@ -19,19 +21,33 @@ object AndroidBackendFactory {
         config: WordwayEndpointConfig,
         deviceIdProvider: () -> String,
         devAttestationSecret: String? = null,
+        playIntegrityBridge: PlayIntegrityTokenBridge? = null,
+        isDebugBuild: Boolean = BuildConfig.DEBUG,
         attestationProvider: AppAttestationProvider =
-            AndroidAttestationProvider(devAttestationSecret = devAttestationSecret),
-    ): WordwayBackendWiringResult =
-        WordwayBackendWiring.build(
+            AndroidPlayIntegrityProvider(
+                playIntegrityBridge = playIntegrityBridge,
+                devAttestationSecret = devAttestationSecret,
+                isDebugBuild = isDebugBuild,
+            ),
+    ): WordwayBackendWiringResult {
+        val effectivePlatform =
+            config.attestationPlatform ?: CloudEngine.ATTESTATION_PLATFORM_ANDROID
+        val effectiveConfig = config.copy(attestationPlatform = effectivePlatform)
+        return WordwayBackendWiring.build(
             localEngine = localEngine,
-            config = config,
+            config = effectiveConfig,
             cloudTransportFactory = { cloudOrigin ->
-                AndroidHttpTransport(cloudBaseUrl = cloudOrigin)
+                AndroidHttpTransport(
+                    cloudBaseUrl = cloudOrigin,
+                    attestationPlatform = effectivePlatform,
+                )
             },
             momentsHttpClientFactory = {
-                AndroidHttpTransport()
+                AndroidHttpTransport(attestationPlatform = effectivePlatform)
             },
             deviceIdProvider = deviceIdProvider,
             attestationProvider = attestationProvider,
+            localPhotoBytesLoader = AndroidHttpTransport::readLocalUriBytes,
         )
+    }
 }

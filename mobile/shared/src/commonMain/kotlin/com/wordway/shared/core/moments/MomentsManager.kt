@@ -431,6 +431,24 @@ internal class MomentsManager(
                 }
             }
 
+        when (val putRes = net.uploadSquarePhoto(ticket = ticket, photo = photo)) {
+            is MomentsTransportResult.Success -> Unit
+            is MomentsTransportResult.Failure -> {
+                if (putRes.failure is MomentsTransportFailure.NetworkUnavailable) {
+                    val queued =
+                        enqueuePendingSend(
+                            cardId = card.id,
+                            payload = payload,
+                            photo = photo,
+                            error = "Network unavailable",
+                        )
+                    refreshState()
+                    return CoreResult.Success(SendMomentOutcome.QueuedOffline(queued))
+                }
+                return CoreResult.Failure(mapTransportFailure(putRes.failure))
+            }
+        }
+
         return when (val createRes = net.createMoment(token, payload.copy(mediaKey = ticket.mediaKey))) {
             is MomentsTransportResult.Success -> {
                 refreshState()
@@ -485,6 +503,19 @@ internal class MomentsManager(
                         continue
                     }
                 }
+            when (val putRes = net.uploadSquarePhoto(ticket = ticket, photo = item.photo)) {
+                is MomentsTransportResult.Success -> Unit
+                is MomentsTransportResult.Failure -> {
+                    failedCount += 1
+                    database.momentsQueries.updatePendingMomentStatus(
+                        status = PendingMomentStatus.FAILED.name,
+                        last_error = putRes.failure.toString(),
+                        updated_at_utc_ms = clock.utcMs,
+                        id = item.id,
+                    )
+                    continue
+                }
+            }
             val payload =
                 CreateMomentPayload(
                     visibility = item.visibility,
@@ -956,6 +987,10 @@ internal class MomentsManager(
                 is MomentsTransportResult.Success -> uploadRes.value
                 is MomentsTransportResult.Failure -> return CoreResult.Failure(mapTransportFailure(uploadRes.failure))
             }
+        when (val putRes = net.uploadSquarePhoto(ticket = ticket, photo = photo)) {
+            is MomentsTransportResult.Success -> Unit
+            is MomentsTransportResult.Failure -> return CoreResult.Failure(mapTransportFailure(putRes.failure))
+        }
         val payload =
             CreateMomentPayload(
                 visibility = MomentVisibility.PUBLIC,

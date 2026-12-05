@@ -409,7 +409,8 @@ enum IosPrivacyBlurProcessor {
                 byteSize: Int32(jpegData.count),
                 sha256: sha256Hex(data: jpegData),
                 exifStripped: true,
-                facePlateBlurApplied: applyPrivacyBlur
+                facePlateBlurApplied: applyPrivacyBlur,
+                photoBytes: Self.kotlinByteArray(from: jpegData)
             )
             return IosPrivacyBlurResult(
                 payload: payload,
@@ -436,7 +437,8 @@ enum IosPrivacyBlurProcessor {
             byteSize: 64_000,
             sha256: sha256Hex(data: seed),
             exifStripped: true,
-            facePlateBlurApplied: applyPrivacyBlur
+            facePlateBlurApplied: applyPrivacyBlur,
+            photoBytes: nil
         )
         return IosPrivacyBlurResult(
             payload: payload,
@@ -445,6 +447,14 @@ enum IosPrivacyBlurProcessor {
             totalRegionsBlurred: 0,
             usedDemoFallback: true
         )
+    }
+
+    private static func kotlinByteArray(from data: Data) -> KotlinByteArray {
+        let kotlinBytes = KotlinByteArray(size: Int32(data.count))
+        for (index, byte) in data.enumerated() {
+            kotlinBytes.set(index: Int32(index), value: Int8(bitPattern: byte))
+        }
+        return kotlinBytes
     }
 
     private static func sha256Hex(data: Data) -> String {
@@ -580,14 +590,14 @@ extension WordwayEndpointConfig {
         let momentsUrl = resolveConfigValue(key: "WORDWAY_MOMENTS_BASE_URL", bundle: bundle, environment: environment)
         let appVersion =
             resolveConfigValue(key: "WORDWAY_APP_VERSION", bundle: bundle, environment: environment)
-                ?? (bundle.infoDictionary?["CFBundleShortVersionString"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                ?? WordwayEndpointConfig.companion.DEFAULT_APP_VERSION
+                ?? sanitizeConfigString(bundle.infoDictionary?["CFBundleShortVersionString"] as? String)
+                ?? "1.0.0"
 
         return WordwayEndpointConfig.companion.fromRaw(
             cloudBaseUrl: cloudUrl,
             momentsBaseUrl: momentsUrl,
-            appVersion: appVersion
+            appVersion: appVersion,
+            attestationPlatform: CloudEngine.companion.ATTESTATION_PLATFORM_IOS
         )
     }
 
@@ -640,20 +650,45 @@ enum IosDeviceIdStore {
     }
 }
 
-/// Platform App Attestation provider for iOS `/api/cloud/v1` requests (ADR-0003).
-/// Prefers an injected Apple App Attest token hook, falls back to staging HMAC-SHA256
-/// (`ww-attest.<hex>`) when `WORDWAY_ATTESTATION_SECRET_DEV` is configured, and fails closed
-/// (`nil`) otherwise so unattested binaries never reach Cloud inference.
-final class IosAttestationProvider: NSObject, IosAttestationBridge {
+/// Production Apple DeviceCheck App Attest provider for iOS `/api/cloud/v1` requests (ADR-0003).
+///
+/// Resolution order:
+/// 1. Optional custom `appAttestTokenFetcher` hook (tests or backend challenge-response).
+/// 2. Physical iOS `DCAppAttestService.shared` (`isSupported`): generates & caches an attested
+///    hardware `keyId` in `UserDefaults`, computes `SHA256` `clientDataHash` over
+///    `deviceId + timestamp`, and signs a fresh `generateAssertion` per Cloud request.
+/// 3. Non-production dev builds ONLY (`!isProductionBuild`): falls back to staging HMAC-SHA256
+///    (`ww-attest.<hex>`) when `WORDWAY_ATTESTATION_SECRET_DEV` is explicitly provided.
+/// 4. Fails closed (`nil`) otherwise so unattested binaries never reach Cloud GPU inference.
+final class IosDeviceCheckAttestationProvider: NSObject, IosAttestationBridge {
+    private static let keyIdStorageKey = "wordway_app_attest_key_id"
+    private static let keyAttestedStorageKey = "wordway_app_attest_key_attested"
+
+    let attestationPlatform: String = CloudEngine.companion.ATTESTATION_PLATFORM_IOS
+
     private let appAttestTokenFetcher: ((String) async -> String?)?
     private let devAttestationSecret: String?
+    private let isProductionBuild: Bool
+    private let defaults: UserDefaults
+
+    static var defaultIsProductionBuild: Bool {
+        #if DEBUG
+        return false
+        #else
+        return true
+        #endif
+    }
 
     init(
         appAttestTokenFetcher: ((String) async -> String?)? = nil,
-        devAttestationSecret: String? = nil
+        devAttestationSecret: String? = nil,
+        isProductionBuild: Bool = IosDeviceCheckAttestationProvider.defaultIsProductionBuild,
+        defaults: UserDefaults = .standard
     ) {
         self.appAttestTokenFetcher = appAttestTokenFetcher
         self.devAttestationSecret = devAttestationSecret
+        self.isProductionBuild = isProductionBuild
+        self.defaults = defaults
         super.init()
     }
 
@@ -680,6 +715,17 @@ final class IosAttestationProvider: NSObject, IosAttestationBridge {
                 return
             }
 
+            if let assertionToken = await generateDeviceCheckAssertionToken(deviceId: normalizedId) {
+                completion(assertionToken)
+                return
+            }
+
+            // Production builds MUST fail closed whenever Apple App Attest is unavailable (ADR-0003).
+            guard !isProductionBuild else {
+                completion(nil)
+                return
+            }
+
             if let secret = devAttestationSecret?.trimmingCharacters(in: .whitespacesAndNewlines),
                !secret.isEmpty,
                let signed = Self.signHmacAttestationToken(deviceId: normalizedId, secret: secret) {
@@ -690,6 +736,74 @@ final class IosAttestationProvider: NSObject, IosAttestationBridge {
             completion(nil)
         }
     }
+
+    private func generateDeviceCheckAssertionToken(deviceId: String) async -> String? {
+        #if canImport(DeviceCheck) && canImport(CryptoKit) && os(iOS)
+        let service = DCAppAttestService.shared
+        guard service.isSupported else {
+            return nil
+        }
+
+        do {
+            let keyId = try await getOrCreateAttestedKeyId(service: service, deviceId: deviceId)
+            let timestampMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let clientDataPayload: [String: Any] = [
+                "device_id": deviceId.lowercased(),
+                "timestamp_ms": timestampMs
+            ]
+            guard let clientData = try? JSONSerialization.data(withJSONObject: clientDataPayload, options: [.sortedKeys]) else {
+                return nil
+            }
+            let clientDataHash = Data(SHA256.hash(data: clientData))
+            let assertionData = try await service.generateAssertion(keyId, clientDataHash: clientDataHash)
+
+            let envelope: [String: Any] = [
+                "key_id": keyId,
+                "device_id": deviceId.lowercased(),
+                "timestamp_ms": timestampMs,
+                "client_data": Self.base64UrlEncode(clientData),
+                "assertion": Self.base64UrlEncode(assertionData),
+                "environment": isProductionBuild ? "production" : "development"
+            ]
+            guard let envelopeData = try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]) else {
+                return nil
+            }
+            return Self.base64UrlEncode(envelopeData)
+        } catch {
+            return nil
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    #if canImport(DeviceCheck) && canImport(CryptoKit) && os(iOS)
+    private func getOrCreateAttestedKeyId(
+        service: DCAppAttestService,
+        deviceId: String
+    ) async throws -> String {
+        let keyId: String
+        if let cached = defaults.string(forKey: Self.keyIdStorageKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cached.isEmpty {
+            keyId = cached
+        } else {
+            let generated = try await service.generateKey()
+            defaults.set(generated, forKey: Self.keyIdStorageKey)
+            defaults.set(false, forKey: Self.keyAttestedStorageKey)
+            keyId = generated
+        }
+
+        if !defaults.bool(forKey: Self.keyAttestedStorageKey) {
+            let timestampMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let attestInput = Data("\(deviceId.lowercased()):\(timestampMs)".utf8)
+            let attestHash = Data(SHA256.hash(data: attestInput))
+            _ = try await service.attestKey(keyId, clientDataHash: attestHash)
+            defaults.set(true, forKey: Self.keyAttestedStorageKey)
+        }
+
+        return keyId
+    }
+    #endif
 
     static func signHmacAttestationToken(deviceId: String, secret: String) -> String? {
         #if canImport(CryptoKit)
@@ -702,21 +816,33 @@ final class IosAttestationProvider: NSObject, IosAttestationBridge {
         return nil
         #endif
     }
+
+    private static func base64UrlEncode(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
 }
+
+typealias IosAttestationProvider = IosDeviceCheckAttestationProvider
 
 /// Native iOS `URLSession` transport implementing both KMP network seams:
 /// - `IosCloudHttpBridge` -> `CloudHttpTransport` (`/api/cloud/v1` multipart + SSE streaming)
 /// - `IosMomentsHttpBridge` -> `MomentsRawHttpClient` (`/api/moments/v1` JSON API)
 final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge {
     private let cloudOrigin: String
+    private let attestationPlatform: String
     private let session: URLSession
 
     init(
         cloudBaseUrl: String = "",
+        attestationPlatform: String = CloudEngine.companion.ATTESTATION_PLATFORM_IOS,
         session: URLSession = .shared
     ) {
         self.cloudOrigin = WordwayEndpointConfig.companion.normalizeCloudBaseUrl(raw: cloudBaseUrl)
             ?? cloudBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        self.attestationPlatform = attestationPlatform
         self.session = session
         super.init()
     }
@@ -863,7 +989,9 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
         for (key, value) in request.headers {
             urlRequest.setValue(value, forHTTPHeaderField: key)
         }
-        if let jsonBody = request.jsonBody {
+        if let binaryBody = request.binaryBody {
+            urlRequest.httpBody = Self.dataFromKotlinByteArray(binaryBody)
+        } else if let jsonBody = request.jsonBody {
             urlRequest.httpBody = Data(jsonBody.utf8)
             if urlRequest.value(forHTTPHeaderField: "Content-Type") == nil {
                 urlRequest.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
@@ -885,6 +1013,47 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
         }
     }
 
+    func uploadPresignedPhoto(
+        uploadUrl: String,
+        contentType: String,
+        bytes: KotlinByteArray,
+        completion: @escaping (MomentsRawHttpResponse) -> Void
+    ) {
+        guard let url = URL(string: uploadUrl) else {
+            completion(MomentsRawHttpResponseNetworkError(message: "Invalid presigned upload URL"))
+            return
+        }
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = "PUT"
+        urlRequest.timeoutInterval = 30
+        urlRequest.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        let bodyData = Self.dataFromKotlinByteArray(bytes)
+
+        Task {
+            do {
+                let (data, response) = try await session.upload(for: urlRequest, from: bodyData)
+                guard let httpResp = response as? HTTPURLResponse else {
+                    completion(MomentsRawHttpResponseNetworkError(message: "Non-HTTP presigned upload response"))
+                    return
+                }
+                let body = httpResp.statusCode == 204 ? "" : (String(data: data, encoding: .utf8) ?? "")
+                completion(MomentsRawHttpResponseHttp(statusCode: Int32(httpResp.statusCode), body: body))
+            } catch {
+                completion(MomentsRawHttpResponseNetworkError(message: error.localizedDescription))
+            }
+        }
+    }
+
+    private static func dataFromKotlinByteArray(_ bytes: KotlinByteArray) -> Data {
+        let count = Int(bytes.size)
+        guard count > 0 else { return Data() }
+        var data = Data(count: count)
+        for index in 0..<count {
+            data[index] = UInt8(bitPattern: bytes.get(index: Int32(index)))
+        }
+        return data
+    }
+
     private func buildCloudUrlRequest(_ request: CloudHttpRequest) -> URLRequest? {
         let normalizedPath = request.path.hasPrefix("/") ? request.path : "/\(request.path)"
         guard let url = URL(string: "\(cloudOrigin)\(normalizedPath)") else {
@@ -894,8 +1063,18 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = request.method.uppercased()
         urlRequest.timeoutInterval = 45
+        var hasAttestationPlatformHeader = false
         for (key, value) in request.headers {
             urlRequest.setValue(value, forHTTPHeaderField: key)
+            if key.caseInsensitiveCompare(CloudEngine.companion.HEADER_ATTESTATION_PLATFORM) == .orderedSame {
+                hasAttestationPlatformHeader = true
+            }
+        }
+        if !hasAttestationPlatformHeader && !attestationPlatform.isEmpty {
+            urlRequest.setValue(
+                attestationPlatform,
+                forHTTPHeaderField: CloudEngine.companion.HEADER_ATTESTATION_PLATFORM
+            )
         }
 
         if let jsonBody = request.jsonBody {
