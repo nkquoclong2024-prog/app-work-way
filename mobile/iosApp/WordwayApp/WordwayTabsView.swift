@@ -1089,6 +1089,7 @@ struct ProgressPlayTabView: View {
 
     private func cleanTitle(_ kind: MinigameKind) -> String {
         switch kind {
+        case .arcadeBlitz: return "Phản xạ 60s"
         case .matchPhotoTerm: return "Ghép ảnh và từ"
         case .listenAndPick: return "Nghe và chọn ảnh"
         case .sayTheWord: return "Nói đúng từ"
@@ -1158,9 +1159,13 @@ struct ProgressPlayTabView: View {
                 showFloatingLetters: kindToLoad == .listenAndPick,
                 showViewfinderBrackets: kindToLoad == .objectHunt
             ) {
-                activeRound = pendingUseDemo
-                    ? store.viewModel.startDemoMinigameRound(kind: kindToLoad, maxQuestions: 4)
-                    : store.viewModel.startMinigameRound(kind: kindToLoad, maxQuestions: 5)
+                if kindToLoad == .arcadeBlitz {
+                    activeRound = store.startArcadeBlitzRound(maxQuestions: 16)
+                } else {
+                    activeRound = pendingUseDemo
+                        ? store.viewModel.startDemoMinigameRound(kind: kindToLoad, maxQuestions: 4)
+                        : store.viewModel.startMinigameRound(kind: kindToLoad, maxQuestions: 5)
+                }
                 questionIndex = 0
                 comboCount = 0
                 showHint = false
@@ -1199,6 +1204,29 @@ struct ProgressPlayTabView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         if let round = activeRound {
+                            if round.kind == .arcadeBlitz {
+                                ArcadeBlitzPlayView(
+                                    initialRound: round,
+                                    initialBestScore: Int(store.uiState.activeTrack?.arcadeBestScore ?? 0),
+                                    onLoadNextBatch: { store.startArcadeBlitzRound(maxQuestions: 16) },
+                                    onSpeakTerm: { term in speakTerm(term) },
+                                    onSubmitAnswer: { q, correct in
+                                        _ = store.viewModel.submitMinigameAnswer(question: q, correct: correct)
+                                    },
+                                    onRecordFinalScore: { finalScore in
+                                        store.recordArcadeBlitzScore(finalScore)
+                                    },
+                                    onCelebration: { celebrationNonce += 1 },
+                                    onRequestExit: { isFinished in
+                                        if isFinished {
+                                            activeRound = nil
+                                            onImmersiveChanged(false)
+                                        } else {
+                                            showExitConfirm = true
+                                        }
+                                    }
+                                )
+                            } else {
                             HStack(spacing: 12) {
                                 WordwayIconButton(
                                     glyph: .back,
@@ -1428,6 +1456,7 @@ struct ProgressPlayTabView: View {
                                     .frame(maxWidth: .infinity)
                                 }
                             }
+                            }
                         } else {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -1446,20 +1475,26 @@ struct ProgressPlayTabView: View {
                                 )
                             }
 
-                            WordwayCard(cornerRadius: 24, padding: 16, background: WordwayColors.heroPeachBg, borderColor: WordwayColors.borderTonal, showBottomLip: true, lipColor: WordwayColors.blobPeach) {
-                                HStack(spacing: 12) {
-                                    WordwayMascotView(pose: .cards, height: 74, animated: true, showShadow: false)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text("Play • Learn • Grow").font(WordwayFonts.labelChip).foregroundColor(WordwayColors.actionOrangePrimary)
-                                        Text("Trò chơi ôn từ (\(availability.count))").font(WordwayFonts.titleLarge)
-                                        Text("Chọn 1 trò để chơi ngay — chưa đủ thẻ vẫn chơi thử được!")
-                                            .font(WordwayFonts.bodySmall)
-                                            .foregroundColor(WordwayColors.inkSecondary)
-                                    }
-                                }
+                            ArcadeBlitzHeroCard(
+                                bestScore: Int(store.uiState.activeTrack?.arcadeBestScore ?? 0),
+                                savedCardCount: Int(store.uiState.savedCardCount)
+                            ) {
+                                pendingUseDemo = false
+                                pendingKind = .arcadeBlitz
                             }
 
-                            ForEach(availability, id: \.kind) { entry in
+                            let classicGames = availability.filter { $0.kind != .arcadeBlitz }
+                            HStack {
+                                Text("Trò chơi ôn từ khác (\(classicGames.count))")
+                                    .font(WordwayFonts.titleMedium)
+                                    .foregroundColor(WordwayColors.inkPrimary)
+                                Spacer()
+                                Text("Chơi thử được ngay")
+                                    .font(WordwayFonts.labelChip)
+                                    .foregroundColor(WordwayColors.inkSecondary)
+                            }
+
+                            ForEach(classicGames, id: \.kind) { entry in
                                 let pal = gamePalette(entry.kind)
                                 WordwayCard(cornerRadius: 22, padding: 16, background: pal.bg, borderColor: pal.border, showBottomLip: true, lipColor: pal.lip) {
                                     HStack(spacing: 12) {

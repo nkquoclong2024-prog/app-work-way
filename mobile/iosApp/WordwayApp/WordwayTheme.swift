@@ -1084,9 +1084,47 @@ struct WordwayPhotoVisual: View {
         return label
     }
 
+    #if canImport(UIKit)
+    private var localImage: UIImage? {
+        guard let uri = photoUri?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !uri.isEmpty,
+              !uri.hasPrefix("demo://") else {
+            return nil
+        }
+        if let url = URL(string: uri), url.isFileURL {
+            return UIImage(contentsOfFile: url.path)
+        }
+        if FileManager.default.fileExists(atPath: uri) {
+            return UIImage(contentsOfFile: uri)
+        }
+        return nil
+    }
+    #endif
+
     var body: some View {
         ZStack {
             background
+            #if canImport(UIKit)
+            if let img = localImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: height)
+                    .clipped()
+            } else {
+                VStack(spacing: 6) {
+                    WordwayIcon(glyph: .photo, tint: WordwayColors.actionGreenPrimary.opacity(0.72), size: 30)
+                    if !withBottomScrim {
+                        Text(caption)
+                            .font(WordwayFonts.labelNav)
+                            .foregroundColor(WordwayColors.inkSecondary)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 8)
+            }
+            #else
             VStack(spacing: 6) {
                 WordwayIcon(glyph: .photo, tint: WordwayColors.actionGreenPrimary.opacity(0.72), size: 30)
                 if !withBottomScrim {
@@ -1097,6 +1135,7 @@ struct WordwayPhotoVisual: View {
                 }
             }
             .padding(.horizontal, 8)
+            #endif
 
             if withBottomScrim {
                 LinearGradient(

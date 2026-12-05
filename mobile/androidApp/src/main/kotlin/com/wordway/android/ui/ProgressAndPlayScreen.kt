@@ -116,10 +116,13 @@ fun ProgressAndPlayScreen(
             showViewfinderBrackets = launchSpec.kind == MinigameKind.OBJECT_HUNT,
             onFinished = {
                 activeRound =
-                    if (launchSpec.useDemoCards) {
-                        viewModel.startDemoMinigameRound(launchSpec.kind)
-                    } else {
-                        viewModel.startMinigameRound(launchSpec.kind)
+                    when {
+                        launchSpec.kind == MinigameKind.ARCADE_BLITZ ->
+                            viewModel.startArcadeBlitzRound(maxQuestions = 16)
+                        launchSpec.useDemoCards ->
+                            viewModel.startDemoMinigameRound(launchSpec.kind)
+                        else ->
+                            viewModel.startMinigameRound(launchSpec.kind)
                     }
                 questionIndex = 0
                 comboCount = 0
@@ -158,74 +161,107 @@ fun ProgressAndPlayScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (currentRound != null) {
-                val question = currentRound.questions.getOrNull(questionIndex)
-                item {
-                    MinigameArenaStage(
-                        round = currentRound,
-                        question = question,
-                        questionIndex = questionIndex,
-                        comboCount = comboCount,
-                        dailyPoints = dailyPoints,
-                        showHint = showHint,
-                        roundNotice = roundNotice,
-                        audioRecorder = audioRecorder,
-                        onEvaluatePronunciation = { q, audioUri ->
-                            if (currentRound.isDemoRound) {
-                                true
-                            } else {
-                                when (
-                                    val res =
-                                        viewModel.evaluateCardPronunciation(
-                                            cardId = q.targetCardId,
-                                            audioUri = audioUri,
-                                        )
-                                ) {
-                                    is CoreResult.Success ->
-                                        when (val fb = res.value) {
-                                            is PronunciationFeedback.BandEvaluated ->
-                                                fb.band == Band.GOOD || fb.band == Band.CLOSE
-                                            else -> false
-                                        }
-                                    is CoreResult.Failure -> true
-                                }
-                            }
-                        },
-                        onToggleHint = { showHint = !showHint },
-                        onSpeakTerm = { term ->
-                            val lang =
-                                uiState.activeTrack?.targetLanguage?.isoCode?.let {
-                                    LanguageCode.fromIsoCode(it)
-                                } ?: LanguageCode.EN
-                            scope.launch { ttsOrchestrator.speakWordByWord(term, lang) }
-                        },
-                        onAnswer = { q, isCorrect ->
-                            val outcome = viewModel.submitMinigameAnswer(q, isCorrect)
-                            comboCount = if (isCorrect) comboCount + 1 else 0
-                            if (isCorrect) celebrationNonce += 1
-                            showHint = false
-                            roundNotice =
-                                if (isCorrect) {
-                                    "Chính xác! +${outcome.pointsAwarded} điểm thưởng ngày."
+                if (currentRound.kind == MinigameKind.ARCADE_BLITZ) {
+                    item {
+                        ArcadeBlitzPlayStage(
+                            initialRound = currentRound,
+                            initialBestScore = uiState.activeTrack?.arcadeBestScore ?: 0,
+                            onLoadNextBatch = { viewModel.startArcadeBlitzRound(maxQuestions = 16) },
+                            onSpeakTerm = { term ->
+                                val lang =
+                                    uiState.activeTrack?.targetLanguage?.isoCode?.let {
+                                        LanguageCode.fromIsoCode(it)
+                                    } ?: LanguageCode.EN
+                                scope.launch { ttsOrchestrator.speakWordByWord(term, lang) }
+                            },
+                            onSubmitAnswer = { q, isCorrect ->
+                                viewModel.submitMinigameAnswer(q, isCorrect)
+                                refreshNonce += 1
+                            },
+                            onRecordFinalScore = { finalScore ->
+                                viewModel.recordArcadeBlitzScore(finalScore)
+                                refreshNonce += 1
+                            },
+                            onCelebration = { celebrationNonce += 1 },
+                            onRequestExit = { isFinished ->
+                                if (isFinished) {
+                                    activeRound = null
                                 } else {
-                                    "Chưa đúng — đáp án là '${q.targetTerm}' (${q.targetSense})."
+                                    showExitConfirm = true
                                 }
-                            questionIndex += 1
-                            refreshNonce += 1
-                        },
-                        onSkip = {
-                            comboCount = 0
-                            showHint = false
-                            questionIndex += 1
-                            roundNotice = "Đã chuyển sang câu tiếp theo."
-                        },
-                        onRequestExit = {
-                            if (question == null) {
-                                activeRound = null
-                            } else {
-                                showExitConfirm = true
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
+                } else {
+                    val question = currentRound.questions.getOrNull(questionIndex)
+                    item {
+                        MinigameArenaStage(
+                            round = currentRound,
+                            question = question,
+                            questionIndex = questionIndex,
+                            comboCount = comboCount,
+                            dailyPoints = dailyPoints,
+                            showHint = showHint,
+                            roundNotice = roundNotice,
+                            audioRecorder = audioRecorder,
+                            onEvaluatePronunciation = { q, audioUri ->
+                                if (currentRound.isDemoRound) {
+                                    true
+                                } else {
+                                    when (
+                                        val res =
+                                            viewModel.evaluateCardPronunciation(
+                                                cardId = q.targetCardId,
+                                                audioUri = audioUri,
+                                            )
+                                    ) {
+                                        is CoreResult.Success ->
+                                            when (val fb = res.value) {
+                                                is PronunciationFeedback.BandEvaluated ->
+                                                    fb.band == Band.GOOD || fb.band == Band.CLOSE
+                                                else -> false
+                                            }
+                                        is CoreResult.Failure -> true
+                                    }
+                                }
+                            },
+                            onToggleHint = { showHint = !showHint },
+                            onSpeakTerm = { term ->
+                                val lang =
+                                    uiState.activeTrack?.targetLanguage?.isoCode?.let {
+                                        LanguageCode.fromIsoCode(it)
+                                    } ?: LanguageCode.EN
+                                scope.launch { ttsOrchestrator.speakWordByWord(term, lang) }
+                            },
+                            onAnswer = { q, isCorrect ->
+                                val outcome = viewModel.submitMinigameAnswer(q, isCorrect)
+                                comboCount = if (isCorrect) comboCount + 1 else 0
+                                if (isCorrect) celebrationNonce += 1
+                                showHint = false
+                                roundNotice =
+                                    if (isCorrect) {
+                                        "Chính xác! +${outcome.pointsAwarded} điểm thưởng ngày."
+                                    } else {
+                                        "Chưa đúng — đáp án là '${q.targetTerm}' (${q.targetSense})."
+                                    }
+                                questionIndex += 1
+                                refreshNonce += 1
+                            },
+                            onSkip = {
+                                comboCount = 0
+                                showHint = false
+                                questionIndex += 1
+                                roundNotice = "Đã chuyển sang câu tiếp theo."
+                            },
+                            onRequestExit = {
+                                if (question == null) {
+                                    activeRound = null
+                                } else {
+                                    showExitConfirm = true
+                                }
+                            },
+                        )
+                    }
                 }
             } else {
                 item {
@@ -256,52 +292,41 @@ fun ProgressAndPlayScreen(
                     }
                 }
 
-                // Playful Hero Banner with Bé Cam inviting the learner
+                // M9-T5: Pinned Arcade Blitz 60s hero card at the top of Play tab
                 item {
-                    WordwayCard(
-                        cornerRadius = 24.dp,
-                        containerColor = WordwayColors.HeroPeachBg,
-                        borderColor = WordwayColors.BorderTonal,
-                        lipColor = WordwayColors.BlobPeach,
-                        contentPadding = PaddingValues(16.dp),
-                        showBottomLip = true,
+                    ArcadeBlitzHeroCard(
+                        bestScore = uiState.activeTrack?.arcadeBestScore ?: 0,
+                        savedCardCount = uiState.savedCardCount,
+                        onStartArcade = {
+                            pendingLaunch =
+                                PendingGameLaunch(
+                                    kind = MinigameKind.ARCADE_BLITZ,
+                                    useDemoCards = false,
+                                )
+                        },
+                    )
+                }
+
+                val classicGames = availability.filter { it.kind != MinigameKind.ARCADE_BLITZ }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            WordwayMascotView(
-                                pose = WordwayMascotPose.CARDS,
-                                height = 74.dp,
-                                animated = true,
-                                showShadow = false,
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                WordwayText(
-                                    text = "Play • Learn • Grow",
-                                    style = WordwayDesign.typography.labelChip,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = WordwayColors.ActionOrangePrimary,
-                                )
-                                WordwayText(
-                                    text = "Trò chơi ôn từ (${availability.size})",
-                                    style = WordwayDesign.typography.titleLarge,
-                                )
-                                WordwayText(
-                                    text = "Chọn 1 trò để chơi ngay — chưa đủ thẻ vẫn chơi thử được!",
-                                    style = WordwayDesign.typography.bodySmall,
-                                    color = WordwayColors.InkSecondary,
-                                )
-                            }
-                        }
+                        WordwayText(
+                            text = "Trò chơi ôn từ khác (${classicGames.size})",
+                            style = WordwayDesign.typography.titleMedium,
+                        )
+                        WordwayText(
+                            text = "Chơi thử được ngay",
+                            style = WordwayDesign.typography.labelChip,
+                            color = WordwayColors.InkSecondary,
+                        )
                     }
                 }
 
-                items(availability, key = { it.kind.name }) { entry ->
+                items(classicGames, key = { it.kind.name }) { entry ->
                     val theme = gameCardTheme(entry.kind)
                     WordwayCard(
                         cornerRadius = 22.dp,

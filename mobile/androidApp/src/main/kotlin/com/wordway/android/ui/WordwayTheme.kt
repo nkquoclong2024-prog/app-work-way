@@ -1,11 +1,14 @@
 package com.wordway.android.ui
 
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -63,8 +66,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -85,6 +90,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.wordway.android.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.roundToInt
 
 /**
@@ -1872,6 +1880,15 @@ fun WordwayPhotoVisual(
             ?.substringAfterLast('/')
             ?.substringBefore('?')
             ?.takeIf { it.isNotBlank() }
+    var decodedBitmap by remember(photoUri) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+
+    LaunchedEffect(photoUri) {
+        decodedBitmap =
+            withContext(Dispatchers.IO) {
+                decodeLocalPhotoThumbnail(photoUri)
+            }
+    }
+
     val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier =
@@ -1880,24 +1897,34 @@ fun WordwayPhotoVisual(
                 .background(containerColor)
                 .border(1.5.dp, WordwayColors.BorderCrisp, shape),
     ) {
-        Column(
-            modifier = Modifier.align(Alignment.Center).padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            WordwayIcon(
-                glyph = WordwayIconGlyph.PHOTO,
-                tint = WordwayColors.ActionGreenPrimary.copy(alpha = 0.72f),
-                modifier = Modifier.size(24.dp),
+        val bmp = decodedBitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = label,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
             )
-            if (!withBottomScrim) {
-                WordwayText(
-                    text = shortName ?: label,
-                    style = WordwayDesign.typography.labelNav,
-                    color = WordwayColors.InkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        } else {
+            Column(
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                WordwayIcon(
+                    glyph = WordwayIconGlyph.PHOTO,
+                    tint = WordwayColors.ActionGreenPrimary.copy(alpha = 0.72f),
+                    modifier = Modifier.size(24.dp),
                 )
+                if (!withBottomScrim) {
+                    WordwayText(
+                        text = shortName ?: label,
+                        style = WordwayDesign.typography.labelNav,
+                        color = WordwayColors.InkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         if (withBottomScrim) {
@@ -1918,6 +1945,32 @@ fun WordwayPhotoVisual(
             )
         }
     }
+}
+
+private fun decodeLocalPhotoThumbnail(
+    photoUri: String?,
+    maxDimPx: Int = 512,
+): androidx.compose.ui.graphics.ImageBitmap? {
+    val raw = photoUri?.trim().orEmpty()
+    if (raw.isEmpty() || raw.startsWith("demo://")) return null
+    val path =
+        when {
+            raw.startsWith("file://") -> Uri.parse(raw).path
+            else -> raw
+        } ?: return null
+    val file = File(path)
+    if (!file.isFile || !file.canRead()) return null
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sampleSize = 1
+        val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
+        while (longEdge / (sampleSize * 2) >= maxDimPx) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+    }.getOrNull()
 }
 
 /**
