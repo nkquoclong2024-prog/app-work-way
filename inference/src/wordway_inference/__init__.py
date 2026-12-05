@@ -1,3 +1,19 @@
+from wordway_inference.backends import (
+    BackendAskResult,
+    BackendKind,
+    BackendPronunciationResult,
+    FixtureInferenceBackend,
+    GeminiApiBackend,
+    InferAskRequest,
+    InferenceBackend,
+    InferPronunciationRequest,
+    OpenAICompatibleBackend,
+    WorkerDomainError,
+    WorkerStartupError,
+    build_backend_from_env,
+    extract_json_object,
+    is_production_env,
+)
 from wordway_inference.contracts import (
     Band,
     CardCandidateContract,
@@ -26,12 +42,12 @@ from wordway_inference.contracts import (
 )
 from wordway_inference.pipeline import (
     InferAskOutput,
-    InferAskRequest,
     InferPronunciationOutput,
-    InferPronunciationRequest,
     StatelessInferenceWorker,
-    WorkerDomainError,
+    create_app_from_env,
+    create_inference_app,
     create_internal_worker_server,
+    create_worker_from_env,
     ephemeral_media_buffer,
 )
 from wordway_inference.worker import (
@@ -42,6 +58,9 @@ from wordway_inference.worker import (
 )
 
 __all__ = [
+    "BackendAskResult",
+    "BackendKind",
+    "BackendPronunciationResult",
     "Band",
     "CardCandidateContract",
     "CardExample",
@@ -51,14 +70,18 @@ __all__ = [
     "ContractValidator",
     "DeviceTier",
     "Difficulty",
+    "FixtureInferenceBackend",
+    "GeminiApiBackend",
     "InferAskOutput",
     "InferAskRequest",
     "InferPronunciationOutput",
     "InferPronunciationRequest",
+    "InferenceBackend",
     "LanguageCode",
     "Level",
     "Mastery",
     "ModelPackTier",
+    "OpenAICompatibleBackend",
     "OpenApiSpecName",
     "PartOfSpeech",
     "PhonemeAssessment",
@@ -74,8 +97,15 @@ __all__ = [
     "WorkerConfig",
     "WorkerDomainError",
     "WorkerReadiness",
+    "WorkerStartupError",
+    "build_backend_from_env",
+    "create_app_from_env",
+    "create_inference_app",
     "create_internal_worker_server",
+    "create_worker_from_env",
     "ephemeral_media_buffer",
     "evaluate_worker_readiness",
+    "extract_json_object",
+    "is_production_env",
     "locate_contracts_root",
 ]

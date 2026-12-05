@@ -1,59 +1,41 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import json
-from collections.abc import Iterator
+import os
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
+from wordway_inference.backends import (
+    FixtureInferenceBackend,
+    InferAskRequest,
+    InferenceBackend,
+    InferPronunciationRequest,
+    WorkerDomainError,
+    WorkerStartupError,
+    build_backend_from_env,
+    is_production_env,
+)
 from wordway_inference.contracts import (
     CardCandidateContract,
     ContractValidator,
-    LanguageCode,
-    Level,
     PronunciationAssessmentContract,
     ResponseContract,
-    TargetLanguageCode,
 )
 from wordway_inference.worker import WorkerConfig, evaluate_worker_readiness
 
-
-class WorkerDomainError(Exception):
-    """Domain-level inference rejection (e.g., policy violation or uncalibrated language)."""
-
-    def __init__(self, status_code: int, code: str, message: str) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
-
-
-class InferAskRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    ask_id: str = Field(min_length=1)
-    native_language: LanguageCode = "vi"
-    target_language: TargetLanguageCode = "en"
-    level: Level = "A2"
-    question_text: str | None = None
-    scenario_id: str | None = None
-    session_context: str | None = None
-    battery_saver: bool = False
-    photo_b64: str | None = None
-    audio_b64: str | None = None
-
-
-class InferPronunciationRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    reference_term: str = Field(min_length=1)
-    target_language: TargetLanguageCode
-    native_language: LanguageCode = "vi"
-    audio_b64: str = Field(min_length=1)
+_POLICY_BLOCK_TERMS: tuple[str, ...] = ("[policy-violation]", "malware", "exploit")
 
 
 @dataclass(frozen=True)
@@ -69,66 +51,6 @@ class InferPronunciationOutput:
     estimated_cost_usd: float
 
 
-@dataclass(frozen=True)
-class _LanguageFixture:
-    term: str
-    canonical: str
-    phonetic: str
-    sense: str
-    example_target: str
-    example_native: str
-    topic: str
-
-
-_MULTILINGUAL_FIXTURES: dict[TargetLanguageCode, _LanguageFixture] = {
-    "en": _LanguageFixture(
-        term="cup",
-        canonical="cup",
-        phonetic="/kʌp/",
-        sense="cái cốc, tách",
-        example_target="Could I have a cup of tea, please?",
-        example_native="Cho tôi xin một tách trà nhé?",
-        topic="Dining",
-    ),
-    "ja": _LanguageFixture(
-        term="お茶",
-        canonical="お茶",
-        phonetic="ocha",
-        sense="trà",
-        example_target="温かいお茶をください。",
-        example_native="Cho tôi một ly trà nóng nhé.",
-        topic="Dining",
-    ),
-    "ko": _LanguageFixture(
-        term="커피",
-        canonical="커피",
-        phonetic="keopi",
-        sense="cà phê",
-        example_target="아이스 커피 한 잔 주세요.",
-        example_native="Cho tôi một ly cà phê đá nhé.",
-        topic="Cafe",
-    ),
-    "zh": _LanguageFixture(
-        term="茶杯",
-        canonical="茶杯",
-        phonetic="chábēi",
-        sense="tách trà",
-        example_target="请给我一个干净的茶杯。",
-        example_native="Làm ơn cho tôi một tách trà sạch.",
-        topic="Dining",
-    ),
-    "fr": _LanguageFixture(
-        term="tasse",
-        canonical="tasse",
-        phonetic="/tas/",
-        sense="cái tách",
-        example_target="Je voudrais une tasse de café.",
-        example_native="Tôi muốn một tách cà phê.",
-        topic="Cafe",
-    ),
-}
-
-
 @contextmanager
 def ephemeral_media_buffer(raw_b64: str | None) -> Iterator[bytearray | None]:
     """Decodes incoming base64 media into an in-memory bytearray and zeroes every byte on exit.
@@ -140,7 +62,12 @@ def ephemeral_media_buffer(raw_b64: str | None) -> Iterator[bytearray | None]:
         yield None
         return
 
-    buf = bytearray(base64.b64decode(raw_b64))
+    try:
+        decoded = base64.b64decode(raw_b64, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise WorkerDomainError(400, "BAD_REQUEST", "Invalid base64 media payload.") from exc
+
+    buf = bytearray(decoded)
     try:
         yield buf
     finally:
@@ -149,15 +76,28 @@ def ephemeral_media_buffer(raw_b64: str | None) -> Iterator[bytearray | None]:
 
 
 class StatelessInferenceWorker:
-    """Stateless GPU/CPU inference worker validating all outputs against canonical contracts."""
+    """Stateless ASGI inference worker validating all outputs against canonical contracts."""
 
     def __init__(
         self,
         config: WorkerConfig | None = None,
         validator: ContractValidator | None = None,
+        backend: InferenceBackend | None = None,
     ) -> None:
-        self.config = config or WorkerConfig(queue_name="wordway-cloud-infer", require_gpu=False)
         self.validator = validator or ContractValidator()
+        self.backend: InferenceBackend = backend or FixtureInferenceBackend()
+        if config is None:
+            self.config = WorkerConfig(
+                queue_name="wordway-cloud-infer",
+                require_gpu=False,
+                backend_kind=self.backend.backend_kind,
+            )
+        else:
+            if config.is_production and self.backend.backend_kind == "fixture":
+                raise WorkerStartupError(
+                    "FixtureInferenceBackend is strictly forbidden in production."
+                )
+            self.config = config
 
     def infer_ask(self, request: InferAskRequest) -> InferAskOutput:
         with (
@@ -171,69 +111,55 @@ class StatelessInferenceWorker:
                     400, "BAD_REQUEST", "Either question_text or audio_b64 is required."
                 )
 
-            if request.question_text and "[policy-violation]" in request.question_text.lower():
-                raise WorkerDomainError(
-                    422,
-                    "POLICY_VIOLATION",
-                    "Request rejected by safety filter; ephemeral buffers purged.",
-                )
+            if request.question_text:
+                lower_q = request.question_text.lower()
+                if any(term in lower_q for term in _POLICY_BLOCK_TERMS):
+                    raise WorkerDomainError(
+                        422,
+                        "POLICY_VIOLATION",
+                        "Request rejected by safety filter; ephemeral buffers purged.",
+                    )
 
-            _ = len(photo_buf) if photo_buf is not None else 0
-            fixture = _MULTILINGUAL_FIXTURES[request.target_language]
-            response_id = f"worker-resp-{request.ask_id}"
-            lead = (
-                f"Trong tình huống '{request.scenario_id}', bạn có thể nói:"
-                if request.scenario_id
-                else f"Ở trình độ {request.level}, từ phù hợp là"
-            )
+            raw = self.backend.infer_ask(request, photo_buf=photo_buf, audio_buf=audio_buf)
 
-            response_payload = {
-                "response_id": response_id,
-                "ask_id": request.ask_id,
-                "native_language": request.native_language,
-                "target_language": request.target_language,
-                "processing_mode": "CLOUD",
-                "confidence": 0.94,
-                "is_low_confidence": False,
-                "model_version": "gemma4-worker-1.0.0",
-                "segments": [
-                    {"seq": 0, "lang": request.native_language, "text": lead},
-                    {"seq": 1, "lang": request.target_language, "text": fixture.term},
-                    {"seq": 2, "lang": request.native_language, "text": "Ví dụ:"},
-                    {"seq": 3, "lang": request.target_language, "text": fixture.example_target},
-                ],
-                "follow_up_suggestion": "Bạn có muốn nghe đọc chậm lại không?",
-            }
-            schema_errors = self.validator.validate_json_schema("response", response_payload)
+            schema_errors = self.validator.validate_json_schema("response", raw.response_payload)
             if schema_errors:
-                raise RuntimeError(f"Worker emitted invalid Response: {schema_errors}")
-            response = self.validator.parse_response(response_payload)
+                raise WorkerDomainError(
+                    502,
+                    "INFERENCE_CONTRACT_VIOLATION",
+                    f"Backend emitted invalid Response: {schema_errors}",
+                )
+            try:
+                response = self.validator.parse_response(raw.response_payload)
+            except (ValidationError, ValueError) as exc:
+                raise WorkerDomainError(
+                    502,
+                    "INFERENCE_CONTRACT_VIOLATION",
+                    f"Backend Response failed strict validation: {exc}",
+                ) from exc
 
-            candidate_payload = {
-                "term": fixture.term,
-                "canonical_term": fixture.canonical,
-                "part_of_speech": "noun",
-                "sense": fixture.sense,
-                "phonetic": fixture.phonetic,
-                "example": {
-                    "target": fixture.example_target,
-                    "native": fixture.example_native,
-                },
-                "topic": fixture.topic,
-                "difficulty": request.level,
-                "target_language": request.target_language,
-                "native_language": request.native_language,
-                "confidence": 0.94,
-            }
-            cand_errors = self.validator.validate_json_schema("card-candidate", candidate_payload)
-            if cand_errors:
-                raise RuntimeError(f"Worker emitted invalid CardCandidate: {cand_errors}")
-            candidate = self.validator.parse_card_candidate(candidate_payload)
+            candidates: list[CardCandidateContract] = []
+            for idx, cand_payload in enumerate(raw.card_candidate_payloads):
+                cand_errors = self.validator.validate_json_schema("card-candidate", cand_payload)
+                if cand_errors:
+                    raise WorkerDomainError(
+                        502,
+                        "INFERENCE_CONTRACT_VIOLATION",
+                        f"Backend emitted invalid CardCandidate[{idx}]: {cand_errors}",
+                    )
+                try:
+                    candidates.append(self.validator.parse_card_candidate(cand_payload))
+                except (ValidationError, ValueError) as exc:
+                    raise WorkerDomainError(
+                        502,
+                        "INFERENCE_CONTRACT_VIOLATION",
+                        f"Backend CardCandidate[{idx}] failed strict validation: {exc}",
+                    ) from exc
 
             return InferAskOutput(
                 response=response,
-                card_candidates=[candidate],
-                estimated_cost_usd=0.0018,
+                card_candidates=candidates,
+                estimated_cost_usd=raw.estimated_cost_usd,
             )
 
     def infer_pronunciation(
@@ -253,28 +179,164 @@ class StatelessInferenceWorker:
                     "Audio sample is too short for phoneme assessment.",
                 )
 
-            payload = {
-                "overall": 87.0,
-                "band": "GOOD",
-                "confidence": 0.93,
-                "model_version": "pam-en-worker-1.0.0",
-                "words": [
-                    {
-                        "text": request.reference_term.strip(),
-                        "score": 87.0,
-                        "phonemes": [
-                            {"expected": "k", "heard": "k", "score": 90.0},
-                            {"expected": "ʌ", "heard": "ʌ", "score": 84.0},
-                            {"expected": "p", "heard": "p", "score": 87.0},
-                        ],
-                    }
-                ],
-            }
-            errors = self.validator.validate_json_schema("pronunciation-assessment", payload)
+            raw = self.backend.infer_pronunciation(request, audio_buf=audio_buf)
+
+            errors = self.validator.validate_json_schema(
+                "pronunciation-assessment", raw.assessment_payload
+            )
             if errors:
-                raise RuntimeError(f"Worker emitted invalid PronunciationAssessment: {errors}")
-            assessment = self.validator.parse_pronunciation_assessment(payload)
-            return InferPronunciationOutput(assessment=assessment, estimated_cost_usd=0.0009)
+                raise WorkerDomainError(
+                    502,
+                    "INFERENCE_CONTRACT_VIOLATION",
+                    f"Backend emitted invalid PronunciationAssessment: {errors}",
+                )
+            try:
+                assessment = self.validator.parse_pronunciation_assessment(raw.assessment_payload)
+            except (ValidationError, ValueError) as exc:
+                raise WorkerDomainError(
+                    502,
+                    "INFERENCE_CONTRACT_VIOLATION",
+                    f"Backend PronunciationAssessment failed strict validation: {exc}",
+                ) from exc
+
+            return InferPronunciationOutput(
+                assessment=assessment,
+                estimated_cost_usd=raw.estimated_cost_usd,
+            )
+
+
+def create_worker_from_env(
+    env: Mapping[str, str] | None = None,
+    *,
+    validator: ContractValidator | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> StatelessInferenceWorker:
+    """Build StatelessInferenceWorker from environment with production fail-fast checks."""
+    source = os.environ if env is None else env
+    resolved_validator = validator or ContractValidator()
+    backend = build_backend_from_env(
+        source,
+        validator=resolved_validator,
+        transport=transport,
+    )
+    queue_name = source.get("WORDWAY_INFERENCE_QUEUE", "wordway-cloud-infer").strip()
+    require_gpu = source.get("WORDWAY_REQUIRE_GPU", "false").strip().lower() == "true"
+    production = is_production_env(source)
+
+    config = WorkerConfig(
+        queue_name=queue_name or "wordway-cloud-infer",
+        require_gpu=require_gpu,
+        is_production=production,
+        backend_kind=backend.backend_kind,
+    )
+    return StatelessInferenceWorker(
+        config=config,
+        validator=resolved_validator,
+        backend=backend,
+    )
+
+
+def _health_payload(worker: StatelessInferenceWorker, status_label: str) -> dict[str, Any]:
+    readiness = evaluate_worker_readiness(worker.config)
+    return {
+        "status": status_label,
+        "ready": readiness.ready,
+        "queue_name": readiness.queue_name,
+        "compute_runtime": readiness.compute_runtime,
+        "backend": worker.backend.backend_kind,
+        "model_version": worker.backend.model_version,
+        "persists_learner_media": readiness.persists_learner_media,
+    }
+
+
+def create_inference_app(worker: StatelessInferenceWorker | None = None) -> FastAPI:
+    """Create the production FastAPI ASGI application for Wordway internal inference."""
+    resolved_worker = worker or StatelessInferenceWorker()
+    app = FastAPI(
+        title="Wordway Stateless Inference Worker",
+        version="0.2.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    @app.exception_handler(WorkerDomainError)
+    async def _handle_domain_error(
+        _request: Request,
+        exc: WorkerDomainError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"code": exc.code, "message": exc.message},
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _handle_validation_error(
+        _request: Request,
+        _exc: RequestValidationError,
+    ) -> JSONResponse:
+        # Never reflect raw request fields/media bytes in validation error payloads (ADR-0003).
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={"code": "BAD_REQUEST", "message": "Invalid inference request payload."},
+        )
+
+    @app.exception_handler(Exception)
+    async def _handle_unexpected_error(
+        _request: Request,
+        _exc: Exception,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content={"code": "INTERNAL_ERROR", "message": "Internal inference error."},
+        )
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, Any]:
+        return _health_payload(resolved_worker, "ok")
+
+    @app.get("/readyz")
+    @app.get("/internal/v1/health")
+    def readyz() -> JSONResponse:
+        readiness = evaluate_worker_readiness(resolved_worker.config)
+        status_code = HTTPStatus.OK if readiness.ready else HTTPStatus.SERVICE_UNAVAILABLE
+        label = "ready" if readiness.ready else "not_ready"
+        return JSONResponse(
+            status_code=status_code,
+            content=_health_payload(resolved_worker, label),
+        )
+
+    @app.post("/infer/ask")
+    @app.post("/internal/v1/infer/ask")
+    def infer_ask(req: InferAskRequest) -> dict[str, Any]:
+        out = resolved_worker.infer_ask(req)
+        return {
+            "response": out.response.model_dump(exclude_none=True),
+            "card_candidates": [c.model_dump(exclude_none=True) for c in out.card_candidates],
+            "estimated_cost_usd": out.estimated_cost_usd,
+        }
+
+    @app.post("/infer/pronunciation")
+    @app.post("/internal/v1/infer/pronunciation")
+    def infer_pronunciation(req: InferPronunciationRequest) -> dict[str, Any]:
+        out = resolved_worker.infer_pronunciation(req)
+        return {
+            "assessment": out.assessment.model_dump(exclude_none=True),
+            "estimated_cost_usd": out.estimated_cost_usd,
+        }
+
+    return app
+
+
+def create_app_from_env(
+    env: Mapping[str, str] | None = None,
+    *,
+    validator: ContractValidator | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> FastAPI:
+    """Create the FastAPI ASGI app from environment with production fail-fast startup guards."""
+    worker = create_worker_from_env(env, validator=validator, transport=transport)
+    return create_inference_app(worker)
 
 
 def create_internal_worker_server(
@@ -282,7 +344,7 @@ def create_internal_worker_server(
     host: str = "127.0.0.1",
     port: int = 0,
 ) -> ThreadingHTTPServer:
-    """Internal-only HTTP server for Cloud API -> GPU Worker bridge (never publicly exposed)."""
+    """Legacy stdlib HTTP adapter retained for backwards-compatible synchronous test harnesses."""
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
@@ -299,17 +361,8 @@ def create_internal_worker_server(
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path in ("/internal/v1/health", "/healthz", "/readyz"):
-                readiness = evaluate_worker_readiness(worker.config)
-                self._write_json(
-                    HTTPStatus.OK,
-                    {
-                        "status": "ok" if self.path == "/healthz" else "ready",
-                        "ready": readiness.ready,
-                        "queue_name": readiness.queue_name,
-                        "compute_runtime": readiness.compute_runtime,
-                        "persists_learner_media": readiness.persists_learner_media,
-                    },
-                )
+                label = "ok" if self.path == "/healthz" else "ready"
+                self._write_json(HTTPStatus.OK, _health_payload(worker, label))
                 return
             self._write_json(HTTPStatus.NOT_FOUND, {"code": "BAD_REQUEST", "message": "Not found"})
 
@@ -325,7 +378,7 @@ def create_internal_worker_server(
                 return
 
             try:
-                if self.path == "/internal/v1/infer/ask":
+                if self.path in ("/infer/ask", "/internal/v1/infer/ask"):
                     req = InferAskRequest.model_validate(data)
                     out = worker.infer_ask(req)
                     self._write_json(
@@ -340,7 +393,7 @@ def create_internal_worker_server(
                     )
                     return
 
-                if self.path == "/internal/v1/infer/pronunciation":
+                if self.path in ("/infer/pronunciation", "/internal/v1/infer/pronunciation"):
                     req = InferPronunciationRequest.model_validate(data)
                     out = worker.infer_pronunciation(req)
                     self._write_json(
