@@ -837,4 +837,355 @@ class AndroidModelPackDownloaderTest {
                 tempDir.deleteRecursively()
             }
         }
+
+    @Test
+    fun `rejects non-HTTP redirect scheme such as file URI cleanly without installing`() =
+        runBlocking {
+            val tempDir = Files.createTempDirectory("wordway-pack-dl-bad-redirect").toFile()
+            val secretFile = File(tempDir, "secret.txt").apply { writeText("do-not-read-me") }
+            try {
+                LoopbackModelPackServer { _, out ->
+                    val response =
+                        "HTTP/1.1 302 Found\r\n" +
+                            "Location: ${secretFile.toURI()}\r\n" +
+                            "Content-Length: 0\r\n" +
+                            "Connection: close\r\n\r\n"
+                    out.write(response.toByteArray(StandardCharsets.UTF_8))
+                    out.flush()
+                }.use { server ->
+                    val descriptor =
+                        ModelPackDescriptor(
+                            id = "bad-redirect-pack-v1",
+                            tier = ModelPackTier.CORE_OFFLINE,
+                            targetLanguage = null,
+                            displayName = "Bad Redirect Pack",
+                            version = "1.0.0",
+                            sizeBytes = 64L,
+                            checksumSha256 = sha256Hex("do-not-read-me".toByteArray()),
+                            fileName = "bad.litertlm",
+                            localFileName = "bad-redirect-pack-v1.litertlm",
+                            downloadUrl = "${server.baseUrl}/bad.litertlm",
+                        )
+                    val sink = InMemoryModelPackStateSink(mapOf(descriptor.id to descriptor))
+                    val downloader = AndroidModelPackDownloader(storageDir = tempDir)
+
+                    downloader
+                        .startOrResume(
+                            descriptor = descriptor,
+                            stateSink = sink,
+                            freeStorageBytes = 10L * 1024L * 1024L,
+                            allowCellularDownload = false,
+                        ).join()
+
+                    assertNull(downloader.installedModelFile(descriptor))
+                    assertFalse(downloader.partFile(descriptor).exists())
+                    assertEquals(ModelPackStatus.FAILED, sink.pack(descriptor.id)?.status)
+                    val reason = sink.errorReason(descriptor.id)
+                    assertNotNull(reason)
+                    assertTrue(
+                        reason.contains("file", ignoreCase = true) || reason.contains("giao thức", ignoreCase = true),
+                        "Failure reason should identify rejected redirect scheme: $reason",
+                    )
+                }
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `rapid pause and immediate resume joins prior job cleanly with no part-file corruption or ghost metrics`() =
+        runBlocking {
+            val payload = ByteArray(256 * 1024) { idx -> ((idx * 41 + 13) and 0xFF).toByte() }
+            val expectedSha = sha256Hex(payload)
+            val firstSliceSent = CountDownLatch(1)
+            val releaseFirstSocket = CountDownLatch(1)
+            val tempDir = Files.createTempDirectory("wordway-pack-dl-rapid-resume").toFile()
+
+            try {
+                LoopbackModelPackServer { req, out ->
+                    val rangeHeader = req.headers["range"]
+                    if (rangeHeader == null) {
+                        val head =
+                            "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/octet-stream\r\n" +
+                                "Accept-Ranges: bytes\r\n" +
+                                "Content-Length: ${payload.size}\r\n" +
+                                "Connection: close\r\n\r\n"
+                        out.write(head.toByteArray(StandardCharsets.UTF_8))
+                        out.write(payload, 0, 64 * 1024)
+                        out.flush()
+                        firstSliceSent.countDown()
+                        releaseFirstSocket.await(5, TimeUnit.SECONDS)
+                    } else {
+                        val startOffset =
+                            rangeHeader
+                                .removePrefix("bytes=")
+                                .substringBefore("-")
+                                .toInt()
+                        val remaining = payload.size - startOffset
+                        val head =
+                            "HTTP/1.1 206 Partial Content\r\n" +
+                                "Content-Type: application/octet-stream\r\n" +
+                                "Content-Range: bytes $startOffset-${payload.size - 1}/${payload.size}\r\n" +
+                                "Content-Length: $remaining\r\n" +
+                                "Connection: close\r\n\r\n"
+                        out.write(head.toByteArray(StandardCharsets.UTF_8))
+                        out.write(payload, startOffset, remaining)
+                        out.flush()
+                    }
+                }.use { server ->
+                    val descriptor =
+                        ModelPackDescriptor(
+                            id = "rapid-resume-pack-v1",
+                            tier = ModelPackTier.CORE_OFFLINE,
+                            targetLanguage = null,
+                            displayName = "Rapid Resume Pack",
+                            version = "1.0.0",
+                            sizeBytes = payload.size.toLong(),
+                            checksumSha256 = expectedSha,
+                            fileName = "rapid.litertlm",
+                            localFileName = "rapid-resume-pack-v1.litertlm",
+                            downloadUrl = "${server.baseUrl}/rapid.litertlm",
+                        )
+                    val sink = InMemoryModelPackStateSink(mapOf(descriptor.id to descriptor))
+                    val downloader =
+                        AndroidModelPackDownloader(
+                            storageDir = tempDir,
+                            progressEmitIntervalMs = 15L,
+                        )
+
+                    val firstJob =
+                        downloader.startOrResume(
+                            descriptor = descriptor,
+                            stateSink = sink,
+                            freeStorageBytes = 10L * 1024L * 1024L,
+                            allowCellularDownload = false,
+                        )
+                    assertTrue(firstSliceSent.await(5, TimeUnit.SECONDS))
+                    val partFile = downloader.partFile(descriptor)
+                    val deadline = System.currentTimeMillis() + 5_000L
+                    while (partFile.length() < 64L * 1024L && System.currentTimeMillis() < deadline) {
+                        Thread.sleep(10)
+                    }
+
+                    // Immediately pause AND resume without waiting for firstJob to finish!
+                    downloader.pause(descriptor.id, sink)
+                    val resumedJob =
+                        downloader.startOrResume(
+                            descriptor = descriptor,
+                            stateSink = sink,
+                            freeStorageBytes = 10L * 1024L * 1024L,
+                            allowCellularDownload = false,
+                        )
+                    releaseFirstSocket.countDown()
+
+                    firstJob.join()
+                    resumedJob.join()
+
+                    val installed = downloader.installedModelFile(descriptor)
+                    assertNotNull(installed, "Rapid pause+resume must still verify and install cleanly")
+                    assertContentEquals(payload, installed.readBytes())
+                    assertEquals(ModelPackStatus.INSTALLED, sink.pack(descriptor.id)?.status)
+                    assertNull(
+                        downloader.transferMetrics.value[descriptor.id],
+                        "No stale metrics should remain after resumed install completes",
+                    )
+                }
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `atomic replace overwrites pre-existing target file without corrupting or leaving part file`() =
+        runBlocking {
+            val newPayload = ByteArray(96 * 1024) { idx -> ((idx * 53 + 3) and 0xFF).toByte() }
+            val expectedSha = sha256Hex(newPayload)
+            val tempDir = Files.createTempDirectory("wordway-pack-dl-atomic-replace").toFile()
+
+            try {
+                LoopbackModelPackServer { _, out ->
+                    val head =
+                        "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: application/octet-stream\r\n" +
+                            "Content-Length: ${newPayload.size}\r\n" +
+                            "Connection: close\r\n\r\n"
+                    out.write(head.toByteArray(StandardCharsets.UTF_8))
+                    out.write(newPayload)
+                    out.flush()
+                }.use { server ->
+                    val descriptor =
+                        ModelPackDescriptor(
+                            id = "replace-pack-v1",
+                            tier = ModelPackTier.TARGET_LANGUAGE,
+                            targetLanguage = TargetLanguage.JA,
+                            displayName = "Replace Pack",
+                            version = "1.0.0",
+                            sizeBytes = newPayload.size.toLong(),
+                            checksumSha256 = expectedSha,
+                            fileName = "replace.litertlm",
+                            localFileName = "replace-pack-v1.litertlm",
+                            downloadUrl = "${server.baseUrl}/replace.litertlm",
+                        )
+                    // Pre-populate an existing stale target file on disk (e.g. previous version/corrupt artifact).
+                    val existingTarget =
+                        File(tempDir, descriptor.localFileName).apply {
+                            writeBytes("old-stale-weights".toByteArray())
+                        }
+                    assertTrue(existingTarget.isFile)
+
+                    val sink = InMemoryModelPackStateSink(mapOf(descriptor.id to descriptor))
+                    val downloader = AndroidModelPackDownloader(storageDir = tempDir)
+
+                    downloader
+                        .startOrResume(
+                            descriptor = descriptor,
+                            stateSink = sink,
+                            freeStorageBytes = 10L * 1024L * 1024L,
+                            allowCellularDownload = false,
+                        ).join()
+
+                    val installed = downloader.installedModelFile(descriptor)
+                    assertNotNull(installed)
+                    assertContentEquals(newPayload, installed.readBytes())
+                    assertFalse(downloader.partFile(descriptor).exists())
+                    assertEquals(ModelPackStatus.INSTALLED, sink.pack(descriptor.id)?.status)
+                }
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `concurrent multi-pack downloads serialize all stateSink calls without overlap`() =
+        runBlocking {
+            val payloadA = ByteArray(192 * 1024) { idx -> ((idx * 11 + 1) and 0xFF).toByte() }
+            val payloadB = ByteArray(192 * 1024) { idx -> ((idx * 29 + 7) and 0xFF).toByte() }
+            val tempDir = Files.createTempDirectory("wordway-pack-dl-serial-sink").toFile()
+
+            try {
+                LoopbackModelPackServer { req, out ->
+                    val body = if (req.path == "/a.litertlm") payloadA else payloadB
+                    val head =
+                        "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: application/octet-stream\r\n" +
+                            "Content-Length: ${body.size}\r\n" +
+                            "Connection: close\r\n\r\n"
+                    out.write(head.toByteArray(StandardCharsets.UTF_8))
+                    // Stream in 16 KB chunks to generate multiple concurrent progress callbacks.
+                    var off = 0
+                    while (off < body.size) {
+                        val len = minOf(16 * 1024, body.size - off)
+                        out.write(body, off, len)
+                        out.flush()
+                        off += len
+                        Thread.sleep(5)
+                    }
+                }.use { server ->
+                    val descA =
+                        ModelPackDescriptor(
+                            id = "serial-a-v1",
+                            tier = ModelPackTier.TARGET_LANGUAGE,
+                            targetLanguage = TargetLanguage.EN,
+                            displayName = "Pack A",
+                            version = "1.0.0",
+                            sizeBytes = payloadA.size.toLong(),
+                            checksumSha256 = sha256Hex(payloadA),
+                            fileName = "a.litertlm",
+                            localFileName = "serial-a-v1.litertlm",
+                            downloadUrl = "${server.baseUrl}/a.litertlm",
+                        )
+                    val descB =
+                        ModelPackDescriptor(
+                            id = "serial-b-v1",
+                            tier = ModelPackTier.TARGET_LANGUAGE,
+                            targetLanguage = TargetLanguage.FR,
+                            displayName = "Pack B",
+                            version = "1.0.0",
+                            sizeBytes = payloadB.size.toLong(),
+                            checksumSha256 = sha256Hex(payloadB),
+                            fileName = "b.litertlm",
+                            localFileName = "serial-b-v1.litertlm",
+                            downloadUrl = "${server.baseUrl}/b.litertlm",
+                        )
+                    val backingSink = InMemoryModelPackStateSink(mapOf(descA.id to descA, descB.id to descB))
+                    val concurrentEntries = AtomicInteger(0)
+                    val maxObservedConcurrency = AtomicInteger(0)
+
+                    fun <T> guarded(block: () -> T): T {
+                        val active = concurrentEntries.incrementAndGet()
+                        maxObservedConcurrency.accumulateAndGet(active, ::maxOf)
+                        try {
+                            Thread.sleep(2)
+                            return block()
+                        } finally {
+                            concurrentEntries.decrementAndGet()
+                        }
+                    }
+
+                    val overlapDetectingSink =
+                        object : ModelPackTransferStateSink {
+                            override fun startModelPackDownload(
+                                packId: String,
+                                freeStorageBytes: Long,
+                                networkPolicy: NetworkPolicy,
+                            ): CoreResult<ModelPack> =
+                                guarded { backingSink.startModelPackDownload(packId, freeStorageBytes, networkPolicy) }
+
+                            override fun updateModelPackProgress(
+                                packId: String,
+                                downloadedBytes: Long,
+                            ): CoreResult<ModelPack> =
+                                guarded { backingSink.updateModelPackProgress(packId, downloadedBytes) }
+
+                            override fun pauseModelPackDownload(packId: String): CoreResult<ModelPack> =
+                                guarded { backingSink.pauseModelPackDownload(packId) }
+
+                            override fun completeModelPackDownload(
+                                packId: String,
+                                actualChecksumSha256: String,
+                            ): CoreResult<ModelPack> =
+                                guarded { backingSink.completeModelPackDownload(packId, actualChecksumSha256) }
+
+                            override fun failModelPackDownload(
+                                packId: String,
+                                reason: String,
+                            ): CoreResult<ModelPack> = guarded { backingSink.failModelPackDownload(packId, reason) }
+
+                            override fun removeModelPack(packId: String): CoreResult<Unit> =
+                                guarded { backingSink.removeModelPack(packId) }
+                        }
+
+                    val downloader =
+                        AndroidModelPackDownloader(
+                            storageDir = tempDir,
+                            progressEmitIntervalMs = 5L,
+                        )
+                    val jobA =
+                        downloader.startOrResume(
+                            descriptor = descA,
+                            stateSink = overlapDetectingSink,
+                            freeStorageBytes = 10L * 1024L * 1024L,
+                        )
+                    val jobB =
+                        downloader.startOrResume(
+                            descriptor = descB,
+                            stateSink = overlapDetectingSink,
+                            freeStorageBytes = 10L * 1024L * 1024L,
+                        )
+                    jobA.join()
+                    jobB.join()
+
+                    assertEquals(
+                        1,
+                        maxObservedConcurrency.get(),
+                        "All stateSink mutations across concurrent pack downloads must be serialized",
+                    )
+                    assertEquals(ModelPackStatus.INSTALLED, backingSink.pack(descA.id)?.status)
+                    assertEquals(ModelPackStatus.INSTALLED, backingSink.pack(descB.id)?.status)
+                }
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
 }

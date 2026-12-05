@@ -34,7 +34,7 @@ data class LiteRtParsedAsk(
  * Android (`AndroidLiteRtInferencePort`) and iOS (`IosLiteRtInferencePort`) LiteRT-LM adapters.
  */
 object LiteRtBilingualPromptCodec {
-    const val DEFAULT_MODEL_VERSION = "gemma-4-e2b-it-litert"
+    const val DEFAULT_MODEL_VERSION = "gemma-4-e2b-litert-lm"
 
     private const val MAX_FOLLOW_UP_HISTORY = LocalEngine.DEFAULT_MAX_FOLLOW_UP_TURNS
     private const val DEFAULT_CONFIDENCE = 0.85
@@ -93,7 +93,11 @@ object LiteRtBilingualPromptCodec {
             }
         }
 
-        if (!input.effectivePhotoUri.isNullOrBlank()) {
+        val effectivePhotoUri = input.effectivePhotoUri?.trim()
+        if (!effectivePhotoUri.isNullOrEmpty() &&
+            !effectivePhotoUri.startsWith("demo://", ignoreCase = true) &&
+            scenarioId == null
+        ) {
             lines.add("Visual input: photo attached. Identify the primary object or text shown in the photo.")
         }
 
@@ -491,7 +495,13 @@ object LiteRtBilingualPromptCodec {
         if (!normalized.isNullOrEmpty()) {
             Difficulty.entries.firstOrNull { it.name == normalized }?.let { return it }
         }
-        return Difficulty.valueOf(fallbackLevel.name)
+        return when (fallbackLevel) {
+            Level.A1 -> Difficulty.A1
+            Level.A2 -> Difficulty.A2
+            Level.B1 -> Difficulty.B1
+            Level.B2 -> Difficulty.B2
+            Level.C1 -> Difficulty.C1
+        }
     }
 
     private fun validateResponseThroughContract(response: Response): Response? =

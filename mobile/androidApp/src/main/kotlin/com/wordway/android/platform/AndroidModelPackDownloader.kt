@@ -3,6 +3,7 @@ package com.wordway.android.platform
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import com.wordway.shared.core.CoreError
 import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.ModelPack
@@ -10,12 +11,15 @@ import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackDescriptor
+import com.wordway.shared.core.packs.ModelPackDownloadSnapshot
 import com.wordway.shared.core.packs.NetworkPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,18 +27,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 
@@ -59,31 +63,6 @@ class AndroidConnectivityChecker(
         return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
-}
-
-enum class TransferPhase {
-    IDLE,
-    DOWNLOADING,
-    VERIFYING,
-}
-
-data class PackTransferMetrics(
-    val packId: String,
-    val bytesPerSecond: Long = 0L,
-    val downloadedBytes: Long = 0L,
-    val totalBytes: Long = 0L,
-    val phase: TransferPhase = TransferPhase.IDLE,
-    val errorMessage: String? = null,
-) {
-    val progressFraction: Float
-        get() =
-            if (totalBytes <= 0L) {
-                0f
-            } else {
-                (downloadedBytes.toDouble() / totalBytes.toDouble())
-                    .toFloat()
-                    .coerceIn(0f, 1f)
-            }
 }
 
 /**
@@ -168,10 +147,13 @@ class ViewModelModelPackStateSink(
  *
  * Features:
  * - Stores files under `File(context.filesDir, "model_packs")` (injectable `storageDir` for JVM tests).
- * - Manually follows up to 8 HTTP redirects (`301`/`302`/`303`/`307`/`308`) preserving `Range` headers
- *   across Hugging Face CDN hops.
- * - Streams 64 KB chunks into `<localFileName>.part` with throttled progress & smoothed speed telemetry.
- * - Verifies SHA-256 over the completed `.part` file before atomically renaming to `<localFileName>`.
+ * - Manually follows up to 8 HTTP(S) redirects (`301`/`302`/`303`/`307`/`308`), rejecting non-HTTP(S)
+ *   schemes and preserving `Range` headers across Hugging Face CDN hops.
+ * - Streams 64 KB chunks into `<localFileName>.part` with throttled progress & smoothed speed telemetry
+ *   exposed via canonical shared [ModelPackDownloadSnapshot].
+ * - Verifies SHA-256 over the completed `.part` file before atomically replacing `<localFileName>`.
+ * - Serializes all [ModelPackTransferStateSink] mutations through [sinkLock] and guards active jobs +
+ *   per-pack transfer tokens atomically under [jobsLock].
  */
 class AndroidModelPackDownloader(
     private val storageDir: File,
@@ -192,18 +174,26 @@ class AndroidModelPackDownloader(
         connectivityChecker = AndroidConnectivityChecker(context.applicationContext),
     )
 
-    private val _transferMetrics = MutableStateFlow<Map<String, PackTransferMetrics>>(emptyMap())
-    val transferMetrics: StateFlow<Map<String, PackTransferMetrics>> = _transferMetrics.asStateFlow()
+    private val _transferMetrics = MutableStateFlow<Map<String, ModelPackDownloadSnapshot>>(emptyMap())
+    val transferMetrics: StateFlow<Map<String, ModelPackDownloadSnapshot>> = _transferMetrics.asStateFlow()
 
     private val _allowCellularDownload = MutableStateFlow(false)
     val allowCellularDownload: StateFlow<Boolean> = _allowCellularDownload.asStateFlow()
 
-    private val activeJobs = ConcurrentHashMap<String, Job>()
-    private val activeConnections = ConcurrentHashMap<String, HttpURLConnection>()
-    private val pausedPacks = ConcurrentHashMap.newKeySet<String>()
-    private val removedPacks = ConcurrentHashMap.newKeySet<String>()
-    private val packLocks = ConcurrentHashMap<String, Any>()
+    // Lock ordering invariant: `jobsLock` is strictly a leaf lock (O(1) in-memory state + metrics only;
+    // never invokes `stateSink`, disk I/O, or network I/O), so acquiring `jobsLock` inside `sinkLock` is deadlock-free.
+    private val sinkLock = Any()
+    private val jobsLock = Any()
+
+    private val activeJobs = mutableMapOf<String, Job>()
+    private val transferTokens = mutableMapOf<String, Long>()
+    private val activeConnections = mutableMapOf<String, HttpURLConnection>()
+    private val pausedPacks = mutableSetOf<String>()
+    private val removedPacks = mutableSetOf<String>()
+    private var nextTransferToken = 0L
+
     private val shuttingDown = AtomicBoolean(false)
+    private val disconnectScope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     fun setAllowCellularDownload(allowed: Boolean) {
         _allowCellularDownload.value = allowed
@@ -259,26 +249,36 @@ class AndroidModelPackDownloader(
         freeStorageBytes: Long,
         allowCellularDownload: Boolean = _allowCellularDownload.value,
     ): Job {
-        val existingJob = activeJobs[descriptor.id]
-        if (existingJob != null && existingJob.isActive) {
-            return existingJob
+        val packId = descriptor.id
+        synchronized(jobsLock) {
+            val existingJob = activeJobs[packId]
+            if (existingJob != null &&
+                existingJob.isActive &&
+                packId !in pausedPacks &&
+                packId !in removedPacks
+            ) {
+                return existingJob
+            }
         }
 
         val resolvedUrl = descriptor.resolveDownloadUrl(mirrorBaseUrl)
-        if (resolvedUrl == null) {
+        if (resolvedUrl == null || !isHttpOrHttpsUrl(resolvedUrl)) {
             val notice =
-                descriptor.customMirrorNoticeVi
-                    ?: "Gói model này cần máy chủ mirror nội bộ để tải về."
-            stateSink.failModelPackDownload(descriptor.id, notice)
-            setMetrics(
-                PackTransferMetrics(
-                    packId = descriptor.id,
-                    downloadedBytes = 0L,
+                if (resolvedUrl == null) {
+                    descriptor.customMirrorNoticeVi
+                        ?: "Gói model này cần máy chủ mirror nội bộ để tải về."
+                } else {
+                    "URL tải gói model không hợp lệ — chỉ hỗ trợ HTTP/HTTPS."
+                }
+            synchronized(sinkLock) {
+                stateSink.failModelPackDownload(packId, notice)
+                setIdleErrorMetricsIfNoActiveTransfer(
+                    packId = packId,
+                    downloadedBytes = existingPartLength(descriptor),
                     totalBytes = descriptor.sizeBytes,
-                    phase = TransferPhase.IDLE,
                     errorMessage = notice,
-                ),
-            )
+                )
+            }
             return completedJob()
         }
 
@@ -288,49 +288,78 @@ class AndroidModelPackDownloader(
                 allowCellularDownload = allowCellularDownload,
             )
         val startResult =
-            stateSink.startModelPackDownload(
-                packId = descriptor.id,
-                freeStorageBytes = freeStorageBytes,
-                networkPolicy = networkPolicy,
-            )
+            synchronized(sinkLock) {
+                stateSink.startModelPackDownload(
+                    packId = packId,
+                    freeStorageBytes = freeStorageBytes,
+                    networkPolicy = networkPolicy,
+                )
+            }
         when (startResult) {
             is CoreResult.Failure -> {
                 val message = describeCoreErrorVi(startResult.error)
-                setMetrics(
-                    PackTransferMetrics(
-                        packId = descriptor.id,
-                        downloadedBytes = existingPartLength(descriptor),
-                        totalBytes = descriptor.sizeBytes,
-                        phase = TransferPhase.IDLE,
-                        errorMessage = message,
-                    ),
+                setIdleErrorMetricsIfNoActiveTransfer(
+                    packId = packId,
+                    downloadedBytes = existingPartLength(descriptor),
+                    totalBytes = descriptor.sizeBytes,
+                    errorMessage = message,
                 )
                 return completedJob()
             }
             is CoreResult.Success -> {
                 if (startResult.value.status == ModelPackStatus.INSTALLED && installedModelFile(descriptor) != null) {
-                    clearMetrics(descriptor.id)
+                    synchronized(jobsLock) {
+                        clearMetricsLocked(packId)
+                    }
                     return completedJob()
                 }
             }
         }
 
-        pausedPacks.remove(descriptor.id)
-        removedPacks.remove(descriptor.id)
-        shuttingDown.set(false)
-
-        val job =
-            scope.launch(ioDispatcher) {
-                executeTransfer(
-                    descriptor = descriptor,
-                    initialUrl = resolvedUrl,
-                    stateSink = stateSink,
-                )
+        var priorJob: Job? = null
+        var priorConnection: HttpURLConnection? = null
+        val job: Job
+        synchronized(jobsLock) {
+            val existingJob = activeJobs[packId]
+            if (existingJob != null &&
+                existingJob.isActive &&
+                packId !in pausedPacks &&
+                packId !in removedPacks
+            ) {
+                return existingJob
             }
-        activeJobs[descriptor.id] = job
-        job.invokeOnCompletion {
-            activeJobs.remove(descriptor.id, job)
+            priorJob = existingJob
+            priorConnection = activeConnections.remove(packId)
+            pausedPacks.remove(packId)
+            removedPacks.remove(packId)
+            shuttingDown.set(false)
+
+            val myToken = ++nextTransferToken
+            transferTokens[packId] = myToken
+            val previousJobToDrain = priorJob
+            job =
+                scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+                    runTransferWithPriorDrain(
+                        descriptor = descriptor,
+                        initialUrl = resolvedUrl,
+                        stateSink = stateSink,
+                        transferToken = myToken,
+                        priorJob = previousJobToDrain,
+                    )
+                }
+            activeJobs[packId] = job
         }
+
+        priorJob?.cancel()
+        disconnectAsync(priorConnection)
+        job.invokeOnCompletion {
+            synchronized(jobsLock) {
+                if (activeJobs[packId] === job) {
+                    activeJobs.remove(packId)
+                }
+            }
+        }
+        job.start()
         return job
     }
 
@@ -345,20 +374,41 @@ class AndroidModelPackDownloader(
         packId: String,
         stateSink: ModelPackTransferStateSink,
     ) {
-        pausedPacks.add(packId)
-        val job = activeJobs.remove(packId)
-        activeConnections.remove(packId)?.let { conn ->
-            runCatching { conn.disconnect() }
+        val jobToCancel: Job?
+        val connectionToDisconnect: HttpURLConnection?
+        val hadActiveJob: Boolean
+        synchronized(jobsLock) {
+            pausedPacks.add(packId)
+            jobToCancel = activeJobs[packId]
+            hadActiveJob = jobToCancel?.isActive == true
+            connectionToDisconnect = activeConnections.remove(packId)
         }
-        if (job != null && job.isActive) {
-            job.cancel()
-        } else {
-            synchronized(lockFor(packId)) {
-                stateSink.pauseModelPackDownload(packId)
-            }
-            _transferMetrics.update { current ->
-                val prev = current[packId] ?: return@update current
-                current + (packId to prev.copy(bytesPerSecond = 0L, phase = TransferPhase.IDLE, errorMessage = null))
+        jobToCancel?.cancel()
+        disconnectAsync(connectionToDisconnect)
+
+        if (!hadActiveJob) {
+            synchronized(sinkLock) {
+                val shouldApplyPause =
+                    synchronized(jobsLock) {
+                        packId in pausedPacks && packId !in removedPacks && !shuttingDown.get()
+                    }
+                if (shouldApplyPause) {
+                    stateSink.pauseModelPackDownload(packId)
+                    synchronized(jobsLock) {
+                        _transferMetrics.update { current ->
+                            val prev = current[packId] ?: return@update current
+                            current +
+                                (
+                                    packId to
+                                        prev.copy(
+                                            bytesPerSecond = 0L,
+                                            isVerifying = false,
+                                            errorMessage = null,
+                                        )
+                                )
+                        }
+                    }
+                }
             }
         }
     }
@@ -375,35 +425,82 @@ class AndroidModelPackDownloader(
         stateSink: ModelPackTransferStateSink,
     ) {
         val packId = descriptor.id
-        removedPacks.add(packId)
-        pausedPacks.remove(packId)
-        val job = activeJobs.remove(packId)
-        activeConnections.remove(packId)?.let { conn ->
-            runCatching { conn.disconnect() }
+        val jobToCancel: Job?
+        val connectionToDisconnect: HttpURLConnection?
+        synchronized(jobsLock) {
+            removedPacks.add(packId)
+            pausedPacks.remove(packId)
+            transferTokens.remove(packId)
+            jobToCancel = activeJobs[packId]
+            connectionToDisconnect = activeConnections.remove(packId)
+            clearMetricsLocked(packId)
         }
-        job?.cancel()
+        jobToCancel?.cancel()
+        disconnectAsync(connectionToDisconnect)
 
-        synchronized(lockFor(packId)) {
+        synchronized(sinkLock) {
             deletePackFiles(descriptor)
-            clearMetrics(packId)
+            synchronized(jobsLock) {
+                clearMetricsLocked(packId)
+            }
             stateSink.removeModelPack(packId)
         }
     }
 
     fun cancelAll() {
         shuttingDown.set(true)
-        val jobs = activeJobs.values.toList()
-        activeJobs.clear()
-        val connections = activeConnections.values.toList()
-        activeConnections.clear()
-        connections.forEach { conn -> runCatching { conn.disconnect() } }
+        val jobs: List<Job>
+        val connections: List<HttpURLConnection>
+        synchronized(jobsLock) {
+            transferTokens.clear()
+            jobs = activeJobs.values.toList()
+            activeJobs.clear()
+            connections = activeConnections.values.toList()
+            activeConnections.clear()
+        }
+        disconnectAllAsync(connections)
         jobs.forEach { it.cancel() }
+    }
+
+    private suspend fun runTransferWithPriorDrain(
+        descriptor: ModelPackDescriptor,
+        initialUrl: String,
+        stateSink: ModelPackTransferStateSink,
+        transferToken: Long,
+        priorJob: Job?,
+    ) {
+        if (priorJob != null) {
+            priorJob.cancel()
+            withContext(NonCancellable) {
+                priorJob.join()
+            }
+        }
+        val packId = descriptor.id
+        if (!isCurrentToken(packId, transferToken)) {
+            return
+        }
+        if (isPaused(packId) || !coroutineContext.isActive) {
+            handleStopOrRemoval(
+                descriptor = descriptor,
+                partFile = partFile(descriptor),
+                stateSink = stateSink,
+                transferToken = transferToken,
+            )
+            return
+        }
+        executeTransfer(
+            descriptor = descriptor,
+            initialUrl = initialUrl,
+            stateSink = stateSink,
+            transferToken = transferToken,
+        )
     }
 
     private suspend fun executeTransfer(
         descriptor: ModelPackDescriptor,
         initialUrl: String,
         stateSink: ModelPackTransferStateSink,
+        transferToken: Long,
     ) {
         val packId = descriptor.id
         storageDir.mkdirs()
@@ -416,15 +513,18 @@ class AndroidModelPackDownloader(
 
         var connection: HttpURLConnection? = null
         try {
-            setMetrics(
-                PackTransferMetrics(
-                    packId = packId,
-                    bytesPerSecond = 0L,
-                    downloadedBytes = initialOffset,
-                    totalBytes = descriptor.sizeBytes,
-                    phase = TransferPhase.DOWNLOADING,
-                    errorMessage = null,
-                ),
+            setMetricsIfCurrent(
+                packId = packId,
+                transferToken = transferToken,
+                snapshot =
+                    ModelPackDownloadSnapshot(
+                        packId = packId,
+                        downloadedBytes = initialOffset,
+                        totalBytes = descriptor.sizeBytes,
+                        bytesPerSecond = 0L,
+                        isVerifying = false,
+                        errorMessage = null,
+                    ),
             )
 
             var downloaded = initialOffset
@@ -436,7 +536,13 @@ class AndroidModelPackDownloader(
             }
 
             if (!alreadyCompleteOnDisk) {
-                val opened = openWithRedirects(initialUrl = initialUrl, rangeOffset = initialOffset, packId = packId)
+                val opened =
+                    openWithRedirects(
+                        initialUrl = initialUrl,
+                        rangeOffset = initialOffset,
+                        packId = packId,
+                        transferToken = transferToken,
+                    )
                 connection = opened
                 val statusCode = opened.responseCode
 
@@ -464,6 +570,7 @@ class AndroidModelPackDownloader(
                                 startOffset = writeOffset,
                                 totalBytes = effectiveTotal,
                                 stateSink = stateSink,
+                                transferToken = transferToken,
                             )
                     }
                     HttpURLConnection.HTTP_OK -> {
@@ -477,6 +584,7 @@ class AndroidModelPackDownloader(
                                 startOffset = 0L,
                                 totalBytes = effectiveTotal,
                                 stateSink = stateSink,
+                                transferToken = transferToken,
                             )
                     }
                     HTTP_RANGE_NOT_SATISFIABLE -> {
@@ -489,18 +597,18 @@ class AndroidModelPackDownloader(
                     }
                     else -> {
                         val errMsg = "Máy chủ trả về lỗi HTTP $statusCode — nhấn thử lại."
-                        recordFailure(descriptor, tempPartFile, errMsg, stateSink)
+                        recordFailure(descriptor, tempPartFile, errMsg, stateSink, transferToken)
                         return
                     }
                 }
             }
 
-            if (removedPacks.contains(packId)) {
-                deletePackFiles(descriptor)
+            if (!isCurrentToken(packId, transferToken)) {
+                cleanupFilesIfRemoved(descriptor)
                 return
             }
-            if (pausedPacks.contains(packId) || !coroutineContext.isActive) {
-                recordPause(descriptor, tempPartFile, effectiveTotal, stateSink)
+            if (isPaused(packId) || !coroutineContext.isActive) {
+                recordPause(descriptor, tempPartFile, effectiveTotal, stateSink, transferToken)
                 return
             }
             if (effectiveTotal > 0L && downloaded < effectiveTotal) {
@@ -508,88 +616,104 @@ class AndroidModelPackDownloader(
             }
 
             // Verification phase
-            setMetrics(
-                PackTransferMetrics(
-                    packId = packId,
-                    bytesPerSecond = 0L,
-                    downloadedBytes = downloaded,
-                    totalBytes = effectiveTotal,
-                    phase = TransferPhase.VERIFYING,
-                    errorMessage = null,
-                ),
+            setMetricsIfCurrent(
+                packId = packId,
+                transferToken = transferToken,
+                snapshot =
+                    ModelPackDownloadSnapshot(
+                        packId = packId,
+                        downloadedBytes = downloaded,
+                        totalBytes = effectiveTotal,
+                        bytesPerSecond = 0L,
+                        isVerifying = true,
+                        errorMessage = null,
+                    ),
             )
 
             val actualSha256 = computeSha256Hex(tempPartFile)
-            if (removedPacks.contains(packId)) {
-                deletePackFiles(descriptor)
+            if (!isCurrentToken(packId, transferToken)) {
+                cleanupFilesIfRemoved(descriptor)
                 return
             }
-            if (pausedPacks.contains(packId) || !coroutineContext.isActive) {
-                recordPause(descriptor, tempPartFile, effectiveTotal, stateSink)
+            if (isPaused(packId) || !coroutineContext.isActive) {
+                recordPause(descriptor, tempPartFile, effectiveTotal, stateSink, transferToken)
                 return
             }
 
             if (actualSha256.equals(descriptor.checksumSha256.trim(), ignoreCase = true)) {
                 val targetFile = File(storageDir, descriptor.localFileName)
-                atomicMoveReplacing(source = tempPartFile, target = targetFile)
-                synchronized(lockFor(packId)) {
-                    if (!removedPacks.contains(packId) && !shuttingDown.get()) {
-                        stateSink.completeModelPackDownload(packId, actualSha256)
-                        clearMetrics(packId)
+                synchronized(sinkLock) {
+                    if (!isCurrentToken(packId, transferToken) || isPaused(packId) || shuttingDown.get()) {
+                        cleanupFilesIfRemovedLocked(descriptor)
+                        return
+                    }
+                    atomicMoveReplacing(source = tempPartFile, target = targetFile)
+                    stateSink.completeModelPackDownload(packId, actualSha256)
+                    synchronized(jobsLock) {
+                        if (transferTokens[packId] == transferToken) {
+                            clearMetricsLocked(packId)
+                        }
                     }
                 }
             } else {
-                tempPartFile.delete()
                 val mismatchMsg = "Tệp tải về bị lỗi kiểm tra SHA-256 — nhấn thử lại."
-                synchronized(lockFor(packId)) {
-                    if (!removedPacks.contains(packId) && !shuttingDown.get()) {
-                        stateSink.updateModelPackProgress(packId, 0L)
-                        stateSink.failModelPackDownload(packId, mismatchMsg)
-                        setMetrics(
-                            PackTransferMetrics(
+                synchronized(sinkLock) {
+                    if (!isCurrentToken(packId, transferToken) || shuttingDown.get()) {
+                        cleanupFilesIfRemovedLocked(descriptor)
+                        return
+                    }
+                    tempPartFile.delete()
+                    stateSink.updateModelPackProgress(packId, 0L)
+                    stateSink.failModelPackDownload(packId, mismatchMsg)
+                    setMetricsIfCurrent(
+                        packId = packId,
+                        transferToken = transferToken,
+                        snapshot =
+                            ModelPackDownloadSnapshot(
                                 packId = packId,
-                                bytesPerSecond = 0L,
                                 downloadedBytes = 0L,
                                 totalBytes = descriptor.sizeBytes,
-                                phase = TransferPhase.IDLE,
+                                bytesPerSecond = 0L,
+                                isVerifying = false,
                                 errorMessage = mismatchMsg,
                             ),
-                        )
-                    }
+                    )
                 }
             }
         } catch (_: CancellationException) {
-            handleStopOrRemoval(descriptor, tempPartFile, stateSink)
+            handleStopOrRemoval(descriptor, tempPartFile, stateSink, transferToken)
         } catch (ex: IOException) {
             if (shuttingDown.get() ||
-                removedPacks.contains(packId) ||
-                pausedPacks.contains(packId) ||
+                !isCurrentToken(packId, transferToken) ||
+                isPaused(packId) ||
                 !coroutineContext.isActive
             ) {
-                handleStopOrRemoval(descriptor, tempPartFile, stateSink)
+                handleStopOrRemoval(descriptor, tempPartFile, stateSink, transferToken)
             } else {
                 val reason = "Mất kết nối khi tải (${ex.message ?: "lỗi mạng"}) — nhấn tiếp tục tải."
-                recordFailure(descriptor, tempPartFile, reason, stateSink)
+                recordFailure(descriptor, tempPartFile, reason, stateSink, transferToken)
             }
         } catch (ex: Exception) {
             if (shuttingDown.get() ||
-                removedPacks.contains(packId) ||
-                pausedPacks.contains(packId) ||
+                !isCurrentToken(packId, transferToken) ||
+                isPaused(packId) ||
                 !coroutineContext.isActive
             ) {
-                handleStopOrRemoval(descriptor, tempPartFile, stateSink)
+                handleStopOrRemoval(descriptor, tempPartFile, stateSink, transferToken)
             } else {
                 val reason = "Lỗi tải gói (${ex.message ?: "không xác định"}) — nhấn thử lại."
-                recordFailure(descriptor, tempPartFile, reason, stateSink)
+                recordFailure(descriptor, tempPartFile, reason, stateSink, transferToken)
             }
         } finally {
             connection?.let { conn ->
-                activeConnections.remove(packId, conn)
+                synchronized(jobsLock) {
+                    if (activeConnections[packId] === conn) {
+                        activeConnections.remove(packId)
+                    }
+                }
                 runCatching { conn.disconnect() }
             }
-            if (removedPacks.contains(packId)) {
-                deletePackFiles(descriptor)
-            }
+            cleanupFilesIfRemoved(descriptor)
         }
     }
 
@@ -597,10 +721,14 @@ class AndroidModelPackDownloader(
         initialUrl: String,
         rangeOffset: Long,
         packId: String,
+        transferToken: Long,
     ): HttpURLConnection {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
-            val connection = (URL(currentUrl).openConnection() as HttpURLConnection)
+            val currentUri = validateHttpUri(currentUrl)
+            val connection =
+                (currentUri.toURL().openConnection() as? HttpURLConnection)
+                    ?: throw IOException("Không thể mở kết nối HTTP cho $currentUrl")
             connection.instanceFollowRedirects = false
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = readTimeoutMs
@@ -612,12 +740,33 @@ class AndroidModelPackDownloader(
             if (rangeOffset > 0L) {
                 connection.setRequestProperty("Range", "bytes=$rangeOffset-")
             }
-            activeConnections[packId] = connection
+
+            val registered =
+                synchronized(jobsLock) {
+                    if (transferTokens[packId] == transferToken &&
+                        packId !in pausedPacks &&
+                        packId !in removedPacks &&
+                        !shuttingDown.get()
+                    ) {
+                        activeConnections[packId] = connection
+                        true
+                    } else {
+                        false
+                    }
+                }
+            if (!registered) {
+                runCatching { connection.disconnect() }
+                throw CancellationException("Transfer superseded or stopped before connect")
+            }
 
             val code = connection.responseCode
             if (code in REDIRECT_STATUS_CODES) {
                 val location = connection.getHeaderField("Location")?.trim()
-                activeConnections.remove(packId, connection)
+                synchronized(jobsLock) {
+                    if (activeConnections[packId] === connection) {
+                        activeConnections.remove(packId)
+                    }
+                }
                 connection.disconnect()
                 if (location.isNullOrEmpty()) {
                     throw IOException("Phản hồi chuyển hướng HTTP $code thiếu Location header")
@@ -625,7 +774,14 @@ class AndroidModelPackDownloader(
                 if (hop == MAX_REDIRECTS) {
                     throw IOException("Quá số lần chuyển hướng tối đa ($MAX_REDIRECTS)")
                 }
-                currentUrl = URI(currentUrl).resolve(location).toString()
+                val resolvedUri =
+                    try {
+                        currentUri.resolve(location)
+                    } catch (ex: Exception) {
+                        throw IOException("URL chuyển hướng không hợp lệ ($location)", ex)
+                    }
+                validateHttpUri(resolvedUri.toString())
+                currentUrl = resolvedUri.toString()
                 continue
             }
             return connection
@@ -640,6 +796,7 @@ class AndroidModelPackDownloader(
         startOffset: Long,
         totalBytes: Long,
         stateSink: ModelPackTransferStateSink,
+        transferToken: Long,
     ): Long {
         val packId = descriptor.id
         var downloaded = startOffset
@@ -655,7 +812,7 @@ class AndroidModelPackDownloader(
                 var smoothedBps = 0L
                 var lastEmitMs = System.currentTimeMillis()
 
-                while (coroutineContext.isActive && !pausedPacks.contains(packId) && !removedPacks.contains(packId)) {
+                while (coroutineContext.isActive && isActiveTransfer(packId, transferToken)) {
                     val read = input.read(buffer)
                     if (read == -1) break
                     if (read == 0) continue
@@ -675,21 +832,21 @@ class AndroidModelPackDownloader(
                             } else {
                                 (smoothedBps * 6L + instantBps * 4L) / 10L
                             }
-                        setMetrics(
-                            PackTransferMetrics(
-                                packId = packId,
-                                bytesPerSecond = smoothedBps,
-                                downloadedBytes = downloaded,
-                                totalBytes = totalBytes,
-                                phase = TransferPhase.DOWNLOADING,
-                                errorMessage = null,
-                            ),
+                        setMetricsIfCurrent(
+                            packId = packId,
+                            transferToken = transferToken,
+                            snapshot =
+                                ModelPackDownloadSnapshot(
+                                    packId = packId,
+                                    downloadedBytes = downloaded,
+                                    totalBytes = totalBytes,
+                                    bytesPerSecond = smoothedBps,
+                                    isVerifying = false,
+                                    errorMessage = null,
+                                ),
                         )
-                        synchronized(lockFor(packId)) {
-                            if (!pausedPacks.contains(packId) &&
-                                !removedPacks.contains(packId) &&
-                                !shuttingDown.get()
-                            ) {
+                        synchronized(sinkLock) {
+                            if (isActiveTransfer(packId, transferToken) && !shuttingDown.get()) {
                                 val clamped = downloaded.coerceIn(0L, descriptor.sizeBytes)
                                 stateSink.updateModelPackProgress(packId, clamped)
                             }
@@ -703,9 +860,9 @@ class AndroidModelPackDownloader(
             raf.fd.sync()
         }
 
-        if (!pausedPacks.contains(packId) && !removedPacks.contains(packId) && coroutineContext.isActive) {
-            synchronized(lockFor(packId)) {
-                if (!pausedPacks.contains(packId) && !removedPacks.contains(packId) && !shuttingDown.get()) {
+        if (isActiveTransfer(packId, transferToken) && coroutineContext.isActive) {
+            synchronized(sinkLock) {
+                if (isActiveTransfer(packId, transferToken) && !shuttingDown.get()) {
                     val clamped = downloaded.coerceIn(0L, descriptor.sizeBytes)
                     stateSink.updateModelPackProgress(packId, clamped)
                 }
@@ -733,20 +890,45 @@ class AndroidModelPackDownloader(
         source: File,
         target: File,
     ) {
-        if (target.exists()) {
-            target.delete()
-        }
-        try {
+        if (isJavaNioMoveAvailable()) {
+            try {
+                Files.move(
+                    source.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+                return
+            } catch (_: AtomicMoveNotSupportedException) {
+                // Fall through to non-atomic REPLACE_EXISTING move without deleting target first.
+            } catch (_: UnsupportedOperationException) {
+                // Fall through to non-atomic REPLACE_EXISTING move without deleting target first.
+            }
             Files.move(
                 source.toPath(),
                 target.toPath(),
                 StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
             )
-        } catch (_: Exception) {
-            if (!source.renameTo(target)) {
-                source.copyTo(target, overwrite = true)
-                source.delete()
+            return
+        }
+
+        // API 24-25 fallback: POSIX renameTo overwrites target without pre-deleting; use backup recovery if rename fails.
+        if (!source.renameTo(target)) {
+            val backup = File(target.parentFile, "${target.name}.bak")
+            val backedUp = target.exists() && target.renameTo(backup)
+            try {
+                if (!source.renameTo(target)) {
+                    source.copyTo(target, overwrite = true)
+                    source.delete()
+                }
+                if (backedUp) {
+                    backup.delete()
+                }
+            } catch (ex: Exception) {
+                if (backedUp && !target.exists()) {
+                    backup.renameTo(target)
+                }
+                throw ex
             }
         }
     }
@@ -755,16 +937,16 @@ class AndroidModelPackDownloader(
         descriptor: ModelPackDescriptor,
         partFile: File,
         stateSink: ModelPackTransferStateSink,
+        transferToken: Long,
     ) {
         val packId = descriptor.id
         if (shuttingDown.get()) return
-        if (removedPacks.contains(packId)) {
-            deletePackFiles(descriptor)
-            clearMetrics(packId)
+        if (!isCurrentToken(packId, transferToken)) {
+            cleanupFilesIfRemoved(descriptor)
             return
         }
-        if (pausedPacks.contains(packId)) {
-            recordPause(descriptor, partFile, descriptor.sizeBytes, stateSink)
+        if (isPaused(packId)) {
+            recordPause(descriptor, partFile, descriptor.sizeBytes, stateSink, transferToken)
         }
     }
 
@@ -773,25 +955,28 @@ class AndroidModelPackDownloader(
         partFile: File,
         totalBytes: Long,
         stateSink: ModelPackTransferStateSink,
+        transferToken: Long,
     ) {
         val packId = descriptor.id
-        if (shuttingDown.get() || removedPacks.contains(packId)) return
+        if (shuttingDown.get() || !isCurrentToken(packId, transferToken)) return
         val savedBytes = if (partFile.isFile) partFile.length().coerceIn(0L, descriptor.sizeBytes) else 0L
-        synchronized(lockFor(packId)) {
-            if (!removedPacks.contains(packId) && !shuttingDown.get()) {
-                stateSink.updateModelPackProgress(packId, savedBytes)
-                stateSink.pauseModelPackDownload(packId)
-                setMetrics(
-                    PackTransferMetrics(
+        synchronized(sinkLock) {
+            if (!isCurrentToken(packId, transferToken) || shuttingDown.get()) return
+            stateSink.updateModelPackProgress(packId, savedBytes)
+            stateSink.pauseModelPackDownload(packId)
+            setMetricsIfCurrent(
+                packId = packId,
+                transferToken = transferToken,
+                snapshot =
+                    ModelPackDownloadSnapshot(
                         packId = packId,
-                        bytesPerSecond = 0L,
                         downloadedBytes = savedBytes,
                         totalBytes = totalBytes.takeIf { it > 0L } ?: descriptor.sizeBytes,
-                        phase = TransferPhase.IDLE,
+                        bytesPerSecond = 0L,
+                        isVerifying = false,
                         errorMessage = null,
                     ),
-                )
-            }
+            )
         }
     }
 
@@ -800,27 +985,81 @@ class AndroidModelPackDownloader(
         partFile: File,
         reason: String,
         stateSink: ModelPackTransferStateSink,
+        transferToken: Long,
     ) {
         val packId = descriptor.id
-        if (shuttingDown.get() || removedPacks.contains(packId)) return
+        if (shuttingDown.get() || !isCurrentToken(packId, transferToken)) return
         val savedBytes = if (partFile.isFile) partFile.length().coerceIn(0L, descriptor.sizeBytes) else 0L
-        synchronized(lockFor(packId)) {
-            if (!removedPacks.contains(packId) && !shuttingDown.get()) {
-                if (savedBytes > 0L) {
-                    stateSink.updateModelPackProgress(packId, savedBytes)
-                }
-                stateSink.failModelPackDownload(packId, reason)
-                setMetrics(
-                    PackTransferMetrics(
+        synchronized(sinkLock) {
+            if (!isCurrentToken(packId, transferToken) || shuttingDown.get()) return
+            if (savedBytes > 0L) {
+                stateSink.updateModelPackProgress(packId, savedBytes)
+            }
+            stateSink.failModelPackDownload(packId, reason)
+            setMetricsIfCurrent(
+                packId = packId,
+                transferToken = transferToken,
+                snapshot =
+                    ModelPackDownloadSnapshot(
                         packId = packId,
-                        bytesPerSecond = 0L,
                         downloadedBytes = savedBytes,
                         totalBytes = descriptor.sizeBytes,
-                        phase = TransferPhase.IDLE,
+                        bytesPerSecond = 0L,
+                        isVerifying = false,
                         errorMessage = reason,
                     ),
-                )
-            }
+            )
+        }
+    }
+
+    private fun disconnectAsync(connection: HttpURLConnection?) {
+        if (connection == null) return
+        disconnectScope.launch {
+            runCatching { connection.disconnect() }
+        }
+    }
+
+    private fun disconnectAllAsync(connections: List<HttpURLConnection>) {
+        if (connections.isEmpty()) return
+        disconnectScope.launch {
+            connections.forEach { conn -> runCatching { conn.disconnect() } }
+        }
+    }
+
+    private fun isCurrentToken(
+        packId: String,
+        transferToken: Long,
+    ): Boolean =
+        synchronized(jobsLock) {
+            transferTokens[packId] == transferToken && packId !in removedPacks
+        }
+
+    private fun isActiveTransfer(
+        packId: String,
+        transferToken: Long,
+    ): Boolean =
+        synchronized(jobsLock) {
+            transferTokens[packId] == transferToken &&
+                packId !in pausedPacks &&
+                packId !in removedPacks &&
+                !shuttingDown.get()
+        }
+
+    private fun isPaused(packId: String): Boolean =
+        synchronized(jobsLock) {
+            packId in pausedPacks
+        }
+
+    private fun cleanupFilesIfRemoved(descriptor: ModelPackDescriptor) {
+        synchronized(sinkLock) {
+            cleanupFilesIfRemovedLocked(descriptor)
+        }
+    }
+
+    private fun cleanupFilesIfRemovedLocked(descriptor: ModelPackDescriptor) {
+        val removed = synchronized(jobsLock) { descriptor.id in removedPacks }
+        if (removed) {
+            deletePackFiles(descriptor)
         }
     }
 
@@ -834,17 +1073,55 @@ class AndroidModelPackDownloader(
         return if (part.isFile) part.length().coerceAtLeast(0L) else 0L
     }
 
-    private fun setMetrics(metrics: PackTransferMetrics) {
-        _transferMetrics.update { current -> current + (metrics.packId to metrics) }
+    private fun setMetricsIfCurrent(
+        packId: String,
+        transferToken: Long,
+        snapshot: ModelPackDownloadSnapshot,
+    ) {
+        synchronized(jobsLock) {
+            if (transferTokens[packId] != transferToken || packId in removedPacks || shuttingDown.get()) {
+                return
+            }
+            _transferMetrics.update { current -> current + (packId to snapshot) }
+        }
     }
 
-    private fun clearMetrics(packId: String) {
+    private fun setIdleErrorMetricsIfNoActiveTransfer(
+        packId: String,
+        downloadedBytes: Long,
+        totalBytes: Long,
+        errorMessage: String,
+    ) {
+        synchronized(jobsLock) {
+            val active = activeJobs[packId]
+            if (active != null && active.isActive && packId !in pausedPacks && packId !in removedPacks) {
+                return
+            }
+            _transferMetrics.update { current ->
+                current +
+                    (
+                        packId to
+                            ModelPackDownloadSnapshot(
+                                packId = packId,
+                                downloadedBytes = downloadedBytes,
+                                totalBytes = totalBytes,
+                                bytesPerSecond = 0L,
+                                isVerifying = false,
+                                errorMessage = errorMessage,
+                            )
+                    )
+            }
+        }
+    }
+
+    private fun clearMetricsLocked(packId: String) {
         _transferMetrics.update { current -> current - packId }
     }
 
-    private fun lockFor(packId: String): Any = packLocks.computeIfAbsent(packId) { Any() }
-
     private fun completedJob(): Job = Job().apply { complete() }
+
+    private fun isJavaNioMoveAvailable(): Boolean =
+        Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
 
     private data class ParsedContentRange(
         val start: Long,
@@ -862,6 +1139,28 @@ class AndroidModelPackDownloader(
         private const val HTTP_RANGE_NOT_SATISFIABLE = 416
         private const val USER_AGENT = "Wordway/1.0.0"
         private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
+
+        private fun isHttpOrHttpsUrl(rawUrl: String): Boolean =
+            try {
+                val scheme = URI(rawUrl).scheme?.lowercase(Locale.US)
+                scheme == "http" || scheme == "https"
+            } catch (_: Exception) {
+                false
+            }
+
+        private fun validateHttpUri(rawUrl: String): URI {
+            val uri =
+                try {
+                    URI(rawUrl)
+                } catch (ex: Exception) {
+                    throw IOException("URL tải xuống không hợp lệ ($rawUrl)", ex)
+                }
+            val scheme = uri.scheme?.lowercase(Locale.US)
+            if (scheme != "http" && scheme != "https") {
+                throw IOException("Chuyển hướng sang giao thức không hợp lệ (${uri.scheme ?: "none"})")
+            }
+            return uri
+        }
 
         private fun parseContentRange(header: String?): ParsedContentRange? {
             if (header.isNullOrBlank()) return null

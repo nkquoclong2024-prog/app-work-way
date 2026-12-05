@@ -147,6 +147,8 @@ fun AskScreen(
     onSelectPhotoUri: (String?) -> Unit,
     onPickGalleryPhoto: () -> Unit,
     onResetFollowUp: () -> Unit,
+    runtimeFallbackNotice: String? = null,
+    onDismissRuntimeFallbackNotice: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onDarkStageChanged: (Boolean) -> Unit = {},
     onResultsSheetOpenChanged: (Boolean) -> Unit = {},
@@ -584,6 +586,8 @@ fun AskScreen(
                     streamingSegments = streamedSegments,
                     streamingQuestion = lastAskedQuestion,
                     statusNotice = statusNotice,
+                    runtimeFallbackNotice = runtimeFallbackNotice,
+                    onDismissRuntimeFallbackNotice = onDismissRuntimeFallbackNotice,
                     hasTtsWarning = ttsState.warnings.isNotEmpty(),
                     activeScenario = activeScenario,
                     chatInput = chatInput,
@@ -665,6 +669,8 @@ fun AskScreen(
                 completedResponse = completedResponse,
                 candidates = candidates,
                 statusNotice = statusNotice,
+                runtimeFallbackNotice = runtimeFallbackNotice,
+                onDismissRuntimeFallbackNotice = onDismissRuntimeFallbackNotice,
                 hasTtsWarning = ttsState.warnings.isNotEmpty(),
                 onChangeDetent = { sheetDetent = it },
                 onDismissTtsWarning = { ttsOrchestrator.clearWarnings() },
@@ -1807,6 +1813,8 @@ private fun TextChatAskStage(
     streamingSegments: List<ResponseSegment>,
     streamingQuestion: String?,
     statusNotice: String?,
+    runtimeFallbackNotice: String?,
+    onDismissRuntimeFallbackNotice: () -> Unit,
     hasTtsWarning: Boolean,
     activeScenario: CuratedScenario?,
     chatInput: String,
@@ -2043,6 +2051,17 @@ private fun TextChatAskStage(
                     }
                 }
 
+                if (runtimeFallbackNotice != null) {
+                    item {
+                        WordwayNoticeBanner(
+                            text = runtimeFallbackNotice,
+                            isError = false,
+                            actionLabel = "Đóng",
+                            onAction = onDismissRuntimeFallbackNotice,
+                        )
+                    }
+                }
+
                 if (statusNotice != null) {
                     item { WordwayNoticeBanner(text = statusNotice) }
                 }
@@ -2213,6 +2232,8 @@ private fun DraggableAskResultsSheet(
     completedResponse: Response?,
     candidates: List<CardCandidate>,
     statusNotice: String?,
+    runtimeFallbackNotice: String?,
+    onDismissRuntimeFallbackNotice: () -> Unit,
     hasTtsWarning: Boolean,
     onChangeDetent: (AskSheetDetent) -> Unit,
     onDismissTtsWarning: () -> Unit,
@@ -2404,6 +2425,17 @@ private fun DraggableAskResultsSheet(
                                 text = "Bé Cam đang nhận diện & soạn giải thích...",
                                 pose = if (isVoiceOrigin) WordwayMascotPose.MIC else WordwayMascotPose.CAMERA,
                                 progress = 0.72f,
+                            )
+                        }
+                    }
+
+                    if (runtimeFallbackNotice != null) {
+                        item {
+                            WordwayNoticeBanner(
+                                text = runtimeFallbackNotice,
+                                isError = false,
+                                actionLabel = "Đóng",
+                                onAction = onDismissRuntimeFallbackNotice,
                             )
                         }
                     }

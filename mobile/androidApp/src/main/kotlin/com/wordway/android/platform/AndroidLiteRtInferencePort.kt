@@ -17,15 +17,21 @@ import com.wordway.shared.core.engine.LiteRtBilingualPromptCodec
 import com.wordway.shared.core.engine.OnDeviceInferenceInput
 import com.wordway.shared.core.engine.OnDeviceInferencePort
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -53,10 +59,110 @@ interface LiteRtRuntimeAdapter : AutoCloseable {
     override fun close()
 }
 
+internal interface LiteRtNativeConversation {
+    fun sendMessageAsync(
+        prompt: String,
+        photoBytes: ByteArray?,
+        onChunk: (String) -> Unit,
+        onDone: () -> Unit,
+        onError: (Throwable) -> Unit,
+    )
+
+    fun cancelProcess()
+
+    fun close()
+}
+
+internal interface LiteRtNativeEngine {
+    fun isInitialized(): Boolean
+
+    fun createConversation(): LiteRtNativeConversation
+
+    fun close()
+}
+
+private class RealLiteRtNativeConversation(
+    private val delegate: Conversation,
+) : LiteRtNativeConversation {
+    override fun sendMessageAsync(
+        prompt: String,
+        photoBytes: ByteArray?,
+        onChunk: (String) -> Unit,
+        onDone: () -> Unit,
+        onError: (Throwable) -> Unit,
+    ) {
+        val contents =
+            if (photoBytes != null && photoBytes.isNotEmpty()) {
+                Contents.of(
+                    listOf(
+                        Content.ImageBytes(photoBytes),
+                        Content.Text(prompt),
+                    ),
+                )
+            } else {
+                Contents.of(Content.Text(prompt))
+            }
+        delegate.sendMessageAsync(
+            contents,
+            object : MessageCallback {
+                override fun onMessage(message: Message) {
+                    val chunk =
+                        message.contents.contents
+                            .filterIsInstance<Content.Text>()
+                            .joinToString(separator = "") { it.text }
+                    if (chunk.isNotEmpty()) {
+                        onChunk(chunk)
+                    }
+                }
+
+                override fun onDone() = onDone()
+
+                override fun onError(throwable: Throwable) = onError(throwable)
+            },
+        )
+    }
+
+    override fun cancelProcess() = delegate.cancelProcess()
+
+    override fun close() = delegate.close()
+}
+
+private class RealLiteRtNativeEngine(
+    private val delegate: LiteRtEngine,
+    private val topK: Int,
+    private val topP: Double,
+    private val temperature: Double,
+) : LiteRtNativeEngine {
+    override fun isInitialized(): Boolean = delegate.isInitialized()
+
+    override fun createConversation(): LiteRtNativeConversation =
+        RealLiteRtNativeConversation(
+            delegate.createConversation(
+                ConversationConfig(
+                    samplerConfig =
+                        SamplerConfig(
+                            topK = topK,
+                            topP = topP,
+                            temperature = temperature,
+                        ),
+                ),
+            ),
+        )
+
+    override fun close() = delegate.close()
+}
+
 private data class CachedModelKey(
     val absolutePath: String,
     val lengthBytes: Long,
     val lastModifiedMs: Long,
+)
+
+private class EngineSlot(
+    val key: CachedModelKey,
+    val engine: LiteRtNativeEngine,
+    var inFlightCount: Int = 0,
+    var pendingClose: Boolean = false,
 )
 
 /**
@@ -66,33 +172,50 @@ private data class CachedModelKey(
  *   ~2.5 GB weights across consecutive Asks.
  * - Prefers [Backend.GPU] for text + vision acceleration and retries with [Backend.CPU] when
  *   GPU delegates are unavailable on mid-range SoCs or emulators.
- * - Supports cooperative cancellation via [Conversation.cancelProcess] and explicit [close]
- *   from `MainActivity.onDestroy()`.
+ * - Non-blocking [close] safe for `MainActivity.onDestroy()`: marks `closed = true`, dispatches
+ *   `cancelProcess()` onto [closeDispatcher], and defers native `engine.close()` until all
+ *   in-flight `createConversation()` / `sendMessageAsync()` leases drain to zero (preventing
+ *   both UI-thread ANR during slow `engine.initialize()` and native use-after-free crashes).
  */
-class GoogleAiEdgeLiteRtAdapter(
+class GoogleAiEdgeLiteRtAdapter internal constructor(
     private val cacheDirProvider: () -> String? = { null },
-    private val samplerConfig: SamplerConfig =
-        SamplerConfig(
-            topK = DEFAULT_TOP_K,
-            topP = DEFAULT_TOP_P,
-            temperature = DEFAULT_TEMPERATURE,
-        ),
+    private val topK: Int = DEFAULT_TOP_K,
+    private val topP: Double = DEFAULT_TOP_P,
+    private val temperature: Double = DEFAULT_TEMPERATURE,
     private val maxNumTokens: Int = DEFAULT_MAX_NUM_TOKENS,
-    private val diagnosticLogger: (String, Throwable?) -> Unit = { message, err ->
-        runCatching {
-            if (err != null) {
-                Log.w(TAG, message, err)
-            } else {
-                Log.i(TAG, message)
-            }
-        }
-    },
+    private val closeDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val diagnosticLogger: (String, Throwable?) -> Unit = DEFAULT_DIAGNOSTIC_LOGGER,
+    private val engineInitializer: ((modelPath: String, cacheDir: String?) -> LiteRtNativeEngine)? = null,
 ) : LiteRtRuntimeAdapter {
-    private val engineLock = Any()
-    private var cachedKey: CachedModelKey? = null
-    private var cachedEngine: LiteRtEngine? = null
-    private val activeConversations = ConcurrentHashMap<String, Conversation>()
+    constructor(
+        cacheDirProvider: () -> String? = { null },
+        topK: Int = DEFAULT_TOP_K,
+        topP: Double = DEFAULT_TOP_P,
+        temperature: Double = DEFAULT_TEMPERATURE,
+        maxNumTokens: Int = DEFAULT_MAX_NUM_TOKENS,
+        diagnosticLogger: (String, Throwable?) -> Unit = DEFAULT_DIAGNOSTIC_LOGGER,
+    ) : this(
+        cacheDirProvider = cacheDirProvider,
+        topK = topK,
+        topP = topP,
+        temperature = temperature,
+        maxNumTokens = maxNumTokens,
+        closeDispatcher = Dispatchers.IO,
+        diagnosticLogger = diagnosticLogger,
+        engineInitializer = null,
+    )
+
+    // Fast leaf lock guarding lifecycle state ONLY — never held across engine.initialize(),
+    // createConversation(), sendMessageAsync(), conversation.close(), or engine.close().
+    private val stateLock = Any()
+    private var closed: Boolean = false
+    private var pendingClose: Boolean = false
+    private var initializing: Boolean = false
+    private var initWaiter: CompletableDeferred<Unit>? = null
+    private var currentSlot: EngineSlot? = null
+    private val activeConversations = mutableMapOf<String, LiteRtNativeConversation>()
     private val cancelledAskIds = ConcurrentHashMap.newKeySet<String>()
+    private val closeScope = CoroutineScope(SupervisorJob() + closeDispatcher)
 
     override suspend fun generate(
         modelFile: File,
@@ -105,82 +228,246 @@ class GoogleAiEdgeLiteRtAdapter(
             throw CancellationException("LiteRT Ask $askId cancelled before inference")
         }
 
-        val engine = getOrInitializeEngine(modelFile)
-        val conversation =
-            engine.createConversation(
-                ConversationConfig(
-                    samplerConfig = samplerConfig,
-                ),
-            )
-
-        activeConversations[askId] = conversation
+        val slot = acquireEngineLease(modelFile = modelFile, askId = askId)
+        var conversation: LiteRtNativeConversation? = null
         try {
             if (askId in cancelledAskIds) {
-                runCatching { conversation.cancelProcess() }
-                throw CancellationException("LiteRT Ask $askId cancelled")
+                throw CancellationException("LiteRT Ask $askId cancelled before conversation")
             }
 
-            val contents = buildContents(prompt = prompt, photoBytes = photoBytes)
+            conversation = slot.engine.createConversation()
+
+            val abortReason =
+                synchronized(stateLock) {
+                    when {
+                        askId in cancelledAskIds -> AbortReason.CANCELLED
+                        closed || slot.pendingClose -> AbortReason.CLOSED
+                        else -> {
+                            activeConversations[askId] = conversation
+                            AbortReason.NONE
+                        }
+                    }
+                }
+            when (abortReason) {
+                AbortReason.CANCELLED -> {
+                    runCatching { conversation.cancelProcess() }
+                    throw CancellationException("LiteRT Ask $askId cancelled")
+                }
+                AbortReason.CLOSED -> {
+                    runCatching { conversation.cancelProcess() }
+                    throw IllegalStateException("LiteRT adapter is closed")
+                }
+                AbortReason.NONE -> Unit
+            }
+
             return collectConversationResponse(
                 conversation = conversation,
-                contents = contents,
+                prompt = prompt,
+                photoBytes = photoBytes,
                 askId = askId,
             )
         } finally {
-            activeConversations.remove(askId, conversation)
+            if (conversation != null) {
+                synchronized(stateLock) {
+                    if (activeConversations[askId] === conversation) {
+                        activeConversations.remove(askId)
+                    }
+                }
+                runCatching { conversation.close() }
+            }
             cancelledAskIds.remove(askId)
-            runCatching { conversation.close() }
+            releaseEngineLease(slot)
         }
     }
 
     override fun cancel(askId: String) {
         cancelledAskIds.add(askId)
-        activeConversations[askId]?.let { conversation ->
-            runCatching { conversation.cancelProcess() }
-        }
-    }
-
-    override fun close() {
-        val conversations = activeConversations.values.toList()
-        activeConversations.clear()
-        conversations.forEach { conversation ->
-            runCatching { conversation.cancelProcess() }
-            runCatching { conversation.close() }
-        }
-        synchronized(engineLock) {
-            val engine = cachedEngine
-            cachedEngine = null
-            cachedKey = null
-            if (engine != null) {
-                runCatching { engine.close() }
+        val conversation =
+            synchronized(stateLock) {
+                activeConversations[askId]
+            }
+        if (conversation != null) {
+            closeScope.launch {
+                runCatching { conversation.cancelProcess() }
             }
         }
     }
 
-    private fun getOrInitializeEngine(modelFile: File): LiteRtEngine {
+    override fun close() {
+        val conversationsToCancel: List<LiteRtNativeConversation>
+        val engineToCloseImmediately: LiteRtNativeEngine?
+        synchronized(stateLock) {
+            closed = true
+            pendingClose = true
+            conversationsToCancel = activeConversations.values.toList()
+            val slot = currentSlot
+            currentSlot = null
+            if (slot != null) {
+                slot.pendingClose = true
+                engineToCloseImmediately = if (slot.inFlightCount == 0) slot.engine else null
+            } else {
+                engineToCloseImmediately = null
+            }
+        }
+
+        if (conversationsToCancel.isNotEmpty() || engineToCloseImmediately != null) {
+            closeScope.launch {
+                conversationsToCancel.forEach { conversation ->
+                    runCatching { conversation.cancelProcess() }
+                }
+                if (engineToCloseImmediately != null) {
+                    runCatching { engineToCloseImmediately.close() }
+                }
+            }
+        }
+    }
+
+    private suspend fun acquireEngineLease(
+        modelFile: File,
+        askId: String,
+    ): EngineSlot {
         val key =
             CachedModelKey(
                 absolutePath = modelFile.absolutePath,
                 lengthBytes = modelFile.length(),
                 lastModifiedMs = modelFile.lastModified(),
             )
-        synchronized(engineLock) {
-            val existing = cachedEngine
-            if (existing != null && cachedKey == key && existing.isInitialized()) {
-                return existing
-            }
-            if (existing != null) {
-                cachedEngine = null
-                cachedKey = null
-                runCatching { existing.close() }
+        while (true) {
+            var waiterToAwait: CompletableDeferred<Unit>? = null
+            var retiredEngineToClose: LiteRtNativeEngine? = null
+            var shouldInitializeHere = false
+
+            synchronized(stateLock) {
+                if (askId in cancelledAskIds) {
+                    throw CancellationException("LiteRT Ask $askId cancelled")
+                }
+                if (closed || pendingClose) {
+                    throw IllegalStateException("LiteRT adapter is closed")
+                }
+                val existing = currentSlot
+                if (existing != null &&
+                    !existing.pendingClose &&
+                    existing.key == key &&
+                    existing.engine.isInitialized()
+                ) {
+                    existing.inFlightCount += 1
+                    return existing
+                }
+                if (initializing) {
+                    waiterToAwait = initWaiter
+                } else {
+                    if (existing != null) {
+                        currentSlot = null
+                        existing.pendingClose = true
+                        if (existing.inFlightCount == 0) {
+                            retiredEngineToClose = existing.engine
+                        }
+                    }
+                    initializing = true
+                    initWaiter = CompletableDeferred()
+                    shouldInitializeHere = true
+                }
             }
 
-            val cacheDir = runCatching { cacheDirProvider() }.getOrNull()?.takeIf { it.isNotBlank() }
-            val initialized = initializeWithBackendFallback(modelPath = modelFile.absolutePath, cacheDir = cacheDir)
-            cachedEngine = initialized
-            cachedKey = key
-            return initialized
+            if (retiredEngineToClose != null) {
+                val engine = retiredEngineToClose
+                closeScope.launch {
+                    runCatching { engine.close() }
+                }
+            }
+
+            if (waiterToAwait != null) {
+                waiterToAwait.await()
+                continue
+            }
+
+            if (shouldInitializeHere) {
+                val initializedEngine =
+                    try {
+                        val cacheDir = runCatching { cacheDirProvider() }.getOrNull()?.takeIf { it.isNotBlank() }
+                        initializeEngine(modelPath = modelFile.absolutePath, cacheDir = cacheDir)
+                    } catch (err: Throwable) {
+                        val waiterToComplete: CompletableDeferred<Unit>?
+                        synchronized(stateLock) {
+                            initializing = false
+                            waiterToComplete = initWaiter
+                            initWaiter = null
+                        }
+                        waiterToComplete?.complete(Unit)
+                        throw err
+                    }
+
+                var abortClosed = false
+                var abortCancelled = false
+                val waiterToComplete: CompletableDeferred<Unit>?
+                val newSlot: EngineSlot?
+                synchronized(stateLock) {
+                    initializing = false
+                    waiterToComplete = initWaiter
+                    initWaiter = null
+                    when {
+                        closed || pendingClose -> {
+                            abortClosed = true
+                            newSlot = null
+                        }
+                        askId in cancelledAskIds -> {
+                            abortCancelled = true
+                            newSlot = null
+                        }
+                        else -> {
+                            val created = EngineSlot(key = key, engine = initializedEngine, inFlightCount = 1)
+                            currentSlot = created
+                            newSlot = created
+                        }
+                    }
+                }
+                waiterToComplete?.complete(Unit)
+
+                if (abortClosed || abortCancelled) {
+                    closeScope.launch {
+                        runCatching { initializedEngine.close() }
+                    }
+                    if (abortCancelled) {
+                        throw CancellationException("LiteRT Ask $askId cancelled during engine initialization")
+                    }
+                    throw IllegalStateException("LiteRT adapter closed during engine initialization")
+                }
+                return requireNotNull(newSlot)
+            }
         }
+    }
+
+    private fun releaseEngineLease(slot: EngineSlot) {
+        val engineToClose: LiteRtNativeEngine? =
+            synchronized(stateLock) {
+                slot.inFlightCount = (slot.inFlightCount - 1).coerceAtLeast(0)
+                if (slot.pendingClose && slot.inFlightCount == 0) {
+                    slot.engine
+                } else {
+                    null
+                }
+            }
+        if (engineToClose != null) {
+            closeScope.launch {
+                runCatching { engineToClose.close() }
+            }
+        }
+    }
+
+    private fun initializeEngine(
+        modelPath: String,
+        cacheDir: String?,
+    ): LiteRtNativeEngine {
+        val custom = engineInitializer
+        if (custom != null) {
+            return custom(modelPath, cacheDir)
+        }
+        return RealLiteRtNativeEngine(
+            delegate = initializeWithBackendFallback(modelPath = modelPath, cacheDir = cacheDir),
+            topK = topK,
+            topP = topP,
+            temperature = temperature,
+        )
     }
 
     private fun initializeWithBackendFallback(
@@ -236,24 +523,10 @@ class GoogleAiEdgeLiteRtAdapter(
         }
     }
 
-    private fun buildContents(
+    private suspend fun collectConversationResponse(
+        conversation: LiteRtNativeConversation,
         prompt: String,
         photoBytes: ByteArray?,
-    ): Contents =
-        if (photoBytes != null && photoBytes.isNotEmpty()) {
-            Contents.of(
-                listOf(
-                    Content.ImageBytes(photoBytes),
-                    Content.Text(prompt),
-                ),
-            )
-        } else {
-            Contents.of(Content.Text(prompt))
-        }
-
-    private suspend fun collectConversationResponse(
-        conversation: Conversation,
-        contents: Contents,
         askId: String,
     ): String =
         suspendCancellableCoroutine { cont ->
@@ -262,36 +535,29 @@ class GoogleAiEdgeLiteRtAdapter(
 
             cont.invokeOnCancellation {
                 cancelledAskIds.add(askId)
-                runCatching { conversation.cancelProcess() }
+                closeScope.launch {
+                    runCatching { conversation.cancelProcess() }
+                }
             }
 
             try {
                 conversation.sendMessageAsync(
-                    contents,
-                    object : MessageCallback {
-                        override fun onMessage(message: Message) {
-                            val chunk =
-                                message.contents.contents
-                                    .filterIsInstance<Content.Text>()
-                                    .joinToString(separator = "") { it.text }
-                            if (chunk.isNotEmpty()) {
-                                synchronized(buffer) {
-                                    buffer.append(chunk)
-                                }
-                            }
+                    prompt = prompt,
+                    photoBytes = photoBytes,
+                    onChunk = { chunk ->
+                        synchronized(buffer) {
+                            buffer.append(chunk)
                         }
-
-                        override fun onDone() {
-                            if (finished.compareAndSet(false, true) && cont.isActive) {
-                                val text = synchronized(buffer) { buffer.toString() }
-                                cont.resume(text)
-                            }
+                    },
+                    onDone = {
+                        if (finished.compareAndSet(false, true) && cont.isActive) {
+                            val text = synchronized(buffer) { buffer.toString() }
+                            cont.resume(text)
                         }
-
-                        override fun onError(throwable: Throwable) {
-                            if (finished.compareAndSet(false, true) && cont.isActive) {
-                                cont.resumeWithException(throwable)
-                            }
+                    },
+                    onError = { throwable ->
+                        if (finished.compareAndSet(false, true) && cont.isActive) {
+                            cont.resumeWithException(throwable)
                         }
                     },
                 )
@@ -302,12 +568,27 @@ class GoogleAiEdgeLiteRtAdapter(
             }
         }
 
+    private enum class AbortReason {
+        NONE,
+        CANCELLED,
+        CLOSED,
+    }
+
     companion object {
         private const val TAG = "WordwayLiteRtAdapter"
         const val DEFAULT_TOP_K = 40
         const val DEFAULT_TOP_P = 0.95
         const val DEFAULT_TEMPERATURE = 0.3
         const val DEFAULT_MAX_NUM_TOKENS = 2048
+        private val DEFAULT_DIAGNOSTIC_LOGGER: (String, Throwable?) -> Unit = { message, err ->
+            runCatching {
+                if (err != null) {
+                    Log.w(TAG, message, err)
+                } else {
+                    Log.i(TAG, message)
+                }
+            }
+        }
     }
 }
 
@@ -332,12 +613,20 @@ class AndroidLiteRtInferencePort(
     AutoCloseable {
     private val cancelledAskIds = ConcurrentHashMap.newKeySet<String>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val closed = AtomicBoolean(false)
+
+    private val _runtimeFallbackNotice = MutableStateFlow<String?>(null)
+    val runtimeFallbackNotice: StateFlow<String?> = _runtimeFallbackNotice.asStateFlow()
+
+    fun dismissRuntimeFallbackNotice() {
+        _runtimeFallbackNotice.value = null
+    }
 
     override fun streamInference(input: OnDeviceInferenceInput): Flow<EngineAskEvent> =
         flow {
             val req = input.request
             try {
-                if (req.askId in cancelledAskIds) {
+                if (req.askId in cancelledAskIds || closed.get()) {
                     emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                     return@flow
                 }
@@ -357,7 +646,7 @@ class AndroidLiteRtInferencePort(
                         loadPhotoBytesIfApplicable(input)
                     }
 
-                if (req.askId in cancelledAskIds) {
+                if (req.askId in cancelledAskIds || closed.get()) {
                     emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                     return@flow
                 }
@@ -366,7 +655,7 @@ class AndroidLiteRtInferencePort(
                     try {
                         val childJob = SupervisorJob(currentCoroutineContext()[Job])
                         activeJobs[req.askId] = childJob
-                        if (req.askId in cancelledAskIds) {
+                        if (req.askId in cancelledAskIds || closed.get()) {
                             childJob.cancel()
                             emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                             return@flow
@@ -385,27 +674,29 @@ class AndroidLiteRtInferencePort(
                             childJob.complete()
                         }
                     } catch (cancelled: CancellationException) {
-                        if (req.askId in cancelledAskIds && currentCoroutineContext().isActive) {
+                        if ((req.askId in cancelledAskIds || closed.get()) && currentCoroutineContext().isActive) {
                             emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                             return@flow
                         }
                         throw cancelled
                     } catch (err: Throwable) {
-                        if (req.askId in cancelledAskIds && currentCoroutineContext().isActive) {
+                        if ((req.askId in cancelledAskIds || closed.get()) && currentCoroutineContext().isActive) {
                             emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                             return@flow
                         }
+                        _runtimeFallbackNotice.value = describeRuntimeFallbackNoticeVi(err)
                         runCatching { runtimeAdapter.close() }
                         onRuntimeFallback(err)
                         emitAll(fallbackPort.streamInference(input))
                         return@flow
                     }
 
-                if (req.askId in cancelledAskIds) {
+                if (req.askId in cancelledAskIds || closed.get()) {
                     emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                     return@flow
                 }
 
+                _runtimeFallbackNotice.value = null
                 val parsed =
                     LiteRtBilingualPromptCodec.parseAskOutput(
                         rawText = rawOutput,
@@ -413,7 +704,7 @@ class AndroidLiteRtInferencePort(
                         modelVersion = modelVersion,
                     )
                 for (segment in parsed.response.segments) {
-                    if (req.askId in cancelledAskIds) {
+                    if (req.askId in cancelledAskIds || closed.get()) {
                         emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                         return@flow
                     }
@@ -446,6 +737,7 @@ class AndroidLiteRtInferencePort(
     }
 
     override fun close() {
+        closed.set(true)
         val jobs = activeJobs.values.toList()
         activeJobs.clear()
         jobs.forEach { it.cancel() }
@@ -463,6 +755,16 @@ class AndroidLiteRtInferencePort(
 
     companion object {
         private const val TAG = "WordwayLiteRtPort"
-        const val DEFAULT_MODEL_VERSION = "gemma-4-e2b-litert-lm"
+        const val DEFAULT_MODEL_VERSION = LiteRtBilingualPromptCodec.DEFAULT_MODEL_VERSION
+        const val OOM_FALLBACK_NOTICE_VI =
+            "RAM thiết bị chưa đủ cho Gemma 4 — đang dùng bản mẫu ngoại tuyến"
+        const val RUNTIME_UNAVAILABLE_FALLBACK_NOTICE_VI =
+            "Không thể khởi chạy Gemma 4 trên máy — đang dùng bản mẫu ngoại tuyến"
+
+        internal fun describeRuntimeFallbackNoticeVi(err: Throwable): String =
+            when (err) {
+                is OutOfMemoryError -> OOM_FALLBACK_NOTICE_VI
+                else -> RUNTIME_UNAVAILABLE_FALLBACK_NOTICE_VI
+            }
     }
 }

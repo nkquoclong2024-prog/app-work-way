@@ -515,4 +515,115 @@ class LiteRtBilingualPromptCodecTest {
                 vm.close()
             }
         }
+
+    @Test
+    fun buildAskPromptIncludesVisualInputOnlyForRealNonDemoPhotosWithoutScenario() {
+        val realPhotoPrompt =
+            LiteRtBilingualPromptCodec.buildAskPrompt(
+                OnDeviceInferenceInput(
+                    request =
+                        sampleRequest(
+                            photoUri = "file:///photos/cup.jpg",
+                            scenarioId = null,
+                        ),
+                    effectivePhotoUri = "file:///photos/cup.jpg",
+                    followUpHistory = emptyList(),
+                ),
+            )
+        assertTrue(
+            realPhotoPrompt.contains("Visual input: photo attached"),
+            "Real file:// photo without scenario must advertise attached visual input",
+        )
+
+        val demoPhotoPrompt =
+            LiteRtBilingualPromptCodec.buildAskPrompt(
+                OnDeviceInferenceInput(
+                    request =
+                        sampleRequest(
+                            photoUri = "demo://photos/cup.jpg",
+                            scenarioId = null,
+                        ),
+                    effectivePhotoUri = "demo://photos/cup.jpg",
+                    followUpHistory = emptyList(),
+                ),
+            )
+        assertFalse(
+            demoPhotoPrompt.contains("Visual input: photo attached"),
+            "demo:// placeholder URI must NOT claim a real photo is attached",
+        )
+
+        val scenarioPhotoPrompt =
+            LiteRtBilingualPromptCodec.buildAskPrompt(
+                OnDeviceInferenceInput(
+                    request =
+                        sampleRequest(
+                            photoUri = "file:///photos/tea.jpg",
+                            scenarioId = "order_restaurant",
+                        ),
+                    effectivePhotoUri = "file:///photos/tea.jpg",
+                    followUpHistory = emptyList(),
+                ),
+            )
+        assertFalse(
+            scenarioPhotoPrompt.contains("Visual input: photo attached"),
+            "Scenario turns must NOT claim a photo is attached",
+        )
+
+        val noPhotoPrompt =
+            LiteRtBilingualPromptCodec.buildAskPrompt(
+                OnDeviceInferenceInput(
+                    request =
+                        sampleRequest(
+                            photoUri = null,
+                            scenarioId = null,
+                        ),
+                    effectivePhotoUri = null,
+                    followUpHistory = emptyList(),
+                ),
+            )
+        assertFalse(noPhotoPrompt.contains("Visual input: photo attached"))
+    }
+
+    @Test
+    fun parseAskOutputMapsEveryCefrLevelExhaustivelyToDifficultyAndUsesUnifiedDefaultModelVersion() {
+        assertEquals("gemma-4-e2b-litert-lm", LiteRtBilingualPromptCodec.DEFAULT_MODEL_VERSION)
+
+        val rawWithoutDifficulty =
+            """
+            {
+              "segments": [
+                {"seq": 0, "lang": "vi", "text": "Từ này là"},
+                {"seq": 1, "lang": "en", "text": "notebook"}
+              ],
+              "is_low_confidence": false,
+              "confidence": 0.9,
+              "card_candidates": [
+                {
+                  "term": "notebook",
+                  "part_of_speech": "noun",
+                  "sense": "quyển sổ tay",
+                  "phonetic": "/ˈnoʊt.bʊk/",
+                  "example": {"target": "Write it in your notebook.", "native": "Viết vào sổ tay của bạn."},
+                  "topic": "Study",
+                  "difficulty": "unrecognized"
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val expectedMapping =
+            mapOf(
+                Level.A1 to Difficulty.A1,
+                Level.A2 to Difficulty.A2,
+                Level.B1 to Difficulty.B1,
+                Level.B2 to Difficulty.B2,
+                Level.C1 to Difficulty.C1,
+            )
+        for ((level, expectedDifficulty) in expectedMapping) {
+            val req = sampleRequest(askId = "ask-lvl-${level.name}", level = level)
+            val parsed = LiteRtBilingualPromptCodec.parseAskOutput(rawWithoutDifficulty, req)
+            assertEquals("gemma-4-e2b-litert-lm", parsed.response.modelVersion)
+            assertEquals(expectedDifficulty, parsed.cardCandidates.single().difficulty)
+        }
+    }
 }
