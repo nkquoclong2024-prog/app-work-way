@@ -3,6 +3,11 @@ package com.wordway.shared.core
 import com.wordway.shared.core.cards.Trip
 import com.wordway.shared.core.engine.EngineFailure
 import com.wordway.shared.core.engine.QueuedAsk
+import com.wordway.shared.core.moments.CachedMoment
+import com.wordway.shared.core.moments.CircleFriend
+import com.wordway.shared.core.moments.MomentsAccountState
+import com.wordway.shared.core.moments.PendingMomentSend
+import com.wordway.shared.core.moments.WidgetMomentSnapshot
 import com.wordway.shared.core.packs.DeviceAssessment
 import com.wordway.shared.core.packs.ModelPackEntry
 import com.wordway.shared.core.streak.StreakState
@@ -223,6 +228,33 @@ sealed interface CoreError {
         val observedUtcMs: Long,
         val highWaterUtcMs: Long,
     ) : CoreError
+
+    data object MomentsAgeGateLocked : CoreError
+
+    data object MomentsAccountRequired : CoreError
+
+    data object MomentsTransportNotConfigured : CoreError
+
+    data class MomentsAccountSuspended(
+        val reason: String,
+    ) : CoreError
+
+    data class CircleLimitReached(
+        val limit: Int = MomentsAccountState.CIRCLE_LIMIT,
+    ) : CoreError
+
+    data class MomentNotFound(
+        val momentId: String,
+    ) : CoreError
+
+    data class InvalidMomentInput(
+        val reason: String,
+    ) : CoreError
+
+    data class MomentsRequestFailed(
+        val code: String,
+        val reason: String,
+    ) : CoreError
 }
 
 sealed interface CoreResult<out T> {
@@ -257,6 +289,11 @@ data class WordwayUiState(
     val masteredCardCount: Int = 0,
     val dueReviewCount: Int = 0,
     val streak: StreakState = StreakState(),
+    val momentsAccount: MomentsAccountState = MomentsAccountState(),
+    val circleFriends: List<CircleFriend> = emptyList(),
+    val inboxMoments: List<CachedMoment> = emptyList(),
+    val pendingMomentSends: List<PendingMomentSend> = emptyList(),
+    val latestWidgetMoment: WidgetMomentSnapshot? = null,
 ) {
     val isOfflineCoreReady: Boolean
         get() =

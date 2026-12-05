@@ -1,0 +1,240 @@
+CREATE TABLE moments_account (
+    learner_id TEXT NOT NULL PRIMARY KEY REFERENCES learner_profile(id) ON DELETE CASCADE,
+    account_id TEXT,
+    display_name TEXT,
+    auth_provider TEXT CHECK (auth_provider IS NULL OR auth_provider IN ('EMAIL_OTP', 'GOOGLE', 'APPLE')),
+    access_token TEXT,
+    refresh_token TEXT,
+    expires_at_utc_ms INTEGER,
+    discover_enabled INTEGER NOT NULL DEFAULT 0 CHECK (discover_enabled IN (0, 1)),
+    age_gate_blocked INTEGER NOT NULL DEFAULT 0 CHECK (age_gate_blocked IN (0, 1)),
+    age_gate_blocked_at_utc_ms INTEGER,
+    updated_at_utc_ms INTEGER NOT NULL
+);
+
+CREATE TABLE circle_friends (
+    friend_account_id TEXT NOT NULL PRIMARY KEY,
+    friendship_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    created_at_utc_ms INTEGER NOT NULL
+);
+
+CREATE TABLE moments_cache (
+    moment_id TEXT NOT NULL PRIMARY KEY,
+    sender_account_id TEXT,
+    sender_display_name TEXT NOT NULL,
+    visibility TEXT NOT NULL CHECK (visibility IN ('DIRECT', 'PUBLIC')),
+    term TEXT NOT NULL,
+    sense TEXT NOT NULL,
+    part_of_speech TEXT NOT NULL,
+    phonetic TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    difficulty TEXT NOT NULL,
+    target_language TEXT NOT NULL,
+    native_language TEXT NOT NULL,
+    photo_url TEXT NOT NULL,
+    moderation_status TEXT NOT NULL CHECK (moderation_status IN ('PENDING', 'APPROVED', 'REJECTED', 'HIDDEN')),
+    rejection_reason TEXT,
+    is_official_seed INTEGER NOT NULL DEFAULT 0 CHECK (is_official_seed IN (0, 1)),
+    created_at_utc_ms INTEGER NOT NULL,
+    expires_at_utc_ms INTEGER,
+    saved_locally INTEGER NOT NULL DEFAULT 0 CHECK (saved_locally IN (0, 1)),
+    cached_at_utc_ms INTEGER NOT NULL
+);
+
+CREATE INDEX idx_moments_cache_created ON moments_cache(created_at_utc_ms DESC);
+CREATE INDEX idx_moments_cache_sender ON moments_cache(sender_account_id);
+
+CREATE TABLE pending_moment_outbox (
+    id TEXT NOT NULL PRIMARY KEY,
+    card_id TEXT NOT NULL,
+    visibility TEXT NOT NULL CHECK (visibility IN ('DIRECT', 'PUBLIC')),
+    card_origin TEXT NOT NULL CHECK (card_origin IN ('AI', 'MANUAL', 'MOMENT')),
+    is_learner_edited INTEGER NOT NULL DEFAULT 0 CHECK (is_learner_edited IN (0, 1)),
+    term TEXT NOT NULL,
+    sense TEXT NOT NULL,
+    part_of_speech TEXT NOT NULL,
+    phonetic TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    difficulty TEXT NOT NULL,
+    target_language TEXT NOT NULL,
+    native_language TEXT NOT NULL,
+    local_photo_uri TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    width_px INTEGER NOT NULL,
+    height_px INTEGER NOT NULL,
+    byte_size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    exif_stripped INTEGER NOT NULL DEFAULT 1 CHECK (exif_stripped IN (0, 1)),
+    face_plate_blur_applied INTEGER NOT NULL DEFAULT 0 CHECK (face_plate_blur_applied IN (0, 1)),
+    recipient_account_ids_csv TEXT NOT NULL,
+    ttl TEXT NOT NULL CHECK (ttl IN ('24h', '7d', '30d')),
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'FAILED')),
+    last_error TEXT,
+    created_at_utc_ms INTEGER NOT NULL,
+    updated_at_utc_ms INTEGER NOT NULL
+);
+
+CREATE TABLE blocked_accounts (
+    account_id TEXT NOT NULL PRIMARY KEY,
+    blocked_at_utc_ms INTEGER NOT NULL
+);
+
+selectMomentsAccount:
+SELECT *
+FROM moments_account
+WHERE learner_id = ?;
+
+upsertMomentsAccount:
+INSERT OR REPLACE INTO moments_account (
+    learner_id,
+    account_id,
+    display_name,
+    auth_provider,
+    access_token,
+    refresh_token,
+    expires_at_utc_ms,
+    discover_enabled,
+    age_gate_blocked,
+    age_gate_blocked_at_utc_ms,
+    updated_at_utc_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectAllCircleFriends:
+SELECT *
+FROM circle_friends
+ORDER BY display_name ASC, friend_account_id ASC;
+
+upsertCircleFriend:
+INSERT OR REPLACE INTO circle_friends (
+    friend_account_id,
+    friendship_id,
+    display_name,
+    created_at_utc_ms
+) VALUES (?, ?, ?, ?);
+
+deleteCircleFriendById:
+DELETE FROM circle_friends
+WHERE friend_account_id = ?;
+
+deleteAllCircleFriends:
+DELETE FROM circle_friends;
+
+selectAllCachedMoments:
+SELECT *
+FROM moments_cache
+ORDER BY created_at_utc_ms DESC, moment_id ASC;
+
+selectCachedMomentById:
+SELECT *
+FROM moments_cache
+WHERE moment_id = ?;
+
+upsertCachedMoment:
+INSERT OR REPLACE INTO moments_cache (
+    moment_id,
+    sender_account_id,
+    sender_display_name,
+    visibility,
+    term,
+    sense,
+    part_of_speech,
+    phonetic,
+    topic,
+    difficulty,
+    target_language,
+    native_language,
+    photo_url,
+    moderation_status,
+    rejection_reason,
+    is_official_seed,
+    created_at_utc_ms,
+    expires_at_utc_ms,
+    saved_locally,
+    cached_at_utc_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+markCachedMomentSaved:
+UPDATE moments_cache
+SET saved_locally = 1
+WHERE moment_id = ?;
+
+deleteCachedMomentsBySender:
+DELETE FROM moments_cache
+WHERE sender_account_id = ?;
+
+countCachedMomentsBySender:
+SELECT COUNT(*)
+FROM moments_cache
+WHERE sender_account_id = ?;
+
+deleteCachedMomentById:
+DELETE FROM moments_cache
+WHERE moment_id = ?;
+
+deleteAllCachedMoments:
+DELETE FROM moments_cache;
+
+selectPendingMomentOutbox:
+SELECT *
+FROM pending_moment_outbox
+ORDER BY created_at_utc_ms ASC, id ASC;
+
+insertPendingMomentOutbox:
+INSERT INTO pending_moment_outbox (
+    id,
+    card_id,
+    visibility,
+    card_origin,
+    is_learner_edited,
+    term,
+    sense,
+    part_of_speech,
+    phonetic,
+    topic,
+    difficulty,
+    target_language,
+    native_language,
+    local_photo_uri,
+    content_type,
+    width_px,
+    height_px,
+    byte_size,
+    sha256,
+    exif_stripped,
+    face_plate_blur_applied,
+    recipient_account_ids_csv,
+    ttl,
+    status,
+    last_error,
+    created_at_utc_ms,
+    updated_at_utc_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updatePendingMomentStatus:
+UPDATE pending_moment_outbox
+SET status = ?,
+    last_error = ?,
+    updated_at_utc_ms = ?
+WHERE id = ?;
+
+deletePendingMomentById:
+DELETE FROM pending_moment_outbox
+WHERE id = ?;
+
+deleteAllPendingMoments:
+DELETE FROM pending_moment_outbox;
+
+selectBlockedAccounts:
+SELECT *
+FROM blocked_accounts
+ORDER BY blocked_at_utc_ms DESC;
+
+insertBlockedAccount:
+INSERT OR REPLACE INTO blocked_accounts (
+    account_id,
+    blocked_at_utc_ms
+) VALUES (?, ?);
+
+deleteAllBlockedAccounts:
+DELETE FROM blocked_accounts;

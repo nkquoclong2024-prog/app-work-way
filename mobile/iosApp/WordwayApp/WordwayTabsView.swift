@@ -18,6 +18,9 @@ struct WordwayRootView: View {
             ProgressPlayTabView(store: store)
                 .tabItem { Label("Chơi", systemImage: "chart.bar.xaxis") }
 
+            MomentsTabView(store: store)
+                .tabItem { Label("Moments", systemImage: "sparkles.rectangle.stack") }
+
             PacksSettingsTabView(store: store)
                 .tabItem { Label("Cài đặt", systemImage: "slider.horizontal.3") }
         }
@@ -419,6 +422,210 @@ struct PacksSettingsTabView: View {
                 Button("Giữ Offline", role: .cancel) {}
             } message: {
                 Text("Ảnh đã nén và âm thanh câu hỏi được gửi tạm tới máy chủ stateless để trả lời và bị xóa ngay sau phản hồi.")
+            }
+        }
+    }
+}
+
+struct MomentsTabView: View {
+    @ObservedObject var store: WordwayStore
+    @State private var provider: MomentAuthProvider = .emailOtp
+    @State private var displayName: String = "Minh"
+    @State private var providerToken: String = "minh@wordway.app"
+    @State private var dateOfBirth: String = "2003-05-15"
+    @State private var attested16Plus: Bool = false
+    @State private var inviteCodeInput: String = ""
+    @State private var selectedCardId: String?
+    @State private var selectedFriendId: String?
+    @State private var selectedTtl: DirectMomentTtl = .days7
+    @State private var applyPrivacyBlur: Bool = true
+
+    var body: some View {
+        NavigationStack {
+            let account = store.uiState.momentsAccount
+            let eligibleCards = store.viewModel.momentEligibleCards(publicOnly: false)
+            List {
+                if let notice = store.statusNotice {
+                    Section { Text(notice).font(.footnote) }
+                }
+
+                if account.ageGateLockedUnder16 {
+                    Section("Cổng tuổi 16+ (F-84)") {
+                        Text("Wordway Moments chỉ dành cho người học từ 16 tuổi trở lên.")
+                            .font(.headline)
+                        Text("Toàn bộ Hỏi đáp, Bộ sưu tập, Ôn tập FSRS-5 và Minigames ngoại tuyến vẫn hoạt động đầy đủ không cần tài khoản.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if !account.isSignedIn {
+                    Section("Tạo tài khoản Moments tùy chọn (16+, F-71)") {
+                        Picker("Đăng nhập qua", selection: $provider) {
+                            Text("Email OTP").tag(MomentAuthProvider.emailOtp)
+                            Text("Google").tag(MomentAuthProvider.google)
+                            Text("Apple").tag(MomentAuthProvider.apple)
+                        }
+                        TextField("Tên hiển thị", text: $displayName)
+                        TextField("Email OTP / Mã xác thực", text: $providerToken)
+                        TextField("Ngày sinh (YYYY-MM-DD)", text: $dateOfBirth)
+                        Toggle("Tôi xác nhận mình từ đủ 16 tuổi trở lên", isOn: $attested16Plus)
+                        Button("Bật Wordway Moments") {
+                            store.createMomentsAccount(
+                                provider: provider,
+                                providerToken: providerToken,
+                                displayName: displayName,
+                                dateOfBirth: dateOfBirth,
+                                ageAttested16Plus: attested16Plus
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    Section("Nhóm bạn thân đối xứng (Circle \(account.circleCount)/\(account.circleLimit) — F-76)") {
+                        HStack {
+                            Button("Tạo mã mời") { store.createFriendInvite() }
+                            Button("Đồng bộ") { store.refreshMoments() }
+                        }
+                        .buttonStyle(.bordered)
+
+                        if let code = store.latestInviteCode {
+                            Text("Mã mời hiện tại: \(code)").font(.caption)
+                        }
+
+                        HStack {
+                            TextField("Nhập mã mời bạn...", text: $inviteCodeInput)
+                            Button("Kết bạn") {
+                                store.acceptFriendInvite(code: inviteCodeInput)
+                                inviteCodeInput = ""
+                            }
+                            .buttonStyle(.bordered)
+                        }
+
+                        ForEach(store.uiState.circleFriends, id: \.accountId) { friend in
+                            HStack {
+                                Text(friend.displayName)
+                                Spacer()
+                                Button("Hủy bạn", role: .destructive) {
+                                    store.removeCircleFriend(accountId: friend.accountId)
+                                }
+                            }
+                        }
+                    }
+
+                    if !store.uiState.pendingMomentSends.isEmpty {
+                        Section("Hàng đợi gửi ngoại tuyến (EC-36)") {
+                            HStack {
+                                Text("\(store.uiState.pendingMomentSends.count) Moment chờ gửi lại")
+                                Spacer()
+                                Button("Thử gửi lại") { store.retryPendingMoments() }
+                                    .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+
+                    Section("Gửi DirectMoment cho bạn thân (F-72)") {
+                        Picker("Chọn thẻ", selection: Binding(
+                            get: { selectedCardId ?? eligibleCards.first?.id ?? "" },
+                            set: { selectedCardId = $0 }
+                        )) {
+                            ForEach(eligibleCards.prefix(8), id: \.id) { card in
+                                Text(card.term).tag(card.id)
+                            }
+                        }
+                        Picker("Người nhận (Circle)", selection: Binding(
+                            get: { selectedFriendId ?? store.uiState.circleFriends.first?.accountId ?? "" },
+                            set: { selectedFriendId = $0 }
+                        )) {
+                            ForEach(store.uiState.circleFriends, id: \.accountId) { friend in
+                                Text(friend.displayName).tag(friend.accountId)
+                            }
+                        }
+                        Picker("Thời hạn hiển thị (TTL)", selection: $selectedTtl) {
+                            Text("24h").tag(DirectMomentTtl.hours24)
+                            Text("7 ngày").tag(DirectMomentTtl.days7)
+                            Text("30 ngày").tag(DirectMomentTtl.days30)
+                        }
+                        Toggle("Làm mờ khuôn mặt / biển số (F-81)", isOn: $applyPrivacyBlur)
+                        Button("Gửi bạn ngay") {
+                            if let cId = selectedCardId ?? eligibleCards.first?.id,
+                               let fId = selectedFriendId ?? store.uiState.circleFriends.first?.accountId {
+                                store.sendDirectMoment(
+                                    cardId: cId,
+                                    recipientIds: [fId],
+                                    ttl: selectedTtl,
+                                    applyBlur: applyPrivacyBlur
+                                )
+                            }
+                        }
+                        .disabled(eligibleCards.isEmpty || store.uiState.circleFriends.isEmpty)
+                    }
+
+                    Section("Hộp thư từ bạn thân (\(store.uiState.inboxMoments.count))") {
+                        ForEach(store.uiState.inboxMoments, id: \.momentId) { moment in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("\(moment.term) • \(moment.targetLanguage.isoCode.uppercased())")
+                                    .font(.headline)
+                                Text("Nghĩa: \(moment.sense) • \(moment.phonetic)")
+                                Text("Từ: \(moment.senderDisplayName)").font(.caption)
+                                HStack {
+                                    Button("Nghe TTS") {
+                                        let lang = LanguageCode.companion.fromIsoCode(isoCode: moment.targetLanguage.isoCode)
+                                        store.tts.speak(text: moment.term, language: lang)
+                                    }
+                                    Button(moment.savedLocally ? "Đã lưu" : "Lưu thẻ") {
+                                        store.saveReceivedMoment(momentId: moment.momentId)
+                                    }
+                                    .disabled(moment.savedLocally)
+                                    Button("Báo cáo") { store.reportMoment(momentId: moment.momentId) }
+                                    if let senderId = moment.senderAccountId {
+                                        Button("Chặn", role: .destructive) {
+                                            store.blockSender(accountId: senderId, displayName: moment.senderDisplayName)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+
+                    if !store.sentMoments.isEmpty {
+                        Section("Đã gửi (\(store.sentMoments.count))") {
+                            ForEach(store.sentMoments, id: \.moment.momentId) { sent in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("\(sent.moment.term) • Lưu: \(sent.saveCount) • \(sent.moment.moderationStatus.name)")
+                                    Button("Thu hồi Moment", role: .destructive) {
+                                        store.withdrawMoment(momentId: sent.moment.momentId)
+                                    }
+                                    .font(.caption)
+                                }
+                            }
+                        }
+                    }
+
+                    Section("Quản lý tài khoản (F-85)") {
+                        Button("Xóa tài khoản Moments (xóa ảnh trong 24h)", role: .destructive) {
+                            store.deleteMomentsAccount()
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Moments")
+            .alert(
+                "Tạo Lộ trình mới? (AC-07.3)",
+                isPresented: Binding(
+                    get: { store.missingTrackMomentId != nil },
+                    set: { if !$0 { store.missingTrackMomentId = nil } }
+                )
+            ) {
+                Button("Tạo & Lưu") {
+                    if let mId = store.missingTrackMomentId {
+                        store.saveReceivedMoment(momentId: mId, createMissingTrack: true)
+                    }
+                }
+                Button("Để sau", role: .cancel) {
+                    store.missingTrackMomentId = nil
+                }
+            } message: {
+                Text("Thẻ từ Moment này thuộc ngôn ngữ \(store.missingTrackLanguage?.isoCode.uppercased() ?? "") mà bạn chưa tạo Lộ trình.")
             }
         }
     }

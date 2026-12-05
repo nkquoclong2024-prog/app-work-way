@@ -191,6 +191,19 @@ UPDATE cards
 SET updated_at_utc_ms = ?
 WHERE id = ? AND track_id = ?;
 
+anonymizeSourceSenderBySender:
+UPDATE cards
+SET source_sender = NULL,
+    updated_at_utc_ms = :updatedAtUtcMs
+WHERE source_sender = :senderId
+   OR (:senderName IS NOT NULL AND source_sender = :senderName);
+
+countCardsBySourceSender:
+SELECT COUNT(*)
+FROM cards
+WHERE source_sender = :senderId
+   OR (:senderName IS NOT NULL AND source_sender = :senderName);
+
 deleteCardById:
 DELETE FROM cards
 WHERE id = ? AND track_id = ?;

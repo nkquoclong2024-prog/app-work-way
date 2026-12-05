@@ -5,6 +5,12 @@ import type {
   AdminRuntimeConfigResponse,
   CloudService,
 } from "@wordway/cloud";
+import type {
+  ModerationAuditEntry,
+  ModerationCaseListResponse,
+  ModerationCaseStatus,
+  MomentsService,
+} from "@wordway/moments";
 
 export type AdminRole = "ADMIN" | "MODERATOR";
 
@@ -109,6 +115,93 @@ export function renderAdminDashboardHtml(
 </html>`;
 }
 
+/**
+ * Minimal internal SSR HTML console for MODERATOR Moments safety review (PRD §5.4, F-83, EC-38).
+ * Strictly separated from ADMIN Cloud Operations; displays reported Moments queue & audit trail.
+ */
+export function renderModerationDashboardHtml(
+  cases: ModerationCaseListResponse,
+  auditEntries: readonly ModerationAuditEntry[],
+  momentsService: MomentsService,
+  statusFilter: ModerationCaseStatus = "OPEN",
+): string {
+  const caseRows =
+    cases.items.length === 0
+      ? `<tr><td colspan="7">No ${escapeHtml(statusFilter)} moderation cases in queue.</td></tr>`
+      : cases.items
+          .map((item) => {
+            const snapshot = momentsService.getMomentSnapshot(item.moment_id);
+            const contentSummary = snapshot
+              ? `${escapeHtml(snapshot.term)} — ${escapeHtml(snapshot.sense)} (${escapeHtml(snapshot.visibility)})`
+              : "(account-level case)";
+            return (
+              `<tr>` +
+              `<td><code>${escapeHtml(item.case_id)}</code></td>` +
+              `<td><code>${escapeHtml(item.moment_id)}</code></td>` +
+              `<td>${contentSummary}</td>` +
+              `<td><code>${escapeHtml(item.sender_account_id)}</code></td>` +
+              `<td>${item.report_count}</td>` +
+              `<td>${escapeHtml(item.status)}</td>` +
+              `<td>${escapeHtml(item.decision ?? "-")}</td>` +
+              `</tr>`
+            );
+          })
+          .join("");
+
+  const auditRows =
+    auditEntries.length === 0
+      ? `<tr><td colspan="5">No moderator audit actions recorded yet.</td></tr>`
+      : auditEntries
+          .map(
+            (entry) =>
+              `<tr>` +
+              `<td>${escapeHtml(entry.recorded_at_utc)}</td>` +
+              `<td>${escapeHtml(entry.moderator_subject)}</td>` +
+              `<td>${escapeHtml(entry.action)}</td>` +
+              `<td>${escapeHtml(entry.detail)}</td>` +
+              `<td>${escapeHtml(entry.audit_notes)}</td>` +
+              `</tr>`,
+          )
+          .join("");
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Wordway Internal Web Moderation (MODERATOR)</title>
+</head>
+<body>
+  <main>
+    <h1>Wordway Web Moderation Console (F-83)</h1>
+    <p>Queue Filter: <strong>${escapeHtml(statusFilter)}</strong> (${cases.items.length} cases)</p>
+    <section>
+      <h2>Moderation Cases</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Case ID</th><th>Moment ID</th><th>Snapshot</th><th>Sender Account</th>
+            <th>Reports</th><th>Status</th><th>Decision</th>
+          </tr>
+        </thead>
+        <tbody>${caseRows}</tbody>
+      </table>
+    </section>
+    <section>
+      <h2>Moderator Audit Log</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>UTC</th><th>Moderator</th><th>Action</th><th>Detail</th><th>Audit Notes</th>
+          </tr>
+        </thead>
+        <tbody>${auditRows}</tbody>
+      </table>
+    </section>
+  </main>
+</body>
+</html>`;
+}
+
 function headerValue(req: IncomingMessage, name: string): string | undefined {
   const raw = req.headers[name.toLowerCase()];
   if (Array.isArray(raw)) return raw[0];
@@ -123,11 +216,24 @@ async function readBodyText(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+function writeJson(res: ServerResponse, statusCode: number, body: unknown): void {
+  res.writeHead(statusCode, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+  });
+  res.end(JSON.stringify(body));
+}
+
 /**
- * Internal Admin Web HTTP server delegating config & anonymous telemetry directly to CloudService
- * with strict ADMIN SSO bearer verification (PRD §5.4, F-42).
+ * Internal Admin & Moderation Web HTTP server (PRD §5.4, F-42, F-83).
+ * Enforces strict role separation:
+ * - `/admin*` delegates to CloudService (`ADMIN` SSO role ONLY)
+ * - `/moderation*` delegates to MomentsService (`MODERATOR` SSO role ONLY)
  */
-export function createAdminWebServer(cloudService: CloudService): Server {
+export function createAdminWebServer(
+  cloudService: CloudService,
+  momentsService?: MomentsService,
+): Server {
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
       const method = (req.method ?? "GET").toUpperCase();
@@ -140,8 +246,7 @@ export function createAdminWebServer(cloudService: CloudService): Server {
         const toDate = url.searchParams.get("to_date") ?? today;
         const metricsResult = cloudService.getAdminMetrics(auth, { fromDate, toDate });
         if (metricsResult.statusCode !== 200) {
-          res.writeHead(metricsResult.statusCode, { "content-type": "application/json; charset=utf-8" });
-          res.end(JSON.stringify(metricsResult.body));
+          writeJson(res, metricsResult.statusCode, metricsResult.body);
           return;
         }
         const html = renderAdminDashboardHtml(
@@ -159,8 +264,7 @@ export function createAdminWebServer(cloudService: CloudService): Server {
         try {
           payload = JSON.parse(raw) as AdminRuntimeConfig;
         } catch {
-          res.writeHead(400, { "content-type": "application/json; charset=utf-8" });
-          res.end(JSON.stringify({ code: "BAD_REQUEST", message: "Invalid JSON payload" }));
+          writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
           return;
         }
         const result = cloudService.updateAdminRuntimeConfig(
@@ -168,13 +272,81 @@ export function createAdminWebServer(cloudService: CloudService): Server {
           headerValue(req, "idempotency-key"),
           payload,
         );
-        res.writeHead(result.statusCode, { "content-type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify(result.body));
+        writeJson(res, result.statusCode, result.body);
         return;
       }
 
-      res.writeHead(404, { "content-type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ code: "BAD_REQUEST", message: "Admin route not found" }));
+      if (momentsService) {
+        if (method === "GET" && url.pathname === "/moderation") {
+          const statusParam = (url.searchParams.get("status") ?? "OPEN") as ModerationCaseStatus;
+          const casesResult = momentsService.listModerationCases(auth, { status: statusParam });
+          if (casesResult.statusCode !== 200) {
+            writeJson(res, casesResult.statusCode, casesResult.body);
+            return;
+          }
+          const auditResult = momentsService.getModerationAuditLog(auth);
+          const auditEntries =
+            auditResult.statusCode === 200
+              ? (auditResult.body as { readonly entries: readonly ModerationAuditEntry[] }).entries
+              : [];
+          const html = renderModerationDashboardHtml(
+            casesResult.body as ModerationCaseListResponse,
+            auditEntries,
+            momentsService,
+            statusParam,
+          );
+          res.writeHead(200, {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          res.end(html);
+          return;
+        }
+
+        const decisionMatch = /^\/moderation\/cases\/([^/]+)\/decision$/.exec(url.pathname);
+        if (method === "POST" && decisionMatch?.[1]) {
+          const raw = await readBodyText(req);
+          let payload: unknown;
+          try {
+            payload = JSON.parse(raw) as unknown;
+          } catch {
+            writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
+            return;
+          }
+          const result = momentsService.submitModerationDecision(
+            auth,
+            decodeURIComponent(decisionMatch[1]),
+            payload,
+          );
+          writeJson(res, result.statusCode, result.body);
+          return;
+        }
+
+        const suspendMatch = /^\/moderation\/accounts\/([^/]+)\/suspend$/.exec(url.pathname);
+        if (suspendMatch?.[1]) {
+          const accountId = decodeURIComponent(suspendMatch[1]);
+          if (method === "POST") {
+            const raw = await readBodyText(req);
+            let payload: unknown;
+            try {
+              payload = JSON.parse(raw) as unknown;
+            } catch {
+              writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
+              return;
+            }
+            const result = momentsService.suspendAccount(auth, accountId, payload);
+            writeJson(res, result.statusCode, result.body);
+            return;
+          }
+          if (method === "DELETE") {
+            const result = momentsService.unsuspendAccount(auth, accountId);
+            writeJson(res, result.statusCode, result.body);
+            return;
+          }
+        }
+      }
+
+      writeJson(res, 404, { code: "BAD_REQUEST", message: "Admin route not found" });
     })();
   });
 }

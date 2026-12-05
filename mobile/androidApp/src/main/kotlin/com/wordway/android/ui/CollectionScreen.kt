@@ -43,6 +43,7 @@ fun CollectionScreen(
     uiState: WordwayUiState,
     viewModel: WordwayViewModel,
     ttsOrchestrator: TtsOrchestrator,
+    onShareCardToFriends: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var selectedMastery by remember { mutableStateOf<Mastery?>(null) }
@@ -169,6 +170,11 @@ fun CollectionScreen(
                                 },
                             ) {
                                 Text("Nghe")
+                            }
+                            if (card.isEligibleForDirectMoment) {
+                                OutlinedButton(onClick = { onShareCardToFriends(card.id) }) {
+                                    Text("Gửi bạn")
+                                }
                             }
                             TextButton(
                                 onClick = {

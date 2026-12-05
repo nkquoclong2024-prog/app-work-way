@@ -30,6 +30,22 @@ import com.wordway.shared.core.minigame.MinigameKind
 import com.wordway.shared.core.minigame.MinigamePreferences
 import com.wordway.shared.core.minigame.MinigameQuestion
 import com.wordway.shared.core.minigame.MinigameRound
+import com.wordway.shared.core.moments.BlockSenderOutcome
+import com.wordway.shared.core.moments.CachedMoment
+import com.wordway.shared.core.moments.CircleFriend
+import com.wordway.shared.core.moments.DirectMomentTtl
+import com.wordway.shared.core.moments.DrainPendingMomentsResult
+import com.wordway.shared.core.moments.FriendInvite
+import com.wordway.shared.core.moments.MomentAuthProvider
+import com.wordway.shared.core.moments.MomentReportReason
+import com.wordway.shared.core.moments.MomentsAccountState
+import com.wordway.shared.core.moments.PendingMomentSend
+import com.wordway.shared.core.moments.PushTokenPlatform
+import com.wordway.shared.core.moments.SaveMomentOutcome
+import com.wordway.shared.core.moments.SendMomentOutcome
+import com.wordway.shared.core.moments.SentMomentItem
+import com.wordway.shared.core.moments.SquarePhotoPayload
+import com.wordway.shared.core.moments.WidgetMomentSnapshot
 import com.wordway.shared.core.packs.DeviceAssessment
 import com.wordway.shared.core.packs.DeviceCapabilities
 import com.wordway.shared.core.packs.DeviceTierThresholds
@@ -553,6 +569,126 @@ class WordwayViewModel(
     suspend fun withdrawCloudConsent(
         policyVersion: String = WordwayCore.DEFAULT_CONSENT_POLICY_VERSION,
     ): ConsentRecord = core.withdrawCloudConsent(policyVersion = policyVersion)
+
+    fun momentsAccount(): MomentsAccountState = core.momentsAccount()
+
+    fun circleFriends(): List<CircleFriend> = core.circleFriends()
+
+    fun cachedInboxMoments(): List<CachedMoment> = core.cachedInboxMoments()
+
+    fun latestWidgetMoment(): WidgetMomentSnapshot? = core.latestWidgetMoment()
+
+    fun pendingMomentSends(): List<PendingMomentSend> = core.pendingMomentSends()
+
+    suspend fun createMomentsAccount(
+        provider: MomentAuthProvider,
+        providerToken: String,
+        displayName: String,
+        dateOfBirth: String,
+        ageAttested16Plus: Boolean,
+    ): CoreResult<MomentsAccountState> =
+        core
+            .createMomentsAccount(
+                provider = provider,
+                providerToken = providerToken,
+                displayName = displayName,
+                dateOfBirth = dateOfBirth,
+                ageAttested16Plus = ageAttested16Plus,
+            ).also { result -> applyResult(result) }
+
+    suspend fun signInMomentsAccount(
+        provider: MomentAuthProvider,
+        providerToken: String,
+    ): CoreResult<MomentsAccountState> =
+        core
+            .signInMomentsAccount(provider = provider, providerToken = providerToken)
+            .also { result -> applyResult(result) }
+
+    suspend fun deleteMomentsAccount(): CoreResult<Int> =
+        core.deleteMomentsAccount().also { result -> applyResult(result) }
+
+    suspend fun createFriendInvite(): CoreResult<FriendInvite> =
+        core.createFriendInvite().also { result -> applyResult(result) }
+
+    suspend fun acceptFriendInvite(inviteCode: String): CoreResult<CircleFriend> =
+        core.acceptFriendInvite(inviteCode).also { result -> applyResult(result) }
+
+    suspend fun syncCircleFriends(): CoreResult<List<CircleFriend>> =
+        core.syncCircleFriends().also { result -> applyResult(result) }
+
+    suspend fun removeCircleFriend(friendAccountId: String): CoreResult<Unit> =
+        core.removeCircleFriend(friendAccountId).also { result -> applyResult(result) }
+
+    suspend fun sendDirectMoment(
+        cardId: String,
+        photo: SquarePhotoPayload,
+        recipientAccountIds: List<String>,
+        ttl: DirectMomentTtl = DirectMomentTtl.DAYS_7,
+        isOffline: Boolean = false,
+    ): CoreResult<SendMomentOutcome> =
+        core
+            .sendDirectMoment(
+                cardId = cardId,
+                photo = photo,
+                recipientAccountIds = recipientAccountIds,
+                ttl = ttl,
+                isOffline = isOffline,
+            ).also { result -> applyResult(result) }
+
+    suspend fun retryPendingMoments(): CoreResult<DrainPendingMomentsResult> =
+        core.retryPendingMoments().also { result -> applyResult(result) }
+
+    suspend fun refreshMomentsInbox(): CoreResult<List<CachedMoment>> =
+        core.refreshMomentsInbox().also { result -> applyResult(result) }
+
+    suspend fun listSentMoments(): CoreResult<List<SentMomentItem>> =
+        core.listSentMoments().also { result -> applyResult(result) }
+
+    suspend fun updateMomentTtl(
+        momentId: String,
+        ttl: DirectMomentTtl,
+    ): CoreResult<CachedMoment> =
+        core.updateMomentTtl(momentId = momentId, ttl = ttl).also { result -> applyResult(result) }
+
+    suspend fun withdrawMoment(momentId: String): CoreResult<Unit> =
+        core.withdrawMoment(momentId).also { result -> applyResult(result) }
+
+    suspend fun saveReceivedMomentAsCard(
+        momentId: String,
+        createMissingTrack: Boolean = false,
+        defaultLevelForNewTrack: Level = Level.A1,
+        resolution: DuplicateResolution = DuplicateResolution.PromptOnSenseMismatch,
+    ): CoreResult<SaveMomentOutcome> =
+        core
+            .saveReceivedMomentAsCard(
+                momentId = momentId,
+                createMissingTrack = createMissingTrack,
+                defaultLevelForNewTrack = defaultLevelForNewTrack,
+                resolution = resolution,
+            ).also { result -> applyResult(result) }
+
+    suspend fun reportMoment(
+        momentId: String,
+        reason: MomentReportReason,
+        details: String? = null,
+    ): CoreResult<String> =
+        core
+            .reportMoment(momentId = momentId, reason = reason, details = details)
+            .also { result -> applyResult(result) }
+
+    suspend fun blockSender(
+        senderAccountId: String,
+        senderDisplayName: String? = null,
+    ): CoreResult<BlockSenderOutcome> =
+        core
+            .blockSender(senderAccountId = senderAccountId, senderDisplayName = senderDisplayName)
+            .also { result -> applyResult(result) }
+
+    suspend fun registerPushToken(
+        platform: PushTokenPlatform,
+        token: String,
+    ): CoreResult<Unit> =
+        core.registerPushToken(platform = platform, token = token).also { result -> applyResult(result) }
 
     override fun close() {
         unsubscribe()

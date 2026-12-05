@@ -1,0 +1,819 @@
+package com.wordway.shared.core.moments
+
+import com.wordway.shared.contracts.Difficulty
+import com.wordway.shared.contracts.PartOfSpeech
+import com.wordway.shared.core.Clock
+import com.wordway.shared.core.IdGenerator
+import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.RandomUuidGenerator
+import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.cards.CardOrigin
+import com.wordway.shared.core.systemClock
+
+data class MomentsSessionPayload(
+    val accountId: String,
+    val displayName: String,
+    val authProvider: MomentAuthProvider,
+    val accessToken: String,
+    val refreshToken: String,
+    val expiresAtUtcMs: Long,
+    val discoverEnabled: Boolean,
+    val circleCount: Int,
+)
+
+data class MediaUploadTicket(
+    val mediaKey: String,
+    val uploadUrl: String,
+    val expiresAtUtcMs: Long,
+)
+
+data class CreateMomentPayload(
+    val visibility: MomentVisibility,
+    val cardOrigin: CardOrigin,
+    val isLearnerEdited: Boolean,
+    val term: String,
+    val sense: String,
+    val partOfSpeech: PartOfSpeech,
+    val phonetic: String,
+    val topic: String,
+    val difficulty: Difficulty,
+    val targetLanguage: TargetLanguage,
+    val nativeLanguage: LanguageCode,
+    val mediaKey: String,
+    val recipientAccountIds: List<String> = emptyList(),
+    val ttl: DirectMomentTtl = DirectMomentTtl.DAYS_7,
+)
+
+sealed interface MomentsTransportFailure {
+    data object NetworkUnavailable : MomentsTransportFailure
+
+    data class AgeGateUnder16(
+        val message: String,
+    ) : MomentsTransportFailure
+
+    data class AccountSuspended(
+        val message: String,
+    ) : MomentsTransportFailure
+
+    data class CircleLimitReached(
+        val message: String,
+    ) : MomentsTransportFailure
+
+    data class ManualCardNotEligible(
+        val message: String,
+    ) : MomentsTransportFailure
+
+    data class PublicPostingSuspended(
+        val message: String,
+    ) : MomentsTransportFailure
+
+    data class MomentGone(
+        val message: String,
+    ) : MomentsTransportFailure
+
+    data class InvalidMedia(
+        val code: String,
+        val message: String,
+    ) : MomentsTransportFailure
+
+    data class ApiError(
+        val statusCode: Int,
+        val code: String,
+        val message: String,
+    ) : MomentsTransportFailure
+}
+
+sealed interface MomentsTransportResult<out T> {
+    data class Success<T>(
+        val value: T,
+    ) : MomentsTransportResult<T>
+
+    data class Failure(
+        val failure: MomentsTransportFailure,
+    ) : MomentsTransportResult<Nothing>
+}
+
+/**
+ * Network transport seam between KMP `MomentsManager` and `/api/moments/v1` (ADR-0004).
+ */
+interface MomentsTransport {
+    suspend fun createAccount(
+        provider: MomentAuthProvider,
+        providerToken: String,
+        displayName: String,
+        dateOfBirth: String,
+        ageAttested16Plus: Boolean,
+    ): MomentsTransportResult<MomentsSessionPayload>
+
+    suspend fun createSession(
+        provider: MomentAuthProvider,
+        providerToken: String,
+    ): MomentsTransportResult<MomentsSessionPayload>
+
+    suspend fun deleteAccount(accessToken: String): MomentsTransportResult<Int>
+
+    suspend fun createFriendInvite(accessToken: String): MomentsTransportResult<FriendInvite>
+
+    suspend fun acceptFriendInvite(
+        accessToken: String,
+        inviteCode: String,
+    ): MomentsTransportResult<CircleFriend>
+
+    suspend fun removeFriend(
+        accessToken: String,
+        friendAccountId: String,
+    ): MomentsTransportResult<Unit>
+
+    suspend fun listFriends(accessToken: String): MomentsTransportResult<List<CircleFriend>>
+
+    suspend fun requestMediaUpload(
+        accessToken: String,
+        photo: SquarePhotoPayload,
+    ): MomentsTransportResult<MediaUploadTicket>
+
+    suspend fun createMoment(
+        accessToken: String,
+        payload: CreateMomentPayload,
+    ): MomentsTransportResult<CachedMoment>
+
+    suspend fun updateMomentTtl(
+        accessToken: String,
+        momentId: String,
+        ttl: DirectMomentTtl,
+    ): MomentsTransportResult<CachedMoment>
+
+    suspend fun withdrawMoment(
+        accessToken: String,
+        momentId: String,
+    ): MomentsTransportResult<Unit>
+
+    suspend fun listInboxMoments(accessToken: String): MomentsTransportResult<List<CachedMoment>>
+
+    suspend fun listSentMoments(accessToken: String): MomentsTransportResult<List<SentMomentItem>>
+
+    suspend fun recordMomentSave(
+        accessToken: String,
+        momentId: String,
+    ): MomentsTransportResult<Long>
+
+    suspend fun createReport(
+        accessToken: String,
+        targetType: String,
+        targetId: String,
+        reason: MomentReportReason,
+        details: String?,
+    ): MomentsTransportResult<String>
+
+    suspend fun blockAccount(
+        accessToken: String,
+        targetAccountId: String,
+    ): MomentsTransportResult<Boolean>
+
+    suspend fun registerPushToken(
+        accessToken: String,
+        platform: PushTokenPlatform,
+        token: String,
+    ): MomentsTransportResult<Unit>
+}
+
+/**
+ * Deterministic in-memory `/api/moments/v1` transport used for KMP unit tests and local demos.
+ * Mirrors all server invariants: 16+ age gate, 20-friend symmetric Circle, square-photo-only upload,
+ * withdrawal -> MOMENT_GONE, and atomic block friendship severing.
+ */
+class InMemoryDemoMomentsTransport(
+    private val clock: Clock = systemClock(),
+    private val idGenerator: IdGenerator = RandomUuidGenerator,
+) : MomentsTransport {
+    var simulateOffline: Boolean = false
+
+    private data class AccountRec(
+        val accountId: String,
+        val providerKey: String,
+        val provider: MomentAuthProvider,
+        val displayName: String,
+        var suspended: Boolean = false,
+        var deleted: Boolean = false,
+        var discoverEnabled: Boolean = false,
+    )
+
+    private data class InviteRec(
+        val code: String,
+        val inviterAccountId: String,
+        val expiresAtUtcMs: Long,
+        var used: Boolean = false,
+    )
+
+    private data class MomentRec(
+        var moment: CachedMoment,
+        val recipientAccountIds: List<String>,
+        var withdrawn: Boolean = false,
+        val saves: MutableMap<String, Long> = mutableMapOf(),
+    )
+
+    private val accounts = mutableMapOf<String, AccountRec>()
+    private val accountsByProvider = mutableMapOf<String, String>()
+    private val sessions = mutableMapOf<String, String>()
+    private val invites = mutableMapOf<String, InviteRec>()
+    private val friends = mutableMapOf<String, MutableSet<String>>()
+    private val friendshipMeta = mutableMapOf<String, Pair<String, Long>>()
+    private val blocks = mutableMapOf<String, MutableSet<String>>()
+    private val mediaOwners = mutableMapOf<String, Pair<String, Boolean>>()
+    private val moments = mutableMapOf<String, MomentRec>()
+    private val reports = mutableListOf<String>()
+    private val pushTokens = mutableMapOf<String, MutableMap<PushTokenPlatform, String>>()
+
+    fun seedFriendMoment(
+        senderAccountId: String,
+        senderDisplayName: String,
+        recipientAccountId: String,
+        term: String,
+        sense: String,
+        partOfSpeech: PartOfSpeech = PartOfSpeech.NOUN,
+        phonetic: String = "/$term/",
+        topic: String = "daily",
+        difficulty: Difficulty = Difficulty.A2,
+        targetLanguage: TargetLanguage = TargetLanguage.EN,
+        photoUrl: String = "https://cdn.wordway.app/demo/$term.webp",
+        ttl: DirectMomentTtl = DirectMomentTtl.DAYS_7,
+        ensureFriends: Boolean = true,
+    ): CachedMoment {
+        if (!accounts.containsKey(senderAccountId)) {
+            accounts[senderAccountId] =
+                AccountRec(
+                    accountId = senderAccountId,
+                    providerKey = "seed:$senderAccountId",
+                    provider = MomentAuthProvider.EMAIL_OTP,
+                    displayName = senderDisplayName,
+                )
+        }
+        if (ensureFriends) {
+            connectAccounts(senderAccountId, recipientAccountId)
+        }
+        val now = clock.utcMs
+        val momentId = idGenerator.nextId()
+        val cached =
+            CachedMoment(
+                momentId = momentId,
+                senderAccountId = senderAccountId,
+                senderDisplayName = senderDisplayName,
+                visibility = MomentVisibility.DIRECT,
+                term = term,
+                sense = sense,
+                partOfSpeech = partOfSpeech,
+                phonetic = phonetic,
+                topic = topic,
+                difficulty = difficulty,
+                targetLanguage = targetLanguage,
+                nativeLanguage = LanguageCode.VI,
+                photoUrl = photoUrl,
+                moderationStatus = MomentModerationStatus.APPROVED,
+                createdAtUtcMs = now,
+                expiresAtUtcMs = now + ttl.durationMs,
+            )
+        moments[momentId] = MomentRec(moment = cached, recipientAccountIds = listOf(recipientAccountId))
+        return cached
+    }
+
+    fun withdrawMomentAsServer(momentId: String) {
+        moments[momentId]?.withdrawn = true
+    }
+
+    fun suspendAccountAsServer(accountId: String) {
+        accounts[accountId]?.suspended = true
+        moments.values.filter { it.moment.senderAccountId == accountId }.forEach { it.withdrawn = true }
+    }
+
+    fun reportCount(): Int = reports.size
+
+    fun registeredPushToken(
+        accountId: String,
+        platform: PushTokenPlatform,
+    ): String? = pushTokens[accountId]?.get(platform)
+
+    private fun pairKey(
+        a: String,
+        b: String,
+    ): String = if (a < b) "$a:$b" else "$b:$a"
+
+    private fun friendSet(accountId: String): MutableSet<String> = friends.getOrPut(accountId) { mutableSetOf() }
+
+    private fun blockSet(accountId: String): MutableSet<String> = blocks.getOrPut(accountId) { mutableSetOf() }
+
+    private fun isBlockedEitherWay(
+        a: String,
+        b: String,
+    ): Boolean = blockSet(a).contains(b) || blockSet(b).contains(a)
+
+    private fun connectAccounts(
+        a: String,
+        b: String,
+    ): Pair<String, Long> {
+        friendSet(a).add(b)
+        friendSet(b).add(a)
+        val key = pairKey(a, b)
+        return friendshipMeta.getOrPut(key) { idGenerator.nextId() to clock.utcMs }
+    }
+
+    private fun requireAccount(accessToken: String): MomentsTransportResult<AccountRec> {
+        if (simulateOffline) {
+            return MomentsTransportResult.Failure(MomentsTransportFailure.NetworkUnavailable)
+        }
+        val accountId =
+            sessions[accessToken]
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Invalid session"),
+                )
+        val account =
+            accounts[accountId]
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Account missing"),
+                )
+        if (account.deleted) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Account deleted"),
+            )
+        }
+        if (account.suspended) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.AccountSuspended("Account is suspended"),
+            )
+        }
+        return MomentsTransportResult.Success(account)
+    }
+
+    override suspend fun createAccount(
+        provider: MomentAuthProvider,
+        providerToken: String,
+        displayName: String,
+        dateOfBirth: String,
+        ageAttested16Plus: Boolean,
+    ): MomentsTransportResult<MomentsSessionPayload> {
+        if (simulateOffline) {
+            return MomentsTransportResult.Failure(MomentsTransportFailure.NetworkUnavailable)
+        }
+        val age =
+            MomentsAgeCalculator.completedAgeYearsUtc(dateOfBirth, clock.utcMs)
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.ApiError(400, "BAD_REQUEST", "Invalid date of birth"),
+                )
+        if (age < MomentsAccountState.MINIMUM_AGE_YEARS || !ageAttested16Plus) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.AgeGateUnder16("Wordway Moments requires age 16+"),
+            )
+        }
+        val providerKey = "${provider.name}:${providerToken.trim()}"
+        val accountId = idGenerator.nextId()
+        val rec =
+            AccountRec(
+                accountId = accountId,
+                providerKey = providerKey,
+                provider = provider,
+                displayName = displayName.trim(),
+            )
+        accounts[accountId] = rec
+        accountsByProvider[providerKey] = accountId
+        return issueSession(rec)
+    }
+
+    override suspend fun createSession(
+        provider: MomentAuthProvider,
+        providerToken: String,
+    ): MomentsTransportResult<MomentsSessionPayload> {
+        if (simulateOffline) {
+            return MomentsTransportResult.Failure(MomentsTransportFailure.NetworkUnavailable)
+        }
+        val key = "${provider.name}:${providerToken.trim()}"
+        val accountId =
+            accountsByProvider[key]
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Account not found"),
+                )
+        val rec = accounts[accountId]!!
+        if (rec.deleted) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Account deleted"),
+            )
+        }
+        if (rec.suspended) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.AccountSuspended("Account is suspended"),
+            )
+        }
+        return issueSession(rec)
+    }
+
+    private fun issueSession(rec: AccountRec): MomentsTransportResult<MomentsSessionPayload> {
+        val token = "tok_${idGenerator.nextId()}"
+        sessions[token] = rec.accountId
+        return MomentsTransportResult.Success(
+            MomentsSessionPayload(
+                accountId = rec.accountId,
+                displayName = rec.displayName,
+                authProvider = rec.provider,
+                accessToken = token,
+                refreshToken = "ref_${idGenerator.nextId()}",
+                expiresAtUtcMs = clock.utcMs + 86_400_000L,
+                discoverEnabled = rec.discoverEnabled,
+                circleCount = friendSet(rec.accountId).size,
+            ),
+        )
+    }
+
+    override suspend fun deleteAccount(accessToken: String): MomentsTransportResult<Int> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        acc.deleted = true
+        accountsByProvider.remove(acc.providerKey)
+        sessions.entries.removeAll { it.value == acc.accountId }
+        friendSet(acc.accountId).toList().forEach { fid ->
+            friendSet(acc.accountId).remove(fid)
+            friendSet(fid).remove(acc.accountId)
+            friendshipMeta.remove(pairKey(acc.accountId, fid))
+        }
+        moments.values.filter { it.moment.senderAccountId == acc.accountId }.forEach { it.withdrawn = true }
+        return MomentsTransportResult.Success(24)
+    }
+
+    override suspend fun createFriendInvite(accessToken: String): MomentsTransportResult<FriendInvite> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        if (friendSet(acc.accountId).size >= MomentsAccountState.CIRCLE_LIMIT) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.CircleLimitReached("Circle limit of 20 reached"),
+            )
+        }
+        val code = "ww-${idGenerator.nextId().take(8)}"
+        val expiresAt = clock.utcMs + 7L * 86_400_000L
+        invites[code] = InviteRec(code = code, inviterAccountId = acc.accountId, expiresAtUtcMs = expiresAt)
+        return MomentsTransportResult.Success(
+            FriendInvite(
+                inviteCode = code,
+                inviteUrl = "https://wordway.app/invite/$code",
+                expiresAtUtcMs = expiresAt,
+            ),
+        )
+    }
+
+    override suspend fun acceptFriendInvite(
+        accessToken: String,
+        inviteCode: String,
+    ): MomentsTransportResult<CircleFriend> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        val invite =
+            invites[inviteCode.trim()]
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.ApiError(404, "NOT_FOUND", "Invite not found"),
+                )
+        if (invite.used || invite.expiresAtUtcMs <= clock.utcMs) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.ApiError(404, "NOT_FOUND", "Invite expired"),
+            )
+        }
+        val inviter =
+            accounts[invite.inviterAccountId]
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.ApiError(404, "NOT_FOUND", "Inviter missing"),
+                )
+        if (inviter.accountId == acc.accountId) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.ApiError(400, "BAD_REQUEST", "Cannot accept own invite"),
+            )
+        }
+        if (isBlockedEitherWay(inviter.accountId, acc.accountId)) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.ApiError(403, "FORBIDDEN", "Blocked relationship"),
+            )
+        }
+        if (friendSet(inviter.accountId).size >= MomentsAccountState.CIRCLE_LIMIT ||
+            friendSet(acc.accountId).size >= MomentsAccountState.CIRCLE_LIMIT
+        ) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.CircleLimitReached("Circle limit of 20 reached"),
+            )
+        }
+        val (friendshipId, createdAt) = connectAccounts(inviter.accountId, acc.accountId)
+        invite.used = true
+        return MomentsTransportResult.Success(
+            CircleFriend(
+                friendshipId = friendshipId,
+                accountId = inviter.accountId,
+                displayName = inviter.displayName,
+                createdAtUtcMs = createdAt,
+            ),
+        )
+    }
+
+    override suspend fun removeFriend(
+        accessToken: String,
+        friendAccountId: String,
+    ): MomentsTransportResult<Unit> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        friendSet(acc.accountId).remove(friendAccountId)
+        friendSet(friendAccountId).remove(acc.accountId)
+        friendshipMeta.remove(pairKey(acc.accountId, friendAccountId))
+        return MomentsTransportResult.Success(Unit)
+    }
+
+    override suspend fun listFriends(accessToken: String): MomentsTransportResult<List<CircleFriend>> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        val list =
+            friendSet(acc.accountId).mapNotNull { fid ->
+                val friendAcc = accounts[fid] ?: return@mapNotNull null
+                val (fsId, createdAt) = friendshipMeta[pairKey(acc.accountId, fid)] ?: ("fs-$fid" to clock.utcMs)
+                CircleFriend(
+                    friendshipId = fsId,
+                    accountId = friendAcc.accountId,
+                    displayName = friendAcc.displayName,
+                    createdAtUtcMs = createdAt,
+                )
+            }
+        return MomentsTransportResult.Success(list.sortedBy { it.displayName })
+    }
+
+    override suspend fun requestMediaUpload(
+        accessToken: String,
+        photo: SquarePhotoPayload,
+    ): MomentsTransportResult<MediaUploadTicket> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        val error = photo.validateFor(MomentVisibility.DIRECT)
+        if (error != null) {
+            val code =
+                if (photo.contentType != "image/webp" && photo.contentType != "image/jpeg") {
+                    "UNSUPPORTED_MEDIA_TYPE"
+                } else {
+                    "INVALID_MEDIA_DIMENSIONS"
+                }
+            return MomentsTransportResult.Failure(MomentsTransportFailure.InvalidMedia(code, error))
+        }
+        val mediaKey = "moments/${acc.accountId}/${idGenerator.nextId()}.webp"
+        mediaOwners[mediaKey] = acc.accountId to photo.facePlateBlurApplied
+        return MomentsTransportResult.Success(
+            MediaUploadTicket(
+                mediaKey = mediaKey,
+                uploadUrl = "https://cdn.wordway.app/upload/$mediaKey",
+                expiresAtUtcMs = clock.utcMs + 900_000L,
+            ),
+        )
+    }
+
+    override suspend fun createMoment(
+        accessToken: String,
+        payload: CreateMomentPayload,
+    ): MomentsTransportResult<CachedMoment> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        if (payload.visibility == MomentVisibility.PUBLIC && payload.cardOrigin == CardOrigin.MANUAL) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.ManualCardNotEligible("Manual cards cannot be published publicly"),
+            )
+        }
+        val media = mediaOwners[payload.mediaKey]
+        if (media == null || media.first != acc.accountId) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.ApiError(400, "BAD_REQUEST", "Invalid mediaKey"),
+            )
+        }
+        if (payload.visibility == MomentVisibility.DIRECT) {
+            val myFriends = friendSet(acc.accountId)
+            if (payload.recipientAccountIds.isEmpty() ||
+                payload.recipientAccountIds.any { !myFriends.contains(it) || isBlockedEitherWay(acc.accountId, it) }
+            ) {
+                return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.ApiError(422, "FORBIDDEN", "Recipients must be Circle friends"),
+                )
+            }
+        }
+        val now = clock.utcMs
+        val momentId = idGenerator.nextId()
+        val expiresAt =
+            if (payload.visibility == MomentVisibility.DIRECT) {
+                now + payload.ttl.durationMs
+            } else {
+                null
+            }
+        val cached =
+            CachedMoment(
+                momentId = momentId,
+                senderAccountId = acc.accountId,
+                senderDisplayName = acc.displayName,
+                visibility = payload.visibility,
+                term = payload.term,
+                sense = payload.sense,
+                partOfSpeech = payload.partOfSpeech,
+                phonetic = payload.phonetic,
+                topic = payload.topic,
+                difficulty = payload.difficulty,
+                targetLanguage = payload.targetLanguage,
+                nativeLanguage = payload.nativeLanguage,
+                photoUrl = "https://cdn.wordway.app/${payload.mediaKey}",
+                moderationStatus = MomentModerationStatus.APPROVED,
+                createdAtUtcMs = now,
+                expiresAtUtcMs = expiresAt,
+            )
+        moments[momentId] = MomentRec(moment = cached, recipientAccountIds = payload.recipientAccountIds)
+        return MomentsTransportResult.Success(cached)
+    }
+
+    override suspend fun updateMomentTtl(
+        accessToken: String,
+        momentId: String,
+        ttl: DirectMomentTtl,
+    ): MomentsTransportResult<CachedMoment> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        val rec =
+            moments[momentId]?.takeIf { !it.withdrawn }
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.ApiError(404, "NOT_FOUND", "Moment not found"),
+                )
+        if (rec.moment.senderAccountId != acc.accountId) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.ApiError(403, "FORBIDDEN", "Not owner"),
+            )
+        }
+        rec.moment = rec.moment.copy(expiresAtUtcMs = rec.moment.createdAtUtcMs + ttl.durationMs)
+        return MomentsTransportResult.Success(rec.moment)
+    }
+
+    override suspend fun withdrawMoment(
+        accessToken: String,
+        momentId: String,
+    ): MomentsTransportResult<Unit> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        val rec =
+            moments[momentId]?.takeIf { !it.withdrawn }
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.ApiError(404, "NOT_FOUND", "Moment not found"),
+                )
+        if (rec.moment.senderAccountId != acc.accountId) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.ApiError(403, "FORBIDDEN", "Not owner"),
+            )
+        }
+        rec.withdrawn = true
+        return MomentsTransportResult.Success(Unit)
+    }
+
+    override suspend fun listInboxMoments(accessToken: String): MomentsTransportResult<List<CachedMoment>> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        val now = clock.utcMs
+        val myFriends = friendSet(acc.accountId)
+        val active =
+            moments.values
+                .filter { rec ->
+                    val m = rec.moment
+                    !rec.withdrawn &&
+                        m.visibility == MomentVisibility.DIRECT &&
+                        m.moderationStatus == MomentModerationStatus.APPROVED &&
+                        (m.expiresAtUtcMs == null || m.expiresAtUtcMs > now) &&
+                        rec.recipientAccountIds.contains(acc.accountId) &&
+                        m.senderAccountId != null &&
+                        myFriends.contains(m.senderAccountId) &&
+                        !isBlockedEitherWay(acc.accountId, m.senderAccountId) &&
+                        accounts[m.senderAccountId]?.let { !it.deleted && !it.suspended } == true
+                }.map { it.moment }
+                .sortedByDescending { it.createdAtUtcMs }
+        return MomentsTransportResult.Success(active)
+    }
+
+    override suspend fun listSentMoments(accessToken: String): MomentsTransportResult<List<SentMomentItem>> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        val sent =
+            moments.values
+                .filter { !it.withdrawn && it.moment.senderAccountId == acc.accountId }
+                .sortedByDescending { it.moment.createdAtUtcMs }
+                .map { rec ->
+                    val savedBy =
+                        if (rec.moment.visibility == MomentVisibility.DIRECT) {
+                            rec.saves.mapNotNull { (saverId, savedAt) ->
+                                val saver = accounts[saverId] ?: return@mapNotNull null
+                                FriendSaveInfo(
+                                    accountId = saver.accountId,
+                                    displayName = saver.displayName,
+                                    savedAtUtcMs = savedAt,
+                                )
+                            }
+                        } else {
+                            emptyList()
+                        }
+                    SentMomentItem(
+                        moment = rec.moment,
+                        saveCount = rec.saves.size,
+                        savedByFriends = savedBy,
+                    )
+                }
+        return MomentsTransportResult.Success(sent)
+    }
+
+    override suspend fun recordMomentSave(
+        accessToken: String,
+        momentId: String,
+    ): MomentsTransportResult<Long> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        val rec = moments[momentId]
+        val now = clock.utcMs
+        val expiresAt = rec?.moment?.expiresAtUtcMs
+        if (rec == null ||
+            rec.withdrawn ||
+            rec.moment.moderationStatus != MomentModerationStatus.APPROVED ||
+            (expiresAt != null && expiresAt <= now)
+        ) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.MomentGone("Moment is no longer available"),
+            )
+        }
+        val savedAt = rec.saves.getOrPut(acc.accountId) { now }
+        return MomentsTransportResult.Success(savedAt)
+    }
+
+    override suspend fun createReport(
+        accessToken: String,
+        targetType: String,
+        targetId: String,
+        reason: MomentReportReason,
+        details: String?,
+    ): MomentsTransportResult<String> {
+        when (val res = requireAccount(accessToken)) {
+            is MomentsTransportResult.Success -> Unit
+            is MomentsTransportResult.Failure -> return res
+        }
+        val reportId = idGenerator.nextId()
+        reports.add("$reportId:$targetType:$targetId:${reason.name}")
+        return MomentsTransportResult.Success(reportId)
+    }
+
+    override suspend fun blockAccount(
+        accessToken: String,
+        targetAccountId: String,
+    ): MomentsTransportResult<Boolean> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        blockSet(acc.accountId).add(targetAccountId)
+        val severed = friendSet(acc.accountId).remove(targetAccountId)
+        friendSet(targetAccountId).remove(acc.accountId)
+        friendshipMeta.remove(pairKey(acc.accountId, targetAccountId))
+        return MomentsTransportResult.Success(severed)
+    }
+
+    override suspend fun registerPushToken(
+        accessToken: String,
+        platform: PushTokenPlatform,
+        token: String,
+    ): MomentsTransportResult<Unit> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        pushTokens.getOrPut(acc.accountId) { mutableMapOf() }[platform] = token
+        return MomentsTransportResult.Success(Unit)
+    }
+}

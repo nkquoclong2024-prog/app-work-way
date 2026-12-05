@@ -19,6 +19,10 @@ final class WordwayStore: ObservableObject {
     @Published var candidates: [CardCandidate] = []
     @Published var statusNotice: String?
     @Published var isStreaming: Bool = false
+    @Published var latestInviteCode: String?
+    @Published var sentMoments: [SentMomentItem] = []
+    @Published var missingTrackMomentId: String?
+    @Published var missingTrackLanguage: TargetLanguageCode?
 
     init(databaseName: String = "wordway.db") {
         let vm = WordwayIosFactory.shared.createOfflineDemoViewModel(databaseName: databaseName)
@@ -43,6 +47,7 @@ final class WordwayStore: ObservableObject {
             guard let self else { return }
             for await nextState in vm.uiState {
                 self.uiState = nextState
+                self.syncWidgetCache(nextState.latestWidgetMoment)
             }
         }
     }
@@ -136,5 +141,184 @@ final class WordwayStore: ObservableObject {
         let homeUrl = URL(fileURLWithPath: NSHomeDirectory())
         let values = try? homeUrl.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return values?.volumeAvailableCapacityForImportantUsage ?? 0
+    }
+
+    // MARK: - M4 Direct Moments, Symmetric Circle & Safety (EPIC-07)
+
+    private func syncWidgetCache(_ snapshot: WidgetMomentSnapshot?) {
+        guard let snap = snapshot else {
+            WordwayMomentWidgetStore.save(nil)
+            return
+        }
+        WordwayMomentWidgetStore.save(
+            WordwayWidgetMomentPayload(
+                momentId: snap.momentId,
+                senderDisplayName: snap.senderDisplayName,
+                term: snap.term,
+                sense: snap.sense,
+                phonetic: snap.phonetic,
+                targetLanguageIso: snap.targetLanguage.isoCode,
+                deepLinkUri: snap.deepLinkUri
+            )
+        )
+    }
+
+    func createMomentsAccount(
+        provider: MomentAuthProvider,
+        providerToken: String,
+        displayName: String,
+        dateOfBirth: String,
+        ageAttested16Plus: Bool
+    ) {
+        Task {
+            let res = try? await viewModel.createMomentsAccount(
+                provider: provider,
+                providerToken: providerToken,
+                displayName: displayName,
+                dateOfBirth: dateOfBirth,
+                ageAttested16Plus: ageAttested16Plus
+            )
+            if let ok = res as? CoreResultSuccess<MomentsAccountState>, let value = ok.value {
+                statusNotice = "Đã mở Wordway Moments cho \(value.displayName ?? displayName)."
+            } else {
+                statusNotice = "Không thể kích hoạt Moments — kiểm tra điều kiện 16+."
+            }
+        }
+    }
+
+    func createFriendInvite() {
+        Task {
+            let res = try? await viewModel.createFriendInvite()
+            if let ok = res as? CoreResultSuccess<FriendInvite>, let invite = ok.value {
+                latestInviteCode = invite.inviteCode
+                statusNotice = "Mã mời Circle: \(invite.inviteCode)"
+            }
+        }
+    }
+
+    func acceptFriendInvite(code: String) {
+        Task {
+            let res = try? await viewModel.acceptFriendInvite(inviteCode: code)
+            if let ok = res as? CoreResultSuccess<CircleFriend>, let friend = ok.value {
+                statusNotice = "Đã kết bạn 2 chiều với \(friend.displayName)."
+            }
+        }
+    }
+
+    func removeCircleFriend(accountId: String) {
+        Task {
+            _ = try? await viewModel.removeCircleFriend(friendAccountId: accountId)
+            statusNotice = "Đã hủy kết bạn 2 chiều."
+        }
+    }
+
+    func refreshMoments() {
+        Task {
+            _ = try? await viewModel.refreshMomentsInbox()
+            let sentRes = try? await viewModel.listSentMoments()
+            if let ok = sentRes as? CoreResultSuccess<NSArray>, let items = ok.value as? [SentMomentItem] {
+                sentMoments = items
+            }
+            statusNotice = "Đã đồng bộ hộp thư & widget Moments."
+        }
+    }
+
+    func sendDirectMoment(
+        cardId: String,
+        recipientIds: [String],
+        ttl: DirectMomentTtl,
+        applyBlur: Bool
+    ) {
+        Task {
+            let demoDigest = String(repeating: "a", count: 64)
+            let photo = SquarePhotoPayload(
+                localUri: "demo://moments/square_\(cardId).webp",
+                contentType: "image/webp",
+                widthPx: 1080,
+                heightPx: 1080,
+                byteSize: 64000,
+                sha256: demoDigest,
+                exifStripped: true,
+                facePlateBlurApplied: applyBlur
+            )
+            let res = try? await viewModel.sendDirectMoment(
+                cardId: cardId,
+                photo: photo,
+                recipientAccountIds: recipientIds,
+                ttl: ttl,
+                isOffline: false
+            )
+            if res is CoreResultSuccess<SendMomentOutcome> {
+                statusNotice = "Đã gửi DirectMoment (ảnh vuông, không gửi Mastery/audio)."
+                refreshMoments()
+            }
+        }
+    }
+
+    func retryPendingMoments() {
+        Task {
+            _ = try? await viewModel.retryPendingMoments()
+            statusNotice = "Đã thử gửi lại các Moment đang chờ."
+        }
+    }
+
+    func saveReceivedMoment(momentId: String, createMissingTrack: Bool = false) {
+        Task {
+            let res = try? await viewModel.saveReceivedMomentAsCard(
+                momentId: momentId,
+                createMissingTrack: createMissingTrack,
+                defaultLevelForNewTrack: Level.a1,
+                resolution: DuplicateResolutionPromptOnSenseMismatch.shared
+            )
+            if let ok = res as? CoreResultSuccess<SaveMomentOutcome>, let outcome = ok.value {
+                if let saved = outcome as? SaveMomentOutcomeSaved {
+                    statusNotice = "Đã lưu thẻ độc lập '\(saved.card.term)'."
+                    missingTrackMomentId = nil
+                    missingTrackLanguage = nil
+                } else if let required = outcome as? SaveMomentOutcomeTrackRequired {
+                    missingTrackMomentId = required.momentId
+                    missingTrackLanguage = required.targetLanguage
+                }
+            }
+        }
+    }
+
+    func reportMoment(momentId: String) {
+        Task {
+            _ = try? await viewModel.reportMoment(
+                momentId: momentId,
+                reason: MomentReportReason.nonLearningContent,
+                details: nil
+            )
+            statusNotice = "Đã gửi báo cáo tới hàng đợi MODERATOR."
+        }
+    }
+
+    func blockSender(accountId: String, displayName: String) {
+        Task {
+            let res = try? await viewModel.blockSender(
+                senderAccountId: accountId,
+                senderDisplayName: displayName
+            )
+            if let ok = res as? CoreResultSuccess<BlockSenderOutcome>, let out = ok.value {
+                statusNotice = "Đã chặn \(displayName), gỡ widget và ẩn danh \(out.savedCardsAnonymized) thẻ đã lưu."
+            }
+        }
+    }
+
+    func withdrawMoment(momentId: String) {
+        Task {
+            _ = try? await viewModel.withdrawMoment(momentId: momentId)
+            statusNotice = "Đã thu hồi Moment (ảnh sẽ xóa cứng trong 24h)."
+            refreshMoments()
+        }
+    }
+
+    func deleteMomentsAccount() {
+        Task {
+            _ = try? await viewModel.deleteMomentsAccount()
+            sentMoments = []
+            statusNotice = "Đã xóa tài khoản Moments (xóa ảnh trong 24h). Thẻ học ngoại tuyến vẫn còn nguyên."
+        }
     }
 }

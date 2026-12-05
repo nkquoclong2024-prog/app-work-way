@@ -6,18 +6,22 @@ export interface MomentsModuleManifest {
   readonly symmetricCircle: true;
 }
 
-const MINIMUM_MOMENTS_ACCOUNT_AGE = 16;
-
 export function getMomentsModuleManifest(): MomentsModuleManifest {
   return {
     name: "moments",
     apiPrefix: "/api/moments/v1",
     requiresAccount: true,
-    minimumAgeYears: MINIMUM_MOMENTS_ACCOUNT_AGE,
+    minimumAgeYears: 16,
     symmetricCircle: true,
   };
 }
 
 export function isEligibleForMomentsAccount(ageYears: number): boolean {
-  return Number.isFinite(ageYears) && ageYears >= MINIMUM_MOMENTS_ACCOUNT_AGE;
+  return Number.isFinite(ageYears) && ageYears >= 16;
 }
+
+export * from "./types.js";
+export * from "./security.js";
+export * from "./moderation.js";
+export * from "./service.js";
+export * from "./server.js";

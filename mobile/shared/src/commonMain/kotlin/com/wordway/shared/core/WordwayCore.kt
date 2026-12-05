@@ -39,6 +39,24 @@ import com.wordway.shared.core.minigame.MinigameKind
 import com.wordway.shared.core.minigame.MinigamePreferences
 import com.wordway.shared.core.minigame.MinigameQuestion
 import com.wordway.shared.core.minigame.MinigameRound
+import com.wordway.shared.core.moments.BlockSenderOutcome
+import com.wordway.shared.core.moments.CachedMoment
+import com.wordway.shared.core.moments.CircleFriend
+import com.wordway.shared.core.moments.DirectMomentTtl
+import com.wordway.shared.core.moments.DrainPendingMomentsResult
+import com.wordway.shared.core.moments.FriendInvite
+import com.wordway.shared.core.moments.MomentAuthProvider
+import com.wordway.shared.core.moments.MomentReportReason
+import com.wordway.shared.core.moments.MomentsAccountState
+import com.wordway.shared.core.moments.MomentsManager
+import com.wordway.shared.core.moments.MomentsTransport
+import com.wordway.shared.core.moments.PendingMomentSend
+import com.wordway.shared.core.moments.PushTokenPlatform
+import com.wordway.shared.core.moments.SaveMomentOutcome
+import com.wordway.shared.core.moments.SendMomentOutcome
+import com.wordway.shared.core.moments.SentMomentItem
+import com.wordway.shared.core.moments.SquarePhotoPayload
+import com.wordway.shared.core.moments.WidgetMomentSnapshot
 import com.wordway.shared.core.packs.DeviceAssessment
 import com.wordway.shared.core.packs.DeviceCapabilities
 import com.wordway.shared.core.packs.DeviceTierClassifier
@@ -85,17 +103,20 @@ class WordwayCore(
     private val clock: Clock = systemClock(),
     private val idGenerator: IdGenerator = RandomUuidGenerator,
     private val engine: Engine? = null,
+    private val momentsTransport: MomentsTransport? = null,
 ) {
     constructor(
         driver: SqlDriver,
         clock: Clock = systemClock(),
         idGenerator: IdGenerator = RandomUuidGenerator,
         engine: Engine? = null,
+        momentsTransport: MomentsTransport? = null,
     ) : this(
         database = createWordwayDatabase(driver),
         clock = clock,
         idGenerator = idGenerator,
         engine = engine,
+        momentsTransport = momentsTransport,
     )
 
     private val learnerId: String
@@ -106,6 +127,7 @@ class WordwayCore(
     private val modelPackManager: ModelPackManager
     private val progressTracker: ProgressTracker
     private val minigameEngine: MinigameEngine
+    private val momentsManager: MomentsManager
     private var latestDeviceAssessment: DeviceAssessment? = null
     private val stateListeners = mutableListOf<(WordwayUiState) -> Unit>()
     private val _state: MutableStateFlow<WordwayUiState>
@@ -181,6 +203,20 @@ class WordwayCore(
                 recordMinigameRecall = { cardId, passed ->
                     recordRecall(cardId = cardId, source = RecallSource.MINIGAME, passed = passed)
                 },
+            )
+        momentsManager =
+            MomentsManager(
+                database = database,
+                learnerId = learnerId,
+                clock = clock,
+                idGenerator = idGenerator,
+                transport = momentsTransport,
+                cardManager = cardManager,
+                allTracks = { tracks() },
+                createTrackForLanguage = { lang, level ->
+                    createTrack(targetLanguage = lang, level = level, activate = false)
+                },
+                refreshState = { refreshState() },
             )
         _state = MutableStateFlow(loadUiState())
     }
@@ -1120,6 +1156,128 @@ class WordwayCore(
         return record
     }
 
+    // --- M4 Direct Moments, Symmetric Circle, Safety & Home-Screen Widgets (EPIC-07, ADR-0004) ---
+
+    fun momentsAccount(): MomentsAccountState = momentsManager.currentAccountState()
+
+    fun circleFriends(): List<CircleFriend> = momentsManager.circleFriends()
+
+    fun cachedInboxMoments(): List<CachedMoment> = momentsManager.cachedInboxMoments()
+
+    fun latestWidgetMoment(): WidgetMomentSnapshot? = momentsManager.latestWidgetMoment()
+
+    fun pendingMomentSends(): List<PendingMomentSend> = momentsManager.pendingMomentSends()
+
+    suspend fun createMomentsAccount(
+        provider: MomentAuthProvider,
+        providerToken: String,
+        displayName: String,
+        dateOfBirth: String,
+        ageAttested16Plus: Boolean,
+    ): CoreResult<MomentsAccountState> =
+        momentsManager.createMomentsAccount(
+            provider = provider,
+            providerToken = providerToken,
+            displayName = displayName,
+            dateOfBirth = dateOfBirth,
+            ageAttested16Plus = ageAttested16Plus,
+        )
+
+    suspend fun signInMomentsAccount(
+        provider: MomentAuthProvider,
+        providerToken: String,
+    ): CoreResult<MomentsAccountState> =
+        momentsManager.signInMomentsAccount(
+            provider = provider,
+            providerToken = providerToken,
+        )
+
+    suspend fun deleteMomentsAccount(): CoreResult<Int> = momentsManager.deleteMomentsAccount()
+
+    suspend fun createFriendInvite(): CoreResult<FriendInvite> = momentsManager.createFriendInvite()
+
+    suspend fun acceptFriendInvite(inviteCode: String): CoreResult<CircleFriend> =
+        momentsManager.acceptFriendInvite(inviteCode)
+
+    suspend fun syncCircleFriends(): CoreResult<List<CircleFriend>> = momentsManager.syncCircleFriends()
+
+    suspend fun removeCircleFriend(friendAccountId: String): CoreResult<Unit> =
+        momentsManager.removeCircleFriend(friendAccountId)
+
+    suspend fun sendDirectMoment(
+        cardId: String,
+        photo: SquarePhotoPayload,
+        recipientAccountIds: List<String>,
+        ttl: DirectMomentTtl = DirectMomentTtl.DAYS_7,
+        isOffline: Boolean = false,
+    ): CoreResult<SendMomentOutcome> {
+        val track = activeTrack() ?: return CoreResult.Failure(CoreError.NoActiveTrack)
+        val targetCard = card(cardId) ?: return CoreResult.Failure(CoreError.CardNotFound(cardId))
+        return momentsManager.sendDirectMoment(
+            card = targetCard,
+            track = track,
+            photo = photo,
+            recipientAccountIds = recipientAccountIds,
+            ttl = ttl,
+            isOffline = isOffline,
+        )
+    }
+
+    suspend fun retryPendingMoments(): CoreResult<DrainPendingMomentsResult> = momentsManager.retryPendingMoments()
+
+    suspend fun refreshMomentsInbox(): CoreResult<List<CachedMoment>> = momentsManager.refreshMomentsInbox()
+
+    suspend fun listSentMoments(): CoreResult<List<SentMomentItem>> = momentsManager.listSentMoments()
+
+    suspend fun updateMomentTtl(
+        momentId: String,
+        ttl: DirectMomentTtl,
+    ): CoreResult<CachedMoment> = momentsManager.updateMomentTtl(momentId = momentId, ttl = ttl)
+
+    suspend fun withdrawMoment(momentId: String): CoreResult<Unit> = momentsManager.withdrawMoment(momentId)
+
+    suspend fun saveReceivedMomentAsCard(
+        momentId: String,
+        createMissingTrack: Boolean = false,
+        defaultLevelForNewTrack: Level = Level.A1,
+        resolution: DuplicateResolution = DuplicateResolution.PromptOnSenseMismatch,
+    ): CoreResult<SaveMomentOutcome> =
+        momentsManager.saveReceivedMomentAsCard(
+            momentId = momentId,
+            createMissingTrack = createMissingTrack,
+            defaultLevelForNewTrack = defaultLevelForNewTrack,
+            resolution = resolution,
+        )
+
+    suspend fun reportMoment(
+        momentId: String,
+        reason: MomentReportReason,
+        details: String? = null,
+    ): CoreResult<String> =
+        momentsManager.reportMoment(
+            momentId = momentId,
+            reason = reason,
+            details = details,
+        )
+
+    suspend fun blockSender(
+        senderAccountId: String,
+        senderDisplayName: String? = null,
+    ): CoreResult<BlockSenderOutcome> =
+        momentsManager.blockSender(
+            senderAccountId = senderAccountId,
+            senderDisplayName = senderDisplayName,
+        )
+
+    suspend fun registerPushToken(
+        platform: PushTokenPlatform,
+        token: String,
+    ): CoreResult<Unit> =
+        momentsManager.registerPushToken(
+            platform = platform,
+            token = token,
+        )
+
     internal fun addStateListener(listener: (WordwayUiState) -> Unit): () -> Unit {
         stateListeners.add(listener)
         return { stateListeners.remove(listener) }
@@ -1188,6 +1346,11 @@ class WordwayCore(
         val masteredCardCount = reviewScheduler.masteredCardCount(activeTrackId)
         val dueReviewCount = reviewScheduler.reviewQueue(activeTrack = activeTrack, limit = null).size
         val streak = streakTracker.currentStreak()
+        val momentsAccount = momentsManager.currentAccountState()
+        val circleFriends = momentsManager.circleFriends()
+        val inboxMoments = momentsManager.cachedInboxMoments()
+        val pendingMomentSends = momentsManager.pendingMomentSends()
+        val latestWidgetMoment = momentsManager.latestWidgetMoment()
 
         return WordwayUiState(
             learner = learner,
@@ -1204,6 +1367,11 @@ class WordwayCore(
             masteredCardCount = masteredCardCount,
             dueReviewCount = dueReviewCount,
             streak = streak,
+            momentsAccount = momentsAccount,
+            circleFriends = circleFriends,
+            inboxMoments = inboxMoments,
+            pendingMomentSends = pendingMomentSends,
+            latestWidgetMoment = latestWidgetMoment,
         )
     }
 

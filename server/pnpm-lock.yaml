@@ -190,6 +190,9 @@ importers:
       '@wordway/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@wordway/moments':
+        specifier: workspace:*
+        version: link:../moments
     devDependencies:
       '@types/node':
         specifier: ^22.15.0
@@ -234,7 +237,14 @@ importers:
         version: 4.1.12(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(yaml@2.9.1))
 
   packages/moments:
+    dependencies:
+      '@wordway/contracts':
+        specifier: workspace:*
+        version: link:../contracts
     devDependencies:
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.7
       vitest:
         specifier: ^4.0.0
         version: 4.1.12(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(yaml@2.9.1))

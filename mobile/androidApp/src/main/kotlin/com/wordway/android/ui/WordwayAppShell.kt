@@ -14,13 +14,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.wordway.android.widget.WordwayMomentWidgetStore
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.speech.TtsOrchestrator
 
@@ -31,6 +34,7 @@ private enum class AppTab(
     COLLECTION("Thẻ"),
     REVIEW("Ôn tập"),
     PROGRESS_PLAY("Chơi"),
+    MOMENTS("Moments"),
     PACKS("Cài đặt"),
 }
 
@@ -45,7 +49,13 @@ fun WordwayAppShell(
     freeStorageBytesProvider: () -> Long,
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
     var activeTab by remember { mutableStateOf(AppTab.ASK) }
+    var pendingShareCardId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(uiState.latestWidgetMoment) {
+        WordwayMomentWidgetStore.syncAndNotify(context, uiState.latestWidgetMoment)
+    }
 
     MaterialTheme {
         Scaffold(
@@ -95,6 +105,10 @@ fun WordwayAppShell(
                                 uiState = uiState,
                                 viewModel = viewModel,
                                 ttsOrchestrator = ttsOrchestrator,
+                                onShareCardToFriends = { cardId ->
+                                    pendingShareCardId = cardId
+                                    activeTab = AppTab.MOMENTS
+                                },
                             )
                         AppTab.REVIEW ->
                             ReviewScreen(
@@ -107,6 +121,14 @@ fun WordwayAppShell(
                                 uiState = uiState,
                                 viewModel = viewModel,
                                 ttsOrchestrator = ttsOrchestrator,
+                            )
+                        AppTab.MOMENTS ->
+                            MomentsScreen(
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                ttsOrchestrator = ttsOrchestrator,
+                                preselectedCardId = pendingShareCardId,
+                                onConsumePreselectedCard = { pendingShareCardId = null },
                             )
                         AppTab.PACKS ->
                             PacksAndSettingsScreen(
