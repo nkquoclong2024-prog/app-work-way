@@ -518,7 +518,22 @@ class WordwayCore(
             actualChecksumSha256 = actualChecksumSha256,
         )
 
-    fun failModelPackDownload(packId: String): CoreResult<ModelPack> = modelPackManager.failDownload(packId)
+    fun failModelPackDownload(packId: String): CoreResult<ModelPack> = modelPackManager.failModelPackDownload(packId)
+
+    fun failModelPackDownload(
+        packId: String,
+        reason: String,
+    ): CoreResult<ModelPack> = modelPackManager.failModelPackDownload(packId = packId, reason = reason)
+
+    fun reconcileModelPackStorage(
+        installedPackIdsOnDisk: Set<String>,
+        partialBytesByPackId: Map<String, Long> = emptyMap(),
+    ) {
+        modelPackManager.reconcileModelPackStorage(
+            installedPackIdsOnDisk = installedPackIdsOnDisk,
+            partialBytesByPackId = partialBytesByPackId,
+        )
+    }
 
     fun removeModelPack(packId: String): CoreResult<Unit> = modelPackManager.removePack(packId)
 

@@ -19,12 +19,16 @@ data class WordwayEndpointConfig(
     val momentsBaseUrl: String? = null,
     val appVersion: String = DEFAULT_APP_VERSION,
     val attestationPlatform: String? = null,
+    val modelPackBaseUrl: String = "",
 ) {
     val isCloudEnabled: Boolean
         get() = cloudBaseUrl != null
 
     val isMomentsEnabled: Boolean
         get() = momentsBaseUrl != null
+
+    val isCustomModelPackMirrorEnabled: Boolean
+        get() = modelPackBaseUrl.isNotBlank()
 
     companion object {
         const val DEFAULT_APP_VERSION = "1.0.0"
@@ -37,12 +41,34 @@ data class WordwayEndpointConfig(
             appVersion: String? = null,
             attestationPlatform: String? = null,
         ): WordwayEndpointConfig =
+            fromRaw(
+                cloudBaseUrl = cloudBaseUrl,
+                momentsBaseUrl = momentsBaseUrl,
+                appVersion = appVersion,
+                attestationPlatform = attestationPlatform,
+                modelPackBaseUrl = null,
+            )
+
+        fun fromRaw(
+            cloudBaseUrl: String?,
+            momentsBaseUrl: String?,
+            appVersion: String? = null,
+            attestationPlatform: String? = null,
+            modelPackBaseUrl: String?,
+        ): WordwayEndpointConfig =
             WordwayEndpointConfig(
                 cloudBaseUrl = normalizeCloudBaseUrl(cloudBaseUrl),
                 momentsBaseUrl = normalizeMomentsApiBaseUrl(momentsBaseUrl),
                 appVersion = appVersion?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_APP_VERSION,
                 attestationPlatform = CloudEngine.normalizeAttestationPlatform(attestationPlatform),
+                modelPackBaseUrl = normalizeModelPackBaseUrl(modelPackBaseUrl),
             )
+
+        /**
+         * Normalizes optional CDN/mirror base URL for 3-tier LiteRT ModelPack downloads.
+         * Returns a trimmed `http://` or `https://` base URL without trailing slash, or `""` when unset/invalid.
+         */
+        fun normalizeModelPackBaseUrl(raw: String?): String = normalizeHttpUrl(raw).orEmpty()
 
         /**
          * Normalizes Cloud origin URL for [CloudEngine] + platform [CloudHttpTransport].
