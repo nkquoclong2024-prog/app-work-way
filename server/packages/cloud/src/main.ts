@@ -8,6 +8,7 @@ import {
   createHmacAttestationVerifier,
   createStaticAdminBearerVerifier,
   OidcJwksAdminAuthVerifier,
+  parseGoogleServiceAccountJson,
   PlayIntegrityAttestationVerifier,
   type AdminAuthVerifier,
   type AppAttestationVerifier,
@@ -17,14 +18,19 @@ import { createCloudHttpServer } from "./server.js";
 import { CloudService, type CloudRateLimitConfig, type CloudServiceOptions } from "./service.js";
 import {
   createIoRedisCommandClient,
+  InMemoryAppAttestKeyStore,
   InMemoryCloudStateStore,
+  RedisAppAttestKeyStore,
   RedisCloudStateStore,
+  type AppAttestKeyStore,
   type CloudStateStore,
+  type RedisCommandClient,
 } from "./state-store.js";
 
 export interface PlayIntegrityEnvConfig {
   readonly packageName: string;
-  readonly accessToken: string;
+  readonly accessToken?: string;
+  readonly serviceAccountJson?: string;
   readonly allowedCertificateSha256Digests?: readonly string[];
 }
 
@@ -153,14 +159,35 @@ export function assertProductionCloudEnv(env: NodeJS.ProcessEnv = process.env): 
     errors.push("WORDWAY_PLAY_INTEGRITY_PACKAGE_NAME is required and cannot be a dev placeholder");
   }
 
-  const playToken =
-    env["WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN"]?.trim() ||
-    env["WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON"]?.trim() ||
-    "";
-  if (!playToken || isPlaceholderEnvValue(playToken)) {
+  const playAccessToken = env["WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN"]?.trim() ?? "";
+  const playServiceAccountJson = env["WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON"]?.trim() ?? "";
+  if (!playAccessToken && !playServiceAccountJson) {
     errors.push(
       "WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN (or WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON) is required and cannot be a dev placeholder",
     );
+  } else {
+    if (playAccessToken) {
+      if (isPlaceholderEnvValue(playAccessToken)) {
+        errors.push("WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN cannot be a dev placeholder");
+      } else if (playAccessToken.startsWith("{")) {
+        errors.push(
+          "WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN must be an OAuth2 access token, not raw service account JSON (use WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON)",
+        );
+      }
+    }
+    if (playServiceAccountJson) {
+      if (isPlaceholderEnvValue(playServiceAccountJson)) {
+        errors.push("WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON cannot be a dev placeholder");
+      } else {
+        try {
+          parseGoogleServiceAccountJson(playServiceAccountJson);
+        } catch {
+          errors.push(
+            "WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON must be valid JSON containing client_email and private_key",
+          );
+        }
+      }
+    }
   }
 
   const teamId = env["WORDWAY_APP_ATTEST_TEAM_ID"]?.trim() ?? "";
@@ -257,15 +284,15 @@ export function parseCloudEnv(env: NodeJS.ProcessEnv = process.env): CloudEnvCon
   }
 
   const playPackage = env["WORDWAY_PLAY_INTEGRITY_PACKAGE_NAME"]?.trim();
-  const playToken =
-    env["WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN"]?.trim() ||
-    env["WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON"]?.trim();
+  const playAccessToken = env["WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN"]?.trim();
+  const playServiceAccountJson = env["WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON"]?.trim();
   const playCertDigests = parseCsvList(env["WORDWAY_PLAY_INTEGRITY_CERT_DIGESTS"]);
   const playIntegrity: PlayIntegrityEnvConfig | undefined =
-    playPackage && playToken
+    playPackage && (playAccessToken || playServiceAccountJson)
       ? {
           packageName: playPackage,
-          accessToken: playToken,
+          ...(playAccessToken ? { accessToken: playAccessToken } : {}),
+          ...(playServiceAccountJson ? { serviceAccountJson: playServiceAccountJson } : {}),
           ...(playCertDigests ? { allowedCertificateSha256Digests: playCertDigests } : {}),
         }
       : undefined;
@@ -337,12 +364,32 @@ export function parseCloudEnv(env: NodeJS.ProcessEnv = process.env): CloudEnvCon
   };
 }
 
+export interface CloudServiceBuildOverrides extends Partial<CloudServiceOptions> {
+  readonly appAttestKeyStore?: AppAttestKeyStore;
+  readonly fetchImpl?: typeof fetch;
+}
+
 export function buildCloudServiceFromEnv(
   env: NodeJS.ProcessEnv = process.env,
-  overrides: Partial<CloudServiceOptions> = {},
+  overrides: CloudServiceBuildOverrides = {},
 ): CloudService {
   const cfg = parseCloudEnv(env);
   const isProd = cfg.nodeEnv === "production";
+
+  let sharedRedisClient: RedisCommandClient | null = null;
+  if (!overrides.stateStore && cfg.redisUrl) {
+    sharedRedisClient = createIoRedisCommandClient(cfg.redisUrl);
+  }
+
+  const stateStore: CloudStateStore =
+    overrides.stateStore ??
+    (sharedRedisClient ? new RedisCloudStateStore(sharedRedisClient) : new InMemoryCloudStateStore());
+
+  const appAttestKeyStore: AppAttestKeyStore =
+    overrides.appAttestKeyStore ??
+    (sharedRedisClient
+      ? new RedisAppAttestKeyStore(sharedRedisClient)
+      : new InMemoryAppAttestKeyStore());
 
   let attestationVerifier: AppAttestationVerifier;
   if (overrides.attestationVerifier) {
@@ -351,16 +398,24 @@ export function buildCloudServiceFromEnv(
     attestationVerifier = new CompositeProductionAttestationVerifier({
       androidVerifier: new PlayIntegrityAttestationVerifier({
         packageName: cfg.playIntegrity.packageName,
-        accessToken: cfg.playIntegrity.accessToken,
+        ...(cfg.playIntegrity.serviceAccountJson
+          ? { serviceAccountJson: cfg.playIntegrity.serviceAccountJson }
+          : cfg.playIntegrity.accessToken
+            ? { accessToken: cfg.playIntegrity.accessToken }
+            : {}),
         ...(cfg.playIntegrity.allowedCertificateSha256Digests
           ? { allowedCertificateSha256Digests: cfg.playIntegrity.allowedCertificateSha256Digests }
           : {}),
+        ...(overrides.fetchImpl ? { fetchImpl: overrides.fetchImpl } : {}),
         ...(overrides.clock ? { clock: overrides.clock } : {}),
       }),
       iosVerifier: new AppAttestVerifier({
         teamId: cfg.appAttest.teamId,
         bundleId: cfg.appAttest.bundleId,
         requireProductionEnvironment: isProd,
+        requirePreRegisteredKey: isProd,
+        keyStore: appAttestKeyStore,
+        nodeEnv: cfg.nodeEnv,
       }),
       nodeEnv: cfg.nodeEnv,
     });
@@ -380,6 +435,7 @@ export function buildCloudServiceFromEnv(
       ...(cfg.oidc.roleClaim ? { roleClaim: cfg.oidc.roleClaim } : {}),
       ...(cfg.oidc.adminRoles ? { adminRoles: cfg.oidc.adminRoles } : {}),
       ...(cfg.oidc.moderatorRoles ? { moderatorRoles: cfg.oidc.moderatorRoles } : {}),
+      ...(overrides.fetchImpl ? { fetchImpl: overrides.fetchImpl } : {}),
       ...(overrides.clock ? { clock: overrides.clock } : {}),
     });
   } else {
@@ -387,12 +443,6 @@ export function buildCloudServiceFromEnv(
       [cfg.adminToken ?? ""]: { subject: "ops@wordway.app", role: "ADMIN" },
     });
   }
-
-  const stateStore: CloudStateStore =
-    overrides.stateStore ??
-    (cfg.redisUrl
-      ? new RedisCloudStateStore(createIoRedisCommandClient(cfg.redisUrl))
-      : new InMemoryCloudStateStore());
 
   const backend =
     overrides.backend ??

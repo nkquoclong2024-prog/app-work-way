@@ -122,6 +122,24 @@ describe("@wordway/cloud fail-fast production boot guards (NODE_ENV=production)"
         REDIS_URL: "http://not-a-redis-url",
       }),
     ).toThrow(/REDIS_URL/i);
+
+    // Rejects raw service-account JSON accidentally placed into WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN
+    expect(() =>
+      assertProductionCloudEnv({
+        ...base,
+        WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN: '{"client_email":"sa@proj.iam","private_key":"pem"}',
+      }),
+    ).toThrow(/WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN|service account/i);
+
+    // Rejects malformed WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON
+    const saOnlyBase = { ...base };
+    delete saOnlyBase["WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN"];
+    expect(() =>
+      assertProductionCloudEnv({
+        ...saOnlyBase,
+        WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON: "not-valid-json",
+      }),
+    ).toThrow(/WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON/i);
   });
 
   it("wires production CompositeProductionAttestationVerifier and OidcJwksAdminAuthVerifier from env and rejects ww-attest.* over HTTP", async () => {

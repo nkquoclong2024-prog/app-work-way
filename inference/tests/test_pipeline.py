@@ -131,3 +131,48 @@ def test_internal_worker_http_server_handles_health_ask_and_pam() -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_internal_worker_http_server_sanitizes_validation_errors_without_echoing_media() -> None:
+    worker = StatelessInferenceWorker()
+    server = create_internal_worker_server(worker, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    secret_photo = base64.b64encode(b"SENSITIVE-LEARNER-FACE-JPEG-BYTES").decode("ascii")
+
+    try:
+        bad_req = urllib.request.Request(
+            f"{base_url}/internal/v1/infer/ask",
+            data=json.dumps(
+                {
+                    "ask_id": "bad-ask-1",
+                    "target_language": "invalid-lang",
+                    "photo_b64": secret_photo,
+                    "unexpected_secret_field": "SECRET-INPUT-VALUE-XYZ",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(bad_req)
+
+        assert exc_info.value.code == 400
+        raw_body = exc_info.value.read().decode("utf-8")
+        assert secret_photo not in raw_body
+        assert "SECRET-INPUT-VALUE-XYZ" not in raw_body
+        assert "invalid-lang" not in raw_body
+
+        parsed = json.loads(raw_body)
+        assert parsed["code"] == "BAD_REQUEST"
+        assert isinstance(parsed.get("errors"), list)
+        assert len(parsed["errors"]) >= 1
+        for entry in parsed["errors"]:
+            assert set(entry.keys()) == {"field", "type"}
+        fields = {entry["field"] for entry in parsed["errors"]}
+        assert "target_language" in fields
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

@@ -94,6 +94,11 @@ export interface RedisCommandClient {
     start: number,
     stop: number,
   ): Promise<readonly { readonly member: string; readonly score: number }[]>;
+  eval?(
+    script: string,
+    keys: readonly string[],
+    args: readonly string[],
+  ): Promise<unknown>;
   ping(): Promise<string>;
   quit(): Promise<void>;
 }
@@ -168,6 +173,13 @@ export function createIoRedisCommandClient(redisOrUrl: Redis | string): RedisCom
         }
       }
       return items;
+    },
+    eval(
+      script: string,
+      keys: readonly string[],
+      args: readonly string[],
+    ): Promise<unknown> {
+      return client.eval(script, keys.length, ...keys, ...args);
     },
     ping(): Promise<string> {
       return client.ping();
@@ -726,5 +738,186 @@ export class RedisCloudStateStore implements CloudStateStore {
 
   async close(): Promise<void> {
     await this.client.quit();
+  }
+}
+
+export interface AppAttestKeyBinding {
+  readonly keyId: string;
+  readonly deviceId: string;
+  readonly lastCounter: number;
+  readonly publicKeyPem?: string;
+  readonly publicKeyJwk?: Record<string, unknown>;
+}
+
+/**
+ * Trusted Apple App Attest key registry and monotonic assertion counter store (ADR-0003).
+ * Persists attested keyId -> (deviceId, public key, lastCounter) bindings across restarts and replicas.
+ */
+export interface AppAttestKeyStore {
+  getKeyBinding(keyId: string): Promise<AppAttestKeyBinding | null>;
+  saveKeyBinding(binding: AppAttestKeyBinding): Promise<void>;
+  advanceCounter(keyId: string, nextCounter: number): Promise<boolean>;
+}
+
+export class InMemoryAppAttestKeyStore implements AppAttestKeyStore {
+  private readonly bindings = new Map<string, AppAttestKeyBinding>();
+
+  async getKeyBinding(keyId: string): Promise<AppAttestKeyBinding | null> {
+    const existing = this.bindings.get(keyId.trim());
+    return existing ? { ...existing } : null;
+  }
+
+  async saveKeyBinding(binding: AppAttestKeyBinding): Promise<void> {
+    const keyId = binding.keyId.trim();
+    const deviceId = binding.deviceId.trim().toLowerCase();
+    this.bindings.set(keyId, {
+      keyId,
+      deviceId,
+      lastCounter: binding.lastCounter,
+      ...(binding.publicKeyPem ? { publicKeyPem: binding.publicKeyPem } : {}),
+      ...(binding.publicKeyJwk ? { publicKeyJwk: { ...binding.publicKeyJwk } } : {}),
+    });
+  }
+
+  async advanceCounter(keyId: string, nextCounter: number): Promise<boolean> {
+    if (!Number.isInteger(nextCounter) || nextCounter < 0) {
+      return false;
+    }
+    const normalizedKeyId = keyId.trim();
+    const existing = this.bindings.get(normalizedKeyId);
+    if (!existing || nextCounter <= existing.lastCounter) {
+      return false;
+    }
+    this.bindings.set(normalizedKeyId, {
+      ...existing,
+      lastCounter: nextCounter,
+    });
+    return true;
+  }
+}
+
+export interface RedisAppAttestKeyStoreOptions {
+  readonly keyPrefix?: string;
+}
+
+const REDIS_ADVANCE_COUNTER_LUA = `
+if redis.call('EXISTS', KEYS[1]) == 0 then
+  return 0
+end
+local cur = tonumber(redis.call('GET', KEYS[2]) or '-1')
+local nxt = tonumber(ARGV[1])
+if not cur or not nxt or nxt <= cur then
+  return 0
+end
+redis.call('SET', KEYS[2], tostring(nxt))
+return 1
+`;
+
+interface PersistedAppAttestKeyRecord {
+  readonly keyId: string;
+  readonly deviceId: string;
+  readonly publicKeyPem?: string;
+  readonly publicKeyJwk?: Record<string, unknown>;
+}
+
+/**
+ * Production Redis-backed AppAttestKeyStore providing durable trusted key registration
+ * and atomic monotonic counter replay protection across Cloud API replicas.
+ */
+export class RedisAppAttestKeyStore implements AppAttestKeyStore {
+  private readonly client: RedisCommandClient;
+  private readonly keyPrefix: string;
+
+  constructor(client: RedisCommandClient, options: RedisAppAttestKeyStoreOptions = {}) {
+    this.client = client;
+    this.keyPrefix = options.keyPrefix ?? "wordway:cloud:";
+  }
+
+  private bindingKey(keyId: string): string {
+    return `${this.keyPrefix}app_attest:key:${keyId.trim()}`;
+  }
+
+  private counterKey(keyId: string): string {
+    return `${this.keyPrefix}app_attest:counter:${keyId.trim()}`;
+  }
+
+  async getKeyBinding(keyId: string): Promise<AppAttestKeyBinding | null> {
+    const normalizedKeyId = keyId.trim();
+    if (!normalizedKeyId) return null;
+    const [rawBinding, rawCounter] = await Promise.all([
+      this.client.get(this.bindingKey(normalizedKeyId)),
+      this.client.get(this.counterKey(normalizedKeyId)),
+    ]);
+    if (!rawBinding) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(rawBinding) as Partial<PersistedAppAttestKeyRecord>;
+      if (typeof parsed.keyId !== "string" || typeof parsed.deviceId !== "string") {
+        return null;
+      }
+      const parsedCounter = rawCounter !== null ? Number.parseInt(rawCounter, 10) : 0;
+      const lastCounter = Number.isInteger(parsedCounter) ? parsedCounter : 0;
+      return {
+        keyId: parsed.keyId,
+        deviceId: parsed.deviceId,
+        lastCounter,
+        ...(typeof parsed.publicKeyPem === "string" ? { publicKeyPem: parsed.publicKeyPem } : {}),
+        ...(typeof parsed.publicKeyJwk === "object" && parsed.publicKeyJwk !== null
+          ? { publicKeyJwk: parsed.publicKeyJwk }
+          : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async saveKeyBinding(binding: AppAttestKeyBinding): Promise<void> {
+    const keyId = binding.keyId.trim();
+    const record: PersistedAppAttestKeyRecord = {
+      keyId,
+      deviceId: binding.deviceId.trim().toLowerCase(),
+      ...(binding.publicKeyPem ? { publicKeyPem: binding.publicKeyPem } : {}),
+      ...(binding.publicKeyJwk ? { publicKeyJwk: { ...binding.publicKeyJwk } } : {}),
+    };
+    await Promise.all([
+      this.client.set(this.bindingKey(keyId), JSON.stringify(record)),
+      this.client.set(this.counterKey(keyId), String(binding.lastCounter)),
+    ]);
+  }
+
+  async advanceCounter(keyId: string, nextCounter: number): Promise<boolean> {
+    if (!Number.isInteger(nextCounter) || nextCounter < 0) {
+      return false;
+    }
+    const normalizedKeyId = keyId.trim();
+    if (!normalizedKeyId) {
+      return false;
+    }
+    const bKey = this.bindingKey(normalizedKeyId);
+    const cKey = this.counterKey(normalizedKeyId);
+
+    if (typeof this.client.eval === "function") {
+      const result = await this.client.eval(
+        REDIS_ADVANCE_COUNTER_LUA,
+        [bKey, cKey],
+        [String(nextCounter)],
+      );
+      return Number(result) === 1;
+    }
+
+    const [rawBinding, rawCounter] = await Promise.all([
+      this.client.get(bKey),
+      this.client.get(cKey),
+    ]);
+    if (!rawBinding) {
+      return false;
+    }
+    const cur = rawCounter !== null ? Number.parseInt(rawCounter, 10) : -1;
+    if (!Number.isInteger(cur) || nextCounter <= cur) {
+      return false;
+    }
+    await this.client.set(cKey, String(nextCounter));
+    return true;
   }
 }

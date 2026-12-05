@@ -1,11 +1,18 @@
 import {
   createHash,
   createHmac,
+  createPrivateKey,
   createPublicKey,
+  createSign,
   timingSafeEqual,
   verify as verifySignature,
   type JsonWebKey,
 } from "node:crypto";
+import {
+  InMemoryAppAttestKeyStore,
+  type AppAttestKeyBinding,
+  type AppAttestKeyStore,
+} from "./state-store.js";
 
 export interface AttestationVerificationResult {
   readonly valid: boolean;
@@ -153,9 +160,143 @@ function isPlayIntegrityNonceBoundToDevice(nonce: string, deviceId: string): boo
   return false;
 }
 
+export interface GoogleServiceAccountCredentials {
+  readonly client_email: string;
+  readonly private_key: string;
+  readonly token_uri?: string;
+}
+
+export interface GoogleServiceAccountTokenProviderOptions {
+  readonly serviceAccountJson: string;
+  readonly scope?: string;
+  readonly tokenUri?: string;
+  readonly fetchImpl?: typeof fetch;
+  readonly clock?: () => Date;
+  readonly refreshSkewSeconds?: number;
+}
+
+const DEFAULT_GOOGLE_OAUTH_TOKEN_URI = "https://oauth2.googleapis.com/token";
+const DEFAULT_PLAY_INTEGRITY_OAUTH_SCOPE = "https://www.googleapis.com/auth/playintegrity";
+
+function normalizePem(rawPem: string): string {
+  return rawPem.trim().replace(/\\n/g, "\n");
+}
+
+function encodeBase64UrlJson(obj: Record<string, unknown>): string {
+  return Buffer.from(JSON.stringify(obj), "utf8").toString("base64url");
+}
+
+export function parseGoogleServiceAccountJson(
+  rawJson: string,
+): GoogleServiceAccountCredentials {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error("Google service account JSON is malformed.");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Google service account JSON must be an object.");
+  }
+  const obj = parsed as Record<string, unknown>;
+  const clientEmail = typeof obj["client_email"] === "string" ? obj["client_email"].trim() : "";
+  const privateKey =
+    typeof obj["private_key"] === "string" ? normalizePem(obj["private_key"]) : "";
+  const tokenUri = typeof obj["token_uri"] === "string" ? obj["token_uri"].trim() : undefined;
+  if (!clientEmail || !privateKey) {
+    throw new Error("Google service account JSON requires client_email and private_key.");
+  }
+  return {
+    client_email: clientEmail,
+    private_key: privateKey,
+    ...(tokenUri ? { token_uri: tokenUri } : {}),
+  };
+}
+
+/**
+ * Exchanges a Google Cloud service-account JSON credential for short-lived OAuth2 Bearer access
+ * tokens using RS256 signed JWT assertions (`urn:ietf:params:oauth:grant-type:jwt-bearer`),
+ * caching the token in memory and refreshing 60s before expiry.
+ */
+export function createGoogleServiceAccountTokenProvider(
+  options: GoogleServiceAccountTokenProviderOptions,
+): () => Promise<string> {
+  const credentials = parseGoogleServiceAccountJson(options.serviceAccountJson);
+  const privateKeyObj = createPrivateKey(credentials.private_key);
+  const scope = (options.scope ?? DEFAULT_PLAY_INTEGRITY_OAUTH_SCOPE).trim();
+  const tokenUri = (options.tokenUri ?? credentials.token_uri ?? DEFAULT_GOOGLE_OAUTH_TOKEN_URI).trim();
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const clock = options.clock ?? (() => new Date());
+  const refreshSkewMs = Math.max(0, options.refreshSkewSeconds ?? 60) * 1000;
+
+  let cached: { readonly accessToken: string; readonly expiresAtMs: number } | null = null;
+
+  return async (): Promise<string> => {
+    const nowMs = clock().getTime();
+    if (cached && nowMs < cached.expiresAtMs - refreshSkewMs) {
+      return cached.accessToken;
+    }
+
+    const nowSec = Math.floor(nowMs / 1000);
+    const header = encodeBase64UrlJson({ alg: "RS256", typ: "JWT" });
+    const claims = encodeBase64UrlJson({
+      iss: credentials.client_email,
+      scope,
+      aud: tokenUri,
+      iat: nowSec,
+      exp: nowSec + 3600,
+    });
+    const signingInput = `${header}.${claims}`;
+    const signer = createSign("RSA-SHA256");
+    signer.update(signingInput);
+    signer.end();
+    const signature = signer.sign(privateKeyObj).toString("base64url");
+    const assertion = `${signingInput}.${signature}`;
+
+    const body = new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion,
+    }).toString();
+
+    const response = await fetchImpl(tokenUri, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body,
+    });
+    if (!response.ok) {
+      throw new Error(`Google OAuth2 token exchange failed with HTTP ${response.status}.`);
+    }
+
+    const payload = (await response.json()) as {
+      readonly access_token?: unknown;
+      readonly expires_in?: unknown;
+    };
+    const accessToken =
+      typeof payload.access_token === "string" ? payload.access_token.trim() : "";
+    if (!accessToken) {
+      throw new Error("Google OAuth2 token response missing access_token.");
+    }
+    const expiresInSec =
+      typeof payload.expires_in === "number" &&
+      Number.isFinite(payload.expires_in) &&
+      payload.expires_in > 0
+        ? payload.expires_in
+        : 3600;
+
+    cached = {
+      accessToken,
+      expiresAtMs: nowMs + expiresInSec * 1000,
+    };
+    return accessToken;
+  };
+}
+
 export interface PlayIntegrityVerifierOptions {
   readonly packageName: string;
   readonly accessToken?: string;
+  readonly serviceAccountJson?: string;
   readonly getAccessToken?: () => Promise<string> | string;
   readonly allowedDeviceVerdicts?: readonly string[];
   readonly allowedCertificateSha256Digests?: readonly string[];
@@ -210,11 +351,24 @@ export class PlayIntegrityAttestationVerifier implements AppAttestationVerifier 
     if (!this.packageName) {
       throw new Error("PlayIntegrityAttestationVerifier requires a non-empty packageName.");
     }
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.clock = options.clock ?? (() => new Date());
+
     const tokenFn =
       options.getAccessToken ??
-      (options.accessToken !== undefined ? () => options.accessToken ?? "" : null);
+      (options.serviceAccountJson?.trim()
+        ? createGoogleServiceAccountTokenProvider({
+            serviceAccountJson: options.serviceAccountJson,
+            fetchImpl: this.fetchImpl,
+            clock: this.clock,
+          })
+        : options.accessToken !== undefined
+          ? () => options.accessToken ?? ""
+          : null);
     if (!tokenFn) {
-      throw new Error("PlayIntegrityAttestationVerifier requires accessToken or getAccessToken.");
+      throw new Error(
+        "PlayIntegrityAttestationVerifier requires serviceAccountJson, getAccessToken, or accessToken.",
+      );
     }
     this.getAccessToken = tokenFn;
     this.allowedDeviceVerdicts = new Set(
@@ -226,8 +380,6 @@ export class PlayIntegrityAttestationVerifier implements AppAttestationVerifier 
       /\/+$/,
       "",
     );
-    this.fetchImpl = options.fetchImpl ?? fetch;
-    this.clock = options.clock ?? (() => new Date());
     this.nonceMatcher = options.nonceMatcher ?? isPlayIntegrityNonceBoundToDevice;
   }
 
@@ -237,9 +389,14 @@ export class PlayIntegrityAttestationVerifier implements AppAttestationVerifier 
       return { valid: false, reason: "Invalid Play Integrity token format." };
     }
 
-    const accessToken = (await this.getAccessToken()).trim();
-    if (!accessToken) {
-      return { valid: false, reason: "Play Integrity verifier missing Google API access token." };
+    let accessToken: string;
+    try {
+      accessToken = (await this.getAccessToken()).trim();
+    } catch {
+      return { valid: false, reason: "Play Integrity OAuth2 access token exchange failed." };
+    }
+    if (!accessToken || accessToken.startsWith("{")) {
+      return { valid: false, reason: "Play Integrity verifier missing valid Google API OAuth access token." };
     }
 
     let response: Response;
@@ -333,6 +490,8 @@ export interface AppAttestVerifiedPayload {
   readonly boundDeviceId?: string;
   readonly counter?: number;
   readonly environment?: "production" | "development";
+  readonly publicKeyPem?: string;
+  readonly publicKeyJwk?: Record<string, unknown>;
   readonly reason?: string;
 }
 
@@ -350,6 +509,9 @@ export interface AppAttestVerifierOptions {
   readonly teamId: string;
   readonly bundleId: string;
   readonly requireProductionEnvironment?: boolean;
+  readonly requirePreRegisteredKey?: boolean;
+  readonly nodeEnv?: string;
+  readonly keyStore?: AppAttestKeyStore;
   readonly assertionDecoder?: AppAttestAssertionDecoder;
 }
 
@@ -364,7 +526,13 @@ interface BuiltInAppAttestEnvelope {
   readonly environment?: unknown;
 }
 
-function verifyBuiltInEs256AppAttestPayload(token: string): AppAttestVerifiedPayload {
+async function verifyBuiltInEs256AppAttestPayload(
+  token: string,
+  options: {
+    readonly requirePreRegisteredKey: boolean;
+    readonly keyStore: AppAttestKeyStore;
+  },
+): Promise<AppAttestVerifiedPayload> {
   let envelope: BuiltInAppAttestEnvelope;
   try {
     const raw = Buffer.from(token, "base64url").toString("utf8");
@@ -424,16 +592,42 @@ function verifyBuiltInEs256AppAttestPayload(token: string): AppAttestVerifiedPay
   const clientDataHash = createHash("sha256").update(clientDataBuf).digest();
   const signedPayload = Buffer.concat([authData, clientDataHash]);
 
+  const registeredBinding = await options.keyStore.getKeyBinding(keyId);
+  let resolvedPem: string | undefined;
+  let resolvedJwk: Record<string, unknown> | undefined;
+
   try {
-    const publicKey =
-      typeof envelope.public_key_pem === "string" && envelope.public_key_pem.trim()
-        ? createPublicKey(envelope.public_key_pem)
-        : typeof envelope.public_key_jwk === "object" && envelope.public_key_jwk !== null
-          ? createPublicKey({
-              key: envelope.public_key_jwk as JsonWebKey,
-              format: "jwk",
-            })
-          : null;
+    let publicKey: ReturnType<typeof createPublicKey> | null = null;
+    if (registeredBinding?.publicKeyPem) {
+      publicKey = createPublicKey(registeredBinding.publicKeyPem);
+      resolvedPem = registeredBinding.publicKeyPem;
+    } else if (registeredBinding?.publicKeyJwk) {
+      publicKey = createPublicKey({
+        key: registeredBinding.publicKeyJwk as JsonWebKey,
+        format: "jwk",
+      });
+      resolvedJwk = registeredBinding.publicKeyJwk;
+    } else if (options.requirePreRegisteredKey) {
+      return {
+        valid: false,
+        reason: "App Attest keyId is not registered in the trusted key registry.",
+      };
+    } else if (registeredBinding) {
+      return {
+        valid: false,
+        reason: "Registered App Attest keyId is missing its attested public key.",
+      };
+    } else if (typeof envelope.public_key_pem === "string" && envelope.public_key_pem.trim()) {
+      publicKey = createPublicKey(envelope.public_key_pem);
+      resolvedPem = envelope.public_key_pem;
+    } else if (typeof envelope.public_key_jwk === "object" && envelope.public_key_jwk !== null) {
+      publicKey = createPublicKey({
+        key: envelope.public_key_jwk as JsonWebKey,
+        format: "jwk",
+      });
+      resolvedJwk = envelope.public_key_jwk as Record<string, unknown>;
+    }
+
     if (!publicKey) {
       return { valid: false, reason: "App Attest assertion missing verification public key." };
     }
@@ -457,21 +651,25 @@ function verifyBuiltInEs256AppAttestPayload(token: string): AppAttestVerifiedPay
     boundDeviceId: clientBoundDeviceId,
     counter,
     environment,
+    ...(resolvedPem ? { publicKeyPem: resolvedPem } : {}),
+    ...(resolvedJwk ? { publicKeyJwk: resolvedJwk } : {}),
   };
 }
 
 /**
  * Verifies Apple App Attest attestation/assertion payloads bound to X-Device-Id,
  * enforcing App ID hash (sha256(teamId.bundleId)), production AAGUID environment,
- * one-to-one keyId-to-device binding, and strictly increasing assertion counters (ADR-0003).
+ * trusted key registry lookup, one-to-one keyId-to-device binding, and strictly increasing
+ * assertion counters persisted in AppAttestKeyStore (ADR-0003).
  */
 export class AppAttestVerifier implements AppAttestationVerifier {
   private readonly teamId: string;
   private readonly bundleId: string;
   private readonly expectedAppIdHashHex: string;
   private readonly requireProductionEnvironment: boolean;
+  private readonly requirePreRegisteredKey: boolean;
+  private readonly keyStore: AppAttestKeyStore;
   private readonly assertionDecoder: AppAttestAssertionDecoder | null;
-  private readonly keyBindings = new Map<string, { readonly deviceId: string; lastCounter: number }>();
 
   constructor(options: AppAttestVerifierOptions) {
     this.teamId = options.teamId.trim();
@@ -482,8 +680,16 @@ export class AppAttestVerifier implements AppAttestationVerifier {
     this.expectedAppIdHashHex = createHash("sha256")
       .update(`${this.teamId}.${this.bundleId}`, "utf8")
       .digest("hex");
+    const effectiveNodeEnv = (options.nodeEnv ?? process.env["NODE_ENV"] ?? "").trim().toLowerCase();
     this.requireProductionEnvironment = options.requireProductionEnvironment ?? true;
+    this.requirePreRegisteredKey =
+      options.requirePreRegisteredKey ?? effectiveNodeEnv === "production";
+    this.keyStore = options.keyStore ?? new InMemoryAppAttestKeyStore();
     this.assertionDecoder = options.assertionDecoder ?? null;
+  }
+
+  async registerKeyBinding(binding: AppAttestKeyBinding): Promise<void> {
+    await this.keyStore.saveKeyBinding(binding);
   }
 
   async verify(deviceId: string, token: string): Promise<AttestationVerificationResult> {
@@ -500,7 +706,10 @@ export class AppAttestVerifier implements AppAttestationVerifier {
           expectedBundleId: this.bundleId,
           expectedAppIdHashHex: this.expectedAppIdHashHex,
         })
-      : verifyBuiltInEs256AppAttestPayload(trimmedToken);
+      : await verifyBuiltInEs256AppAttestPayload(trimmedToken, {
+          requirePreRegisteredKey: this.requirePreRegisteredKey,
+          keyStore: this.keyStore,
+        });
 
     if (!decoded.valid) {
       return { valid: false, reason: decoded.reason ?? "App Attest verification failed." };
@@ -543,25 +752,35 @@ export class AppAttestVerifier implements AppAttestationVerifier {
       return { valid: false, reason: "App Attest payload missing keyId." };
     }
 
-    const existing = this.keyBindings.get(keyId);
-    if (existing && existing.deviceId !== normalizedDeviceId) {
+    const existing = await this.keyStore.getKeyBinding(keyId);
+    if (existing && existing.deviceId.trim().toLowerCase() !== normalizedDeviceId) {
       return { valid: false, reason: "App Attest keyId is already bound to a different device." };
     }
     if (decoded.counter !== undefined) {
       if (!Number.isInteger(decoded.counter) || decoded.counter < 0) {
         return { valid: false, reason: "App Attest counter is invalid." };
       }
-      if (existing && decoded.counter <= existing.lastCounter) {
-        return { valid: false, reason: "App Attest assertion counter replay detected." };
+      if (existing) {
+        const advanced = await this.keyStore.advanceCounter(keyId, decoded.counter);
+        if (!advanced) {
+          return { valid: false, reason: "App Attest assertion counter replay detected." };
+        }
+      } else {
+        await this.keyStore.saveKeyBinding({
+          keyId,
+          deviceId: normalizedDeviceId,
+          lastCounter: decoded.counter,
+          ...(decoded.publicKeyPem ? { publicKeyPem: decoded.publicKeyPem } : {}),
+          ...(decoded.publicKeyJwk ? { publicKeyJwk: decoded.publicKeyJwk } : {}),
+        });
       }
-      this.keyBindings.set(keyId, {
-        deviceId: normalizedDeviceId,
-        lastCounter: decoded.counter,
-      });
     } else if (!existing) {
-      this.keyBindings.set(keyId, {
+      await this.keyStore.saveKeyBinding({
+        keyId,
         deviceId: normalizedDeviceId,
         lastCounter: 0,
+        ...(decoded.publicKeyPem ? { publicKeyPem: decoded.publicKeyPem } : {}),
+        ...(decoded.publicKeyJwk ? { publicKeyJwk: decoded.publicKeyJwk } : {}),
       });
     }
 

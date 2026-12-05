@@ -21,6 +21,7 @@ import {
   AppleIdTokenVerifier,
   EmailOtpProvider,
   GoogleIdTokenVerifier,
+  OidcJwksModeratorAuthVerifier,
   ProductionProviderTokenVerifier,
   ResendEmailOtpSender,
   SmtpEmailOtpSender,
@@ -28,6 +29,8 @@ import {
   createStaticModeratorBearerVerifier,
   isValidEmailAddress,
   type EmailOtpSender,
+  type ModeratorAuthVerifier,
+  type ModeratorJsonWebKeySet,
   type ProviderTokenVerifier,
 } from "./security.js";
 import { createMomentsHttpServer } from "./server.js";
@@ -51,8 +54,12 @@ export interface MomentsEnvConfig {
   readonly host: string;
   readonly moderatorToken: string | undefined;
   readonly moderatorOidcJwksUrl: string | undefined;
+  readonly moderatorOidcStaticJwks: ModeratorJsonWebKeySet | undefined;
   readonly moderatorOidcIssuer: string | undefined;
-  readonly moderatorOidcAudience: string | undefined;
+  readonly moderatorOidcAudience: readonly string[] | undefined;
+  readonly moderatorOidcRoleClaim: string | undefined;
+  readonly moderatorOidcAdminRoles: readonly string[] | undefined;
+  readonly moderatorOidcModeratorRoles: readonly string[] | undefined;
   readonly databaseUrl: string | undefined;
   readonly googleClientIds: readonly string[];
   readonly appleBundleId: string | undefined;
@@ -112,6 +119,33 @@ function isValidHttpUrl(raw: string): boolean {
   }
 }
 
+function parseCsvList(raw: string | undefined): readonly string[] | undefined {
+  if (!raw) return undefined;
+  const items = raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  return items.length > 0 ? items : undefined;
+}
+
+function parseJwksJson(raw: string | undefined): ModeratorJsonWebKeySet | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = JSON.parse(trimmed) as { keys?: unknown };
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.keys) || parsed.keys.length === 0) {
+      return undefined;
+    }
+    const keys = parsed.keys.filter(
+      (k): k is Record<string, unknown> =>
+        typeof k === "object" && k !== null && !Array.isArray(k),
+    );
+    return keys.length > 0 ? { keys } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function validateProductionDatabaseUrl(databaseUrl: string | undefined): string | null {
   const trimmed = databaseUrl?.trim() ?? "";
   if (trimmed.length === 0) {
@@ -137,12 +171,19 @@ function validateProductionDatabaseUrl(databaseUrl: string | undefined): string 
   return null;
 }
 
+export interface AssertProductionMomentsEnvOptions {
+  readonly skipLearnerAuthCheck?: boolean;
+}
+
 /**
  * Fail-fast production boot guard for `@wordway/moments`.
  * When `NODE_ENV=production`, refuses startup if `DATABASE_URL`, Google/Apple/Email OTP auth
  * config, or Moderator OIDC/SSO credentials are missing or still use `dev-...` values.
  */
-export function assertProductionMomentsEnv(env: NodeJS.ProcessEnv = process.env): void {
+export function assertProductionMomentsEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  options: AssertProductionMomentsEnvOptions = {},
+): void {
   if (!isProductionEnv(env)) {
     return;
   }
@@ -156,12 +197,21 @@ export function assertProductionMomentsEnv(env: NodeJS.ProcessEnv = process.env)
 
   // Moderator OIDC or non-dev SSO token
   const modToken = env["WORDWAY_MODERATOR_SSO_TOKEN"]?.trim() ?? "";
-  const oidcJwksUrl = env["WORDWAY_MODERATOR_OIDC_JWKS_URL"]?.trim() ?? "";
-  const oidcIssuer = env["WORDWAY_MODERATOR_OIDC_ISSUER"]?.trim() ?? "";
-  const oidcAudience = env["WORDWAY_MODERATOR_OIDC_AUDIENCE"]?.trim() ?? "";
+  const oidcJwksUrl =
+    env["WORDWAY_MODERATOR_OIDC_JWKS_URL"]?.trim() || env["WORDWAY_OIDC_JWKS_URL"]?.trim() || "";
+  const oidcJwksJsonRaw =
+    env["WORDWAY_MODERATOR_OIDC_JWKS_JSON"]?.trim() || env["WORDWAY_OIDC_JWKS_JSON"]?.trim() || "";
+  const oidcStaticJwks = parseJwksJson(oidcJwksJsonRaw);
+  const oidcIssuer =
+    env["WORDWAY_MODERATOR_OIDC_ISSUER"]?.trim() || env["WORDWAY_OIDC_ISSUER"]?.trim() || "";
+  const oidcAudience =
+    env["WORDWAY_MODERATOR_OIDC_AUDIENCE"]?.trim() || env["WORDWAY_OIDC_AUDIENCE"]?.trim() || "";
 
   const hasOidcConfig =
-    oidcJwksUrl.length > 0 || oidcIssuer.length > 0 || oidcAudience.length > 0;
+    oidcJwksUrl.length > 0 ||
+    oidcJwksJsonRaw.length > 0 ||
+    oidcIssuer.length > 0 ||
+    oidcAudience.length > 0;
   if (modToken.length > 0) {
     if (isDevPlaceholderValue(modToken) || modToken.length < 16) {
       errors.push(
@@ -169,14 +219,14 @@ export function assertProductionMomentsEnv(env: NodeJS.ProcessEnv = process.env)
       );
     }
   } else if (hasOidcConfig) {
-    if (
-      !oidcJwksUrl.startsWith("https://") ||
-      isDevPlaceholderValue(oidcJwksUrl) ||
-      isDevPlaceholderValue(oidcIssuer) ||
-      isDevPlaceholderValue(oidcAudience)
-    ) {
+    const validJwks =
+      (oidcJwksUrl.length > 0 &&
+        oidcJwksUrl.startsWith("https://") &&
+        !isDevPlaceholderValue(oidcJwksUrl)) ||
+      oidcStaticJwks !== undefined;
+    if (!validJwks || isDevPlaceholderValue(oidcIssuer) || isDevPlaceholderValue(oidcAudience)) {
       errors.push(
-        "Moderator OIDC requires valid https:// WORDWAY_MODERATOR_OIDC_JWKS_URL, WORDWAY_MODERATOR_OIDC_ISSUER, and WORDWAY_MODERATOR_OIDC_AUDIENCE",
+        "Moderator OIDC requires valid https:// WORDWAY_MODERATOR_OIDC_JWKS_URL (or JWKS JSON), WORDWAY_MODERATOR_OIDC_ISSUER, and WORDWAY_MODERATOR_OIDC_AUDIENCE",
       );
     }
   } else {
@@ -185,68 +235,70 @@ export function assertProductionMomentsEnv(env: NodeJS.ProcessEnv = process.env)
     );
   }
 
-  // Google OAuth Client IDs
-  const googleClientIds = (env["WORDWAY_GOOGLE_CLIENT_IDS"] ?? "")
-    .split(",")
-    .map((id) => id.trim())
-    .filter((id) => id.length > 0);
-  if (googleClientIds.length === 0) {
-    errors.push("WORDWAY_GOOGLE_CLIENT_IDS is required when NODE_ENV=production");
-  } else if (googleClientIds.some((id) => isDevPlaceholderValue(id))) {
-    errors.push("WORDWAY_GOOGLE_CLIENT_IDS must not contain dev-... values in production");
-  }
-
-  // Apple Sign-In Bundle ID
-  const appleBundleId = env["WORDWAY_APPLE_BUNDLE_ID"]?.trim() ?? "";
-  if (appleBundleId.length === 0) {
-    errors.push("WORDWAY_APPLE_BUNDLE_ID is required when NODE_ENV=production");
-  } else if (isDevPlaceholderValue(appleBundleId)) {
-    errors.push("WORDWAY_APPLE_BUNDLE_ID must not use dev-... values in production");
-  }
-
-  // Email OTP (Resend OR SMTP) + sender address
-  const emailFrom = env["WORDWAY_EMAIL_FROM"]?.trim() ?? "";
-  const resendApiKey = env["WORDWAY_RESEND_API_KEY"]?.trim() ?? "";
-  const smtpHost = env["WORDWAY_SMTP_HOST"]?.trim() ?? "";
-  const smtpPortRaw = env["WORDWAY_SMTP_PORT"]?.trim() ?? "";
-  const smtpUser = env["WORDWAY_SMTP_USER"]?.trim() ?? "";
-  const smtpPass = env["WORDWAY_SMTP_PASS"]?.trim() ?? "";
-
-  if (!isValidEmailAddress(emailFrom) || isDevPlaceholderValue(emailFrom)) {
-    errors.push("WORDWAY_EMAIL_FROM must be a valid sender email address for Email OTP in production");
-  }
-
-  const hasResend = resendApiKey.length > 0;
-  const hasAnySmtp =
-    smtpHost.length > 0 || smtpPortRaw.length > 0 || smtpUser.length > 0 || smtpPass.length > 0;
-
-  if (hasResend) {
-    if (isDevPlaceholderValue(resendApiKey)) {
-      errors.push("WORDWAY_RESEND_API_KEY must not use dev-... values in production");
+  if (!options.skipLearnerAuthCheck) {
+    // Google OAuth Client IDs
+    const googleClientIds = (env["WORDWAY_GOOGLE_CLIENT_IDS"] ?? "")
+      .split(",")
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0);
+    if (googleClientIds.length === 0) {
+      errors.push("WORDWAY_GOOGLE_CLIENT_IDS is required when NODE_ENV=production");
+    } else if (googleClientIds.some((id) => isDevPlaceholderValue(id))) {
+      errors.push("WORDWAY_GOOGLE_CLIENT_IDS must not contain dev-... values in production");
     }
-  } else if (hasAnySmtp) {
-    const smtpPort = Number.parseInt(smtpPortRaw, 10);
-    if (
-      isDevPlaceholderValue(smtpHost) ||
-      !Number.isInteger(smtpPort) ||
-      smtpPort < 1 ||
-      smtpPort > 65535 ||
-      isDevPlaceholderValue(smtpUser) ||
-      isDevPlaceholderValue(smtpPass)
-    ) {
+
+    // Apple Sign-In Bundle ID
+    const appleBundleId = env["WORDWAY_APPLE_BUNDLE_ID"]?.trim() ?? "";
+    if (appleBundleId.length === 0) {
+      errors.push("WORDWAY_APPLE_BUNDLE_ID is required when NODE_ENV=production");
+    } else if (isDevPlaceholderValue(appleBundleId)) {
+      errors.push("WORDWAY_APPLE_BUNDLE_ID must not use dev-... values in production");
+    }
+
+    // Email OTP (Resend OR SMTP) + sender address
+    const emailFrom = env["WORDWAY_EMAIL_FROM"]?.trim() ?? "";
+    const resendApiKey = env["WORDWAY_RESEND_API_KEY"]?.trim() ?? "";
+    const smtpHost = env["WORDWAY_SMTP_HOST"]?.trim() ?? "";
+    const smtpPortRaw = env["WORDWAY_SMTP_PORT"]?.trim() ?? "";
+    const smtpUser = env["WORDWAY_SMTP_USER"]?.trim() ?? "";
+    const smtpPass = env["WORDWAY_SMTP_PASS"]?.trim() ?? "";
+
+    if (!isValidEmailAddress(emailFrom) || isDevPlaceholderValue(emailFrom)) {
+      errors.push("WORDWAY_EMAIL_FROM must be a valid sender email address for Email OTP in production");
+    }
+
+    const hasResend = resendApiKey.length > 0;
+    const hasAnySmtp =
+      smtpHost.length > 0 || smtpPortRaw.length > 0 || smtpUser.length > 0 || smtpPass.length > 0;
+
+    if (hasResend) {
+      if (isDevPlaceholderValue(resendApiKey)) {
+        errors.push("WORDWAY_RESEND_API_KEY must not use dev-... values in production");
+      }
+    } else if (hasAnySmtp) {
+      const smtpPort = Number.parseInt(smtpPortRaw, 10);
+      if (
+        isDevPlaceholderValue(smtpHost) ||
+        !Number.isInteger(smtpPort) ||
+        smtpPort < 1 ||
+        smtpPort > 65535 ||
+        isDevPlaceholderValue(smtpUser) ||
+        isDevPlaceholderValue(smtpPass)
+      ) {
+        errors.push(
+          "Email OTP SMTP requires non-dev WORDWAY_SMTP_HOST, WORDWAY_SMTP_PORT, WORDWAY_SMTP_USER, and WORDWAY_SMTP_PASS in production",
+        );
+      }
+    } else {
       errors.push(
-        "Email OTP SMTP requires non-dev WORDWAY_SMTP_HOST, WORDWAY_SMTP_PORT, WORDWAY_SMTP_USER, and WORDWAY_SMTP_PASS in production",
+        "Email OTP delivery requires WORDWAY_RESEND_API_KEY or WORDWAY_SMTP_* configuration in production",
       );
     }
-  } else {
-    errors.push(
-      "Email OTP delivery requires WORDWAY_RESEND_API_KEY or WORDWAY_SMTP_* configuration in production",
-    );
-  }
 
-  const otpPepper = env["WORDWAY_EMAIL_OTP_PEPPER"]?.trim();
-  if (otpPepper && isDevPlaceholderValue(otpPepper)) {
-    errors.push("WORDWAY_EMAIL_OTP_PEPPER must not use dev-... values in production");
+    const otpPepper = env["WORDWAY_EMAIL_OTP_PEPPER"]?.trim();
+    if (otpPepper && isDevPlaceholderValue(otpPepper)) {
+      errors.push("WORDWAY_EMAIL_OTP_PEPPER must not use dev-... values in production");
+    }
   }
 
   // S3 / Cloudflare R2 Object Storage & Public CDN Base URL (ADR-0006)
@@ -286,8 +338,11 @@ export function assertProductionMomentsEnv(env: NodeJS.ProcessEnv = process.env)
   }
 }
 
-export function parseMomentsEnv(env: NodeJS.ProcessEnv = process.env): MomentsEnvConfig {
-  assertProductionMomentsEnv(env);
+export function parseMomentsEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  options: AssertProductionMomentsEnvOptions = {},
+): MomentsEnvConfig {
+  assertProductionMomentsEnv(env, options);
 
   const nodeEnv = (env["NODE_ENV"] ?? "development").trim();
   const port = Number.parseInt(env["PORT"] ?? "8082", 10);
@@ -295,11 +350,28 @@ export function parseMomentsEnv(env: NodeJS.ProcessEnv = process.env): MomentsEn
     throw new Error(`Invalid Moments PORT: ${env["PORT"] ?? ""}`);
   }
   const moderatorToken = env["WORDWAY_MODERATOR_SSO_TOKEN"]?.trim() || undefined;
-  const moderatorOidcJwksUrl = env["WORDWAY_MODERATOR_OIDC_JWKS_URL"]?.trim() || undefined;
-  const moderatorOidcIssuer = env["WORDWAY_MODERATOR_OIDC_ISSUER"]?.trim() || undefined;
-  const moderatorOidcAudience = env["WORDWAY_MODERATOR_OIDC_AUDIENCE"]?.trim() || undefined;
+  const moderatorOidcJwksUrl =
+    env["WORDWAY_MODERATOR_OIDC_JWKS_URL"]?.trim() ||
+    env["WORDWAY_OIDC_JWKS_URL"]?.trim() ||
+    undefined;
+  const moderatorOidcStaticJwks = parseJwksJson(
+    env["WORDWAY_MODERATOR_OIDC_JWKS_JSON"]?.trim() || env["WORDWAY_OIDC_JWKS_JSON"]?.trim(),
+  );
+  const moderatorOidcIssuer =
+    env["WORDWAY_MODERATOR_OIDC_ISSUER"]?.trim() || env["WORDWAY_OIDC_ISSUER"]?.trim() || undefined;
+  const moderatorOidcAudience = parseCsvList(
+    env["WORDWAY_MODERATOR_OIDC_AUDIENCE"]?.trim() || env["WORDWAY_OIDC_AUDIENCE"]?.trim(),
+  );
+  const moderatorOidcRoleClaim = env["WORDWAY_OIDC_ROLE_CLAIM"]?.trim() || undefined;
+  const moderatorOidcAdminRoles = parseCsvList(env["WORDWAY_OIDC_ADMIN_ROLES"]);
+  const moderatorOidcModeratorRoles = parseCsvList(env["WORDWAY_OIDC_MODERATOR_ROLES"]);
 
-  if (!moderatorToken && !moderatorOidcJwksUrl) {
+  const hasValidOidc = Boolean(
+    (moderatorOidcJwksUrl || moderatorOidcStaticJwks) &&
+      moderatorOidcIssuer &&
+      moderatorOidcAudience,
+  );
+  if (!moderatorToken && !hasValidOidc) {
     throw new Error("WORDWAY_MODERATOR_SSO_TOKEN is required to boot @wordway/moments");
   }
 
@@ -327,8 +399,12 @@ export function parseMomentsEnv(env: NodeJS.ProcessEnv = process.env): MomentsEn
     host: env["HOST"]?.trim() || "0.0.0.0",
     moderatorToken,
     moderatorOidcJwksUrl,
+    moderatorOidcStaticJwks,
     moderatorOidcIssuer,
     moderatorOidcAudience,
+    moderatorOidcRoleClaim,
+    moderatorOidcAdminRoles,
+    moderatorOidcModeratorRoles,
     databaseUrl: env["DATABASE_URL"]?.trim() || undefined,
     googleClientIds,
     appleBundleId: env["WORDWAY_APPLE_BUNDLE_ID"]?.trim() || undefined,
@@ -417,13 +493,24 @@ function buildPushDispatcherFromConfig(cfg: MomentsEnvConfig): PushDispatcher {
   return new NoopPushDispatcher();
 }
 
-function buildMomentsRuntimeFromConfig(cfg: MomentsEnvConfig): {
+export interface InitializeMomentsServiceOptions extends AssertProductionMomentsEnvOptions {
+  readonly moderatorAuthVerifier?: ModeratorAuthVerifier;
+  readonly sqlExecutor?: SqlExecutor;
+}
+
+function buildMomentsRuntimeFromConfig(
+  cfg: MomentsEnvConfig,
+  overrides: InitializeMomentsServiceOptions = {},
+): {
   readonly service: MomentsService;
   readonly sql: SqlExecutor | undefined;
 } {
   let sql: SqlExecutor | undefined;
   let repository: MomentsRepository;
-  if (cfg.databaseUrl) {
+  if (overrides.sqlExecutor) {
+    sql = overrides.sqlExecutor;
+    repository = new PostgresMomentsRepository(sql);
+  } else if (cfg.databaseUrl) {
     sql = createPgSqlExecutor(cfg.databaseUrl);
     repository = new PostgresMomentsRepository(sql);
   } else {
@@ -461,11 +548,34 @@ function buildMomentsRuntimeFromConfig(cfg: MomentsEnvConfig): {
       })
     : createDefaultProviderTokenVerifier({ nodeEnv: cfg.nodeEnv });
 
-  const moderatorAuthVerifier = cfg.moderatorToken
-    ? createStaticModeratorBearerVerifier({
-        [cfg.moderatorToken]: { subject: "moderator@wordway.app", role: "MODERATOR" },
-      })
-    : { verify: () => null };
+  let moderatorAuthVerifier: ModeratorAuthVerifier;
+  if (overrides.moderatorAuthVerifier) {
+    moderatorAuthVerifier = overrides.moderatorAuthVerifier;
+  } else if (
+    (cfg.moderatorOidcJwksUrl || cfg.moderatorOidcStaticJwks) &&
+    cfg.moderatorOidcIssuer &&
+    cfg.moderatorOidcAudience
+  ) {
+    moderatorAuthVerifier = new OidcJwksModeratorAuthVerifier({
+      issuer: cfg.moderatorOidcIssuer,
+      audience: cfg.moderatorOidcAudience,
+      ...(cfg.moderatorOidcJwksUrl ? { jwksUri: cfg.moderatorOidcJwksUrl } : {}),
+      ...(cfg.moderatorOidcStaticJwks ? { staticJwks: cfg.moderatorOidcStaticJwks } : {}),
+      ...(cfg.moderatorOidcRoleClaim ? { roleClaim: cfg.moderatorOidcRoleClaim } : {}),
+      ...(cfg.moderatorOidcAdminRoles ? { adminRoles: cfg.moderatorOidcAdminRoles } : {}),
+      ...(cfg.moderatorOidcModeratorRoles
+        ? { moderatorRoles: cfg.moderatorOidcModeratorRoles }
+        : {}),
+    });
+  } else if (cfg.moderatorToken) {
+    moderatorAuthVerifier = createStaticModeratorBearerVerifier({
+      [cfg.moderatorToken]: { subject: "moderator@wordway.app", role: "MODERATOR" },
+    });
+  } else {
+    throw new Error(
+      "Moderator auth verifier requires OIDC JWKS configuration or WORDWAY_MODERATOR_SSO_TOKEN",
+    );
+  }
 
   const objectStorage: ObjectStorageAdapter =
     cfg.s3Endpoint && cfg.s3Bucket && cfg.s3AccessKeyId && cfg.s3SecretAccessKey
@@ -513,20 +623,24 @@ function buildMomentsRuntimeFromConfig(cfg: MomentsEnvConfig): {
   return { service, sql };
 }
 
-export function buildMomentsServiceFromEnv(env: NodeJS.ProcessEnv = process.env): MomentsService {
-  const cfg = parseMomentsEnv(env);
-  return buildMomentsRuntimeFromConfig(cfg).service;
+export function buildMomentsServiceFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  options: InitializeMomentsServiceOptions = {},
+): MomentsService {
+  const cfg = parseMomentsEnv(env, options);
+  return buildMomentsRuntimeFromConfig(cfg, options).service;
 }
 
 export async function initializeMomentsServiceFromEnv(
   env: NodeJS.ProcessEnv = process.env,
+  options: InitializeMomentsServiceOptions = {},
 ): Promise<{
   readonly config: MomentsEnvConfig;
   readonly service: MomentsService;
   readonly close: () => Promise<void>;
 }> {
-  const config = parseMomentsEnv(env);
-  const { service, sql } = buildMomentsRuntimeFromConfig(config);
+  const config = parseMomentsEnv(env, options);
+  const { service, sql } = buildMomentsRuntimeFromConfig(config, options);
   if (sql) {
     await runMomentsMigrations(sql);
     await service.hydrateFromRepository();

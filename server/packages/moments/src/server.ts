@@ -80,7 +80,9 @@ export function createMomentsHttpServer(service: MomentsService): Server {
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
       try {
-        const method = (req.method ?? "GET").toUpperCase();
+        const rawMethod = (req.method ?? "GET").toUpperCase();
+        const methodOverride = headerValue(req, "x-http-method-override")?.trim().toUpperCase();
+        const method = rawMethod === "POST" && methodOverride === "PATCH" ? "PATCH" : rawMethod;
         const url = new URL(req.url ?? "/", "http://localhost");
         const auth = headerValue(req, "authorization");
 
@@ -309,7 +311,7 @@ export function createMomentsHttpServer(service: MomentsService): Server {
         const limit = parseOptionalInt(url.searchParams.get("limit"));
         sendResult(
           res,
-          service.listModerationCases(auth, {
+          await service.listModerationCasesAsync(auth, {
             ...(statusParam !== null ? { status: statusParam as ModerationCaseStatus } : {}),
             ...(cursor !== null ? { cursor } : {}),
             ...(limit !== undefined ? { limit } : {}),
@@ -328,7 +330,7 @@ export function createMomentsHttpServer(service: MomentsService): Server {
         await sendFlushedResult(
           res,
           service,
-          service.submitModerationDecision(
+          await service.submitModerationDecisionAsync(
             auth,
             decodeURIComponent(modDecisionMatch[1]),
             parsed.value,
@@ -346,11 +348,19 @@ export function createMomentsHttpServer(service: MomentsService): Server {
             sendResult(res, { statusCode: 400, body: parsed.error });
             return;
           }
-          await sendFlushedResult(res, service, service.suspendAccount(auth, accountId, parsed.value));
+          await sendFlushedResult(
+            res,
+            service,
+            await service.suspendAccountAsync(auth, accountId, parsed.value),
+          );
           return;
         }
         if (method === "DELETE") {
-          await sendFlushedResult(res, service, service.unsuspendAccount(auth, accountId));
+          await sendFlushedResult(
+            res,
+            service,
+            await service.unsuspendAccountAsync(auth, accountId),
+          );
           return;
         }
       }

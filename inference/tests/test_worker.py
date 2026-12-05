@@ -24,6 +24,23 @@ def test_worker_readiness_reports_gpu_compute_runtime_when_required() -> None:
     assert readiness.compute_runtime == "gpu"
 
 
+def test_worker_readiness_honors_gpu_available_and_remote_accelerated_backends() -> None:
+    fixture_gpu_cfg = WorkerConfig(queue_name="wordway-cloud-asks", require_gpu=True)
+    assert evaluate_worker_readiness(fixture_gpu_cfg, gpu_available=True).ready is True
+    assert evaluate_worker_readiness(fixture_gpu_cfg, gpu_available=False).ready is False
+
+    for backend_kind in ("vllm", "openai_compat", "gemini"):
+        remote_cfg = WorkerConfig(
+            queue_name="wordway-cloud-asks",
+            require_gpu=True,
+            backend_kind=backend_kind,
+        )
+        remote_ready = evaluate_worker_readiness(remote_cfg)
+        assert remote_ready.ready is True
+        assert remote_ready.compute_runtime == "gpu"
+        assert evaluate_worker_readiness(remote_cfg, gpu_available=False).ready is False
+
+
 def test_worker_rejects_persisting_learner_media_per_adr_0001() -> None:
     with pytest.raises(ValueError, match="learner media"):
         WorkerConfig(queue_name="wordway-cloud-asks", persist_learner_media=True)

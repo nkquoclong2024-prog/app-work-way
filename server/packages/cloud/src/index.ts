@@ -12,6 +12,7 @@ export {
   startCloudServerFromEnv,
   type AppAttestEnvConfig,
   type CloudEnvConfig,
+  type CloudServiceBuildOverrides,
   type OidcEnvConfig,
   type PlayIntegrityEnvConfig,
 } from "./main.js";
