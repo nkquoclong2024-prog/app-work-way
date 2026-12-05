@@ -70,6 +70,14 @@
 -dontwarn com.google.android.play.core.integrity.**
 
 # ------------------------------------------------------------------------------
+# Google AI Edge LiteRT-LM & LiteRT Runtime (JNI + Kotlin API)
+# ------------------------------------------------------------------------------
+-keep class com.google.ai.edge.litertlm.** { *; }
+-keep class com.google.ai.edge.litert.** { *; }
+-dontwarn com.google.ai.edge.litertlm.**
+-dontwarn com.google.ai.edge.litert.**
+
+# ------------------------------------------------------------------------------
 # Android Activity, Jetpack Compose, and AppWidget Components
 # ------------------------------------------------------------------------------
 -keep public class com.wordway.android.MainActivity { *; }

@@ -8,7 +8,10 @@ import com.wordway.shared.core.engine.CloudHttpTransport
 import com.wordway.shared.core.engine.CloudSseFrame
 import com.wordway.shared.core.engine.DemoOnDeviceInferencePort
 import com.wordway.shared.core.engine.Engine
+import com.wordway.shared.core.engine.EngineAskEvent
 import com.wordway.shared.core.engine.LocalEngine
+import com.wordway.shared.core.engine.OnDeviceInferenceInput
+import com.wordway.shared.core.engine.OnDeviceInferencePort
 import com.wordway.shared.core.moments.InMemoryDemoMomentsTransport
 import com.wordway.shared.core.moments.MomentsRawHttpClient
 import com.wordway.shared.core.moments.MomentsRawHttpRequest
@@ -18,6 +21,8 @@ import com.wordway.shared.db.createNativeSqlDriver
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
@@ -67,6 +72,21 @@ interface IosAttestationBridge {
         deviceId: String,
         completion: (String?) -> Unit,
     )
+}
+
+/**
+ * Callback-based iOS LiteRT-LM bridge for [OnDeviceInferencePort]
+ * (avoids Swift constructing Kotlin Flows directly).
+ */
+interface IosOnDeviceInferenceBridge {
+    fun streamInference(
+        input: OnDeviceInferenceInput,
+        onEvent: (EngineAskEvent) -> Unit,
+        onFallbackToDemo: () -> Unit,
+        onComplete: () -> Unit,
+    )
+
+    fun cancel(askId: String)
 }
 
 class WordwayIosBackendHandle(
@@ -154,6 +174,49 @@ private class BridgedIosAttestationProvider(
     }
 }
 
+private sealed interface BridgedInferenceSignal {
+    data class Event(
+        val event: EngineAskEvent,
+    ) : BridgedInferenceSignal
+
+    data object FallbackToDemo : BridgedInferenceSignal
+}
+
+private class BridgedIosOnDeviceInferencePort(
+    private val bridge: IosOnDeviceInferenceBridge,
+    private val fallbackPort: OnDeviceInferencePort = DemoOnDeviceInferencePort(),
+) : OnDeviceInferencePort {
+    override fun streamInference(input: OnDeviceInferenceInput): Flow<EngineAskEvent> =
+        flow {
+            var shouldFallback = false
+            callbackFlow {
+                bridge.streamInference(
+                    input = input,
+                    onEvent = { event -> trySend(BridgedInferenceSignal.Event(event)) },
+                    onFallbackToDemo = {
+                        trySend(BridgedInferenceSignal.FallbackToDemo)
+                        close()
+                    },
+                    onComplete = { close() },
+                )
+                awaitClose { }
+            }.collect { signal ->
+                when (signal) {
+                    is BridgedInferenceSignal.Event -> emit(signal.event)
+                    BridgedInferenceSignal.FallbackToDemo -> shouldFallback = true
+                }
+            }
+            if (shouldFallback) {
+                emitAll(fallbackPort.streamInference(input))
+            }
+        }
+
+    override suspend fun cancel(askId: String) {
+        bridge.cancel(askId)
+        fallbackPort.cancel(askId)
+    }
+}
+
 object WordwayIosFactory {
     fun createCore(
         databaseName: String = "wordway.db",
@@ -193,11 +256,17 @@ object WordwayIosFactory {
         momentsBridge: IosMomentsHttpBridge?,
         deviceIdProvider: () -> String,
         attestationBridge: IosAttestationBridge?,
+        onDeviceInferenceBridge: IosOnDeviceInferenceBridge? = null,
+        onDeviceInferencePort: OnDeviceInferencePort? = null,
     ): WordwayIosBackendHandle {
         var readyCheck: () -> Boolean = { false }
+        val resolvedInferencePort =
+            onDeviceInferencePort
+                ?: onDeviceInferenceBridge?.let { BridgedIosOnDeviceInferencePort(it) }
+                ?: DemoOnDeviceInferencePort()
         val localEngine =
             LocalEngine(
-                inferencePort = DemoOnDeviceInferencePort(),
+                inferencePort = resolvedInferencePort,
                 isCorePackReady = { readyCheck() },
                 allowDemoFallback = true,
             )

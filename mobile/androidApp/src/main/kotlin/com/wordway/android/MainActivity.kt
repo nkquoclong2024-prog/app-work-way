@@ -14,11 +14,13 @@ import com.wordway.android.platform.AndroidBackendFactory
 import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidDeviceCapabilityProbe
 import com.wordway.android.platform.AndroidDeviceIdStore
+import com.wordway.android.platform.AndroidLiteRtInferencePort
 import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPlayIntegrityProvider
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.platform.AndroidTextToSpeechAdapter
+import com.wordway.android.platform.GoogleAiEdgeLiteRtAdapter
 import com.wordway.android.platform.GooglePlayIntegritySdkBridge
 import com.wordway.android.ui.WordwayAppShell
 import com.wordway.shared.core.Level
@@ -27,7 +29,6 @@ import com.wordway.shared.core.WordwayEndpointConfig
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.createAndroidWordwayCore
 import com.wordway.shared.core.engine.CloudEngine
-import com.wordway.shared.core.engine.DemoOnDeviceInferencePort
 import com.wordway.shared.core.engine.LocalEngine
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.speech.TtsOrchestrator
@@ -36,6 +37,7 @@ class MainActivity : ComponentActivity() {
     private var viewModel: WordwayViewModel? = null
     private var ttsAdapter: AndroidTextToSpeechAdapter? = null
     private var localEngine: LocalEngine? = null
+    private var liteRtInferencePort: AndroidLiteRtInferencePort? = null
     private var cloudEngine: CloudEngine? = null
     private var cameraController: AndroidCameraController? = null
     private var audioRecorder: AndroidAudioRecorder? = null
@@ -83,15 +85,6 @@ class MainActivity : ComponentActivity() {
         ttsAdapter = adapter
         val ttsOrchestrator = TtsOrchestrator(port = adapter)
 
-        var readyCheck: () -> Boolean = { false }
-        val engine =
-            LocalEngine(
-                inferencePort = DemoOnDeviceInferencePort(),
-                isCorePackReady = { readyCheck() },
-                allowDemoFallback = true,
-            )
-        localEngine = engine
-
         val endpointConfig =
             WordwayEndpointConfig.fromRaw(
                 cloudBaseUrl = BuildConfig.WORDWAY_CLOUD_BASE_URL,
@@ -106,6 +99,29 @@ class MainActivity : ComponentActivity() {
                 mirrorBaseUrl = endpointConfig.modelPackBaseUrl,
             )
         modelPackDownloader = downloader
+
+        val inferencePort =
+            AndroidLiteRtInferencePort(
+                modelFileProvider = {
+                    ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)?.let { descriptor ->
+                        downloader.installedModelFile(descriptor)
+                    }
+                },
+                runtimeAdapter =
+                    GoogleAiEdgeLiteRtAdapter(
+                        cacheDirProvider = { applicationContext.cacheDir.absolutePath },
+                    ),
+            )
+        liteRtInferencePort = inferencePort
+
+        var readyCheck: () -> Boolean = { false }
+        val engine =
+            LocalEngine(
+                inferencePort = inferencePort,
+                isCorePackReady = { readyCheck() },
+                allowDemoFallback = true,
+            )
+        localEngine = engine
         val deviceIdStore = AndroidDeviceIdStore(applicationContext)
         val attestationProvider =
             AndroidPlayIntegrityProvider(
@@ -171,6 +187,8 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         modelPackDownloader?.cancelAll()
         modelPackDownloader = null
+        liteRtInferencePort?.close()
+        liteRtInferencePort = null
         cameraController?.shutdown()
         cameraController = null
         audioRecorder?.cancelAndRelease()
