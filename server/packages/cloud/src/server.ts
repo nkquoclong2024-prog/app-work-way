@@ -147,11 +147,21 @@ async function handleRequest(
   const method = (req.method ?? "GET").toUpperCase();
   const url = new URL(req.url ?? "/", "http://localhost");
   const pathname = url.pathname;
-  const maxBytes = (await service.loadRuntimeConfig()).config.max_request_bytes;
 
-  if (method === "GET" && (pathname === "/healthz" || pathname === "/readyz")) {
+  if (method === "GET" && pathname === "/healthz") {
     sendJson(res, 200, {
-      status: pathname === "/healthz" ? "ok" : "ready",
+      status: "ok",
+      service: "wordway-cloud",
+      stateless: true,
+      api_prefix: API_PREFIX,
+    });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/readyz") {
+    const ready = await service.pingStateStore();
+    sendJson(res, ready ? 200 : 503, {
+      status: ready ? "ready" : "not_ready",
       service: "wordway-cloud",
       stateless: true,
       api_prefix: API_PREFIX,
@@ -166,6 +176,7 @@ async function handleRequest(
   }
 
   if (method === "POST" && pathname === `${API_PREFIX}/asks`) {
+    const maxBytes = (await service.loadRuntimeConfig()).config.max_request_bytes;
     const contentType = headerValue(req, "content-type") ?? "";
     const { buffer, overflow } = await readRawBody(req, maxBytes + 1024);
     if (overflow) {
@@ -208,6 +219,7 @@ async function handleRequest(
   }
 
   if (method === "POST" && pathname === `${API_PREFIX}/pronunciation-assessments`) {
+    const maxBytes = (await service.loadRuntimeConfig()).config.max_request_bytes;
     const contentType = headerValue(req, "content-type") ?? "";
     const { buffer, overflow } = await readRawBody(req, maxBytes + 1024);
     if (overflow) {

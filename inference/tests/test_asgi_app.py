@@ -327,6 +327,7 @@ def test_create_worker_and_app_from_env_enforce_production_fail_fast() -> None:
         {
             "WORDWAY_ENV": "production",
             "WORDWAY_INFERENCE_BACKEND": "vllm",
+            "WORDWAY_REQUIRE_GPU": "true",
             "WORDWAY_VLLM_BASE_URL": "http://vllm-gemma4.internal:8000",
             "WORDWAY_MODEL_VERSION": "google/gemma-4-e4b-it",
         }
@@ -338,6 +339,11 @@ def test_create_worker_and_app_from_env_enforce_production_fail_fast() -> None:
         assert body["backend"] == "vllm"
         assert body["model_version"] == "google/gemma-4-e4b-it"
         assert body["persists_learner_media"] is False
+
+        ready = client.get("/readyz")
+        assert ready.status_code == 200
+        assert ready.json()["ready"] is True
+        assert ready.json()["compute_runtime"] == "gpu"
 
 
 def test_asgi_rejects_policy_violation_and_malformed_requests_without_leaking_media() -> None:
@@ -389,8 +395,11 @@ def test_asgi_rejects_policy_violation_and_malformed_requests_without_leaking_me
             },
         )
         assert extra_field_res.status_code == 400
-        assert extra_field_res.json()["code"] == "BAD_REQUEST"
+        extra_body = extra_field_res.json()
+        assert extra_body["code"] == "BAD_REQUEST"
         assert secret_photo not in extra_field_res.text
+        assert "nope" not in extra_field_res.text
+        assert extra_body["errors"] == [{"field": "unexpected_field", "type": "extra_forbidden"}]
 
 
 def test_cli_entrypoint_exits_nonzero_when_production_has_fixture_backend(

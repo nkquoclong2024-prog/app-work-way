@@ -514,4 +514,81 @@ describe("@wordway/cloud HTTP seam with shared RedisCloudStateStore", () => {
     now = new Date("2026-12-05T12:00:11.000Z");
     expect((await fetch(`${baseUrl}/config`, { headers: headersB })).status).toBe(200);
   });
+
+  it("serves /healthz 200 even when Redis is unreachable, while /readyz returns 503 until Redis ping succeeds", async () => {
+    let redisHealthy = false;
+    const flakyRedis = new FakeRedisCommandClient(() => new Date("2026-12-05T12:00:00Z"));
+    const wrappedRedis: RedisCommandClient = {
+      ...flakyRedis,
+      async get(key) {
+        if (!redisHealthy) throw new Error("ECONNREFUSED redis");
+        return flakyRedis.get(key);
+      },
+      async set(key, value, options) {
+        if (!redisHealthy) throw new Error("ECONNREFUSED redis");
+        return flakyRedis.set(key, value, options);
+      },
+      async del(key) {
+        return flakyRedis.del(key);
+      },
+      async incr(key) {
+        return flakyRedis.incr(key);
+      },
+      async decr(key) {
+        return flakyRedis.decr(key);
+      },
+      async expire(key, seconds) {
+        return flakyRedis.expire(key, seconds);
+      },
+      async pexpire(key, ms) {
+        return flakyRedis.pexpire(key, ms);
+      },
+      async zadd(key, score, member) {
+        return flakyRedis.zadd(key, score, member);
+      },
+      async zrem(key, member) {
+        return flakyRedis.zrem(key, member);
+      },
+      async zremrangebyscore(key, min, max) {
+        return flakyRedis.zremrangebyscore(key, min, max);
+      },
+      async zcard(key) {
+        return flakyRedis.zcard(key);
+      },
+      async zrangeWithScores(key, start, stop) {
+        return flakyRedis.zrangeWithScores(key, start, stop);
+      },
+      async ping() {
+        if (!redisHealthy) throw new Error("ECONNREFUSED redis");
+        return "PONG";
+      },
+      async quit() {
+        return flakyRedis.quit();
+      },
+    };
+
+    const store = new RedisCloudStateStore(wrappedRedis);
+    expect(await store.ping()).toBe(false);
+    expect(await new InMemoryCloudStateStore().ping()).toBe(true);
+
+    const apiBase = await startReplica(store, () => new Date("2026-12-05T12:00:00Z"));
+    const rootBase = apiBase.replace("/api/cloud/v1", "");
+
+    // /healthz MUST return 200 even when Redis is completely down (never hits getRuntimeConfig())
+    const healthDown = await fetch(`${rootBase}/healthz`);
+    expect(healthDown.status).toBe(200);
+    expect(await healthDown.json()).toMatchObject({ status: "ok", service: "wordway-cloud" });
+
+    // /readyz MUST return 503 when Redis ping fails
+    const readyDown = await fetch(`${rootBase}/readyz`);
+    expect(readyDown.status).toBe(503);
+    expect(await readyDown.json()).toMatchObject({ status: "not_ready", service: "wordway-cloud" });
+
+    // Once Redis recovers, /readyz returns 200
+    redisHealthy = true;
+    expect(await store.ping()).toBe(true);
+    const readyUp = await fetch(`${rootBase}/readyz`);
+    expect(readyUp.status).toBe(200);
+    expect(await readyUp.json()).toMatchObject({ status: "ready", service: "wordway-cloud" });
+  });
 });

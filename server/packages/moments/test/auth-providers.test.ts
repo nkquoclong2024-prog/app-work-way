@@ -1,10 +1,20 @@
-import { createSign, generateKeyPairSync } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createSign, generateKeyPairSync, sign } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import tls from "node:tls";
 import { describe, expect, it } from "vitest";
 import {
   AppleIdTokenVerifier,
+  buildMomentsServiceFromEnv,
+  createMomentsHttpServer,
   EmailOtpProvider,
   GoogleIdTokenVerifier,
   InMemoryMomentsRepository,
+  MomentsService,
+  OidcJwksModeratorAuthVerifier,
   ProductionProviderTokenVerifier,
   ResendEmailOtpSender,
   SmtpEmailOtpSender,
@@ -389,5 +399,343 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
       provider: "APPLE",
       subject: "apple:a-user-1",
     });
+  });
+
+  it("OidcJwksModeratorAuthVerifier validates RS256/ES256, iss, aud, exp, nbf, roles, and works end-to-end through Moments HTTP server + buildMomentsServiceFromEnv", async () => {
+    const now = new Date("2026-12-05T15:00:00Z");
+    const nowSec = Math.floor(now.getTime() / 1000);
+    const rsa = createRsaSigner("mod-rsa-1");
+    const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const ecJwk = {
+      ...(ec.publicKey.export({ format: "jwk" }) as Record<string, unknown>),
+      kid: "mod-ec-1",
+      use: "sig",
+      alg: "ES256",
+    };
+
+    const signEs256 = (payload: Record<string, unknown>) => {
+      const header = base64UrlEncode(JSON.stringify({ alg: "ES256", typ: "JWT", kid: "mod-ec-1" }));
+      const body = base64UrlEncode(JSON.stringify(payload));
+      const sig = sign("sha256", Buffer.from(`${header}.${body}`, "utf8"), {
+        key: ec.privateKey,
+        dsaEncoding: "ieee-p1363",
+      }).toString("base64url");
+      return `${header}.${body}.${sig}`;
+    };
+
+    const issuer = "https://sso.wordway.app/realms/internal";
+    const audience = "wordway-moderation";
+    const verifier = new OidcJwksModeratorAuthVerifier({
+      issuer,
+      audience,
+      jwksUri: "https://sso.wordway.app/.well-known/jwks.json",
+      moderatorRoles: ["wordway-moderator", "trust-safety"],
+      clock: () => now,
+      fetchFn: async () =>
+        new Response(JSON.stringify({ keys: [rsa.jwk, ecJwk] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+
+    const validRs256Mod = rsa.signJwt({
+      iss: issuer,
+      aud: audience,
+      sub: "mod-rs256@wordway.app",
+      groups: ["trust-safety"],
+      nbf: nowSec - 10,
+      exp: nowSec + 300,
+    });
+    const validEs256Mod = signEs256({
+      iss: issuer,
+      aud: [audience, "other-aud"],
+      email: "mod-es256@wordway.app",
+      sub: "sub-2",
+      role: "MODERATOR",
+      exp: nowSec + 300,
+    });
+    const adminOnlyJwt = signEs256({
+      iss: issuer,
+      aud: audience,
+      sub: "admin@wordway.app",
+      groups: ["wordway-admin"],
+      exp: nowSec + 300,
+    });
+    const futureNbfJwt = signEs256({
+      iss: issuer,
+      aud: audience,
+      sub: "future@wordway.app",
+      role: "MODERATOR",
+      nbf: nowSec + 600,
+      exp: nowSec + 900,
+    });
+
+    expect(await verifier.verify(`Bearer ${validRs256Mod}`)).toEqual({
+      subject: "mod-rs256@wordway.app",
+      role: "MODERATOR",
+    });
+    expect(await verifier.verify(`Bearer ${validEs256Mod}`)).toEqual({
+      subject: "mod-es256@wordway.app",
+      role: "MODERATOR",
+    });
+    expect(await verifier.verify(`Bearer ${adminOnlyJwt}`)).toEqual({
+      subject: "admin@wordway.app",
+      role: "ADMIN",
+    });
+    expect(await verifier.verify(`Bearer ${futureNbfJwt}`)).toBeNull();
+
+    // Serve over real Moments HTTP server -> awaits async OidcJwksModeratorAuthVerifier
+    const httpService = new MomentsService({
+      moderatorAuthVerifier: verifier,
+      clock: () => now,
+    });
+    const server = createMomentsHttpServer(httpService);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as net.AddressInfo;
+    try {
+      const baseUrl = `http://127.0.0.1:${addr.port}/api/moments/v1`;
+      const modRes = await fetch(`${baseUrl}/admin/moderation-cases?status=OPEN`, {
+        headers: { authorization: `Bearer ${validEs256Mod}` },
+      });
+      expect(modRes.status).toBe(200);
+
+      // ADMIN role is authenticated but rejected 403 FORBIDDEN on moderation queue
+      const adminRes = await fetch(`${baseUrl}/admin/moderation-cases?status=OPEN`, {
+        headers: { authorization: `Bearer ${adminOnlyJwt}` },
+      });
+      expect(adminRes.status).toBe(403);
+
+      // Future nbf / invalid token -> 401
+      const futureRes = await fetch(`${baseUrl}/admin/moderation-cases?status=OPEN`, {
+        headers: { authorization: `Bearer ${futureNbfJwt}` },
+      });
+      expect(futureRes.status).toBe(401);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+    }
+
+    // buildMomentsServiceFromEnv wires OidcJwksModeratorAuthVerifier (NEVER { verify: () => null }!)
+    const envService = buildMomentsServiceFromEnv({
+      WORDWAY_OIDC_ISSUER: issuer,
+      WORDWAY_OIDC_AUDIENCE: audience,
+      WORDWAY_OIDC_JWKS_JSON: JSON.stringify({ keys: [rsa.jwk, ecJwk] }),
+      WORDWAY_OIDC_MODERATOR_ROLES: "trust-safety",
+    });
+    const envHttp = createMomentsHttpServer(envService);
+    await new Promise<void>((resolve) => envHttp.listen(0, "127.0.0.1", resolve));
+    const envAddr = envHttp.address() as net.AddressInfo;
+    try {
+      const envNowSec = Math.floor(Date.now() / 1000);
+      const freshJwt = rsa.signJwt({
+        iss: issuer,
+        aud: audience,
+        sub: "env-mod@wordway.app",
+        groups: ["trust-safety"],
+        exp: envNowSec + 300,
+      });
+      const res = await fetch(
+        `http://127.0.0.1:${envAddr.port}/api/moments/v1/admin/moderation-cases?status=OPEN`,
+        { headers: { authorization: `Bearer ${freshJwt}` } },
+      );
+      expect(res.status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve, reject) => envHttp.close((e) => (e ? reject(e) : resolve())));
+    }
+  });
+
+  it("SmtpEmailOtpSender upgrades TCP via STARTTLS before AUTH LOGIN and refuses cleartext AUTH unless allowInsecureCleartext is set", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "wordway-smtp-test-"));
+    const keyPath = path.join(tmpDir, "key.pem");
+    const certPath = path.join(tmpDir, "cert.pem");
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-keyout",
+        keyPath,
+        "-out",
+        certPath,
+        "-days",
+        "1",
+        "-nodes",
+        "-subj",
+        "/CN=127.0.0.1",
+      ],
+      { stdio: "ignore" },
+    );
+    const keyPem = readFileSync(keyPath, "utf8");
+    const certPem = readFileSync(certPath, "utf8");
+
+    const plainCommands: string[] = [];
+    const tlsCommands: string[] = [];
+
+    const startTlsServer = net.createServer((rawSocket) => {
+      rawSocket.on("error", () => {});
+      rawSocket.write("220 smtp.wordway.test ESMTP\r\n");
+      let buf = "";
+      let inData = false;
+      const attachLineReader = (sock: net.Socket | tls.TLSSocket, isTls: boolean) => {
+        sock.on("data", (chunk: Buffer) => {
+          buf += chunk.toString("utf8");
+          let idx = buf.indexOf("\r\n");
+          while (idx >= 0) {
+            const line = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            if (inData) {
+              if (line === ".") {
+                inData = false;
+                sock.write("250 OK queued\r\n");
+              }
+            } else {
+              if (isTls) {
+                tlsCommands.push(line);
+              } else {
+                plainCommands.push(line);
+              }
+              if (line.startsWith("EHLO")) {
+                sock.write(isTls ? "250-smtp.wordway.test\r\n250 AUTH LOGIN\r\n" : "250-smtp.wordway.test\r\n250 STARTTLS\r\n");
+              } else if (line === "STARTTLS") {
+                sock.removeAllListeners("data");
+                buf = "";
+                sock.write("220 Ready to start TLS\r\n");
+                const tlsSock = new tls.TLSSocket(rawSocket, {
+                  isServer: true,
+                  key: keyPem,
+                  cert: certPem,
+                });
+                tlsSock.on("error", () => {});
+                attachLineReader(tlsSock, true);
+                return;
+              } else if (line === "AUTH LOGIN") {
+                sock.write("334 VXNlcm5hbWU6\r\n");
+              } else if (line === Buffer.from("smtp-user").toString("base64")) {
+                sock.write("334 UGFzc3dvcmQ6\r\n");
+              } else if (line === Buffer.from("smtp-secret-pass").toString("base64")) {
+                sock.write("235 Authentication successful\r\n");
+              } else if (line.startsWith("MAIL FROM:") || line.startsWith("RCPT TO:")) {
+                sock.write("250 OK\r\n");
+              } else if (line === "DATA") {
+                inData = true;
+                sock.write("354 End data with <CR><LF>.<CR><LF>\r\n");
+              } else if (line === "QUIT") {
+                sock.write("221 Bye\r\n");
+                sock.end();
+              }
+            }
+            idx = buf.indexOf("\r\n");
+          }
+        });
+      };
+      attachLineReader(rawSocket, false);
+    });
+
+    const noStartTlsPlainCommands: string[] = [];
+    const noStartTlsServer = net.createServer((sock) => {
+      sock.on("error", () => {});
+      sock.write("220 plain.wordway.test ESMTP\r\n");
+      let buf = "";
+      let inData = false;
+      sock.on("data", (chunk: Buffer) => {
+        buf += chunk.toString("utf8");
+        let idx = buf.indexOf("\r\n");
+        while (idx >= 0) {
+          const line = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          if (inData) {
+            if (line === ".") {
+              inData = false;
+              sock.write("250 OK\r\n");
+            }
+          } else {
+            noStartTlsPlainCommands.push(line);
+            if (line.startsWith("EHLO")) {
+              sock.write("250 plain.wordway.test\r\n");
+            } else if (line === "STARTTLS") {
+              sock.write("502 STARTTLS not implemented\r\n");
+            } else if (line === "AUTH LOGIN") {
+              sock.write("334 VXNlcm5hbWU6\r\n");
+            } else if (line === Buffer.from("smtp-user").toString("base64")) {
+              sock.write("334 UGFzc3dvcmQ6\r\n");
+            } else if (line === Buffer.from("smtp-secret-pass").toString("base64")) {
+              sock.write("235 OK\r\n");
+            } else if (line.startsWith("MAIL FROM:") || line.startsWith("RCPT TO:")) {
+              sock.write("250 OK\r\n");
+            } else if (line === "DATA") {
+              inData = true;
+              sock.write("354 Go ahead\r\n");
+            } else if (line === "QUIT") {
+              sock.write("221 Bye\r\n");
+              sock.end();
+            }
+          }
+          idx = buf.indexOf("\r\n");
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => startTlsServer.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => noStartTlsServer.listen(0, "127.0.0.1", resolve));
+    const startTlsPort = (startTlsServer.address() as net.AddressInfo).port;
+    const noStartTlsPort = (noStartTlsServer.address() as net.AddressInfo).port;
+
+    try {
+      // 1. STARTTLS upgrade succeeds: EHLO -> STARTTLS -> TLS -> EHLO -> AUTH LOGIN
+      const secureSender = new SmtpEmailOtpSender({
+        fromAddress: "auth@wordway.app",
+        connection: {
+          host: "127.0.0.1",
+          port: startTlsPort,
+          user: "smtp-user",
+          pass: "smtp-secret-pass",
+          tlsOptions: { rejectUnauthorized: false },
+        },
+      });
+      await secureSender.sendOtp({ email: "lan@wordway.app", code: "123456", expiresInMinutes: 10 });
+
+      expect(plainCommands).toEqual(["EHLO wordway.app", "STARTTLS"]);
+      expect(plainCommands.join("\n")).not.toContain("AUTH");
+      expect(tlsCommands[0]).toBe("EHLO wordway.app");
+      expect(tlsCommands[1]).toBe("AUTH LOGIN");
+
+      // 2. Server rejecting STARTTLS causes rejection BEFORE sending AUTH LOGIN / password
+      const strictSender = new SmtpEmailOtpSender({
+        fromAddress: "auth@wordway.app",
+        connection: {
+          host: "127.0.0.1",
+          port: noStartTlsPort,
+          user: "smtp-user",
+          pass: "smtp-secret-pass",
+        },
+      });
+      await expect(
+        strictSender.sendOtp({ email: "lan@wordway.app", code: "123456", expiresInMinutes: 10 }),
+      ).rejects.toThrow(/STARTTLS/i);
+      expect(noStartTlsPlainCommands).not.toContain("AUTH LOGIN");
+      expect(noStartTlsPlainCommands.join("\n")).not.toContain(
+        Buffer.from("smtp-secret-pass").toString("base64"),
+      );
+
+      // 3. Explicit allowInsecureCleartext: true permits local dev cleartext SMTP
+      const localDevSender = new SmtpEmailOtpSender({
+        fromAddress: "auth@wordway.app",
+        connection: {
+          host: "127.0.0.1",
+          port: noStartTlsPort,
+          user: "smtp-user",
+          pass: "smtp-secret-pass",
+          allowInsecureCleartext: true,
+        },
+      });
+      await expect(
+        localDevSender.sendOtp({ email: "lan@wordway.app", code: "654321", expiresInMinutes: 10 }),
+      ).resolves.toBeUndefined();
+    } finally {
+      await new Promise<void>((resolve) => startTlsServer.close(() => resolve()));
+      await new Promise<void>((resolve) => noStartTlsServer.close(() => resolve()));
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

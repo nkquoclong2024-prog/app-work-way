@@ -1,4 +1,5 @@
 import { generateKeyPairSync, verify } from "node:crypto";
+import http2 from "node:http2";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -886,5 +887,178 @@ describe("Slice 4: Real FCM HTTP v1 & APNs ES256 PushDispatcher wired to DirectM
       }),
     });
     expect(res.status).toBe(201);
+  });
+
+  it("ApnsPushDispatcher uses Node node:http2 as its default HTTP/2 transport when no custom transport/fetchImpl is passed", async () => {
+    const now = new Date("2026-12-05T16:00:00.000Z");
+    const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const privateKeyPem = ec.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+
+    const receivedH2: Array<{
+      method: string | undefined;
+      path: string | undefined;
+      topic: string | undefined;
+      auth: string | undefined;
+      body: string;
+    }> = [];
+
+    const h2Server = http2.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        receivedH2.push({
+          method: req.headers[":method"] as string | undefined,
+          path: req.headers[":path"] as string | undefined,
+          topic: req.headers["apns-topic"] as string | undefined,
+          auth: req.headers["authorization"] as string | undefined,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+        const isGone = String(req.headers[":path"] ?? "").includes("expired-token");
+        res.writeHead(isGone ? 410 : 200, { "content-type": "application/json" });
+        res.end(isGone ? JSON.stringify({ reason: "Unregistered" }) : "");
+      });
+    });
+
+    await new Promise<void>((resolve) => h2Server.listen(0, "127.0.0.1", resolve));
+    const port = (h2Server.address() as AddressInfo).port;
+    try {
+      const apns = new ApnsPushDispatcher({
+        keyId: "H2KEY12345",
+        teamId: "H2TEAM1234",
+        privateKeyPem,
+        bundleId: "com.wordway.app",
+        apiBaseUrl: `http://127.0.0.1:${port}`,
+        clock: () => now,
+      });
+
+      const result = await apns.sendDirectMomentPush(
+        [
+          {
+            accountId: "acc-ios-h2-1",
+            platform: "IOS_APNS",
+            token: "valid-h2-device-token-0123456789",
+          },
+          {
+            accountId: "acc-ios-h2-2",
+            platform: "IOS_APNS",
+            token: "expired-token-0123456789abcdef",
+          },
+        ],
+        {
+          momentId: "mom-h2-1",
+          senderDisplayName: "Lan",
+          term: "phở",
+          targetLanguage: "en",
+          widgetRefresh: true,
+          createdAtUtc: now.toISOString(),
+        },
+      );
+
+      expect(result).toMatchObject({ attempted: 2, delivered: 1, failed: 1, skipped: 0 });
+      expect(result.failures[0]?.statusCode).toBe(410);
+      expect(receivedH2).toHaveLength(2);
+      expect(receivedH2[0]?.method).toBe("POST");
+      expect(receivedH2[0]?.path).toBe("/3/device/valid-h2-device-token-0123456789");
+      expect(receivedH2[0]?.topic).toBe("com.wordway.app");
+      expect(receivedH2[0]?.auth?.startsWith("bearer ")).toBe(true);
+      expect(receivedH2[0]?.body).toContain("mom-h2-1");
+    } finally {
+      await new Promise<void>((resolve) => h2Server.close(() => resolve()));
+    }
+  });
+
+  it("Moments HTTP server honors X-HTTP-Method-Override: PATCH on POST /moments/:id for Android HttpURLConnection clients", async () => {
+    const now = new Date("2026-12-05T16:00:00.000Z");
+    const service = new MomentsService({ clock: () => now });
+    const baseUrl = await mountServer(service);
+
+    const register = async (token: string, name: string) =>
+      (await (
+        await fetch(`${baseUrl}/accounts`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            auth_provider: "EMAIL_OTP",
+            provider_token: token,
+            display_name: name,
+            date_of_birth: "2000-01-01",
+            age_attested_16_plus: true,
+          }),
+        })
+      ).json()) as AuthSessionResponse;
+
+    const sender = await register("sender-patch-override", "Sender");
+    const friend = await register("friend-patch-override", "Friend");
+    const inv = (await (
+      await fetch(`${baseUrl}/friends/invites`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${sender.access_token}` },
+      })
+    ).json()) as FriendInviteResponse;
+    await fetch(`${baseUrl}/friends/invites/${inv.invite_code}/accept`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${friend.access_token}` },
+    });
+    const upload = (await (
+      await fetch(`${baseUrl}/media/uploads`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${sender.access_token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          content_type: "image/webp",
+          width_px: 512,
+          height_px: 512,
+          is_square: true,
+          byte_size: 20480,
+          sha256: SAMPLE_SHA,
+          exif_stripped: true,
+          face_plate_blur_applied: true,
+        }),
+      })
+    ).json()) as MediaUploadResponse;
+
+    const created = (await (
+      await fetch(`${baseUrl}/moments`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${sender.access_token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          visibility: "DIRECT",
+          card_origin: "AI",
+          is_learner_edited: false,
+          term: "ticket",
+          sense: "vé",
+          part_of_speech: "noun",
+          phonetic: "/ˈtɪk.ɪt/",
+          topic: "travel",
+          difficulty: "A1",
+          target_language: "en",
+          native_language: "vi",
+          media_key: upload.media_key,
+          recipient_account_ids: [friend.account.account_id],
+          ttl: "24h",
+        }),
+      })
+    ).json()) as MomentSummary;
+
+    // Android HttpURLConnection sends POST + X-HTTP-Method-Override: PATCH
+    const overrideRes = await fetch(`${baseUrl}/moments/${created.moment_id}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sender.access_token}`,
+        "content-type": "application/json",
+        "x-http-method-override": "PATCH",
+      },
+      body: JSON.stringify({ ttl: "30d" }),
+    });
+    expect(overrideRes.status).toBe(200);
+    const updated = (await overrideRes.json()) as MomentSummary;
+    expect(updated.expires_at_utc).toBe(
+      new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+    );
   });
 });

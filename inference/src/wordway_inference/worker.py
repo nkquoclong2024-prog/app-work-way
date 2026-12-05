@@ -1,7 +1,29 @@
+from __future__ import annotations
+
+import importlib.util
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 ComputeRuntime = Literal["cpu-only", "gpu"]
+
+_REMOTE_ACCELERATED_BACKENDS: frozenset[str] = frozenset(
+    {"vllm", "openai_compat", "gemini"}
+)
+
+
+def _detect_local_gpu_available() -> bool:
+    """Detect whether a local CUDA GPU device is present in the container runtime."""
+    if Path("/dev/nvidia0").exists() or Path("/dev/nvidiactl").exists():
+        return True
+    if importlib.util.find_spec("torch") is not None:
+        try:
+            import torch  # type: ignore[import-not-found]
+
+            return bool(torch.cuda.is_available())
+        except Exception:
+            return False
+    return False
 
 
 @dataclass(frozen=True)
@@ -29,10 +51,20 @@ class WorkerReadiness:
     persists_learner_media: bool
 
 
-def evaluate_worker_readiness(config: WorkerConfig) -> WorkerReadiness:
+def evaluate_worker_readiness(
+    config: WorkerConfig,
+    gpu_available: bool | None = None,
+) -> WorkerReadiness:
     compute_runtime: ComputeRuntime = "gpu" if config.require_gpu else "cpu-only"
+    if not config.require_gpu:
+        ready = True
+    elif gpu_available is not None:
+        ready = bool(gpu_available)
+    else:
+        remote_ready = config.backend_kind.strip().lower() in _REMOTE_ACCELERATED_BACKENDS
+        ready = remote_ready or _detect_local_gpu_available()
     return WorkerReadiness(
-        ready=not config.require_gpu,
+        ready=ready,
         queue_name=config.queue_name.strip(),
         compute_runtime=compute_runtime,
         persists_learner_media=config.persist_learner_media,

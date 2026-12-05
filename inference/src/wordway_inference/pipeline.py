@@ -236,6 +236,23 @@ def create_worker_from_env(
     )
 
 
+def _sanitize_validation_errors(
+    exc: ValidationError | RequestValidationError,
+) -> list[dict[str, str]]:
+    """Return only field paths and error types, never raw values or base64 media (ADR-0003)."""
+    sanitized: list[dict[str, str]] = []
+    for err in exc.errors():
+        loc = err.get("loc", ())
+        parts = [str(part) for part in loc if part != "body"]
+        sanitized.append(
+            {
+                "field": ".".join(parts) if parts else "payload",
+                "type": str(err.get("type", "validation_error")),
+            }
+        )
+    return sanitized
+
+
 def _health_payload(worker: StatelessInferenceWorker, status_label: str) -> dict[str, Any]:
     readiness = evaluate_worker_readiness(worker.config)
     return {
@@ -273,12 +290,16 @@ def create_inference_app(worker: StatelessInferenceWorker | None = None) -> Fast
     @app.exception_handler(RequestValidationError)
     async def _handle_validation_error(
         _request: Request,
-        _exc: RequestValidationError,
+        exc: RequestValidationError,
     ) -> JSONResponse:
         # Never reflect raw request fields/media bytes in validation error payloads (ADR-0003).
         return JSONResponse(
             status_code=HTTPStatus.BAD_REQUEST,
-            content={"code": "BAD_REQUEST", "message": "Invalid inference request payload."},
+            content={
+                "code": "BAD_REQUEST",
+                "message": "Invalid inference request payload.",
+                "errors": _sanitize_validation_errors(exc),
+            },
         )
 
     @app.exception_handler(Exception)
@@ -360,9 +381,14 @@ def create_internal_worker_server(
             self.wfile.write(encoded)
 
         def do_GET(self) -> None:  # noqa: N802
-            if self.path in ("/internal/v1/health", "/healthz", "/readyz"):
-                label = "ok" if self.path == "/healthz" else "ready"
-                self._write_json(HTTPStatus.OK, _health_payload(worker, label))
+            if self.path == "/healthz":
+                self._write_json(HTTPStatus.OK, _health_payload(worker, "ok"))
+                return
+            if self.path in ("/internal/v1/health", "/readyz"):
+                readiness = evaluate_worker_readiness(worker.config)
+                status = HTTPStatus.OK if readiness.ready else HTTPStatus.SERVICE_UNAVAILABLE
+                label = "ready" if readiness.ready else "not_ready"
+                self._write_json(status, _health_payload(worker, label))
                 return
             self._write_json(HTTPStatus.NOT_FOUND, {"code": "BAD_REQUEST", "message": "Not found"})
 
@@ -407,10 +433,20 @@ def create_internal_worker_server(
             except WorkerDomainError as err:
                 self._write_json(err.status_code, {"code": err.code, "message": err.message})
                 return
-            except Exception as exc:
+            except ValidationError as exc:
                 self._write_json(
                     HTTPStatus.BAD_REQUEST,
-                    {"code": "BAD_REQUEST", "message": str(exc)},
+                    {
+                        "code": "BAD_REQUEST",
+                        "message": "Invalid inference request payload.",
+                        "errors": _sanitize_validation_errors(exc),
+                    },
+                )
+                return
+            except Exception:
+                self._write_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"code": "INTERNAL_ERROR", "message": "Internal inference error."},
                 )
                 return
 

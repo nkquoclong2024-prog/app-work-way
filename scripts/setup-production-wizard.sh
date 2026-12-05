@@ -200,7 +200,7 @@ finish() {
 
 run_wizard() {
 
-TOTAL_STAGES=9
+TOTAL_STAGES=10
 ENV_FILE="${ENV_FILE:-.env.production}"
 
 banner "Wordway M7 Production Provisioning Wizard"
@@ -418,12 +418,35 @@ if confirm "Configure Android Release Keystore paths/passwords now?"; then
   write_env WORDWAY_KEY_ALIAS "$WORDWAY_KEY_ALIAS"
   write_env WORDWAY_KEY_PASSWORD "$WORDWAY_KEY_PASSWORD"
 fi
-if confirm "Sync release endpoint variables & secrets to GitHub Actions via gh?"; then
+if confirm "Sync release endpoint variables & Android signing secrets to GitHub Actions via gh?"; then
   [[ -n "${WORDWAY_CLOUD_BASE_URL:-}" ]] && set_var WORDWAY_CLOUD_BASE_URL "$WORDWAY_CLOUD_BASE_URL"
   [[ -n "${WORDWAY_MOMENTS_BASE_URL:-}" ]] && set_var WORDWAY_MOMENTS_BASE_URL "$WORDWAY_MOMENTS_BASE_URL"
   [[ -n "${WORDWAY_KEYSTORE_PASSWORD:-}" ]] && set_secret WORDWAY_KEYSTORE_PASSWORD "$WORDWAY_KEYSTORE_PASSWORD"
   [[ -n "${WORDWAY_KEY_ALIAS:-}" ]] && set_secret WORDWAY_KEY_ALIAS "$WORDWAY_KEY_ALIAS"
   [[ -n "${WORDWAY_KEY_PASSWORD:-}" ]] && set_secret WORDWAY_KEY_PASSWORD "$WORDWAY_KEY_PASSWORD"
+fi
+
+# ── Stage 10: iOS Signing & App Store Connect (TestFlight) ────────────────
+stage "iOS Signing & App Store Connect (TestFlight)"
+say "Configure Apple Development Team and App Store Connect API credentials for iOS XcodeGen & TestFlight uploads."
+if confirm "Open App Store Connect Integrations → API Keys page?"; then
+  open_url "https://appstoreconnect.apple.com/access/integrations/api"
+fi
+step "Generate an App Store Connect API key (.p8) with App Manager role, and note its Key ID and Issuer ID."
+ask IOS_DEVELOPMENT_TEAM "Apple Development Team ID (default ${WORDWAY_APP_ATTEST_TEAM_ID:-}):"
+IOS_DEVELOPMENT_TEAM="${IOS_DEVELOPMENT_TEAM:-${WORDWAY_APP_ATTEST_TEAM_ID:-}}"
+ask APPLE_API_KEY_ID "App Store Connect API Key ID (10 chars, e.g. 2X9R4HXF34):"
+ask APPLE_API_ISSUER_ID "App Store Connect Issuer ID (UUID):"
+ask APPLE_API_KEY_P8_PATH "Local path to AuthKey_<KEY_ID>.p8 file:"
+[[ -n "$IOS_DEVELOPMENT_TEAM" ]] && write_env IOS_DEVELOPMENT_TEAM "$IOS_DEVELOPMENT_TEAM"
+[[ -n "$APPLE_API_KEY_ID" ]] && write_env APPLE_API_KEY_ID "$APPLE_API_KEY_ID"
+[[ -n "$APPLE_API_ISSUER_ID" ]] && write_env APPLE_API_ISSUER_ID "$APPLE_API_ISSUER_ID"
+[[ -n "$APPLE_API_KEY_P8_PATH" ]] && write_env APPLE_API_KEY_P8_PATH "$APPLE_API_KEY_P8_PATH"
+if confirm "Sync iOS signing & App Store Connect secrets to GitHub Actions via gh?"; then
+  [[ -n "${IOS_DEVELOPMENT_TEAM:-}" ]] && set_secret IOS_DEVELOPMENT_TEAM "$IOS_DEVELOPMENT_TEAM"
+  [[ -n "${APPLE_API_KEY_ID:-}" ]] && set_secret APPLE_API_KEY_ID "$APPLE_API_KEY_ID"
+  [[ -n "${APPLE_API_ISSUER_ID:-}" ]] && set_secret APPLE_API_ISSUER_ID "$APPLE_API_ISSUER_ID"
+  [[ -n "${APPLE_API_KEY_P8_PATH:-}" ]] && set_secret APPLE_API_KEY_P8_PATH "$APPLE_API_KEY_P8_PATH"
 fi
 
 finish

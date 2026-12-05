@@ -7,16 +7,7 @@ import {
   createOidcVerifierFromEnv,
   isPlaceholderEnvValue,
 } from "@wordway/cloud";
-import {
-  buildMomentsServiceFromEnv,
-  createPgSqlExecutor,
-  MomentsService,
-  PostgresMomentsRepository,
-  S3CompatibleObjectStorage,
-  type MomentsRepository,
-  type ObjectStorageAdapter,
-  type SqlExecutor,
-} from "@wordway/moments";
+import { initializeMomentsServiceFromEnv } from "@wordway/moments";
 import { createAdminWebServer, createOidcModeratorBridge } from "./index.js";
 
 export interface AdminWebEnvConfig {
@@ -24,10 +15,52 @@ export interface AdminWebEnvConfig {
   readonly host: string;
 }
 
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function isPlaceholderStorageOrDbValue(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return true;
+  return isPlaceholderEnvValue(raw) || lower === "minioadmin" || lower.includes("changeme");
+}
+
+function validateProductionDatabaseUrl(raw: string | undefined): string | null {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) {
+    return "DATABASE_URL is required";
+  }
+  if (!/^postgres(?:ql)?:\/\//i.test(trimmed)) {
+    return "DATABASE_URL must be a valid postgres:// or postgresql:// connection string";
+  }
+  if (isPlaceholderStorageOrDbValue(trimmed)) {
+    return "DATABASE_URL must not use dev placeholders";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.username && isPlaceholderStorageOrDbValue(parsed.username)) ||
+      (parsed.password && isPlaceholderStorageOrDbValue(parsed.password))
+    ) {
+      return "DATABASE_URL credentials must not use dev placeholders";
+    }
+  } catch {
+    return "DATABASE_URL is not a valid PostgreSQL URL";
+  }
+  return null;
+}
+
 /**
  * Fail-fast production boot guard for `@wordway/admin-web`.
  * Enforces all Cloud production invariants (`REDIS_URL`, `WORDWAY_INFERENCE_URL`,
- * Play Integrity / App Attest, OIDC JWKS) and blocks leftover `dev-...` moderator tokens.
+ * Play Integrity / App Attest, OIDC JWKS), Moments Postgres + S3/R2 persistence config
+ * (`DATABASE_URL`, `WORDWAY_S3_*`, `WORDWAY_PUBLIC_BASE_URL`), and blocks leftover
+ * `dev-...` / `minioadmin` placeholder values.
  */
 export function assertProductionAdminWebEnv(env: NodeJS.ProcessEnv = process.env): void {
   const nodeEnv = (env["NODE_ENV"] ?? "").trim().toLowerCase();
@@ -37,10 +70,50 @@ export function assertProductionAdminWebEnv(env: NodeJS.ProcessEnv = process.env
 
   assertProductionCloudEnv(env);
 
+  const errors: string[] = [];
+
+  const dbErr = validateProductionDatabaseUrl(env["DATABASE_URL"]);
+  if (dbErr) {
+    errors.push(dbErr);
+  }
+
+  const s3Endpoint = env["WORDWAY_S3_ENDPOINT"]?.trim() ?? "";
+  if (!s3Endpoint || isPlaceholderStorageOrDbValue(s3Endpoint) || !isValidHttpUrl(s3Endpoint)) {
+    errors.push("WORDWAY_S3_ENDPOINT must be a valid non-dev http(s):// S3/R2 endpoint URL");
+  }
+
+  const s3Bucket = env["WORDWAY_S3_BUCKET"]?.trim() ?? "";
+  if (!s3Bucket || isPlaceholderStorageOrDbValue(s3Bucket)) {
+    errors.push("WORDWAY_S3_BUCKET is required and cannot be a dev placeholder");
+  }
+
+  const s3AccessKeyId = env["WORDWAY_S3_ACCESS_KEY_ID"]?.trim() ?? "";
+  if (!s3AccessKeyId || isPlaceholderStorageOrDbValue(s3AccessKeyId)) {
+    errors.push("WORDWAY_S3_ACCESS_KEY_ID is required and cannot be a dev or minioadmin placeholder");
+  }
+
+  const s3SecretAccessKey = env["WORDWAY_S3_SECRET_ACCESS_KEY"]?.trim() ?? "";
+  if (!s3SecretAccessKey || isPlaceholderStorageOrDbValue(s3SecretAccessKey)) {
+    errors.push(
+      "WORDWAY_S3_SECRET_ACCESS_KEY is required and cannot be a dev or minioadmin placeholder",
+    );
+  }
+
+  const publicBaseUrl = env["WORDWAY_PUBLIC_BASE_URL"]?.trim() ?? "";
+  if (!publicBaseUrl || isPlaceholderStorageOrDbValue(publicBaseUrl) || !isValidHttpUrl(publicBaseUrl)) {
+    errors.push("WORDWAY_PUBLIC_BASE_URL must be a valid non-dev http(s):// CDN URL");
+  }
+
   const leftoverModToken = env["WORDWAY_MODERATOR_SSO_TOKEN"]?.trim();
   if (leftoverModToken && isPlaceholderEnvValue(leftoverModToken)) {
+    errors.push(
+      "WORDWAY_MODERATOR_SSO_TOKEN contains a dev placeholder; use OIDC/JWKS in production",
+    );
+  }
+
+  if (errors.length > 0) {
     throw new Error(
-      "Production startup guard failed for @wordway/admin-web (NODE_ENV=production): WORDWAY_MODERATOR_SSO_TOKEN contains a dev placeholder; use OIDC/JWKS in production",
+      `Production startup guard failed for @wordway/admin-web (NODE_ENV=production): ${errors.join("; ")}`,
     );
   }
 }
@@ -58,59 +131,30 @@ export function parseAdminWebEnv(env: NodeJS.ProcessEnv = process.env): AdminWeb
   };
 }
 
-export function startAdminWebServerFromEnv(env: NodeJS.ProcessEnv = process.env): Server {
+export async function startAdminWebServerFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Server> {
   const cfg = parseAdminWebEnv(env);
   const cloudService = buildCloudServiceFromEnv(env);
   const oidcVerifier = createOidcVerifierFromEnv(env);
 
-  let server: Server;
-  let momentsSql: SqlExecutor | undefined;
-  if (oidcVerifier) {
-    const bridge = createOidcModeratorBridge();
-    const databaseUrl = env["DATABASE_URL"]?.trim();
-    let repository: MomentsRepository | undefined;
-    if (databaseUrl) {
-      momentsSql = createPgSqlExecutor(databaseUrl);
-      repository = new PostgresMomentsRepository(momentsSql);
-    }
-    const publicBaseUrl = env["WORDWAY_PUBLIC_BASE_URL"]?.trim() || "https://cdn.wordway.app";
-    const s3Endpoint = env["WORDWAY_S3_ENDPOINT"]?.trim();
-    const s3Bucket = env["WORDWAY_S3_BUCKET"]?.trim();
-    const s3AccessKeyId = env["WORDWAY_S3_ACCESS_KEY_ID"]?.trim();
-    const s3SecretAccessKey = env["WORDWAY_S3_SECRET_ACCESS_KEY"]?.trim();
-    const objectStorage: ObjectStorageAdapter | undefined =
-      s3Endpoint && s3Bucket && s3AccessKeyId && s3SecretAccessKey
-        ? new S3CompatibleObjectStorage({
-            endpoint: s3Endpoint,
-            bucket: s3Bucket,
-            region: env["WORDWAY_S3_REGION"]?.trim() || "auto",
-            accessKeyId: s3AccessKeyId,
-            secretAccessKey: s3SecretAccessKey,
-            publicBaseUrl,
-          })
-        : undefined;
-    const momentsService = new MomentsService({
-      ...(repository ? { repository } : {}),
-      ...(objectStorage ? { objectStorage } : {}),
-      publicBaseUrl,
-      includeOfficialSeeds:
-        (env["WORDWAY_INCLUDE_OFFICIAL_SEEDS"] ?? "true").toLowerCase() !== "false",
-      moderatorAuthVerifier: bridge.moderatorAuthVerifier,
-    });
-    server = createAdminWebServer(cloudService, momentsService, {
-      moderationAuthVerifier: oidcVerifier,
-      resolveMomentsAuthHeader: bridge.resolveMomentsAuthHeader,
-    });
-  } else {
-    const momentsService = buildMomentsServiceFromEnv(env);
-    server = createAdminWebServer(cloudService, momentsService);
-  }
+  const bridge = oidcVerifier ? createOidcModeratorBridge() : null;
+  const momentsRuntime = await initializeMomentsServiceFromEnv(env, {
+    skipLearnerAuthCheck: true,
+    ...(bridge ? { moderatorAuthVerifier: bridge.moderatorAuthVerifier } : {}),
+  });
+
+  const server =
+    oidcVerifier && bridge
+      ? createAdminWebServer(cloudService, momentsRuntime.service, {
+          moderationAuthVerifier: oidcVerifier,
+          resolveMomentsAuthHeader: bridge.resolveMomentsAuthHeader,
+        })
+      : createAdminWebServer(cloudService, momentsRuntime.service);
 
   server.on("close", () => {
     void cloudService.close();
-    if (momentsSql?.close) {
-      void momentsSql.close();
-    }
+    void momentsRuntime.close();
   });
   server.listen(cfg.port, cfg.host);
   return server;
@@ -121,12 +165,17 @@ const isDirectRun =
   import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
 if (isDirectRun) {
-  const cfg = parseAdminWebEnv(process.env);
-  const server = startAdminWebServerFromEnv(process.env);
-  const shutdown = (): void => {
-    server.close(() => process.exit(0));
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
-  process.stdout.write(`wordway-admin-web listening on http://${cfg.host}:${cfg.port}\n`);
+  void (async () => {
+    const cfg = parseAdminWebEnv(process.env);
+    const server = await startAdminWebServerFromEnv(process.env);
+    const shutdown = (): void => {
+      server.close(() => process.exit(0));
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+    process.stdout.write(`wordway-admin-web listening on http://${cfg.host}:${cfg.port}\n`);
+  })().catch((err: unknown) => {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  });
 }

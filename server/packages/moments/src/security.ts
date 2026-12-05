@@ -20,7 +20,9 @@ export interface ModeratorPrincipal {
 }
 
 export interface ModeratorAuthVerifier {
-  verify(authorizationHeader: string | undefined): ModeratorPrincipal | null;
+  verify(
+    authorizationHeader: string | undefined,
+  ): ModeratorPrincipal | null | Promise<ModeratorPrincipal | null>;
 }
 
 export interface VerifiedProviderIdentity {
@@ -216,6 +218,298 @@ export function createStaticModeratorBearerVerifier(
   };
 }
 
+export interface ModeratorJsonWebKeySet {
+  readonly keys: readonly Record<string, unknown>[];
+}
+
+export interface OidcJwksModeratorAuthOptions {
+  readonly issuer: string;
+  readonly audience: string | readonly string[];
+  readonly jwksUri?: string;
+  readonly staticJwks?: ModeratorJsonWebKeySet;
+  readonly roleClaim?: string;
+  readonly adminRoles?: readonly string[];
+  readonly moderatorRoles?: readonly string[];
+  readonly clockSkewSeconds?: number;
+  readonly jwksCacheTtlMs?: number;
+  readonly fetchFn?: FetchLike;
+  readonly clock?: () => Date;
+}
+
+const DEFAULT_OIDC_ADMIN_ROLES: readonly string[] = ["admin", "wordway-admin"];
+const DEFAULT_OIDC_MODERATOR_ROLES: readonly string[] = ["moderator", "wordway-moderator"];
+
+function extractClaimStrings(raw: unknown): string[] {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (Array.isArray(raw)) {
+    const out: string[] = [];
+    for (const item of raw) {
+      if (typeof item === "string" && item.trim()) {
+        out.push(item.trim());
+      }
+    }
+    return out;
+  }
+  return [];
+}
+
+function isModeratorJwkCompatible(
+  jwk: Record<string, unknown>,
+  alg: "RS256" | "ES256",
+  kid?: string,
+): boolean {
+  if (kid !== undefined && jwk["kid"] !== kid) {
+    return false;
+  }
+  if (jwk["use"] !== undefined && jwk["use"] !== "sig") {
+    return false;
+  }
+  if (jwk["alg"] !== undefined && jwk["alg"] !== alg) {
+    return false;
+  }
+  if (alg === "RS256") {
+    return jwk["kty"] === "RSA";
+  }
+  return jwk["kty"] === "EC" && jwk["crv"] === "P-256";
+}
+
+/**
+ * Verifies OIDC/SSO Moderator Bearer JWTs (RS256 / ES256) against a remote JWKS URL or static JWKS
+ * via Node `crypto.createPublicKey({ key, format: "jwk" })`, validating `iss`, `aud`, `exp`, `nbf`,
+ * and mapping role/groups claims to MODERATOR / ADMIN principals with strict separation of duties.
+ */
+export class OidcJwksModeratorAuthVerifier implements ModeratorAuthVerifier {
+  private readonly issuer: string;
+  private readonly audiences: ReadonlySet<string>;
+  private readonly jwksUri: string | null;
+  private readonly staticJwks: ModeratorJsonWebKeySet | null;
+  private readonly roleClaim: string | null;
+  private readonly adminRoles: ReadonlySet<string>;
+  private readonly moderatorRoles: ReadonlySet<string>;
+  private readonly clockSkewSeconds: number;
+  private readonly jwksCacheTtlMs: number;
+  private readonly fetchFn: FetchLike;
+  private readonly clock: () => Date;
+
+  private cachedKeys: readonly Record<string, unknown>[] | null = null;
+  private cacheExpiresAtMs = 0;
+
+  constructor(options: OidcJwksModeratorAuthOptions) {
+    this.issuer = options.issuer.trim();
+    if (!this.issuer) {
+      throw new Error("OidcJwksModeratorAuthVerifier requires a non-empty issuer.");
+    }
+    const audList = (Array.isArray(options.audience) ? options.audience : [options.audience])
+      .map((a) => a.trim())
+      .filter((a) => a.length > 0);
+    if (audList.length === 0) {
+      throw new Error("OidcJwksModeratorAuthVerifier requires at least one audience.");
+    }
+    this.audiences = new Set(audList);
+    this.jwksUri = options.jwksUri?.trim() || null;
+    this.staticJwks = options.staticJwks ?? null;
+    if (!this.jwksUri && !this.staticJwks) {
+      throw new Error("OidcJwksModeratorAuthVerifier requires either jwksUri or staticJwks.");
+    }
+    this.roleClaim = options.roleClaim?.trim() || null;
+    this.adminRoles = new Set(
+      (options.adminRoles ?? DEFAULT_OIDC_ADMIN_ROLES).map((r) => r.trim().toLowerCase()),
+    );
+    const configuredModRoles = (options.moderatorRoles ?? DEFAULT_OIDC_MODERATOR_ROLES).map((r) =>
+      r.trim().toLowerCase(),
+    );
+    this.moderatorRoles = new Set([...configuredModRoles, "moderator"]);
+    this.clockSkewSeconds = options.clockSkewSeconds ?? 30;
+    this.jwksCacheTtlMs = options.jwksCacheTtlMs ?? DEFAULT_JWKS_CACHE_TTL_MS;
+    this.fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
+    this.clock = options.clock ?? (() => new Date());
+  }
+
+  private async loadJwks(forceRefresh: boolean): Promise<readonly Record<string, unknown>[]> {
+    if (this.staticJwks) {
+      return this.staticJwks.keys;
+    }
+    const nowMs = this.clock().getTime();
+    if (!forceRefresh && this.cachedKeys && nowMs < this.cacheExpiresAtMs) {
+      return this.cachedKeys;
+    }
+    if (!this.jwksUri) {
+      return [];
+    }
+    try {
+      const response = await this.fetchFn(this.jwksUri, {
+        method: "GET",
+        headers: { accept: "application/json" },
+      });
+      if (!response.ok) {
+        return this.cachedKeys ?? [];
+      }
+      const parsed = (await response.json()) as { keys?: unknown };
+      if (!Array.isArray(parsed.keys)) {
+        return this.cachedKeys ?? [];
+      }
+      const validKeys = parsed.keys.filter(
+        (k): k is Record<string, unknown> =>
+          typeof k === "object" && k !== null && !Array.isArray(k),
+      );
+      this.cachedKeys = validKeys;
+      this.cacheExpiresAtMs = nowMs + this.jwksCacheTtlMs;
+      return validKeys;
+    } catch {
+      return this.cachedKeys ?? [];
+    }
+  }
+
+  private verifySignatureWithKeys(
+    keys: readonly Record<string, unknown>[],
+    alg: "RS256" | "ES256",
+    kid: string | undefined,
+    signingInput: Buffer,
+    signatureBuf: Buffer,
+  ): boolean {
+    if (alg === "ES256" && signatureBuf.byteLength !== 64) {
+      return false;
+    }
+    for (const jwk of keys) {
+      if (!isModeratorJwkCompatible(jwk, alg, kid)) {
+        continue;
+      }
+      try {
+        const publicKey = createPublicKey({
+          key: jwk as JsonWebKey,
+          format: "jwk",
+        });
+        const ok =
+          alg === "ES256"
+            ? cryptoVerify(
+                "sha256",
+                signingInput,
+                { key: publicKey, dsaEncoding: "ieee-p1363" },
+                signatureBuf,
+              )
+            : cryptoVerify("sha256", signingInput, publicKey, signatureBuf);
+        if (ok) {
+          return true;
+        }
+      } catch {
+        // Try next candidate JWK.
+      }
+    }
+    return false;
+  }
+
+  private resolveRole(payload: Record<string, unknown>): "ADMIN" | "MODERATOR" | null {
+    const rawValues = this.roleClaim
+      ? extractClaimStrings(payload[this.roleClaim])
+      : [
+          ...extractClaimStrings(payload["role"]),
+          ...extractClaimStrings(payload["roles"]),
+          ...extractClaimStrings(payload["groups"]),
+        ];
+
+    const normalized = rawValues.map((v) => v.toLowerCase());
+    const hasAdmin = normalized.some((v) => this.adminRoles.has(v));
+    const hasModerator = normalized.some((v) => this.moderatorRoles.has(v));
+    if (hasAdmin && hasModerator) {
+      // Enforce strict separation of duties between ADMIN and MODERATOR (PRD §5.4).
+      return null;
+    }
+    if (hasModerator) return "MODERATOR";
+    if (hasAdmin) return "ADMIN";
+    return null;
+  }
+
+  async verify(authorizationHeader: string | undefined): Promise<ModeratorPrincipal | null> {
+    const jwt = parseBearerToken(authorizationHeader);
+    if (!jwt) {
+      return null;
+    }
+    const parts = jwt.split(".");
+    if (parts.length !== 3) {
+      return null;
+    }
+    const [headerB64, payloadB64, sigB64] = parts;
+    if (!headerB64 || !payloadB64 || !sigB64) {
+      return null;
+    }
+
+    const header = decodeBase64UrlJson<Record<string, unknown>>(headerB64);
+    const payload = decodeBase64UrlJson<Record<string, unknown>>(payloadB64);
+    if (!header || !payload) {
+      return null;
+    }
+
+    const alg = header["alg"];
+    if (alg !== "RS256" && alg !== "ES256") {
+      return null;
+    }
+    const kid =
+      typeof header["kid"] === "string" && header["kid"].trim() ? header["kid"].trim() : undefined;
+
+    if (payload["iss"] !== this.issuer) {
+      return null;
+    }
+
+    const tokenAudiences = extractClaimStrings(payload["aud"]);
+    if (!tokenAudiences.some((aud) => this.audiences.has(aud))) {
+      return null;
+    }
+
+    const exp = payload["exp"];
+    if (typeof exp !== "number" || !Number.isFinite(exp)) {
+      return null;
+    }
+    const nowSec = Math.floor(this.clock().getTime() / 1000);
+    if (nowSec > exp + this.clockSkewSeconds) {
+      return null;
+    }
+
+    const nbf = payload["nbf"];
+    if (nbf !== undefined) {
+      if (typeof nbf !== "number" || !Number.isFinite(nbf)) {
+        return null;
+      }
+      if (nowSec + this.clockSkewSeconds < nbf) {
+        return null;
+      }
+    }
+
+    const subject =
+      typeof payload["email"] === "string" && payload["email"].trim()
+        ? payload["email"].trim()
+        : typeof payload["sub"] === "string" && payload["sub"].trim()
+          ? payload["sub"].trim()
+          : "";
+    if (!subject) {
+      return null;
+    }
+
+    const role = this.resolveRole(payload);
+    if (!role) {
+      return null;
+    }
+
+    const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, "utf8");
+    const signatureBuf = Buffer.from(sigB64, "base64url");
+
+    let keys = await this.loadJwks(false);
+    let verified = this.verifySignatureWithKeys(keys, alg, kid, signingInput, signatureBuf);
+    if (!verified && this.jwksUri && !this.staticJwks) {
+      keys = await this.loadJwks(true);
+      verified = this.verifySignatureWithKeys(keys, alg, kid, signingInput, signatureBuf);
+    }
+
+    if (!verified) {
+      return null;
+    }
+
+    return { subject, role };
+  }
+}
+
 // --- Email OTP Delivery (Resend & SMTP) & Verification ---
 
 function formatOtpEmail(payload: EmailOtpDeliveryPayload): {
@@ -279,6 +573,9 @@ export interface SmtpConnectionConfig {
   readonly host: string;
   readonly port: number;
   readonly secure?: boolean;
+  readonly starttls?: boolean;
+  readonly allowInsecureCleartext?: boolean;
+  readonly tlsOptions?: Omit<tls.ConnectionOptions, "socket" | "host" | "port" | "servername">;
   readonly user?: string;
   readonly pass?: string;
   readonly timeoutMs?: number;
@@ -293,55 +590,130 @@ export interface SmtpEmailOtpSenderOptions {
 function createNodeSmtpTransport(config: SmtpConnectionConfig): SmtpTransport {
   return {
     async sendMail(message: SmtpMailMessage): Promise<void> {
-      const useTls = config.secure ?? config.port === 465;
+      const useImplicitTls = config.secure ?? config.port === 465;
+      const shouldStartTls = !useImplicitTls && (config.port === 587 || config.starttls !== false);
+      const allowCleartext = config.allowInsecureCleartext === true;
       const timeoutMs = config.timeoutMs ?? 15_000;
 
+      const servernameOption = net.isIP(config.host) === 0 ? { servername: config.host } : {};
+
       await new Promise<void>((resolve, reject) => {
-        const socket: net.Socket | tls.TLSSocket = useTls
-          ? tls.connect({ host: config.host, port: config.port, servername: config.host })
+        let activeSocket: net.Socket | tls.TLSSocket = useImplicitTls
+          ? tls.connect({
+              ...(config.tlsOptions ?? {}),
+              host: config.host,
+              port: config.port,
+              ...servernameOption,
+            })
           : net.createConnection({ host: config.host, port: config.port });
 
-        socket.setTimeout(timeoutMs);
+        let isEncrypted = useImplicitTls;
         let settled = false;
+        let buffer = "";
+        const replyQueue: string[] = [];
+        let waitResolve: ((line: string) => void) | null = null;
+        let waitReject: ((err: Error) => void) | null = null;
+
         const finish = (err?: Error): void => {
           if (settled) return;
           settled = true;
-          socket.destroy();
+          if (err && waitReject) {
+            const rej = waitReject;
+            waitResolve = null;
+            waitReject = null;
+            rej(err);
+          }
+          activeSocket.destroy();
           if (err) reject(err);
           else resolve();
         };
 
-        socket.on("error", (err) => finish(err));
-        socket.on("timeout", () => finish(new Error("SMTP connection timed out")));
-
-        let buffer = "";
-        let waitResolve: ((line: string) => void) | null = null;
-        socket.on("data", (chunk: Buffer) => {
+        const onData = (chunk: Buffer): void => {
           buffer += chunk.toString("utf8");
           const lines = buffer.split("\r\n");
-          for (let i = 0; i < lines.length - 1; i += 1) {
-            const line = lines[i] ?? "";
-            if (/^\d{3}\s/.test(line) && waitResolve) {
-              const resolver = waitResolve;
-              waitResolve = null;
-              buffer = lines.slice(i + 1).join("\r\n");
-              resolver(line);
-              break;
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            if (/^\d{3}\s/.test(line)) {
+              if (waitResolve) {
+                const resolver = waitResolve;
+                waitResolve = null;
+                waitReject = null;
+                resolver(line);
+              } else {
+                replyQueue.push(line);
+              }
             }
           }
-        });
+        };
 
-        const readReply = (): Promise<string> =>
-          new Promise<string>((res) => {
+        const onError = (err: Error): void => finish(err);
+        const onTimeout = (): void => finish(new Error("SMTP connection timed out"));
+
+        const attachListeners = (sock: net.Socket | tls.TLSSocket): void => {
+          sock.setTimeout(timeoutMs);
+          sock.on("data", onData);
+          sock.on("error", onError);
+          sock.on("timeout", onTimeout);
+        };
+
+        const detachListeners = (sock: net.Socket | tls.TLSSocket): void => {
+          sock.off("data", onData);
+          sock.off("error", onError);
+          sock.off("timeout", onTimeout);
+        };
+
+        attachListeners(activeSocket);
+
+        const readReply = (): Promise<string> => {
+          const queued = replyQueue.shift();
+          if (queued !== undefined) {
+            return Promise.resolve(queued);
+          }
+          return new Promise<string>((res, rej) => {
             waitResolve = res;
+            waitReject = rej;
           });
+        };
 
-        const sendCommand = async (cmd: string, expectedPrefix: string): Promise<void> => {
-          socket.write(`${cmd}\r\n`);
-          const reply = await readReply();
+        const sendCommandRaw = async (cmd: string): Promise<string> => {
+          activeSocket.write(`${cmd}\r\n`);
+          return readReply();
+        };
+
+        const sendCommand = async (cmd: string, expectedPrefix: string): Promise<string> => {
+          const reply = await sendCommandRaw(cmd);
           if (!reply.startsWith(expectedPrefix)) {
             throw new Error(`SMTP command failed (${reply})`);
           }
+          return reply;
+        };
+
+        const upgradeToTls = async (): Promise<void> => {
+          const plainSocket = activeSocket;
+          detachListeners(plainSocket);
+          buffer = "";
+          replyQueue.length = 0;
+
+          await new Promise<void>((resUpgrade, rejUpgrade) => {
+            const tlsSocket = tls.connect({
+              ...(config.tlsOptions ?? {}),
+              socket: plainSocket,
+              ...servernameOption,
+            });
+            activeSocket = tlsSocket;
+            const onUpgradeError = (err: Error): void => {
+              tlsSocket.off("secureConnect", onSecureConnect);
+              rejUpgrade(err);
+            };
+            const onSecureConnect = (): void => {
+              tlsSocket.off("error", onUpgradeError);
+              attachListeners(tlsSocket);
+              isEncrypted = true;
+              resUpgrade();
+            };
+            tlsSocket.once("error", onUpgradeError);
+            tlsSocket.once("secureConnect", onSecureConnect);
+          });
         };
 
         void (async () => {
@@ -351,7 +723,25 @@ function createNodeSmtpTransport(config: SmtpConnectionConfig): SmtpTransport {
               throw new Error(`SMTP greeting rejected (${greeting})`);
             }
             await sendCommand("EHLO wordway.app", "250");
+
+            if (shouldStartTls) {
+              const startTlsReply = await sendCommandRaw("STARTTLS");
+              if (startTlsReply.startsWith("220")) {
+                await upgradeToTls();
+                await sendCommand("EHLO wordway.app", "250");
+              } else if (!allowCleartext) {
+                throw new Error(
+                  `SMTP STARTTLS is required before authentication (server replied: ${startTlsReply})`,
+                );
+              }
+            }
+
             if (config.user && config.pass) {
+              if (!isEncrypted && !allowCleartext) {
+                throw new Error(
+                  "Refusing SMTP AUTH LOGIN over cleartext connection without TLS/STARTTLS",
+                );
+              }
               await sendCommand("AUTH LOGIN", "334");
               await sendCommand(Buffer.from(config.user, "utf8").toString("base64"), "334");
               await sendCommand(Buffer.from(config.pass, "utf8").toString("base64"), "235");
@@ -370,7 +760,7 @@ function createNodeSmtpTransport(config: SmtpConnectionConfig): SmtpTransport {
               ".",
             ].join("\r\n");
             await sendCommand(safeBody, "250");
-            socket.write("QUIT\r\n");
+            activeSocket.write("QUIT\r\n");
             finish();
           } catch (err) {
             finish(err instanceof Error ? err : new Error(String(err)));

@@ -1,4 +1,5 @@
 import { createPrivateKey, createSign, sign, type KeyObject } from "node:crypto";
+import http2 from "node:http2";
 import type { TargetLanguageCode } from "@wordway/contracts";
 import type { PushPlatform } from "./types.js";
 
@@ -62,6 +63,23 @@ export interface FcmPushDispatcherOptions {
   readonly timeoutMs?: number;
 }
 
+export interface ApnsTransportRequest {
+  readonly origin: string;
+  readonly path: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+  readonly timeoutMs: number;
+}
+
+export interface ApnsTransportResponse {
+  readonly statusCode: number;
+  readonly body?: string;
+}
+
+export type ApnsHttp2Transport = (
+  request: ApnsTransportRequest,
+) => Promise<ApnsTransportResponse>;
+
 export interface ApnsPushDispatcherOptions {
   readonly keyId: string;
   readonly teamId: string;
@@ -69,7 +87,9 @@ export interface ApnsPushDispatcherOptions {
   readonly bundleId: string;
   readonly useSandbox?: boolean;
   readonly apiBaseUrl?: string;
+  readonly transport?: ApnsHttp2Transport;
   readonly fetchImpl?: typeof fetch;
+  readonly http2ConnectOptions?: http2.SecureClientSessionOptions;
   readonly clock?: () => Date;
   readonly timeoutMs?: number;
 }
@@ -320,9 +340,89 @@ export class FcmPushDispatcher implements PushDispatcher {
   }
 }
 
+function createNodeHttp2ApnsTransport(
+  connectOptions?: http2.SecureClientSessionOptions,
+): ApnsHttp2Transport {
+  return (request: ApnsTransportRequest): Promise<ApnsTransportResponse> =>
+    new Promise<ApnsTransportResponse>((resolve, reject) => {
+      const session = http2.connect(request.origin, connectOptions);
+      let settled = false;
+      const bodyBuf = Buffer.from(request.body, "utf8");
+
+      const finish = (err?: Error, res?: ApnsTransportResponse): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (err) {
+          session.destroy();
+          reject(err);
+        } else {
+          session.close();
+          resolve(res ?? { statusCode: 500 });
+        }
+      };
+
+      const timer = setTimeout(() => {
+        finish(new Error(`APNs HTTP/2 request timed out after ${request.timeoutMs}ms`));
+      }, request.timeoutMs);
+
+      session.on("error", (err) => {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      });
+
+      const req = session.request({
+        ":method": "POST",
+        ":path": request.path,
+        ...request.headers,
+        "content-length": String(bodyBuf.byteLength),
+      });
+
+      let statusCode = 0;
+      const chunks: Buffer[] = [];
+
+      req.on("response", (headers) => {
+        const rawStatus = headers[":status"];
+        statusCode = typeof rawStatus === "number" ? rawStatus : Number(rawStatus ?? 0);
+      });
+      req.on("data", (chunk: Buffer) => {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      });
+      req.on("error", (err) => {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      });
+      req.on("end", () => {
+        finish(undefined, {
+          statusCode,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+      });
+
+      req.end(bodyBuf);
+    });
+}
+
+function createFetchApnsTransport(fetchImpl: typeof fetch): ApnsHttp2Transport {
+  return async (request: ApnsTransportRequest): Promise<ApnsTransportResponse> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), request.timeoutMs);
+    try {
+      const response = await fetchImpl(`${request.origin}${request.path}`, {
+        method: "POST",
+        headers: request.headers,
+        body: request.body,
+        signal: controller.signal,
+      });
+      return { statusCode: response.status };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
 /**
  * Apple Push Notification service (APNs) token-based ES256 JWT push dispatcher
- * for iOS DirectMoments & WidgetKit refresh (using Node `node:crypto` IEEE P1363 ES256).
+ * for iOS DirectMoments & WidgetKit refresh (using Node `node:http2` HTTP/2 transport
+ * and `node:crypto` IEEE P1363 ES256 signing).
  */
 export class ApnsPushDispatcher implements PushDispatcher {
   private readonly keyId: string;
@@ -330,7 +430,7 @@ export class ApnsPushDispatcher implements PushDispatcher {
   private readonly privateKey: KeyObject;
   private readonly bundleId: string;
   private readonly apiBaseUrl: string;
-  private readonly fetchImpl: typeof fetch;
+  private readonly transport: ApnsHttp2Transport;
   private readonly clock: () => Date;
   private readonly timeoutMs: number;
   private cachedJwt: { readonly token: string; readonly issuedAtMs: number } | null = null;
@@ -352,7 +452,11 @@ export class ApnsPushDispatcher implements PushDispatcher {
       ? DEFAULT_APNS_SANDBOX_BASE_URL
       : DEFAULT_APNS_PROD_BASE_URL;
     this.apiBaseUrl = (options.apiBaseUrl ?? defaultHost).replace(/\/+$/, "");
-    this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
+    this.transport =
+      options.transport ??
+      (options.fetchImpl
+        ? createFetchApnsTransport(options.fetchImpl)
+        : createNodeHttp2ApnsTransport(options.http2ConnectOptions));
     this.clock = options.clock ?? (() => new Date());
     this.timeoutMs = options.timeoutMs ?? DEFAULT_PUSH_TIMEOUT_MS;
   }
@@ -387,14 +491,15 @@ export class ApnsPushDispatcher implements PushDispatcher {
     const providerJwt = this.getProviderJwt();
     let delivered = 0;
     const failures: PushDeliveryFailure[] = [];
+    const parsedBase = new URL(this.apiBaseUrl);
+    const basePath = parsedBase.pathname.replace(/\/+$/, "");
 
     for (const target of targets) {
-      const endpoint = `${this.apiBaseUrl}/3/device/${encodeURIComponent(target.token)}`;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      const devicePath = `${basePath}/3/device/${encodeURIComponent(target.token)}`;
       try {
-        const response = await this.fetchImpl(endpoint, {
-          method: "POST",
+        const response = await this.transport({
+          origin: parsedBase.origin,
+          path: devicePath,
           headers: {
             "content-type": "application/json",
             authorization: `bearer ${providerJwt}`,
@@ -421,16 +526,16 @@ export class ApnsPushDispatcher implements PushDispatcher {
               created_at_utc: payload.createdAtUtc,
             },
           }),
-          signal: controller.signal,
+          timeoutMs: this.timeoutMs,
         });
-        if (response.ok) {
+        if (response.statusCode >= 200 && response.statusCode < 300) {
           delivered += 1;
         } else {
           failures.push({
             accountId: target.accountId,
             platform: target.platform,
-            statusCode: response.status,
-            error: `APNs returned HTTP ${response.status}`,
+            statusCode: response.statusCode,
+            error: `APNs returned HTTP ${response.statusCode}`,
           });
         }
       } catch (err: unknown) {
@@ -439,8 +544,6 @@ export class ApnsPushDispatcher implements PushDispatcher {
           platform: target.platform,
           error: err instanceof Error ? err.message : String(err),
         });
-      } finally {
-        clearTimeout(timer);
       }
     }
 

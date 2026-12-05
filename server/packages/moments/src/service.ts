@@ -396,6 +396,13 @@ export class MomentsService {
   }
 
   /**
+   * Returns true when backed by a durable repository (e.g. PostgreSQL) rather than in-memory storage.
+   */
+  hasDurableRepository(): boolean {
+    return !(this.repository instanceof InMemoryMomentsRepository);
+  }
+
+  /**
    * Awaits all pending durable repository writes triggered by service mutations.
    */
   async flush(): Promise<void> {
@@ -800,6 +807,26 @@ export class MomentsService {
     authorizationHeader: string | undefined,
   ): { principal: ModeratorPrincipal } | { error: ServiceResult<never> } {
     const principal = this.moderatorAuthVerifier.verify(authorizationHeader);
+    if (isPromiseLike(principal)) {
+      throw new Error(
+        "Async ModeratorAuthVerifier configured; call the *Async moderation method or use the HTTP server",
+      );
+    }
+    if (!principal) {
+      return { error: fail(401, "UNAUTHORIZED", "Internal moderator SSO token required") };
+    }
+    if (principal.role !== "MODERATOR") {
+      return {
+        error: fail(403, "FORBIDDEN", "MODERATOR role is required for moderation endpoints"),
+      };
+    }
+    return { principal };
+  }
+
+  private async requireModeratorAsync(
+    authorizationHeader: string | undefined,
+  ): Promise<{ principal: ModeratorPrincipal } | { error: ServiceResult<never> }> {
+    const principal = await this.moderatorAuthVerifier.verify(authorizationHeader);
     if (!principal) {
       return { error: fail(401, "UNAUTHORIZED", "Internal moderator SSO token required") };
     }
@@ -2322,18 +2349,13 @@ export class MomentsService {
 
   // --- Internal Moderator Queue & Actions (MODERATOR SSO ONLY, F-83, EC-38) ---
 
-  listModerationCases(
-    authorizationHeader: string | undefined,
+  private executeListModerationCases(
     params: {
       readonly status?: ModerationCaseStatus;
       readonly cursor?: string | null;
       readonly limit?: number;
-    } = {},
+    },
   ): ServiceResult<ModerationCaseListResponse> {
-    const auth = this.requireModerator(authorizationHeader);
-    if ("error" in auth) {
-      return auth.error;
-    }
     const statusFilter: ModerationCaseStatus = params.status ?? "OPEN";
     if (statusFilter !== "OPEN" && statusFilter !== "RESOLVED") {
       return fail(400, "BAD_REQUEST", "status must be OPEN or RESOLVED");
@@ -2361,15 +2383,41 @@ export class MomentsService {
     };
   }
 
-  submitModerationDecision(
+  listModerationCases(
     authorizationHeader: string | undefined,
-    caseId: string,
-    payload: unknown,
-  ): ServiceResult<ModerationCase> {
+    params: {
+      readonly status?: ModerationCaseStatus;
+      readonly cursor?: string | null;
+      readonly limit?: number;
+    } = {},
+  ): ServiceResult<ModerationCaseListResponse> {
     const auth = this.requireModerator(authorizationHeader);
     if ("error" in auth) {
       return auth.error;
     }
+    return this.executeListModerationCases(params);
+  }
+
+  async listModerationCasesAsync(
+    authorizationHeader: string | undefined,
+    params: {
+      readonly status?: ModerationCaseStatus;
+      readonly cursor?: string | null;
+      readonly limit?: number;
+    } = {},
+  ): Promise<ServiceResult<ModerationCaseListResponse>> {
+    const auth = await this.requireModeratorAsync(authorizationHeader);
+    if ("error" in auth) {
+      return auth.error;
+    }
+    return this.executeListModerationCases(params);
+  }
+
+  private executeSubmitModerationDecision(
+    principal: ModeratorPrincipal,
+    caseId: string,
+    payload: unknown,
+  ): ServiceResult<ModerationCase> {
     if (!isValidUuid(caseId)) {
       return fail(400, "BAD_REQUEST", "caseId must be a valid UUID");
     }
@@ -2441,7 +2489,7 @@ export class MomentsService {
 
     const auditEntry: ModerationAuditEntry = {
       audit_id: randomUUID(),
-      moderator_subject: auth.principal.subject,
+      moderator_subject: principal.subject,
       action: "MODERATION_DECISION",
       target_id: record.caseId,
       detail: `${decision} on moment=${record.momentId}`,
@@ -2457,15 +2505,35 @@ export class MomentsService {
     };
   }
 
-  suspendAccount(
+  submitModerationDecision(
     authorizationHeader: string | undefined,
-    accountId: string,
+    caseId: string,
     payload: unknown,
-  ): ServiceResult<AccountSuspensionResponse> {
+  ): ServiceResult<ModerationCase> {
     const auth = this.requireModerator(authorizationHeader);
     if ("error" in auth) {
       return auth.error;
     }
+    return this.executeSubmitModerationDecision(auth.principal, caseId, payload);
+  }
+
+  async submitModerationDecisionAsync(
+    authorizationHeader: string | undefined,
+    caseId: string,
+    payload: unknown,
+  ): Promise<ServiceResult<ModerationCase>> {
+    const auth = await this.requireModeratorAsync(authorizationHeader);
+    if ("error" in auth) {
+      return auth.error;
+    }
+    return this.executeSubmitModerationDecision(auth.principal, caseId, payload);
+  }
+
+  private executeSuspendAccount(
+    principal: ModeratorPrincipal,
+    accountId: string,
+    payload: unknown,
+  ): ServiceResult<AccountSuspensionResponse> {
     if (!isValidUuid(accountId)) {
       return fail(400, "BAD_REQUEST", "accountId must be a valid UUID");
     }
@@ -2511,7 +2579,7 @@ export class MomentsService {
 
     const auditEntry: ModerationAuditEntry = {
       audit_id: randomUUID(),
-      moderator_subject: auth.principal.subject,
+      moderator_subject: principal.subject,
       action: "SUSPEND_ACCOUNT",
       target_id: account.accountId,
       detail: `Suspended: ${req.reason.trim()}`,
@@ -2532,14 +2600,34 @@ export class MomentsService {
     };
   }
 
-  unsuspendAccount(
+  suspendAccount(
     authorizationHeader: string | undefined,
     accountId: string,
+    payload: unknown,
   ): ServiceResult<AccountSuspensionResponse> {
     const auth = this.requireModerator(authorizationHeader);
     if ("error" in auth) {
       return auth.error;
     }
+    return this.executeSuspendAccount(auth.principal, accountId, payload);
+  }
+
+  async suspendAccountAsync(
+    authorizationHeader: string | undefined,
+    accountId: string,
+    payload: unknown,
+  ): Promise<ServiceResult<AccountSuspensionResponse>> {
+    const auth = await this.requireModeratorAsync(authorizationHeader);
+    if ("error" in auth) {
+      return auth.error;
+    }
+    return this.executeSuspendAccount(auth.principal, accountId, payload);
+  }
+
+  private executeUnsuspendAccount(
+    principal: ModeratorPrincipal,
+    accountId: string,
+  ): ServiceResult<AccountSuspensionResponse> {
     if (!isValidUuid(accountId)) {
       return fail(400, "BAD_REQUEST", "accountId must be a valid UUID");
     }
@@ -2555,7 +2643,7 @@ export class MomentsService {
 
     const auditEntry: ModerationAuditEntry = {
       audit_id: randomUUID(),
-      moderator_subject: auth.principal.subject,
+      moderator_subject: principal.subject,
       action: "UNSUSPEND_ACCOUNT",
       target_id: account.accountId,
       detail: "Suspension lifted",
@@ -2576,12 +2664,49 @@ export class MomentsService {
     };
   }
 
+  unsuspendAccount(
+    authorizationHeader: string | undefined,
+    accountId: string,
+  ): ServiceResult<AccountSuspensionResponse> {
+    const auth = this.requireModerator(authorizationHeader);
+    if ("error" in auth) {
+      return auth.error;
+    }
+    return this.executeUnsuspendAccount(auth.principal, accountId);
+  }
+
+  async unsuspendAccountAsync(
+    authorizationHeader: string | undefined,
+    accountId: string,
+  ): Promise<ServiceResult<AccountSuspensionResponse>> {
+    const auth = await this.requireModeratorAsync(authorizationHeader);
+    if ("error" in auth) {
+      return auth.error;
+    }
+    return this.executeUnsuspendAccount(auth.principal, accountId);
+  }
+
   // --- Diagnostics for tests & internal Web Moderation audit log ---
 
   getModerationAuditLog(
     authorizationHeader: string | undefined,
   ): ServiceResult<{ readonly entries: readonly ModerationAuditEntry[] }> {
     const auth = this.requireModerator(authorizationHeader);
+    if ("error" in auth) {
+      return auth.error;
+    }
+    return {
+      statusCode: 200,
+      body: {
+        entries: [...this.auditLog].reverse(),
+      },
+    };
+  }
+
+  async getModerationAuditLogAsync(
+    authorizationHeader: string | undefined,
+  ): Promise<ServiceResult<{ readonly entries: readonly ModerationAuditEntry[] }>> {
+    const auth = await this.requireModeratorAsync(authorizationHeader);
     if ("error" in auth) {
       return auth.error;
     }

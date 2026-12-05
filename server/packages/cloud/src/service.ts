@@ -192,6 +192,14 @@ export class CloudService {
     return this.getCurrentRuntimeConfig();
   }
 
+  async pingStateStore(): Promise<boolean> {
+    try {
+      return await this.stateStore.ping();
+    } catch {
+      return false;
+    }
+  }
+
   async close(): Promise<void> {
     await this.stateStore.close();
   }

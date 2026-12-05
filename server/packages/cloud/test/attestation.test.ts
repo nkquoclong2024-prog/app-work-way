@@ -1,15 +1,21 @@
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, verify as verifyCryptoSignature } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   AppAttestVerifier,
+  buildCloudServiceFromEnv,
   CloudService,
   CompositeProductionAttestationVerifier,
   createCloudHttpServer,
+  createGoogleServiceAccountTokenProvider,
+  InMemoryAppAttestKeyStore,
+  InMemoryCloudStateStore,
   PlayIntegrityAttestationVerifier,
+  RedisAppAttestKeyStore,
   signTestAttestationToken,
   type AppAttestAssertionDecoder,
   type CloudErrorResponse,
+  type RedisCommandClient,
 } from "../src/index.js";
 
 const DEVICE_ANDROID = "11111111-1111-4111-8111-111111111111";
@@ -27,7 +33,7 @@ function buildSignedAppAttestToken(options: {
   readonly counter: number;
   readonly environment?: "production" | "development";
   readonly privateKey: ReturnType<typeof generateKeyPairSync>["privateKey"];
-  readonly publicKeyJwk: Record<string, unknown>;
+  readonly publicKeyJwk?: Record<string, unknown>;
   readonly tamperSignature?: boolean;
 }): string {
   const rpIdHash = createHash("sha256")
@@ -59,7 +65,7 @@ function buildSignedAppAttestToken(options: {
       authenticator_data: authData.toString("base64url"),
       client_data: Buffer.from(clientData, "utf8").toString("base64url"),
       signature: sig.toString("base64url"),
-      public_key_jwk: options.publicKeyJwk,
+      ...(options.publicKeyJwk ? { public_key_jwk: options.publicKeyJwk } : {}),
       environment: options.environment ?? "production",
     }),
     "utf8",
@@ -563,5 +569,331 @@ describe("@wordway/cloud production App Attestation verifiers over HTTP (ADR-000
     expect(devBody.message).toMatch(/ww-attest|production/i);
     expect(androidCalls).toBe(1);
     expect(iosCalls).toBe(1);
+  });
+
+  it("exchanges Play Integrity service account JSON via signed RS256 OAuth2 JWT with 60s-before-expiry caching and never sends raw JSON in Authorization", async () => {
+    let nowMs = Date.parse("2026-12-05T14:00:00Z");
+    const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const privateKeyPem = rsa.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const serviceAccountJson = JSON.stringify({
+      client_email: "play-integrity@wordway-prod.iam.gserviceaccount.com",
+      private_key: privateKeyPem,
+      token_uri: "https://oauth2.googleapis.com/token",
+    });
+
+    let oauthCalls = 0;
+    const playAuthHeaders: string[] = [];
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://oauth2.googleapis.com/token") {
+        oauthCalls += 1;
+        const params = new URLSearchParams(String(init?.body ?? ""));
+        expect(params.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:jwt-bearer");
+        const assertion = params.get("assertion") ?? "";
+        const parts = assertion.split(".");
+        expect(parts).toHaveLength(3);
+
+        const header = JSON.parse(Buffer.from(parts[0] ?? "", "base64url").toString("utf8")) as {
+          alg: string;
+          typ: string;
+        };
+        const claims = JSON.parse(Buffer.from(parts[1] ?? "", "base64url").toString("utf8")) as {
+          iss: string;
+          scope: string;
+          aud: string;
+          iat: number;
+          exp: number;
+        };
+        expect(header).toEqual({ alg: "RS256", typ: "JWT" });
+        expect(claims.iss).toBe("play-integrity@wordway-prod.iam.gserviceaccount.com");
+        expect(claims.scope).toBe("https://www.googleapis.com/auth/playintegrity");
+        expect(claims.aud).toBe("https://oauth2.googleapis.com/token");
+        expect(claims.exp - claims.iat).toBe(3600);
+
+        const sigOk = verifyCryptoSignature(
+          "RSA-SHA256",
+          Buffer.from(`${parts[0]}.${parts[1]}`, "utf8"),
+          rsa.publicKey,
+          Buffer.from(parts[2] ?? "", "base64url"),
+        );
+        expect(sigOk).toBe(true);
+
+        return new Response(
+          JSON.stringify({
+            access_token: `ya29.play-oauth-token-${oauthCalls}`,
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      const headers = new Headers(init?.headers);
+      const auth = headers.get("authorization") ?? "";
+      playAuthHeaders.push(auth);
+      expect(auth).not.toContain("private_key");
+      expect(auth).not.toContain("client_email");
+      expect(auth).not.toContain("{");
+
+      return new Response(
+        JSON.stringify({
+          tokenPayloadExternal: {
+            requestDetails: {
+              requestPackageName: "com.wordway.android",
+              nonce: DEVICE_ANDROID,
+              timestampMillis: String(nowMs),
+            },
+            appIntegrity: {
+              appRecognitionVerdict: "PLAY_RECOGNIZED",
+              packageName: "com.wordway.android",
+            },
+            deviceIntegrity: {
+              deviceRecognitionVerdict: ["MEETS_DEVICE_INTEGRITY"],
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const tokenProvider = createGoogleServiceAccountTokenProvider({
+      serviceAccountJson,
+      fetchImpl: fakeFetch,
+      clock: () => new Date(nowMs),
+    });
+    expect(await tokenProvider()).toBe("ya29.play-oauth-token-1");
+    expect(oauthCalls).toBe(1);
+
+    // Wire end-to-end through buildCloudServiceFromEnv with WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON.
+    const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const jwksJson = JSON.stringify({
+      keys: [
+        {
+          ...(ec.publicKey.export({ format: "jwk" }) as Record<string, unknown>),
+          kid: "k1",
+          use: "sig",
+          alg: "ES256",
+        },
+      ],
+    });
+    const service = buildCloudServiceFromEnv(
+      {
+        NODE_ENV: "production",
+        REDIS_URL: "redis://redis.internal:6379/0",
+        WORDWAY_INFERENCE_URL: "http://inference.internal:8090",
+        WORDWAY_PLAY_INTEGRITY_PACKAGE_NAME: "com.wordway.android",
+        WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON: serviceAccountJson,
+        WORDWAY_APP_ATTEST_TEAM_ID: IOS_TEAM_ID,
+        WORDWAY_APP_ATTEST_BUNDLE_ID: IOS_BUNDLE_ID,
+        WORDWAY_OIDC_ISSUER: "https://sso.wordway.app",
+        WORDWAY_OIDC_AUDIENCE: "wordway-admin",
+        WORDWAY_OIDC_JWKS_JSON: jwksJson,
+      },
+      {
+        stateStore: new InMemoryCloudStateStore(),
+        clock: () => new Date(nowMs),
+        fetchImpl: fakeFetch,
+      },
+    );
+    const baseUrl = await startServer(service);
+
+    // 1st call triggers OAuth exchange for the verifier's own provider -> oauthCalls = 2
+    const res1 = await fetch(`${baseUrl}/config`, {
+      headers: {
+        "x-device-id": DEVICE_ANDROID,
+        "x-app-version": "1.0.0",
+        "x-app-attestation": "play-integrity-live-token-1",
+        "x-attestation-platform": "android",
+      },
+    });
+    expect(res1.status).toBe(200);
+    expect(oauthCalls).toBe(2);
+    expect(playAuthHeaders[0]).toBe("Bearer ya29.play-oauth-token-2");
+
+    // 2nd call 30 minutes later reuses cached OAuth token (no extra exchange)
+    nowMs += 30 * 60 * 1000;
+    const res2 = await fetch(`${baseUrl}/config`, {
+      headers: {
+        "x-device-id": DEVICE_ANDROID,
+        "x-app-version": "1.0.0",
+        "x-app-attestation": "play-integrity-live-token-2",
+        "x-attestation-platform": "android",
+      },
+    });
+    expect(res2.status).toBe(200);
+    expect(oauthCalls).toBe(2);
+    expect(playAuthHeaders[1]).toBe("Bearer ya29.play-oauth-token-2");
+
+    // 3rd call 59s before expiry refreshes OAuth token automatically
+    nowMs += 29 * 60 * 1000 + 2 * 1000;
+    const res3 = await fetch(`${baseUrl}/config`, {
+      headers: {
+        "x-device-id": DEVICE_ANDROID,
+        "x-app-version": "1.0.0",
+        "x-app-attestation": "play-integrity-live-token-3",
+        "x-attestation-platform": "android",
+      },
+    });
+    expect(res3.status).toBe(200);
+    expect(oauthCalls).toBe(3);
+    expect(playAuthHeaders[2]).toBe("Bearer ya29.play-oauth-token-3");
+
+    // Passing raw service-account JSON into accessToken is refused without sending it
+    const misconfigured = new PlayIntegrityAttestationVerifier({
+      packageName: "com.wordway.android",
+      accessToken: serviceAccountJson,
+      fetchImpl: fakeFetch,
+      clock: () => new Date(nowMs),
+    });
+    const badRes = await misconfigured.verify(DEVICE_ANDROID, "play-integrity-live-token-4");
+    expect(badRes.valid).toBe(false);
+    expect(playAuthHeaders).toHaveLength(3);
+  });
+
+  it("AppAttestVerifier rejects forged self-supplied public keys when requirePreRegisteredKey=true and blocks counter replay across replicas sharing RedisAppAttestKeyStore", async () => {
+    const kv = new Map<string, string>();
+    const sharedRedis: RedisCommandClient = {
+      async get(key) {
+        return kv.get(key) ?? null;
+      },
+      async set(key, value, options) {
+        if (options?.nx && kv.has(key)) return null;
+        kv.set(key, value);
+        return "OK";
+      },
+      async del(key) {
+        return kv.delete(key) ? 1 : 0;
+      },
+      async incr(key) {
+        const next = Number.parseInt(kv.get(key) ?? "0", 10) + 1;
+        kv.set(key, String(next));
+        return next;
+      },
+      async decr(key) {
+        const next = Number.parseInt(kv.get(key) ?? "0", 10) - 1;
+        kv.set(key, String(next));
+        return next;
+      },
+      async expire() {
+        return 1;
+      },
+      async pexpire() {
+        return 1;
+      },
+      async zadd() {
+        return 1;
+      },
+      async zrem() {
+        return 0;
+      },
+      async zremrangebyscore() {
+        return 0;
+      },
+      async zcard() {
+        return 0;
+      },
+      async zrangeWithScores() {
+        return [];
+      },
+      async ping() {
+        return "PONG";
+      },
+      async quit() {},
+    };
+
+    const storeReplica1 = new RedisAppAttestKeyStore(sharedRedis);
+    const storeReplica2 = new RedisAppAttestKeyStore(sharedRedis);
+    const verifierReplica1 = new AppAttestVerifier({
+      teamId: IOS_TEAM_ID,
+      bundleId: IOS_BUNDLE_ID,
+      keyStore: storeReplica1,
+      requirePreRegisteredKey: true,
+    });
+    const verifierReplica2 = new AppAttestVerifier({
+      teamId: IOS_TEAM_ID,
+      bundleId: IOS_BUNDLE_ID,
+      keyStore: storeReplica2,
+      requirePreRegisteredKey: true,
+    });
+
+    const legitKey = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const legitJwk = legitKey.publicKey.export({ format: "jwk" }) as Record<string, unknown>;
+    const attackerKey = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const attackerJwk = attackerKey.publicKey.export({ format: "jwk" }) as Record<string, unknown>;
+
+    // 1. Unregistered key with attacker's self-supplied public_key_jwk MUST be rejected
+    const forgedUnregistered = buildSignedAppAttestToken({
+      keyId: "attacker-unregistered-key",
+      deviceId: DEVICE_IOS,
+      teamId: IOS_TEAM_ID,
+      bundleId: IOS_BUNDLE_ID,
+      counter: 1,
+      privateKey: attackerKey.privateKey,
+      publicKeyJwk: attackerJwk,
+    });
+    const resUnreg = await verifierReplica1.verify(DEVICE_IOS, forgedUnregistered);
+    expect(resUnreg.valid).toBe(false);
+
+    // 2. Register legitimate key binding (initial counter=0) in Redis key registry
+    await storeReplica1.saveKeyBinding({
+      keyId: "trusted-ios-key-1",
+      deviceId: DEVICE_IOS,
+      lastCounter: 0,
+      publicKeyJwk: legitJwk,
+    });
+
+    // 3. Attacker trying to sign for registered keyId with forged keypair + self-supplied JWK MUST fail
+    const forgedSwap = buildSignedAppAttestToken({
+      keyId: "trusted-ios-key-1",
+      deviceId: DEVICE_IOS,
+      teamId: IOS_TEAM_ID,
+      bundleId: IOS_BUNDLE_ID,
+      counter: 1,
+      privateKey: attackerKey.privateKey,
+      publicKeyJwk: attackerJwk,
+    });
+    const resSwap = await verifierReplica1.verify(DEVICE_IOS, forgedSwap);
+    expect(resSwap.valid).toBe(false);
+
+    // 4. Legitimate device signs counter=1 WITHOUT sending any public key in token -> succeeds on replica 1
+    const legitCounter1 = buildSignedAppAttestToken({
+      keyId: "trusted-ios-key-1",
+      deviceId: DEVICE_IOS,
+      teamId: IOS_TEAM_ID,
+      bundleId: IOS_BUNDLE_ID,
+      counter: 1,
+      privateKey: legitKey.privateKey,
+    });
+    expect((await verifierReplica1.verify(DEVICE_IOS, legitCounter1)).valid).toBe(true);
+
+    // 5. Replaying counter=1 against SEPARATE replica 2 fails (Redis-backed replay protection)
+    const replayOnReplica2 = await verifierReplica2.verify(DEVICE_IOS, legitCounter1);
+    expect(replayOnReplica2.valid).toBe(false);
+    expect(replayOnReplica2.reason).toMatch(/replay/i);
+
+    // 6. Legitimate device signs counter=2 -> succeeds on replica 2, then replay fails on replica 1
+    const legitCounter2 = buildSignedAppAttestToken({
+      keyId: "trusted-ios-key-1",
+      deviceId: DEVICE_IOS,
+      teamId: IOS_TEAM_ID,
+      bundleId: IOS_BUNDLE_ID,
+      counter: 2,
+      privateKey: legitKey.privateKey,
+    });
+    expect((await verifierReplica2.verify(DEVICE_IOS, legitCounter2)).valid).toBe(true);
+    expect((await verifierReplica1.verify(DEVICE_IOS, legitCounter2)).valid).toBe(false);
+
+    // InMemoryAppAttestKeyStore also enforces getKeyBinding / saveKeyBinding / advanceCounter
+    const memStore = new InMemoryAppAttestKeyStore();
+    expect(await memStore.getKeyBinding("missing")).toBeNull();
+    await memStore.saveKeyBinding({
+      keyId: "mem-k1",
+      deviceId: DEVICE_IOS,
+      lastCounter: 0,
+      publicKeyJwk: legitJwk,
+    });
+    expect(await memStore.advanceCounter("mem-k1", 1)).toBe(true);
+    expect(await memStore.advanceCounter("mem-k1", 1)).toBe(false);
+    expect((await memStore.getKeyBinding("mem-k1"))?.lastCounter).toBe(1);
   });
 });

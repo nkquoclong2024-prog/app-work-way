@@ -376,15 +376,18 @@ export function createAdminWebServer(
 
         try {
           if (method === "GET" && url.pathname === "/moderation") {
+            if (momentsService.hasDurableRepository()) {
+              await momentsService.hydrateFromRepository();
+            }
             const statusParam = (url.searchParams.get("status") ?? "OPEN") as ModerationCaseStatus;
-            const casesResult = momentsService.listModerationCases(delegatedAuth, {
+            const casesResult = await momentsService.listModerationCasesAsync(delegatedAuth, {
               status: statusParam,
             });
             if (casesResult.statusCode !== 200) {
               writeJson(res, casesResult.statusCode, casesResult.body);
               return;
             }
-            const auditResult = momentsService.getModerationAuditLog(delegatedAuth);
+            const auditResult = await momentsService.getModerationAuditLogAsync(delegatedAuth);
             const auditEntries =
               auditResult.statusCode === 200
                 ? (auditResult.body as { readonly entries: readonly ModerationAuditEntry[] }).entries
@@ -413,11 +416,15 @@ export function createAdminWebServer(
               writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
               return;
             }
-            const result = momentsService.submitModerationDecision(
+            if (momentsService.hasDurableRepository()) {
+              await momentsService.hydrateFromRepository();
+            }
+            const result = await momentsService.submitModerationDecisionAsync(
               delegatedAuth,
               decodeURIComponent(decisionMatch[1]),
               payload,
             );
+            await momentsService.flush();
             writeJson(res, result.statusCode, result.body);
             return;
           }
@@ -434,12 +441,24 @@ export function createAdminWebServer(
                 writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
                 return;
               }
-              const result = momentsService.suspendAccount(delegatedAuth, accountId, payload);
+              if (momentsService.hasDurableRepository()) {
+                await momentsService.hydrateFromRepository();
+              }
+              const result = await momentsService.suspendAccountAsync(
+                delegatedAuth,
+                accountId,
+                payload,
+              );
+              await momentsService.flush();
               writeJson(res, result.statusCode, result.body);
               return;
             }
             if (method === "DELETE") {
-              const result = momentsService.unsuspendAccount(delegatedAuth, accountId);
+              if (momentsService.hasDurableRepository()) {
+                await momentsService.hydrateFromRepository();
+              }
+              const result = await momentsService.unsuspendAccountAsync(delegatedAuth, accountId);
+              await momentsService.flush();
               writeJson(res, result.statusCode, result.body);
               return;
             }
