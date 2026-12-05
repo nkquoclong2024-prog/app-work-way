@@ -12,10 +12,25 @@ import {
   type AccountStatus,
   type MomentsRepository,
   type PersistedAccountRecord,
+  type PersistedHardDeleteEntry,
   type PersistedMomentRecord,
 } from "./repository.js";
-import { createDefaultAutomatedModerator, type AutomatedModerator } from "./moderation.js";
+import {
+  createDefaultAutomatedModerator,
+  type AutomatedModerationOutcome,
+  type AutomatedModerator,
+} from "./moderation.js";
 import { OFFICIAL_DISCOVER_SEEDS, OFFICIAL_SEED_SENDER_NAME } from "./seeds.js";
+import {
+  LocalFallbackObjectStorage,
+  type ObjectStorageAdapter,
+} from "./storage.js";
+import {
+  NoopPushDispatcher,
+  type DirectMomentPushPayload,
+  type PushDispatcher,
+  type PushTarget,
+} from "./push.js";
 import {
   calculateAgeYears,
   createDefaultProviderTokenVerifier,
@@ -50,6 +65,8 @@ import type {
   FriendInviteResponse,
   FriendSaveRecord,
   FriendshipResponse,
+  MediaHardDeleteDrainFailure,
+  MediaHardDeleteDrainResult,
   MediaHardDeleteEntry,
   MediaUploadRequest,
   MediaUploadResponse,
@@ -260,6 +277,8 @@ interface ModerationCaseRecord {
 
 export interface MomentsServiceOptions {
   readonly repository?: MomentsRepository;
+  readonly objectStorage?: ObjectStorageAdapter;
+  readonly pushDispatcher?: PushDispatcher;
   readonly emailOtpProvider?: EmailOtpProvider;
   readonly moderatorAuthVerifier?: ModeratorAuthVerifier;
   readonly providerTokenVerifier?: ProviderTokenVerifier;
@@ -319,6 +338,8 @@ function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
 
 export class MomentsService {
   private readonly repository: MomentsRepository;
+  private readonly objectStorage: ObjectStorageAdapter;
+  private readonly pushDispatcher: PushDispatcher;
   private readonly emailOtpProvider: EmailOtpProvider | undefined;
   private readonly moderatorAuthVerifier: ModeratorAuthVerifier;
   private readonly providerTokenVerifier: ProviderTokenVerifier;
@@ -342,7 +363,7 @@ export class MomentsService {
   private readonly pushTokens = new Map<string, Map<PushPlatform, string>>();
   private readonly moderationCases = new Map<string, ModerationCaseRecord>();
   private readonly auditLog: ModerationAuditEntry[] = [];
-  private readonly mediaHardDeleteQueue: MediaHardDeleteEntry[] = [];
+  private readonly mediaHardDeleteQueue: PersistedHardDeleteEntry[] = [];
 
   constructor(options: MomentsServiceOptions = {}) {
     this.repository = options.repository ?? new InMemoryMomentsRepository();
@@ -353,6 +374,13 @@ export class MomentsService {
     this.automatedModerator = options.automatedModerator ?? createDefaultAutomatedModerator();
     this.clock = options.clock ?? (() => new Date());
     this.publicBaseUrl = (options.publicBaseUrl ?? "https://cdn.wordway.app").replace(/\/+$/, "");
+    this.objectStorage =
+      options.objectStorage ??
+      new LocalFallbackObjectStorage({
+        publicBaseUrl: this.publicBaseUrl,
+        clock: this.clock,
+      });
+    this.pushDispatcher = options.pushDispatcher ?? new NoopPushDispatcher();
     this.includeOfficialSeeds = options.includeOfficialSeeds ?? true;
 
     if (this.includeOfficialSeeds) {
@@ -553,10 +581,12 @@ export class MomentsService {
 
     for (const hd of snapshot.mediaHardDeleteQueue) {
       this.mediaHardDeleteQueue.push({
+        queueId: hd.queueId,
         media_key: hd.media_key,
         scheduled_at_utc: hd.scheduled_at_utc,
         purge_deadline_utc: hd.purge_deadline_utc,
         reason: hd.reason,
+        completedAtMs: hd.completedAtMs ?? null,
       });
     }
   }
@@ -640,7 +670,7 @@ export class MomentsService {
         targetLanguage: seed.targetLanguage,
         nativeLanguage: "vi",
         mediaKey,
-        photoUrl: `${this.publicBaseUrl}/${mediaKey}`,
+        photoUrl: this.objectStorage.buildPublicUrl(mediaKey),
         recipientAccountIds: [],
         isOfficialSeed: true,
         createdAtMs,
@@ -784,27 +814,25 @@ export class MomentsService {
   private scheduleMediaHardDelete(
     mediaKey: string,
     reason: MediaHardDeleteEntry["reason"],
+    atMs?: number,
   ): void {
     const upload = this.mediaUploads.get(mediaKey);
     if (upload) {
       upload.scheduledForDeletion = true;
       this.enqueueWrite(() => this.repository.markMediaScheduledForDeletion(mediaKey));
     }
-    const nowMs = this.nowMs();
+    const nowMs = atMs ?? this.nowMs();
     const queueId = randomUUID();
-    const entry: MediaHardDeleteEntry = {
+    const entry: PersistedHardDeleteEntry = {
+      queueId,
       media_key: mediaKey,
       scheduled_at_utc: new Date(nowMs).toISOString(),
       purge_deadline_utc: new Date(nowMs + HARD_DELETE_WINDOW_MS).toISOString(),
       reason,
+      completedAtMs: null,
     };
     this.mediaHardDeleteQueue.push(entry);
-    this.enqueueWrite(() =>
-      this.repository.enqueueMediaHardDelete({
-        queueId,
-        ...entry,
-      }),
-    );
+    this.enqueueWrite(() => this.repository.enqueueMediaHardDelete(entry));
   }
 
   private toMomentSummary(record: MomentRecord): MomentSummary {
@@ -1423,6 +1451,13 @@ export class MomentsService {
     const uploadId = randomUUID();
     const mediaKey = `moments/${auth.account.accountId}/${uploadId}.${ext}`;
     const nowMs = this.nowMs();
+    const signedUpload = this.objectStorage.createPresignedUploadUrl({
+      objectKey: mediaKey,
+      contentType: req.content_type,
+      expiresInSeconds: Math.floor(MEDIA_UPLOAD_URL_TTL_MS / 1000),
+      sha256: req.sha256,
+    });
+    const photoUrl = this.objectStorage.buildPublicUrl(mediaKey);
     const record: UploadedMediaRecord = {
       uploadId,
       mediaKey,
@@ -1434,7 +1469,7 @@ export class MomentsService {
       sha256: req.sha256,
       exifStripped: true,
       facePlateBlurApplied: req.face_plate_blur_applied,
-      photoUrl: `${this.publicBaseUrl}/${mediaKey}`,
+      photoUrl,
       createdAtMs: nowMs,
       scheduledForDeletion: false,
     };
@@ -1445,34 +1480,43 @@ export class MomentsService {
       statusCode: 201,
       body: {
         media_key: mediaKey,
-        upload_url: `${this.publicBaseUrl}/upload/${mediaKey}?sig=${req.sha256.slice(0, 16)}`,
-        expires_at_utc: new Date(nowMs + MEDIA_UPLOAD_URL_TTL_MS).toISOString(),
+        upload_url: signedUpload.uploadUrl,
+        expires_at_utc: signedUpload.expiresAtUtc,
       },
     };
   }
 
   // --- Moments (F-72..F-83, F-86, F-91, F-92, AC-07.1, AC-07.2) ---
 
-  createMoment(
+  private validateCreateMomentInput(
     authorizationHeader: string | undefined,
     payload: unknown,
-  ): ServiceResult<MomentSummary> {
+  ):
+    | {
+        readonly account: AccountRecord;
+        readonly media: UploadedMediaRecord;
+        readonly validatedRequest: CreateMomentRequest;
+        readonly recipientIds: readonly string[];
+        readonly expiresAtMs: number | null;
+        readonly nowMs: number;
+      }
+    | { readonly error: ServiceResult<never> } {
     const auth = this.requireAccountSession(authorizationHeader);
     if ("error" in auth) {
-      return auth.error;
+      return { error: auth.error };
     }
     if (!payload || typeof payload !== "object") {
-      return fail(400, "BAD_REQUEST", "Request body must be a JSON object");
+      return { error: fail(400, "BAD_REQUEST", "Request body must be a JSON object") };
     }
     const req = payload as Partial<CreateMomentRequest>;
     if (req.visibility !== "DIRECT" && req.visibility !== "PUBLIC") {
-      return fail(400, "BAD_REQUEST", "visibility must be DIRECT or PUBLIC");
+      return { error: fail(400, "BAD_REQUEST", "visibility must be DIRECT or PUBLIC") };
     }
     if (typeof req.card_origin !== "string" || !ALLOWED_CARD_ORIGINS.has(req.card_origin)) {
-      return fail(400, "BAD_REQUEST", "card_origin must be AI, MANUAL, or MOMENT");
+      return { error: fail(400, "BAD_REQUEST", "card_origin must be AI, MANUAL, or MOMENT") };
     }
     if (typeof req.is_learner_edited !== "boolean") {
-      return fail(400, "BAD_REQUEST", "is_learner_edited boolean is required");
+      return { error: fail(400, "BAD_REQUEST", "is_learner_edited boolean is required") };
     }
     if (
       typeof req.term !== "string" ||
@@ -1486,30 +1530,34 @@ export class MomentsService {
       typeof req.media_key !== "string" ||
       req.media_key.trim().length === 0
     ) {
-      return fail(400, "BAD_REQUEST", "term, sense, phonetic, topic, and media_key are required");
+      return {
+        error: fail(400, "BAD_REQUEST", "term, sense, phonetic, topic, and media_key are required"),
+      };
     }
     if (typeof req.part_of_speech !== "string" || !ALLOWED_PARTS_OF_SPEECH.has(req.part_of_speech)) {
-      return fail(400, "BAD_REQUEST", "Invalid part_of_speech");
+      return { error: fail(400, "BAD_REQUEST", "Invalid part_of_speech") };
     }
     if (typeof req.difficulty !== "string" || !ALLOWED_DIFFICULTIES.has(req.difficulty)) {
-      return fail(400, "BAD_REQUEST", "Invalid difficulty");
+      return { error: fail(400, "BAD_REQUEST", "Invalid difficulty") };
     }
     if (
       typeof req.target_language !== "string" ||
       !ALLOWED_TARGET_LANGUAGES.has(req.target_language)
     ) {
-      return fail(400, "BAD_REQUEST", "Invalid target_language");
+      return { error: fail(400, "BAD_REQUEST", "Invalid target_language") };
     }
     if (
       typeof req.native_language !== "string" ||
       !ALLOWED_NATIVE_LANGUAGES.has(req.native_language)
     ) {
-      return fail(400, "BAD_REQUEST", "Invalid native_language");
+      return { error: fail(400, "BAD_REQUEST", "Invalid native_language") };
     }
 
     const media = this.mediaUploads.get(req.media_key);
     if (!media || media.ownerAccountId !== auth.account.accountId || media.scheduledForDeletion) {
-      return fail(400, "BAD_REQUEST", "media_key is invalid or does not belong to this account");
+      return {
+        error: fail(400, "BAD_REQUEST", "media_key is invalid or does not belong to this account"),
+      };
     }
 
     const nowMs = this.nowMs();
@@ -1518,31 +1566,39 @@ export class MomentsService {
 
     if (req.visibility === "PUBLIC") {
       if (req.card_origin === "MANUAL") {
-        return fail(
-          422,
-          "MANUAL_CARD_NOT_ELIGIBLE_FOR_DISCOVER",
-          "Manual cards cannot be published publicly to Discover",
-        );
+        return {
+          error: fail(
+            422,
+            "MANUAL_CARD_NOT_ELIGIBLE_FOR_DISCOVER",
+            "Manual cards cannot be published publicly to Discover",
+          ),
+        };
       }
       if (req.recipient_account_ids && req.recipient_account_ids.length > 0) {
-        return fail(400, "BAD_REQUEST", "recipient_account_ids must be omitted for PUBLIC Moments");
+        return {
+          error: fail(400, "BAD_REQUEST", "recipient_account_ids must be omitted for PUBLIC Moments"),
+        };
       }
       if (
         auth.account.publicPostingSuspendedUntilMs !== null &&
         auth.account.publicPostingSuspendedUntilMs > nowMs
       ) {
-        return fail(
-          403,
-          "PUBLIC_POSTING_SUSPENDED",
-          "Public Moment publishing is temporarily paused due to repeated moderation rejections",
-        );
+        return {
+          error: fail(
+            403,
+            "PUBLIC_POSTING_SUSPENDED",
+            "Public Moment publishing is temporarily paused due to repeated moderation rejections",
+          ),
+        };
       }
       if (!media.facePlateBlurApplied) {
-        return fail(
-          422,
-          "INVALID_MEDIA_DIMENSIONS",
-          "Public Moments require face and license-plate privacy blur on the photo",
-        );
+        return {
+          error: fail(
+            422,
+            "INVALID_MEDIA_DIMENSIONS",
+            "Public Moments require face and license-plate privacy blur on the photo",
+          ),
+        };
       }
     } else {
       if (
@@ -1550,32 +1606,36 @@ export class MomentsService {
         req.recipient_account_ids.length === 0 ||
         req.recipient_account_ids.length > CIRCLE_LIMIT
       ) {
-        return fail(
-          400,
-          "BAD_REQUEST",
-          "DIRECT Moments require 1 to 20 Circle friend recipient_account_ids",
-        );
+        return {
+          error: fail(
+            400,
+            "BAD_REQUEST",
+            "DIRECT Moments require 1 to 20 Circle friend recipient_account_ids",
+          ),
+        };
       }
       const uniqueRecipients = [...new Set(req.recipient_account_ids)];
       const friendSet = this.getFriendSet(auth.account.accountId);
       for (const recipientId of uniqueRecipients) {
         if (typeof recipientId !== "string" || !isValidUuid(recipientId)) {
-          return fail(400, "BAD_REQUEST", "Each recipient_account_id must be a valid UUID");
+          return { error: fail(400, "BAD_REQUEST", "Each recipient_account_id must be a valid UUID") };
         }
         if (
           !friendSet.has(recipientId) ||
           this.isBlockedEitherWay(auth.account.accountId, recipientId)
         ) {
-          return fail(
-            422,
-            "FORBIDDEN",
-            "DirectMoments can only be sent to active friends in your symmetric Circle",
-          );
+          return {
+            error: fail(
+              422,
+              "FORBIDDEN",
+              "DirectMoments can only be sent to active friends in your symmetric Circle",
+            ),
+          };
         }
       }
       const ttl: DirectMomentTtl = req.ttl ?? "7d";
       if (!(ttl in ALLOWED_TTLS)) {
-        return fail(400, "BAD_REQUEST", "ttl must be 24h, 7d, or 30d");
+        return { error: fail(400, "BAD_REQUEST", "ttl must be 24h, 7d, or 30d") };
       }
       recipientIds = uniqueRecipients;
       expiresAtMs = nowMs + ALLOWED_TTLS[ttl];
@@ -1598,15 +1658,39 @@ export class MomentsService {
       ...(req.ttl !== undefined ? { ttl: req.ttl } : {}),
     };
 
-    const moderation = this.automatedModerator.evaluate({
-      request: validatedRequest,
-      mediaSha256: media.sha256,
-      facePlateBlurApplied: media.facePlateBlurApplied,
-    });
+    return {
+      account: auth.account,
+      media,
+      validatedRequest,
+      recipientIds,
+      expiresAtMs,
+      nowMs,
+    };
+  }
 
+  private completeCreateMoment(
+    validated: {
+      readonly account: AccountRecord;
+      readonly media: UploadedMediaRecord;
+      readonly validatedRequest: CreateMomentRequest;
+      readonly recipientIds: readonly string[];
+      readonly expiresAtMs: number | null;
+      readonly nowMs: number;
+    },
+    moderation: AutomatedModerationOutcome,
+  ): { readonly record: MomentRecord; readonly result: ServiceResult<MomentSummary> } {
+    const { account, media, validatedRequest, recipientIds, expiresAtMs, nowMs } = validated;
     const momentId = randomUUID();
     const moderationStatus: ModerationStatus =
-      moderation.decision ?? (moderation.approved ? "APPROVED" : "REJECTED");
+      moderation.decision === "REVIEW_REQUIRED" || moderation.decision === "PENDING"
+        ? "PENDING"
+        : moderation.decision === "REJECTED"
+          ? "REJECTED"
+          : moderation.decision === "APPROVED"
+            ? "APPROVED"
+            : moderation.approved
+              ? "APPROVED"
+              : "REJECTED";
     const rejectionReason =
       moderationStatus === "REJECTED"
         ? (moderation.generalizedReason ?? "Content did not meet community learning guidelines.")
@@ -1614,8 +1698,8 @@ export class MomentsService {
 
     const record: MomentRecord = {
       momentId,
-      senderAccountId: auth.account.accountId,
-      senderDisplayName: auth.account.displayName,
+      senderAccountId: account.accountId,
+      senderDisplayName: account.displayName,
       visibility: validatedRequest.visibility,
       cardOrigin: validatedRequest.card_origin,
       isLearnerEdited: validatedRequest.is_learner_edited,
@@ -1645,25 +1729,115 @@ export class MomentsService {
     const persistedMoment = this.toPersistedMoment(record);
     this.enqueueWrite(() => this.repository.saveMoment(persistedMoment));
 
+    if (moderation.decision === "REVIEW_REQUIRED") {
+      this.openOrIncrementModerationCase(momentId, account.accountId);
+    }
+
     if (moderationStatus === "REJECTED") {
-      auth.account.rejectionTimestampsMs.push(nowMs);
-      auth.account.updatedAtMs = nowMs;
+      account.rejectionTimestampsMs.push(nowMs);
+      account.updatedAtMs = nowMs;
       const windowStart = nowMs - PUBLIC_STRIKE_WINDOW_MS;
-      const recentRejections = auth.account.rejectionTimestampsMs.filter(
-        (ts) => ts >= windowStart,
-      );
+      const recentRejections = account.rejectionTimestampsMs.filter((ts) => ts >= windowStart);
       if (recentRejections.length >= PUBLIC_STRIKE_THRESHOLD) {
-        auth.account.publicPostingSuspendedUntilMs = nowMs + PUBLIC_STRIKE_WINDOW_MS;
-        this.openOrIncrementModerationCase(momentId, auth.account.accountId);
+        account.publicPostingSuspendedUntilMs = nowMs + PUBLIC_STRIKE_WINDOW_MS;
+        this.openOrIncrementModerationCase(momentId, account.accountId);
       }
-      const persistedAccount = this.toPersistedAccount(auth.account);
+      const persistedAccount = this.toPersistedAccount(account);
       this.enqueueWrite(() => this.repository.upsertAccount(persistedAccount));
     }
 
     return {
-      statusCode: 201,
-      body: this.toMomentSummary(record),
+      record,
+      result: {
+        statusCode: 201,
+        body: this.toMomentSummary(record),
+      },
     };
+  }
+
+  private collectDirectMomentPushTargets(recipientIds: readonly string[]): PushTarget[] {
+    const targets: PushTarget[] = [];
+    for (const recipientId of recipientIds) {
+      const recipient = this.accounts.get(recipientId);
+      if (!recipient || recipient.deleted || recipient.suspended) {
+        continue;
+      }
+      const platformTokens = this.pushTokens.get(recipientId);
+      if (!platformTokens) {
+        continue;
+      }
+      for (const [platform, token] of platformTokens.entries()) {
+        targets.push({ accountId: recipientId, platform, token });
+      }
+    }
+    return targets;
+  }
+
+  private async dispatchDirectMomentPushSafely(record: MomentRecord): Promise<void> {
+    if (record.visibility !== "DIRECT" || record.moderationStatus !== "APPROVED") {
+      return;
+    }
+    const targets = this.collectDirectMomentPushTargets(record.recipientAccountIds);
+    if (targets.length === 0) {
+      return;
+    }
+    const payload: DirectMomentPushPayload = {
+      momentId: record.momentId,
+      senderDisplayName: record.senderDisplayName,
+      term: record.term,
+      targetLanguage: record.targetLanguage,
+      widgetRefresh: true,
+      createdAtUtc: new Date(record.createdAtMs).toISOString(),
+    };
+    try {
+      await this.pushDispatcher.sendDirectMomentPush(targets, payload);
+    } catch {
+      // Push delivery is best-effort notification/widget refresh and must never fail Moment creation.
+    }
+  }
+
+  createMoment(
+    authorizationHeader: string | undefined,
+    payload: unknown,
+  ): ServiceResult<MomentSummary> {
+    const validated = this.validateCreateMomentInput(authorizationHeader, payload);
+    if ("error" in validated) {
+      return validated.error;
+    }
+    const moderation = this.automatedModerator.evaluate({
+      request: validated.validatedRequest,
+      mediaSha256: validated.media.sha256,
+      facePlateBlurApplied: validated.media.facePlateBlurApplied,
+      photoUrl: validated.media.photoUrl,
+    });
+    if (isPromiseLike(moderation)) {
+      throw new Error(
+        "Async AutomatedModerator configured; call createMomentAsync() or use the HTTP server",
+      );
+    }
+    const completed = this.completeCreateMoment(validated, moderation);
+    void this.dispatchDirectMomentPushSafely(completed.record);
+    return completed.result;
+  }
+
+  async createMomentAsync(
+    authorizationHeader: string | undefined,
+    payload: unknown,
+  ): Promise<ServiceResult<MomentSummary>> {
+    const validated = this.validateCreateMomentInput(authorizationHeader, payload);
+    if ("error" in validated) {
+      return validated.error;
+    }
+    const moderation = await this.automatedModerator.evaluate({
+      request: validated.validatedRequest,
+      mediaSha256: validated.media.sha256,
+      facePlateBlurApplied: validated.media.facePlateBlurApplied,
+      photoUrl: validated.media.photoUrl,
+    });
+    const completed = this.completeCreateMoment(validated, moderation);
+    await this.flush();
+    await this.dispatchDirectMomentPushSafely(completed.record);
+    return completed.result;
   }
 
   updateMomentTtl(
@@ -2421,33 +2595,89 @@ export class MomentsService {
 
   /**
    * Sweeps PublicMoments inactive for >= 90 days (no new saves) and schedules 24h hard media delete (F-92).
+   * Also ensures any already-withdrawn/retired Moment media key not yet queued is scheduled for hard deletion.
    */
-  purgeInactivePublicMoments(): number {
-    const nowMs = this.nowMs();
+  purgeInactivePublicMoments(nowMs?: number): number {
+    const effectiveNowMs = nowMs ?? this.nowMs();
     let purged = 0;
+    const queuedKeys = new Set(this.mediaHardDeleteQueue.map((entry) => entry.media_key));
+
     for (const record of this.moments.values()) {
-      if (
-        record.visibility !== "PUBLIC" ||
-        record.isOfficialSeed ||
-        record.withdrawn ||
-        record.moderationStatus !== "APPROVED"
-      ) {
+      if (record.isOfficialSeed) {
         continue;
       }
-      if (nowMs - record.lastActivityAtMs >= PUBLIC_INACTIVITY_WINDOW_MS) {
+      if (record.withdrawn) {
+        const upload = this.mediaUploads.get(record.mediaKey);
+        if (!queuedKeys.has(record.mediaKey) && upload && !upload.scheduledForDeletion) {
+          this.scheduleMediaHardDelete(record.mediaKey, "MOMENT_WITHDRAWN", effectiveNowMs);
+          queuedKeys.add(record.mediaKey);
+        }
+        continue;
+      }
+      if (record.visibility !== "PUBLIC" || record.moderationStatus !== "APPROVED") {
+        continue;
+      }
+      if (effectiveNowMs - record.lastActivityAtMs >= PUBLIC_INACTIVITY_WINDOW_MS) {
         record.withdrawn = true;
-        record.withdrawnAtMs = nowMs;
+        record.withdrawnAtMs = effectiveNowMs;
         const persistedMoment = this.toPersistedMoment(record);
         this.enqueueWrite(() => this.repository.updateMoment(persistedMoment));
-        this.scheduleMediaHardDelete(record.mediaKey, "PUBLIC_INACTIVE_90D");
+        this.scheduleMediaHardDelete(record.mediaKey, "PUBLIC_INACTIVE_90D", effectiveNowMs);
+        queuedKeys.add(record.mediaKey);
         purged += 1;
       }
     }
     return purged;
   }
 
+  /**
+   * Drains due entries (`delete_after_at <= nowMs`) from the 24-hour media hard-delete queue,
+   * deleting objects via `ObjectStorageAdapter` and marking completed rows in the repository.
+   */
+  async drainMediaHardDeleteQueue(
+    nowMs?: number,
+    limit = 100,
+  ): Promise<MediaHardDeleteDrainResult> {
+    const effectiveNowMs = nowMs ?? this.nowMs();
+    await this.flush();
+    const dueEntries = await this.repository.listDueMediaHardDeletes(effectiveNowMs, limit);
+    const deletedKeys: string[] = [];
+    const failures: MediaHardDeleteDrainFailure[] = [];
+
+    for (const entry of dueEntries) {
+      try {
+        await this.objectStorage.deleteObject(entry.media_key);
+        await this.repository.markMediaHardDeleteCompleted(entry.queueId, effectiveNowMs);
+        deletedKeys.push(entry.media_key);
+        const idx = this.mediaHardDeleteQueue.findIndex((queued) => queued.queueId === entry.queueId);
+        if (idx >= 0) {
+          this.mediaHardDeleteQueue.splice(idx, 1);
+        }
+      } catch (err: unknown) {
+        failures.push({
+          queue_id: entry.queueId,
+          media_key: entry.media_key,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return {
+      checked: dueEntries.length,
+      deleted: deletedKeys.length,
+      failed: failures.length,
+      deleted_keys: deletedKeys,
+      failures,
+    };
+  }
+
   getScheduledMediaHardDeletes(): readonly MediaHardDeleteEntry[] {
-    return [...this.mediaHardDeleteQueue];
+    return this.mediaHardDeleteQueue.map((entry) => ({
+      media_key: entry.media_key,
+      scheduled_at_utc: entry.scheduled_at_utc,
+      purge_deadline_utc: entry.purge_deadline_utc,
+      reason: entry.reason,
+    }));
   }
 
   getRegisteredPushTokens(accountId: string): Readonly<Partial<Record<PushPlatform, string>>> {

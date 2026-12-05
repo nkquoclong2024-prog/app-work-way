@@ -512,6 +512,10 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
       WORDWAY_APPLE_BUNDLE_ID: "com.wordway.app",
       WORDWAY_RESEND_API_KEY: "re_live_production_key_987654321",
       WORDWAY_EMAIL_FROM: "no-reply@wordway.app",
+      WORDWAY_S3_ENDPOINT: "https://acct123.r2.cloudflarestorage.com",
+      WORDWAY_S3_BUCKET: "wordway-moments-prod",
+      WORDWAY_S3_ACCESS_KEY_ID: "r2_live_access_key_123456",
+      WORDWAY_S3_SECRET_ACCESS_KEY: "r2_live_secret_key_abcdef0123456789",
       WORDWAY_PUBLIC_BASE_URL: "https://cdn.wordway.app",
     };
 
@@ -539,6 +543,11 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
       WORDWAY_SMTP_USER: "pm-server-user",
       WORDWAY_SMTP_PASS: "pm-server-secret-token",
       WORDWAY_EMAIL_FROM: "auth@wordway.app",
+      WORDWAY_S3_ENDPOINT: "https://acct123.r2.cloudflarestorage.com",
+      WORDWAY_S3_BUCKET: "wordway-moments-prod",
+      WORDWAY_S3_ACCESS_KEY_ID: "r2_live_access_key_123456",
+      WORDWAY_S3_SECRET_ACCESS_KEY: "r2_live_secret_key_abcdef0123456789",
+      WORDWAY_PUBLIC_BASE_URL: "https://cdn.wordway.app",
     };
     expect(() => assertProductionMomentsEnv(validSmtpOidcEnv)).not.toThrow();
 

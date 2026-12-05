@@ -14,13 +14,17 @@ if [[ ! -d "$ROOT_DIR/server/node_modules" ]]; then
   pnpm --dir "$ROOT_DIR/server" install --frozen-lockfile
 fi
 
+export WORDWAY_ENV="${WORDWAY_ENV:-development}"
+export NODE_ENV="${NODE_ENV:-development}"
 export WORDWAY_INFERENCE_HOST="${WORDWAY_INFERENCE_HOST:-127.0.0.1}"
 export WORDWAY_INFERENCE_PORT="${WORDWAY_INFERENCE_PORT:-8090}"
 export WORDWAY_INFERENCE_URL="${WORDWAY_INFERENCE_URL:-http://127.0.0.1:${WORDWAY_INFERENCE_PORT}}"
+export WORDWAY_INFERENCE_BACKEND="${WORDWAY_INFERENCE_BACKEND:-fixture}"
 export WORDWAY_ATTESTATION_SECRET="${WORDWAY_ATTESTATION_SECRET:-dev-attestation-secret-local}"
 export WORDWAY_ADMIN_SSO_TOKEN="${WORDWAY_ADMIN_SSO_TOKEN:-dev-admin-sso-token-local}"
 export WORDWAY_MODERATOR_SSO_TOKEN="${WORDWAY_MODERATOR_SSO_TOKEN:-dev-mod-sso-token-local}"
 export WORDWAY_PUBLIC_BASE_URL="${WORDWAY_PUBLIC_BASE_URL:-https://cdn.wordway.app}"
+export WORDWAY_S3_REGION="${WORDWAY_S3_REGION:-auto}"
 
 PIDS=()
 cleanup() {

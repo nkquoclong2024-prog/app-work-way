@@ -190,7 +190,7 @@ export function createMomentsHttpServer(service: MomentsService): Server {
           sendResult(res, { statusCode: 400, body: parsed.error });
           return;
         }
-        await sendFlushedResult(res, service, service.createMoment(auth, parsed.value));
+        sendResult(res, await service.createMomentAsync(auth, parsed.value));
         return;
       }
 
