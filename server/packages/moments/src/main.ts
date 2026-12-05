@@ -7,6 +7,12 @@ import {
   type SqlExecutor,
 } from "./migrations.js";
 import {
+  ExternalSafetyModerationProvider,
+  createDefaultAutomatedModerator,
+  createLayeredAutomatedModerator,
+  type AutomatedModerator,
+} from "./moderation.js";
+import {
   InMemoryMomentsRepository,
   PostgresMomentsRepository,
   type MomentsRepository,
@@ -26,6 +32,18 @@ import {
 } from "./security.js";
 import { createMomentsHttpServer } from "./server.js";
 import { MomentsService } from "./service.js";
+import {
+  ApnsPushDispatcher,
+  CompositePushDispatcher,
+  FcmPushDispatcher,
+  NoopPushDispatcher,
+  type PushDispatcher,
+} from "./push.js";
+import {
+  LocalFallbackObjectStorage,
+  S3CompatibleObjectStorage,
+  type ObjectStorageAdapter,
+} from "./storage.js";
 
 export interface MomentsEnvConfig {
   readonly nodeEnv: string;
@@ -45,6 +63,23 @@ export interface MomentsEnvConfig {
   readonly smtpPass: string | undefined;
   readonly emailFrom: string | undefined;
   readonly emailOtpPepper: string | undefined;
+  readonly s3Endpoint: string | undefined;
+  readonly s3Bucket: string | undefined;
+  readonly s3Region: string;
+  readonly s3AccessKeyId: string | undefined;
+  readonly s3SecretAccessKey: string | undefined;
+  readonly moderationApiUrl: string | undefined;
+  readonly moderationApiKey: string | undefined;
+  readonly moderationModel: string | undefined;
+  readonly moderationTimeoutMs: number | undefined;
+  readonly fcmProjectId: string | undefined;
+  readonly fcmAccessToken: string | undefined;
+  readonly fcmServiceAccountJson: string | undefined;
+  readonly apnsKeyId: string | undefined;
+  readonly apnsTeamId: string | undefined;
+  readonly apnsPrivateKeyPem: string | undefined;
+  readonly apnsBundleId: string | undefined;
+  readonly apnsUseSandbox: boolean;
   readonly publicBaseUrl: string;
   readonly includeOfficialSeeds: boolean;
 }
@@ -63,8 +98,18 @@ function isDevPlaceholderValue(raw: string): boolean {
     lower.startsWith("dev_") ||
     lower.includes("change-in-prod") ||
     lower.includes("changeme") ||
-    lower === "placeholder"
+    lower === "placeholder" ||
+    lower === "minioadmin"
   );
+}
+
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 function validateProductionDatabaseUrl(databaseUrl: string | undefined): string | null {
@@ -204,6 +249,36 @@ export function assertProductionMomentsEnv(env: NodeJS.ProcessEnv = process.env)
     errors.push("WORDWAY_EMAIL_OTP_PEPPER must not use dev-... values in production");
   }
 
+  // S3 / Cloudflare R2 Object Storage & Public CDN Base URL (ADR-0006)
+  const s3Endpoint = env["WORDWAY_S3_ENDPOINT"]?.trim() ?? "";
+  if (!s3Endpoint || isDevPlaceholderValue(s3Endpoint) || !isValidHttpUrl(s3Endpoint)) {
+    errors.push(
+      "WORDWAY_S3_ENDPOINT must be a valid non-dev http(s):// S3/R2 endpoint URL in production",
+    );
+  }
+  const s3Bucket = env["WORDWAY_S3_BUCKET"]?.trim() ?? "";
+  if (!s3Bucket || isDevPlaceholderValue(s3Bucket)) {
+    errors.push("WORDWAY_S3_BUCKET is required and must not use dev-... values in production");
+  }
+  const s3AccessKeyId = env["WORDWAY_S3_ACCESS_KEY_ID"]?.trim() ?? "";
+  if (!s3AccessKeyId || isDevPlaceholderValue(s3AccessKeyId)) {
+    errors.push(
+      "WORDWAY_S3_ACCESS_KEY_ID is required and must not use dev-... or minioadmin values in production",
+    );
+  }
+  const s3SecretAccessKey = env["WORDWAY_S3_SECRET_ACCESS_KEY"]?.trim() ?? "";
+  if (!s3SecretAccessKey || isDevPlaceholderValue(s3SecretAccessKey)) {
+    errors.push(
+      "WORDWAY_S3_SECRET_ACCESS_KEY is required and must not use dev-... or minioadmin values in production",
+    );
+  }
+  const publicBaseUrl = env["WORDWAY_PUBLIC_BASE_URL"]?.trim() ?? "";
+  if (!publicBaseUrl || isDevPlaceholderValue(publicBaseUrl) || !isValidHttpUrl(publicBaseUrl)) {
+    errors.push(
+      "WORDWAY_PUBLIC_BASE_URL must be a valid non-dev http(s):// CDN URL in production",
+    );
+  }
+
   if (errors.length > 0) {
     throw new Error(
       `Refusing to start @wordway/moments with NODE_ENV=production:\n- ${errors.join("\n- ")}`,
@@ -235,6 +310,17 @@ export function parseMomentsEnv(env: NodeJS.ProcessEnv = process.env): MomentsEn
     .map((id) => id.trim())
     .filter((id) => id.length > 0);
 
+  const moderationTimeoutRaw = env["WORDWAY_MODERATION_TIMEOUT_MS"]?.trim();
+  const moderationTimeoutParsed = moderationTimeoutRaw
+    ? Number.parseInt(moderationTimeoutRaw, 10)
+    : undefined;
+  const moderationTimeoutMs =
+    moderationTimeoutParsed !== undefined &&
+    Number.isInteger(moderationTimeoutParsed) &&
+    moderationTimeoutParsed > 0
+      ? moderationTimeoutParsed
+      : undefined;
+
   return {
     nodeEnv,
     port,
@@ -253,6 +339,24 @@ export function parseMomentsEnv(env: NodeJS.ProcessEnv = process.env): MomentsEn
     smtpPass: env["WORDWAY_SMTP_PASS"]?.trim() || undefined,
     emailFrom: env["WORDWAY_EMAIL_FROM"]?.trim() || undefined,
     emailOtpPepper: env["WORDWAY_EMAIL_OTP_PEPPER"]?.trim() || undefined,
+    s3Endpoint: env["WORDWAY_S3_ENDPOINT"]?.trim() || undefined,
+    s3Bucket: env["WORDWAY_S3_BUCKET"]?.trim() || undefined,
+    s3Region: env["WORDWAY_S3_REGION"]?.trim() || "auto",
+    s3AccessKeyId: env["WORDWAY_S3_ACCESS_KEY_ID"]?.trim() || undefined,
+    s3SecretAccessKey: env["WORDWAY_S3_SECRET_ACCESS_KEY"]?.trim() || undefined,
+    moderationApiUrl: env["WORDWAY_MODERATION_API_URL"]?.trim() || undefined,
+    moderationApiKey: env["WORDWAY_MODERATION_API_KEY"]?.trim() || undefined,
+    moderationModel: env["WORDWAY_MODERATION_MODEL"]?.trim() || undefined,
+    moderationTimeoutMs,
+    fcmProjectId: env["WORDWAY_FCM_PROJECT_ID"]?.trim() || undefined,
+    fcmAccessToken: env["WORDWAY_FCM_ACCESS_TOKEN"]?.trim() || undefined,
+    fcmServiceAccountJson: env["WORDWAY_FCM_SERVICE_ACCOUNT_JSON"]?.trim() || undefined,
+    apnsKeyId: env["WORDWAY_APNS_KEY_ID"]?.trim() || undefined,
+    apnsTeamId: env["WORDWAY_APNS_TEAM_ID"]?.trim() || undefined,
+    apnsPrivateKeyPem: env["WORDWAY_APNS_PRIVATE_KEY_PEM"]?.trim() || undefined,
+    apnsBundleId:
+      env["WORDWAY_APNS_BUNDLE_ID"]?.trim() || env["WORDWAY_APPLE_BUNDLE_ID"]?.trim() || undefined,
+    apnsUseSandbox: (env["WORDWAY_APNS_USE_SANDBOX"] ?? "false").trim().toLowerCase() === "true",
     publicBaseUrl: env["WORDWAY_PUBLIC_BASE_URL"]?.trim() || "https://cdn.wordway.app",
     includeOfficialSeeds: (env["WORDWAY_INCLUDE_OFFICIAL_SEEDS"] ?? "true").toLowerCase() !== "false",
   };
@@ -280,6 +384,37 @@ function buildEmailOtpSenderFromConfig(cfg: MomentsEnvConfig): EmailOtpSender | 
     });
   }
   return undefined;
+}
+
+function buildPushDispatcherFromConfig(cfg: MomentsEnvConfig): PushDispatcher {
+  const fcm =
+    cfg.fcmServiceAccountJson || (cfg.fcmProjectId && cfg.fcmAccessToken)
+      ? new FcmPushDispatcher({
+          ...(cfg.fcmProjectId ? { projectId: cfg.fcmProjectId } : {}),
+          ...(cfg.fcmAccessToken ? { accessToken: cfg.fcmAccessToken } : {}),
+          ...(cfg.fcmServiceAccountJson ? { serviceAccountJson: cfg.fcmServiceAccountJson } : {}),
+        })
+      : undefined;
+
+  const apns =
+    cfg.apnsKeyId && cfg.apnsTeamId && cfg.apnsPrivateKeyPem && cfg.apnsBundleId
+      ? new ApnsPushDispatcher({
+          keyId: cfg.apnsKeyId,
+          teamId: cfg.apnsTeamId,
+          privateKeyPem: cfg.apnsPrivateKeyPem,
+          bundleId: cfg.apnsBundleId,
+          useSandbox: cfg.apnsUseSandbox,
+        })
+      : undefined;
+
+  if (fcm || apns) {
+    return new CompositePushDispatcher({
+      ...(fcm ? { fcm } : {}),
+      ...(apns ? { apns } : {}),
+    });
+  }
+
+  return new NoopPushDispatcher();
 }
 
 function buildMomentsRuntimeFromConfig(cfg: MomentsEnvConfig): {
@@ -332,8 +467,42 @@ function buildMomentsRuntimeFromConfig(cfg: MomentsEnvConfig): {
       })
     : { verify: () => null };
 
+  const objectStorage: ObjectStorageAdapter =
+    cfg.s3Endpoint && cfg.s3Bucket && cfg.s3AccessKeyId && cfg.s3SecretAccessKey
+      ? new S3CompatibleObjectStorage({
+          endpoint: cfg.s3Endpoint,
+          bucket: cfg.s3Bucket,
+          region: cfg.s3Region,
+          accessKeyId: cfg.s3AccessKeyId,
+          secretAccessKey: cfg.s3SecretAccessKey,
+          publicBaseUrl: cfg.publicBaseUrl,
+        })
+      : new LocalFallbackObjectStorage({
+          publicBaseUrl: cfg.publicBaseUrl,
+        });
+
+  const baseModerator = createDefaultAutomatedModerator();
+  const automatedModerator: AutomatedModerator = cfg.moderationApiUrl
+    ? createLayeredAutomatedModerator(
+        baseModerator,
+        new ExternalSafetyModerationProvider({
+          apiUrl: cfg.moderationApiUrl,
+          ...(cfg.moderationApiKey ? { apiKey: cfg.moderationApiKey } : {}),
+          ...(cfg.moderationModel ? { model: cfg.moderationModel } : {}),
+          ...(cfg.moderationTimeoutMs !== undefined
+            ? { timeoutMs: cfg.moderationTimeoutMs }
+            : {}),
+        }),
+      )
+    : baseModerator;
+
+  const pushDispatcher = buildPushDispatcherFromConfig(cfg);
+
   const service = new MomentsService({
     repository,
+    objectStorage,
+    pushDispatcher,
+    automatedModerator,
     ...(emailOtpProvider ? { emailOtpProvider } : {}),
     providerTokenVerifier,
     moderatorAuthVerifier,
@@ -391,7 +560,17 @@ if (isDirectRun) {
     const { config, service, close } = await initializeMomentsServiceFromEnv(process.env);
     const server = createMomentsHttpServer(service);
     server.listen(config.port, config.host);
+
+    const maintenanceTimer = setInterval(() => {
+      service.purgeInactivePublicMoments();
+      void service.drainMediaHardDeleteQueue().catch(() => {
+        // Retry due deletions on next maintenance sweep.
+      });
+    }, 15 * 60 * 1000);
+    maintenanceTimer.unref();
+
     const shutdown = (): void => {
+      clearInterval(maintenanceTimer);
       server.close(() => {
         void close().finally(() => process.exit(0));
       });

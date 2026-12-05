@@ -303,6 +303,20 @@ export interface MediaHardDeleteEntry {
     | "PUBLIC_INACTIVE_90D";
 }
 
+export interface MediaHardDeleteDrainFailure {
+  readonly queue_id: string;
+  readonly media_key: string;
+  readonly error: string;
+}
+
+export interface MediaHardDeleteDrainResult {
+  readonly checked: number;
+  readonly deleted: number;
+  readonly failed: number;
+  readonly deleted_keys: readonly string[];
+  readonly failures: readonly MediaHardDeleteDrainFailure[];
+}
+
 export interface ServiceResult<T> {
   readonly statusCode: number;
   readonly body: T | MomentsErrorResponse;

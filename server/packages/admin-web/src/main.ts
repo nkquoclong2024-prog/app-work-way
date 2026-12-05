@@ -7,7 +7,16 @@ import {
   createOidcVerifierFromEnv,
   isPlaceholderEnvValue,
 } from "@wordway/cloud";
-import { buildMomentsServiceFromEnv, MomentsService } from "@wordway/moments";
+import {
+  buildMomentsServiceFromEnv,
+  createPgSqlExecutor,
+  MomentsService,
+  PostgresMomentsRepository,
+  S3CompatibleObjectStorage,
+  type MomentsRepository,
+  type ObjectStorageAdapter,
+  type SqlExecutor,
+} from "@wordway/moments";
 import { createAdminWebServer, createOidcModeratorBridge } from "./index.js";
 
 export interface AdminWebEnvConfig {
@@ -55,10 +64,35 @@ export function startAdminWebServerFromEnv(env: NodeJS.ProcessEnv = process.env)
   const oidcVerifier = createOidcVerifierFromEnv(env);
 
   let server: Server;
+  let momentsSql: SqlExecutor | undefined;
   if (oidcVerifier) {
     const bridge = createOidcModeratorBridge();
+    const databaseUrl = env["DATABASE_URL"]?.trim();
+    let repository: MomentsRepository | undefined;
+    if (databaseUrl) {
+      momentsSql = createPgSqlExecutor(databaseUrl);
+      repository = new PostgresMomentsRepository(momentsSql);
+    }
+    const publicBaseUrl = env["WORDWAY_PUBLIC_BASE_URL"]?.trim() || "https://cdn.wordway.app";
+    const s3Endpoint = env["WORDWAY_S3_ENDPOINT"]?.trim();
+    const s3Bucket = env["WORDWAY_S3_BUCKET"]?.trim();
+    const s3AccessKeyId = env["WORDWAY_S3_ACCESS_KEY_ID"]?.trim();
+    const s3SecretAccessKey = env["WORDWAY_S3_SECRET_ACCESS_KEY"]?.trim();
+    const objectStorage: ObjectStorageAdapter | undefined =
+      s3Endpoint && s3Bucket && s3AccessKeyId && s3SecretAccessKey
+        ? new S3CompatibleObjectStorage({
+            endpoint: s3Endpoint,
+            bucket: s3Bucket,
+            region: env["WORDWAY_S3_REGION"]?.trim() || "auto",
+            accessKeyId: s3AccessKeyId,
+            secretAccessKey: s3SecretAccessKey,
+            publicBaseUrl,
+          })
+        : undefined;
     const momentsService = new MomentsService({
-      publicBaseUrl: env["WORDWAY_PUBLIC_BASE_URL"]?.trim() || "https://cdn.wordway.app",
+      ...(repository ? { repository } : {}),
+      ...(objectStorage ? { objectStorage } : {}),
+      publicBaseUrl,
       includeOfficialSeeds:
         (env["WORDWAY_INCLUDE_OFFICIAL_SEEDS"] ?? "true").toLowerCase() !== "false",
       moderatorAuthVerifier: bridge.moderatorAuthVerifier,
@@ -74,6 +108,9 @@ export function startAdminWebServerFromEnv(env: NodeJS.ProcessEnv = process.env)
 
   server.on("close", () => {
     void cloudService.close();
+    if (momentsSql?.close) {
+      void momentsSql.close();
+    }
   });
   server.listen(cfg.port, cfg.host);
   return server;
