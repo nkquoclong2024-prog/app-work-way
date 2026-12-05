@@ -22,6 +22,7 @@ final class WordwayStore: ObservableObject {
     let tts = IosTextToSpeechAdapter()
     let cameraController = IosCameraController()
     let audioRecorder = IosAudioRecorderAdapter()
+    let modelPackDownloader: IosModelPackDownloader
     private let deviceProbe = IosDeviceCapabilityProbe()
     private var stateTask: Task<Void, Never>?
 
@@ -54,7 +55,8 @@ final class WordwayStore: ObservableObject {
             cloudBaseUrl: endpointConfig.cloudBaseUrl,
             momentsBaseUrl: endpointConfig.momentsBaseUrl,
             appVersion: endpointConfig.appVersion,
-            attestationPlatform: endpointConfig.attestationPlatform ?? attestation.attestationPlatform
+            attestationPlatform: endpointConfig.attestationPlatform ?? attestation.attestationPlatform,
+            modelPackBaseUrl: endpointConfig.modelPackBaseUrl
         )
         let transport = IosHttpTransport(
             cloudBaseUrl: resolvedConfig.cloudBaseUrl ?? "",
@@ -72,9 +74,17 @@ final class WordwayStore: ObservableObject {
         self.backendHandle = handle
         self.httpTransport = transport
         self.attestationProvider = attestation
+        let downloader = IosModelPackDownloader(mirrorBaseUrl: handle.endpointConfig.modelPackBaseUrl)
+        self.modelPackDownloader = downloader
         let vm = handle.viewModel
         self.viewModel = vm
         self.uiState = vm.uiState.value
+
+        let diskState = downloader.scanDiskState(descriptors: ModelPackCatalog.shared.entries)
+        vm.reconcileModelPackStorage(
+            installedPackIdsOnDisk: diskState.installedIds,
+            partialBytesByPackId: diskState.partialBytes
+        )
 
         if vm.uiState.value.activeTrack == nil {
             vm.createTrack(
@@ -100,6 +110,7 @@ final class WordwayStore: ObservableObject {
     }
 
     deinit {
+        modelPackDownloader.cancelAll()
         stateTask?.cancel()
         viewModel.close()
     }

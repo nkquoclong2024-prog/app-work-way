@@ -28,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wordway.android.platform.AndroidModelPackDownloader
+import com.wordway.android.platform.TransferPhase
 import com.wordway.shared.contracts.ModelPackTier
 import com.wordway.shared.core.ConsentDecision
 import com.wordway.shared.core.ConsentType
@@ -38,9 +40,10 @@ import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.packs.DeviceLimitation
-import com.wordway.shared.core.packs.NetworkPolicy
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -48,11 +51,14 @@ fun PacksAndSettingsScreen(
     uiState: WordwayUiState,
     viewModel: WordwayViewModel,
     ttsOrchestrator: TtsOrchestrator,
+    modelPackDownloader: AndroidModelPackDownloader,
     freeStorageBytesProvider: () -> Long,
     onNavigateBack: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val ttsPrefs by ttsOrchestrator.preferences.collectAsState()
+    val transferMetricsByPackId by modelPackDownloader.transferMetrics.collectAsState()
+    val allowCellularDownload by modelPackDownloader.allowCellularDownload.collectAsState()
     var showCloudConsentDialog by remember { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
@@ -211,6 +217,12 @@ fun PacksAndSettingsScreen(
                         checked = ttsPrefs.autoPlay,
                         onCheckedChange = { ttsOrchestrator.updatePreferences(autoPlay = it) },
                     )
+                    WordwayDivider()
+                    ToggleRow(
+                        label = "Cho phép tải gói model qua 4G/5G",
+                        checked = allowCellularDownload,
+                        onCheckedChange = { modelPackDownloader.setAllowCellularDownload(it) },
+                    )
                 }
             }
 
@@ -224,6 +236,32 @@ fun PacksAndSettingsScreen(
             items(uiState.modelPackCatalog, key = { it.descriptor.id }) { entry ->
                 val desc = entry.descriptor
                 val sizeMb = desc.sizeBytes / (1024L * 1024L)
+                val metrics = transferMetricsByPackId[desc.id]
+                val isVerifying = metrics?.phase == TransferPhase.VERIFYING
+                val totalBytes = metrics?.totalBytes?.takeIf { it > 0L } ?: desc.sizeBytes
+                val downloadedBytes =
+                    when {
+                        entry.status == ModelPackStatus.DOWNLOADING && metrics != null -> metrics.downloadedBytes
+                        entry.status == ModelPackStatus.PAUSED && entry.downloadedBytes > 0L -> entry.downloadedBytes
+                        metrics != null && metrics.downloadedBytes > 0L -> metrics.downloadedBytes
+                        else -> entry.downloadedBytes
+                    }
+                val progress =
+                    if (totalBytes > 0L) {
+                        (downloadedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+                    } else {
+                        entry.progressFraction
+                    }
+                val percent = (progress * 100f).roundToInt().coerceIn(0, 100)
+                val needsCustomMirror =
+                    desc.requiresCustomMirror &&
+                        desc.resolveDownloadUrl(modelPackDownloader.mirrorBaseUrl) == null &&
+                        entry.status != ModelPackStatus.INSTALLED
+                val noticeReason =
+                    entry.lastErrorReason?.takeIf { it.isNotBlank() }
+                        ?: metrics?.errorMessage?.takeIf { it.isNotBlank() }
+                        ?: if (needsCustomMirror) desc.customMirrorNoticeVi else null
+
                 WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp), showBottomLip = true) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -242,92 +280,160 @@ fun PacksAndSettingsScreen(
                             )
                         }
                         val statusVi =
+                            when {
+                                entry.status == ModelPackStatus.INSTALLED -> "Đã cài · $sizeMb MB"
+                                isVerifying -> "Kiểm tra SHA-256"
+                                entry.status == ModelPackStatus.DOWNLOADING -> "Đang tải"
+                                entry.status == ModelPackStatus.PAUSED -> "Tạm dừng"
+                                entry.status == ModelPackStatus.FAILED -> "Lỗi tải"
+                                else -> "Chưa tải"
+                            }
+                        val pillBg =
                             when (entry.status) {
-                                ModelPackStatus.INSTALLED -> "Đã cài"
-                                ModelPackStatus.DOWNLOADING -> "Đang tải"
-                                ModelPackStatus.PAUSED -> "Tạm dừng"
-                                ModelPackStatus.FAILED -> "Thử lại"
-                                ModelPackStatus.NOT_DOWNLOADED -> "Chưa tải"
+                                ModelPackStatus.INSTALLED -> WordwayColors.ActionGreenSoft
+                                ModelPackStatus.FAILED -> WordwayColors.DangerSoft
+                                else -> WordwayColors.SurfaceTonal
+                            }
+                        val pillInk =
+                            when (entry.status) {
+                                ModelPackStatus.INSTALLED -> WordwayColors.PamGoodInk
+                                ModelPackStatus.FAILED -> WordwayColors.DangerInk
+                                else -> WordwayColors.ActionOrangeInk
                             }
                         WordwayPillTag(
                             text = statusVi,
-                            background =
-                                if (entry.status == ModelPackStatus.INSTALLED) {
-                                    WordwayColors.ActionGreenSoft
-                                } else {
-                                    WordwayColors.SurfaceTonal
-                                },
-                            contentColor =
-                                if (entry.status == ModelPackStatus.INSTALLED) {
-                                    WordwayColors.PamGoodInk
-                                } else {
-                                    WordwayColors.ActionOrangeInk
-                                },
+                            background = pillBg,
+                            contentColor = pillInk,
                             borderColor = null,
                         )
                     }
-                    if (entry.status == ModelPackStatus.DOWNLOADING || entry.status == ModelPackStatus.PAUSED) {
+
+                    if (entry.status == ModelPackStatus.DOWNLOADING || isVerifying) {
+                        val barFillColor =
+                            if (isVerifying) {
+                                WordwayColors.ActionGreenPrimary
+                            } else {
+                                WordwayColors.BrandTangerine
+                            }
                         WordwayProgressBar(
-                            progress = entry.progressFraction,
+                            progress = progress,
+                            fillColor = barFillColor,
+                        )
+                        val telemetryText =
+                            if (isVerifying) {
+                                "Đang kiểm tra toàn vẹn SHA-256..."
+                            } else {
+                                "$percent% · ${formatMb(downloadedBytes)} / ${formatMb(totalBytes)} MB · " +
+                                    formatSpeed(metrics?.bytesPerSecond ?: 0L)
+                            }
+                        WordwayText(
+                            text = telemetryText,
+                            style = WordwayDesign.typography.labelChip,
+                            color = if (isVerifying) WordwayColors.PamGoodInk else WordwayColors.InkSecondary,
+                        )
+                    } else if (entry.status == ModelPackStatus.PAUSED) {
+                        WordwayProgressBar(
+                            progress = progress,
                             fillColor = WordwayColors.BrandTangerine,
                         )
+                        WordwayText(
+                            text = "$percent% · Đã lưu ${formatMb(downloadedBytes)} / ${formatMb(totalBytes)} MB",
+                            style = WordwayDesign.typography.labelChip,
+                            color = WordwayColors.InkSecondary,
+                        )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        when (entry.status) {
-                            ModelPackStatus.NOT_DOWNLOADED, ModelPackStatus.FAILED -> {
-                                WordwayPrimaryButton(
-                                    text = "Tải qua Wi-Fi",
-                                    tone = WordwayButtonTone.TANGERINE,
-                                    compact = true,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        viewModel.startModelPackDownload(
-                                            packId = desc.id,
-                                            freeStorageBytes = freeStorageBytesProvider(),
-                                            networkPolicy = NetworkPolicy(isOnWifi = true),
-                                        )
-                                    },
-                                )
-                            }
-                            ModelPackStatus.DOWNLOADING -> {
+
+                    if (noticeReason != null) {
+                        val isErrorNotice = entry.status == ModelPackStatus.FAILED || metrics?.errorMessage != null
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (isErrorNotice) WordwayColors.DangerSoft else WordwayColors.SurfaceTonal,
+                                    ).border(
+                                        width = 1.dp,
+                                        color =
+                                            if (isErrorNotice) {
+                                                WordwayColors.DangerInk.copy(alpha = 0.25f)
+                                            } else {
+                                                WordwayColors.BorderTonal
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                    ).padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            WordwayText(
+                                text = noticeReason,
+                                style = WordwayDesign.typography.bodySmall,
+                                color = if (isErrorNotice) WordwayColors.DangerInk else WordwayColors.ActionOrangeInk,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when {
+                            entry.status == ModelPackStatus.DOWNLOADING || isVerifying -> {
                                 WordwaySecondaryButton(
                                     text = "Tạm dừng",
                                     compact = true,
                                     modifier = Modifier.weight(1f),
-                                    onClick = { viewModel.pauseModelPackDownload(desc.id) },
-                                )
-                                WordwayPrimaryButton(
-                                    text = "Hoàn tất cài",
-                                    icon = WordwayIconGlyph.CHECK,
-                                    tone = WordwayButtonTone.SUCCESS,
-                                    compact = true,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        viewModel.completeModelPackDownload(desc.id, desc.checksumSha256)
-                                    },
+                                    onClick = { modelPackDownloader.pause(desc.id, viewModel) },
                                 )
                             }
-                            ModelPackStatus.PAUSED -> {
+                            entry.status == ModelPackStatus.PAUSED -> {
                                 WordwayPrimaryButton(
                                     text = "Tiếp tục tải",
                                     tone = WordwayButtonTone.TANGERINE,
                                     compact = true,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
-                                        viewModel.startModelPackDownload(
-                                            packId = desc.id,
+                                        modelPackDownloader.startOrResume(
+                                            descriptor = desc,
+                                            viewModel = viewModel,
                                             freeStorageBytes = freeStorageBytesProvider(),
-                                            networkPolicy = NetworkPolicy(isOnWifi = true),
+                                            allowCellularDownload = allowCellularDownload,
                                         )
                                     },
                                 )
+                                WordwayGhostButton(
+                                    text = "Hủy & xóa tạm",
+                                    isDanger = true,
+                                    onClick = { modelPackDownloader.removePack(desc, viewModel) },
+                                )
                             }
-                            ModelPackStatus.INSTALLED -> {
+                            entry.status == ModelPackStatus.INSTALLED -> {
                                 WordwayGhostButton(
                                     text = "Gỡ gói",
                                     icon = WordwayIconGlyph.TRASH,
                                     isDanger = true,
-                                    onClick = { viewModel.removeModelPack(desc.id) },
+                                    onClick = { modelPackDownloader.removePack(desc, viewModel) },
+                                )
+                            }
+                            else -> {
+                                val ctaLabel =
+                                    when {
+                                        entry.status == ModelPackStatus.FAILED -> "Thử tải lại"
+                                        allowCellularDownload -> "Tải xuống"
+                                        else -> "Tải qua Wi-Fi"
+                                    }
+                                WordwayPrimaryButton(
+                                    text = ctaLabel,
+                                    tone = WordwayButtonTone.TANGERINE,
+                                    compact = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        modelPackDownloader.startOrResume(
+                                            descriptor = desc,
+                                            viewModel = viewModel,
+                                            freeStorageBytes = freeStorageBytesProvider(),
+                                            allowCellularDownload = allowCellularDownload,
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -429,4 +535,18 @@ private fun modelPackTierVi(tier: ModelPackTier): String =
         ModelPackTier.CORE_OFFLINE -> "Gói lõi ngoại tuyến"
         ModelPackTier.TARGET_LANGUAGE -> "Gói ngôn ngữ"
         ModelPackTier.PRONUNCIATION_PAM -> "Gói chấm phát âm"
+    }
+
+private fun formatMb(bytes: Long): String {
+    val mb = bytes.coerceAtLeast(0L).toDouble() / (1024.0 * 1024.0)
+    return String.format(Locale.US, "%.1f", mb)
+}
+
+private fun formatSpeed(bytesPerSecond: Long): String =
+    when {
+        bytesPerSecond <= 0L -> "Đang kết nối..."
+        bytesPerSecond >= 1024L * 1024L ->
+            String.format(Locale.US, "%.1f MB/s", bytesPerSecond.toDouble() / (1024.0 * 1024.0))
+        else ->
+            String.format(Locale.US, "%.0f KB/s", bytesPerSecond.toDouble() / 1024.0)
     }

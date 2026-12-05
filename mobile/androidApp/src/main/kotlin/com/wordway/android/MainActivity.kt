@@ -14,6 +14,7 @@ import com.wordway.android.platform.AndroidBackendFactory
 import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidDeviceCapabilityProbe
 import com.wordway.android.platform.AndroidDeviceIdStore
+import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPlayIntegrityProvider
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
@@ -28,6 +29,7 @@ import com.wordway.shared.core.createAndroidWordwayCore
 import com.wordway.shared.core.engine.CloudEngine
 import com.wordway.shared.core.engine.DemoOnDeviceInferencePort
 import com.wordway.shared.core.engine.LocalEngine
+import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.speech.TtsOrchestrator
 
 class MainActivity : ComponentActivity() {
@@ -37,6 +39,7 @@ class MainActivity : ComponentActivity() {
     private var cloudEngine: CloudEngine? = null
     private var cameraController: AndroidCameraController? = null
     private var audioRecorder: AndroidAudioRecorder? = null
+    private var modelPackDownloader: AndroidModelPackDownloader? = null
     private val selectedPhotoUriState = mutableStateOf<String?>("demo://photos/cup.jpg")
 
     private lateinit var photoCompressor: AndroidPhotoCompressor
@@ -95,7 +98,14 @@ class MainActivity : ComponentActivity() {
                 momentsBaseUrl = BuildConfig.WORDWAY_MOMENTS_BASE_URL,
                 appVersion = BuildConfig.WORDWAY_APP_VERSION,
                 attestationPlatform = CloudEngine.ATTESTATION_PLATFORM_ANDROID,
+                modelPackBaseUrl = BuildConfig.WORDWAY_MODEL_PACK_BASE_URL,
             )
+        val downloader =
+            AndroidModelPackDownloader(
+                context = applicationContext,
+                mirrorBaseUrl = endpointConfig.modelPackBaseUrl,
+            )
+        modelPackDownloader = downloader
         val deviceIdStore = AndroidDeviceIdStore(applicationContext)
         val attestationProvider =
             AndroidPlayIntegrityProvider(
@@ -123,6 +133,12 @@ class MainActivity : ComponentActivity() {
         val vm = WordwayViewModel(core)
         viewModel = vm
 
+        val (installedPackIds, partialBytesByPackId) = downloader.scanDiskState(ModelPackCatalog.entries)
+        vm.reconcileModelPackStorage(
+            installedPackIdsOnDisk = installedPackIds,
+            partialBytesByPackId = partialBytesByPackId,
+        )
+
         if (vm.uiState.value.activeTrack == null) {
             vm.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
         }
@@ -135,6 +151,7 @@ class MainActivity : ComponentActivity() {
                 cameraController = camera,
                 audioRecorder = recorder,
                 privacyBlurProcessor = privacyBlurProcessor,
+                modelPackDownloader = downloader,
                 selectedPhotoUri = selectedPhotoUriState.value,
                 onSelectPhotoUri = { selectedPhotoUriState.value = it },
                 onPickGalleryPhoto = {
@@ -152,6 +169,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        modelPackDownloader?.cancelAll()
+        modelPackDownloader = null
         cameraController?.shutdown()
         cameraController = null
         audioRecorder?.cancelAndRelease()

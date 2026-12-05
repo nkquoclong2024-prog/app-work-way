@@ -2819,26 +2819,6 @@ struct PacksSettingsTabView: View {
     var onBack: () -> Void = {}
     @State private var showCloudConsentDialog: Bool = false
 
-    private func packStatusVi(_ status: ModelPackStatus) -> String {
-        switch status {
-        case .installed: return "Đã cài"
-        case .downloading: return "Đang tải"
-        case .paused: return "Tạm dừng"
-        case .failed: return "Thử lại"
-        case .notDownloaded: return "Chưa tải"
-        default: return "Chưa tải"
-        }
-    }
-
-    private func packTierVi(_ tier: ModelPackTier) -> String {
-        switch tier {
-        case .coreOffline: return "Gói lõi ngoại tuyến"
-        case .targetLanguage: return "Gói ngôn ngữ"
-        case .pronunciationPam: return "Gói chấm phát âm"
-        default: return "Gói học"
-        }
-    }
-
     var body: some View {
         ZStack {
             WordwayColors.sunlitCream.ignoresSafeArea()
@@ -2894,44 +2874,10 @@ struct PacksSettingsTabView: View {
                         }
                     }
 
-                    Text("Gói học ngoại tuyến").font(WordwayFonts.titleLarge)
-
-                    ForEach(store.uiState.modelPackCatalog, id: \.descriptor.id) { entry in
-                        let sizeMb = entry.descriptor.sizeBytes / (1024 * 1024)
-                        let isInstalled = entry.status == ModelPackStatus.installed
-                        WordwayCard(cornerRadius: 20, padding: 16, showBottomLip: true) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(entry.descriptor.displayName).font(WordwayFonts.titleSmall)
-                                    Text("\(sizeMb) MB · \(packTierVi(entry.descriptor.tier))")
-                                        .font(WordwayFonts.labelNav)
-                                        .foregroundColor(WordwayColors.inkSecondary)
-                                }
-                                Spacer()
-                                WordwayPillTag(
-                                    text: packStatusVi(entry.status),
-                                    background: isInstalled ? WordwayColors.actionGreenSoft : WordwayColors.surfaceTonal,
-                                    foreground: isInstalled ? WordwayColors.pamGoodInk : WordwayColors.actionOrangeInk,
-                                    borderColor: nil
-                                )
-                            }
-                            HStack(spacing: 10) {
-                                WordwayPrimaryButton(text: "Tải qua Wi-Fi", tone: .tangerine, compact: true) {
-                                    _ = store.viewModel.startModelPackDownload(
-                                        packId: entry.descriptor.id,
-                                        freeStorageBytes: store.freeStorageBytes(),
-                                        networkPolicy: NetworkPolicy(isOnWifi: true, allowCellularDownload: false)
-                                    )
-                                }
-                                WordwaySecondaryButton(text: "Hoàn tất cài", compact: true) {
-                                    _ = store.viewModel.completeModelPackDownload(
-                                        packId: entry.descriptor.id,
-                                        actualChecksumSha256: entry.descriptor.checksumSha256
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    ModelPackSettingsSectionView(
+                        store: store,
+                        downloader: store.modelPackDownloader
+                    )
                 }
                 .padding(16)
             }
@@ -2958,6 +2904,204 @@ struct PacksSettingsTabView: View {
                     onDismiss: { showCloudConsentDialog = false }
                 )
             }
+        }
+    }
+}
+
+private struct ModelPackSettingsSectionView: View {
+    @ObservedObject var store: WordwayStore
+    @ObservedObject var downloader: IosModelPackDownloader
+
+    private func packTierVi(_ tier: ModelPackTier) -> String {
+        switch tier {
+        case .coreOffline: return "Gói lõi ngoại tuyến"
+        case .targetLanguage: return "Gói ngôn ngữ"
+        case .pronunciationPam: return "Gói chấm phát âm"
+        default: return "Gói học"
+        }
+    }
+
+    private func formatMb(_ bytes: Int64) -> String {
+        String(format: "%.1f", Double(max(0, bytes)) / (1024.0 * 1024.0))
+    }
+
+    private func formatSpeed(_ bytesPerSecond: Int64) -> String {
+        if bytesPerSecond <= 0 {
+            return "Đang kết nối..."
+        }
+        if bytesPerSecond >= 1024 * 1024 {
+            return String(format: "%.1f MB/s", Double(bytesPerSecond) / (1024.0 * 1024.0))
+        }
+        return String(format: "%.0f KB/s", Double(bytesPerSecond) / 1024.0)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            WordwayCard(cornerRadius: 20, padding: 16) {
+                HStack {
+                    Text("Cho phép tải gói model qua 4G/5G")
+                        .font(WordwayFonts.bodyMedium)
+                        .foregroundColor(WordwayColors.inkPrimary)
+                    Spacer()
+                    WordwayToggle(isOn: $downloader.allowCellularDownload)
+                }
+            }
+
+            Text("Gói học ngoại tuyến").font(WordwayFonts.titleLarge)
+
+            ForEach(store.uiState.modelPackCatalog, id: \.descriptor.id) { entry in
+            let desc = entry.descriptor
+            let sizeMb = desc.sizeBytes / (1024 * 1024)
+            let metrics = downloader.metricsByPackId[desc.id]
+            let isVerifying = metrics?.phase == .verifying
+            let isInstalled = entry.status == ModelPackStatus.installed
+            let isDownloading = entry.status == ModelPackStatus.downloading || isVerifying
+            let isPaused = entry.status == ModelPackStatus.paused
+            let isFailed = entry.status == ModelPackStatus.failed
+
+            let totalBytes = (metrics?.totalBytes ?? 0) > 0 ? (metrics?.totalBytes ?? desc.sizeBytes) : desc.sizeBytes
+            let downloadedBytes: Int64 = {
+                if entry.status == ModelPackStatus.downloading, let m = metrics {
+                    return m.downloadedBytes
+                }
+                if entry.status == ModelPackStatus.paused, entry.downloadedBytes > 0 {
+                    return entry.downloadedBytes
+                }
+                if let m = metrics, m.downloadedBytes > 0 {
+                    return m.downloadedBytes
+                }
+                return entry.downloadedBytes
+            }()
+            let progress = totalBytes > 0
+                ? min(1.0, max(0.0, Double(downloadedBytes) / Double(totalBytes)))
+                : Double(entry.progressFraction)
+            let percent = min(100, max(0, Int((progress * 100.0).rounded())))
+
+            let needsCustomMirror = desc.requiresCustomMirror
+                && desc.resolveDownloadUrl(mirrorBaseUrl: downloader.mirrorBaseUrl) == nil
+                && !isInstalled
+            let noticeReason: String? = {
+                if let reason = entry.lastErrorReason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return reason
+                }
+                if let err = metrics?.errorMessage, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return err
+                }
+                if needsCustomMirror {
+                    return desc.customMirrorNoticeVi
+                }
+                return nil
+            }()
+
+            let statusVi: String = {
+                if isInstalled { return "Đã cài · \(sizeMb) MB" }
+                if isVerifying { return "Kiểm tra SHA-256" }
+                if isDownloading { return "Đang tải" }
+                if isPaused { return "Tạm dừng" }
+                if isFailed { return "Lỗi tải" }
+                return "Chưa tải"
+            }()
+
+            WordwayCard(cornerRadius: 20, padding: 16, showBottomLip: true) {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(desc.displayName).font(WordwayFonts.titleSmall)
+                        Text("\(sizeMb) MB · \(packTierVi(desc.tier))")
+                            .font(WordwayFonts.labelNav)
+                            .monospacedDigit()
+                            .foregroundColor(WordwayColors.inkSecondary)
+                    }
+                    Spacer()
+                    WordwayPillTag(
+                        text: statusVi,
+                        background: isInstalled
+                            ? WordwayColors.actionGreenSoft
+                            : (isFailed ? WordwayColors.dangerSoft : WordwayColors.surfaceTonal),
+                        foreground: isInstalled
+                            ? WordwayColors.pamGoodInk
+                            : (isFailed ? WordwayColors.dangerInk : WordwayColors.actionOrangeInk),
+                        borderColor: nil
+                    )
+                }
+
+                if isDownloading {
+                    WordwayProgressBar(
+                        progress: progress,
+                        fillColor: isVerifying ? WordwayColors.actionGreenPrimary : WordwayColors.brandTangerine
+                    )
+                    Text(
+                        isVerifying
+                            ? "Đang kiểm tra toàn vẹn SHA-256..."
+                            : "\(percent)% · \(formatMb(downloadedBytes)) / \(formatMb(totalBytes)) MB · \(formatSpeed(metrics?.bytesPerSecond ?? 0))"
+                    )
+                    .font(WordwayFonts.labelChip)
+                    .monospacedDigit()
+                    .foregroundColor(isVerifying ? WordwayColors.pamGoodInk : WordwayColors.inkSecondary)
+                } else if isPaused {
+                    WordwayProgressBar(
+                        progress: progress,
+                        fillColor: WordwayColors.brandTangerine
+                    )
+                    Text("\(percent)% · Đã lưu \(formatMb(downloadedBytes)) / \(formatMb(totalBytes)) MB")
+                        .font(WordwayFonts.labelChip)
+                        .monospacedDigit()
+                        .foregroundColor(WordwayColors.inkSecondary)
+                }
+
+                if let notice = noticeReason {
+                    let isErrorNotice = isFailed || metrics?.errorMessage != nil
+                    Text(notice)
+                        .font(WordwayFonts.bodySmall)
+                        .foregroundColor(isErrorNotice ? WordwayColors.dangerInk : WordwayColors.actionOrangeInk)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(isErrorNotice ? WordwayColors.dangerSoft : WordwayColors.surfaceTonal)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(
+                                    isErrorNotice ? WordwayColors.dangerInk.opacity(0.25) : WordwayColors.borderTonal,
+                                    lineWidth: 1
+                                )
+                        )
+                }
+
+                HStack(spacing: 10) {
+                    if isDownloading {
+                        WordwaySecondaryButton(text: "Tạm dừng", compact: true) {
+                            downloader.pause(packId: desc.id, viewModel: store.viewModel)
+                        }
+                    } else if isPaused {
+                        WordwayPrimaryButton(text: "Tiếp tục tải", tone: .tangerine, compact: true) {
+                            downloader.startOrResume(
+                                descriptor: desc,
+                                viewModel: store.viewModel,
+                                freeStorageBytes: store.freeStorageBytes()
+                            )
+                        }
+                        WordwayGhostButton(text: "Hủy & xóa tạm", isDanger: true) {
+                            downloader.removePack(descriptor: desc, viewModel: store.viewModel)
+                        }
+                    } else if isInstalled {
+                        WordwayGhostButton(text: "Gỡ gói", icon: .trash, isDanger: true) {
+                            downloader.removePack(descriptor: desc, viewModel: store.viewModel)
+                        }
+                    } else {
+                        let ctaLabel = isFailed
+                            ? "Thử tải lại"
+                            : (downloader.allowCellularDownload ? "Tải xuống" : "Tải qua Wi-Fi")
+                        WordwayPrimaryButton(text: ctaLabel, tone: .tangerine, compact: true) {
+                            downloader.startOrResume(
+                                descriptor: desc,
+                                viewModel: store.viewModel,
+                                freeStorageBytes: store.freeStorageBytes()
+                            )
+                        }
+                    }
+                }
+            }
+        }
         }
     }
 }
