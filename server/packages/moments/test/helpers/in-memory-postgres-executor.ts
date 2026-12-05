@@ -1,0 +1,772 @@
+import { calculateAgeYears, type SqlExecutor, type SqlQueryResult } from "../../src/index.js";
+
+interface TableStore {
+  schema_migrations: Map<string, Record<string, unknown>>;
+  accounts: Map<string, Record<string, unknown>>;
+  sessions: Map<string, Record<string, unknown>>;
+  email_otp_challenges: Map<string, Record<string, unknown>>;
+  friend_invites: Map<string, Record<string, unknown>>;
+  friendships: Map<string, Record<string, unknown>>;
+  blocks: Map<string, Record<string, unknown>>;
+  media_uploads: Map<string, Record<string, unknown>>;
+  moments: Map<string, Record<string, unknown>>;
+  moment_recipients: Map<string, Record<string, unknown>>;
+  moment_saves: Map<string, Record<string, unknown>>;
+  push_tokens: Map<string, Record<string, unknown>>;
+  moderation_cases: Map<string, Record<string, unknown>>;
+  moderation_audit: Map<string, Record<string, unknown>>;
+  media_hard_delete_queue: Map<string, Record<string, unknown>>;
+}
+
+function emptyStore(): TableStore {
+  return {
+    schema_migrations: new Map(),
+    accounts: new Map(),
+    sessions: new Map(),
+    email_otp_challenges: new Map(),
+    friend_invites: new Map(),
+    friendships: new Map(),
+    blocks: new Map(),
+    media_uploads: new Map(),
+    moments: new Map(),
+    moment_recipients: new Map(),
+    moment_saves: new Map(),
+    push_tokens: new Map(),
+    moderation_cases: new Map(),
+    moderation_audit: new Map(),
+    media_hard_delete_queue: new Map(),
+  };
+}
+
+function cloneStore(store: TableStore): TableStore {
+  const copy = emptyStore();
+  for (const key of Object.keys(store) as Array<keyof TableStore>) {
+    for (const [k, v] of store[key].entries()) {
+      copy[key].set(k, structuredClone(v));
+    }
+  }
+  return copy;
+}
+
+function toMs(value: unknown): number {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "string") return Date.parse(value);
+  if (typeof value === "number") return value;
+  return 0;
+}
+
+function toIso(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string") return value;
+  if (typeof value === "number") return new Date(value).toISOString();
+  return null;
+}
+
+export interface InMemoryPostgresHarness {
+  readonly sql: SqlExecutor;
+  readonly store: () => TableStore;
+  readonly transactionCount: () => number;
+  readonly executedQueries: readonly string[];
+}
+
+/**
+ * Relational PostgreSQL SQL contract harness for CI tests (no external daemon needed).
+ * Enforces 001_moments_init.sql invariants:
+ * - accounts: 16+ DOB check, provider allowlist, active provider uniqueness
+ * - sessions: 64-char hex token hashes
+ * - email_otp_challenges: max 5 attempts check
+ * - friendships: CHECK (account_a < account_b) + UNIQUE (account_a, account_b)
+ * - blocks: no self-block + unique pair
+ * - media_uploads: square dimensions check + image-only MIME allowlist
+ * - moments: ManualCard + PUBLIC ban
+ * - atomic transaction rollback on failure
+ */
+export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
+  let state = emptyStore();
+  let txCount = 0;
+  const executedQueries: string[] = [];
+
+  function runQuery<Row extends Record<string, unknown> = Record<string, unknown>>(
+    target: TableStore,
+    rawSql: string,
+    params: readonly unknown[] = [],
+  ): SqlQueryResult<Row> {
+    const sql = rawSql.replace(/\s+/g, " ").trim();
+    executedQueries.push(sql);
+
+    // DDL statements
+    if (/^CREATE\s+(TABLE|INDEX|UNIQUE\s+INDEX)/i.test(sql) || /^--/i.test(rawSql.trim())) {
+      return { rows: [], rowCount: 0 };
+    }
+
+    // schema_migrations
+    if (/^SELECT version, checksum FROM schema_migrations/i.test(sql)) {
+      const rows = [...target.schema_migrations.values()].sort((a, b) =>
+        String(a["version"]).localeCompare(String(b["version"])),
+      );
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+    if (/^INSERT INTO schema_migrations/i.test(sql)) {
+      const version = String(params[0]);
+      const checksum = String(params[1]);
+      target.schema_migrations.set(version, {
+        version,
+        checksum,
+        applied_at: new Date().toISOString(),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+
+    // accounts
+    if (/^INSERT INTO accounts\b/i.test(sql)) {
+      const [
+        accountId,
+        provider,
+        providerSubject,
+        displayName,
+        dateOfBirth,
+        ageAttested,
+        status,
+        discoverEnabled,
+        warningCount,
+        publicPostingSuspendedUntil,
+        recentRejectionTimestampsMs,
+        createdAt,
+        updatedAt,
+        deletedAt,
+      ] = params;
+
+      const prov = String(provider);
+      if (!["EMAIL_OTP", "GOOGLE", "APPLE"].includes(prov)) {
+        throw new Error(`CHECK violation: invalid provider ${prov}`);
+      }
+      const dob = String(dateOfBirth);
+      const createdDate = new Date(toMs(createdAt));
+      const age = calculateAgeYears(dob, createdDate);
+      if (age === null || age < 16) {
+        throw new Error(`CHECK violation accounts_age_16_plus_check: DOB ${dob} is under 16`);
+      }
+      if (ageAttested !== true) {
+        throw new Error("CHECK violation: age_attested_16_plus must be TRUE");
+      }
+      const st = String(status);
+      if (!["ACTIVE", "SUSPENDED", "DELETED"].includes(st)) {
+        throw new Error(`CHECK violation: invalid account status ${st}`);
+      }
+
+      // Partial unique index on active (provider, provider_subject)
+      if (deletedAt === null && st !== "DELETED") {
+        for (const existing of target.accounts.values()) {
+          if (
+            existing["account_id"] !== accountId &&
+            existing["deleted_at"] === null &&
+            existing["status"] !== "DELETED" &&
+            existing["provider"] === prov &&
+            existing["provider_subject"] === String(providerSubject)
+          ) {
+            throw new Error("UNIQUE violation idx_accounts_active_provider_subject");
+          }
+        }
+      }
+
+      target.accounts.set(String(accountId), {
+        account_id: String(accountId),
+        provider: prov,
+        provider_subject: String(providerSubject),
+        display_name: String(displayName),
+        date_of_birth: dob,
+        age_attested_16_plus: true,
+        status: st,
+        discover_enabled: Boolean(discoverEnabled),
+        warning_count: Number(warningCount),
+        public_posting_suspended_until: toIso(publicPostingSuspendedUntil),
+        recent_rejection_timestamps_ms: Array.isArray(recentRejectionTimestampsMs)
+          ? recentRejectionTimestampsMs.map((v) => String(v))
+          : [],
+        created_at: toIso(createdAt),
+        updated_at: toIso(updatedAt),
+        deleted_at: toIso(deletedAt),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT .+ FROM accounts WHERE account_id = \$1/i.test(sql)) {
+      const row = target.accounts.get(String(params[0]));
+      return { rows: row ? ([structuredClone(row)] as unknown as Row[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (/^SELECT .+ FROM accounts WHERE provider = \$1 AND provider_subject = \$2/i.test(sql)) {
+      const match = [...target.accounts.values()].find(
+        (r) =>
+          r["provider"] === String(params[0]) &&
+          r["provider_subject"] === String(params[1]) &&
+          r["deleted_at"] === null &&
+          r["status"] !== "DELETED",
+      );
+      return {
+        rows: match ? ([structuredClone(match)] as unknown as Row[]) : [],
+        rowCount: match ? 1 : 0,
+      };
+    }
+    if (/^SELECT .+ FROM accounts$/i.test(sql) || /^SELECT .+ FROM accounts ORDER BY/i.test(sql)) {
+      const rows = [...target.accounts.values()].map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+
+    // sessions
+    if (/^INSERT INTO sessions\b/i.test(sql)) {
+      const [sessionId, accountId, accessHash, refreshHash, expiresAt, createdAt, revokedAt] =
+        params;
+      if (!target.accounts.has(String(accountId))) {
+        throw new Error(`FK violation sessions.account_id=${String(accountId)}`);
+      }
+      if (!/^[0-9a-f]{64}$/.test(String(accessHash)) || !/^[0-9a-f]{64}$/.test(String(refreshHash))) {
+        throw new Error("CHECK violation: session token hashes must be 64-char sha256 hex");
+      }
+      for (const s of target.sessions.values()) {
+        if (s["access_token_hash"] === String(accessHash)) {
+          throw new Error("UNIQUE violation sessions.access_token_hash");
+        }
+      }
+      target.sessions.set(String(sessionId), {
+        session_id: String(sessionId),
+        account_id: String(accountId),
+        access_token_hash: String(accessHash),
+        refresh_token_hash: String(refreshHash),
+        expires_at: toIso(expiresAt),
+        created_at: toIso(createdAt),
+        revoked_at: toIso(revokedAt),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT .+ FROM sessions WHERE access_token_hash = \$1/i.test(sql)) {
+      const match = [...target.sessions.values()].find(
+        (s) => s["access_token_hash"] === String(params[0]) && s["revoked_at"] === null,
+      );
+      return {
+        rows: match ? ([structuredClone(match)] as unknown as Row[]) : [],
+        rowCount: match ? 1 : 0,
+      };
+    }
+    if (/^SELECT .+ FROM sessions WHERE revoked_at IS NULL/i.test(sql)) {
+      const rows = [...target.sessions.values()]
+        .filter((s) => s["revoked_at"] === null)
+        .map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+    if (/^UPDATE sessions SET revoked_at = \$2 WHERE account_id = \$1/i.test(sql)) {
+      let count = 0;
+      for (const s of target.sessions.values()) {
+        if (s["account_id"] === String(params[0]) && s["revoked_at"] === null) {
+          s["revoked_at"] = toIso(params[1]);
+          count += 1;
+        }
+      }
+      return { rows: [], rowCount: count };
+    }
+
+    // email_otp_challenges
+    if (/^UPDATE email_otp_challenges SET consumed_at = \$2 WHERE lower\(email\) = lower\(\$1\)/i.test(sql)) {
+      const targetEmail = String(params[0]).toLowerCase();
+      let count = 0;
+      for (const row of target.email_otp_challenges.values()) {
+        if (String(row["email"]).toLowerCase() === targetEmail && row["consumed_at"] === null) {
+          row["consumed_at"] = toIso(params[1]);
+          count += 1;
+        }
+      }
+      return { rows: [], rowCount: count };
+    }
+    if (/^INSERT INTO email_otp_challenges\b/i.test(sql)) {
+      const [challengeId, email, otpHash, salt, expiresAt, attempts, consumedAt, createdAt] =
+        params;
+      if (!/^[0-9a-f]{64}$/.test(String(otpHash))) {
+        throw new Error("CHECK violation: otp_hash must be 64-char sha256 hex");
+      }
+      target.email_otp_challenges.set(String(challengeId), {
+        challenge_id: String(challengeId),
+        email: String(email),
+        otp_hash: String(otpHash),
+        salt: String(salt),
+        expires_at: toIso(expiresAt),
+        attempts: Number(attempts),
+        consumed_at: toIso(consumedAt),
+        created_at: toIso(createdAt),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT .+ FROM email_otp_challenges WHERE lower\(email\) = lower\(\$1\)/i.test(sql)) {
+      const targetEmail = String(params[0]).toLowerCase();
+      const matches = [...target.email_otp_challenges.values()]
+        .filter(
+          (c) => String(c["email"]).toLowerCase() === targetEmail && c["consumed_at"] === null,
+        )
+        .sort((a, b) => toMs(b["created_at"]) - toMs(a["created_at"]));
+      const top = matches[0];
+      return { rows: top ? ([structuredClone(top)] as unknown as Row[]) : [], rowCount: top ? 1 : 0 };
+    }
+    if (/^UPDATE email_otp_challenges SET attempts = attempts \+ 1 WHERE challenge_id = \$1/i.test(sql)) {
+      const row = target.email_otp_challenges.get(String(params[0]));
+      if (!row) return { rows: [], rowCount: 0 };
+      const nextAttempts = Number(row["attempts"]) + 1;
+      if (nextAttempts > 5) {
+        throw new Error("CHECK violation email_otp_challenges.attempts <= 5");
+      }
+      row["attempts"] = nextAttempts;
+      return { rows: [{ attempts: nextAttempts }] as unknown as Row[], rowCount: 1 };
+    }
+    if (/^UPDATE email_otp_challenges SET consumed_at = \$2 WHERE challenge_id = \$1/i.test(sql)) {
+      const row = target.email_otp_challenges.get(String(params[0]));
+      if (!row) return { rows: [], rowCount: 0 };
+      row["consumed_at"] = toIso(params[1]);
+      return { rows: [], rowCount: 1 };
+    }
+
+    // friend_invites
+    if (/^INSERT INTO friend_invites\b/i.test(sql)) {
+      const [code, inviterAccountId, expiresAt, usedBy, usedAt, createdAt] = params;
+      target.friend_invites.set(String(code), {
+        code: String(code),
+        inviter_account_id: String(inviterAccountId),
+        expires_at: toIso(expiresAt),
+        used_by: usedBy ? String(usedBy) : null,
+        used_at: toIso(usedAt),
+        created_at: toIso(createdAt),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^UPDATE friend_invites SET used_by = \$2, used_at = \$3 WHERE code = \$1/i.test(sql)) {
+      const row = target.friend_invites.get(String(params[0]));
+      if (row) {
+        row["used_by"] = String(params[1]);
+        row["used_at"] = toIso(params[2]);
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (/^SELECT .+ FROM friend_invites\b/i.test(sql)) {
+      const rows = [...target.friend_invites.values()].map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+
+    // friendships (STRICT symmetric canonical order & unique pair checks!)
+    if (/^INSERT INTO friendships\b/i.test(sql)) {
+      const [friendshipId, accountA, accountB, createdAt] = params;
+      const a = String(accountA);
+      const b = String(accountB);
+      if (!(a < b)) {
+        throw new Error(`CHECK violation friendships_canonical_order: ${a} < ${b} failed`);
+      }
+      const pairKey = `${a}:${b}`;
+      if (target.friendships.has(pairKey)) {
+        if (/ON CONFLICT/i.test(sql)) {
+          return { rows: [], rowCount: 0 };
+        }
+        throw new Error(`UNIQUE violation friendships_unique_pair (${a}, ${b})`);
+      }
+      target.friendships.set(pairKey, {
+        friendship_id: String(friendshipId),
+        account_a: a,
+        account_b: b,
+        created_at: toIso(createdAt),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^DELETE FROM friendships WHERE account_a = \$1 AND account_b = \$2/i.test(sql)) {
+      const a = String(params[0]);
+      const b = String(params[1]);
+      const key = `${a}:${b}`;
+      const existing = target.friendships.get(key);
+      if (existing) {
+        target.friendships.delete(key);
+        return {
+          rows: [{ friendship_id: existing["friendship_id"] }] as unknown as Row[],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (/^DELETE FROM friendships WHERE account_a = \$1 OR account_b = \$1/i.test(sql)) {
+      const id = String(params[0]);
+      let count = 0;
+      for (const [key, row] of target.friendships.entries()) {
+        if (row["account_a"] === id || row["account_b"] === id) {
+          target.friendships.delete(key);
+          count += 1;
+        }
+      }
+      return { rows: [], rowCount: count };
+    }
+    if (/^SELECT .+ FROM friendships WHERE account_a = \$1 OR account_b = \$1/i.test(sql)) {
+      const id = String(params[0]);
+      const rows = [...target.friendships.values()]
+        .filter((r) => r["account_a"] === id || r["account_b"] === id)
+        .map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+    if (/^SELECT .+ FROM friendships\b/i.test(sql)) {
+      const rows = [...target.friendships.values()].map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+
+    // blocks
+    if (/^INSERT INTO blocks\b/i.test(sql)) {
+      const [blockerId, blockedId, createdAt] = params;
+      const blocker = String(blockerId);
+      const blocked = String(blockedId);
+      if (blocker === blocked) {
+        throw new Error("CHECK violation blocks_no_self_block");
+      }
+      const key = `${blocker}:${blocked}`;
+      if (!target.blocks.has(key)) {
+        target.blocks.set(key, {
+          blocker_id: blocker,
+          blocked_id: blocked,
+          created_at: toIso(createdAt),
+        });
+      }
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT .+ FROM blocks\b/i.test(sql)) {
+      const rows = [...target.blocks.values()].map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+
+    // media_uploads
+    if (/^INSERT INTO media_uploads\b/i.test(sql)) {
+      const [
+        uploadId,
+        objectKey,
+        ownerAccountId,
+        contentType,
+        widthPx,
+        heightPx,
+        byteSize,
+        sha256,
+        exifStripped,
+        facePlateBlurApplied,
+        photoUrl,
+        scheduledForDeletion,
+        createdAt,
+      ] = params;
+      if (contentType !== "image/webp" && contentType !== "image/jpeg") {
+        throw new Error(`CHECK violation media_uploads.content_type=${String(contentType)}`);
+      }
+      if (Number(widthPx) !== Number(heightPx)) {
+        throw new Error("CHECK violation media_uploads_square_check");
+      }
+      if (exifStripped !== true) {
+        throw new Error("CHECK violation media_uploads.exif_stripped");
+      }
+      target.media_uploads.set(String(objectKey), {
+        upload_id: String(uploadId),
+        object_key: String(objectKey),
+        owner_account_id: String(ownerAccountId),
+        content_type: String(contentType),
+        width_px: Number(widthPx),
+        height_px: Number(heightPx),
+        byte_size: Number(byteSize),
+        sha256: String(sha256),
+        exif_stripped: true,
+        face_plate_blur_applied: Boolean(facePlateBlurApplied),
+        photo_url: String(photoUrl),
+        scheduled_for_deletion: Boolean(scheduledForDeletion),
+        created_at: toIso(createdAt),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^UPDATE media_uploads SET scheduled_for_deletion = TRUE WHERE object_key = \$1/i.test(sql)) {
+      const row = target.media_uploads.get(String(params[0]));
+      if (row) {
+        row["scheduled_for_deletion"] = true;
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (/^SELECT .+ FROM media_uploads\b/i.test(sql)) {
+      const rows = [...target.media_uploads.values()].map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+
+    // moments
+    if (/^INSERT INTO moments\b/i.test(sql)) {
+      const [
+        momentId,
+        senderAccountId,
+        senderDisplayName,
+        visibility,
+        cardOrigin,
+        isLearnerEdited,
+        term,
+        sense,
+        partOfSpeech,
+        phonetic,
+        topic,
+        difficulty,
+        targetLanguage,
+        nativeLanguage,
+        mediaKey,
+        photoUrl,
+        isOfficialSeed,
+        moderationStatus,
+        rejectionReason,
+        createdAt,
+        approvedAt,
+        expiresAt,
+        lastActiveAt,
+        withdrawnAt,
+      ] = params;
+      if (visibility === "PUBLIC" && cardOrigin === "MANUAL") {
+        throw new Error("CHECK violation moments_no_manual_public");
+      }
+      target.moments.set(String(momentId), {
+        moment_id: String(momentId),
+        sender_account_id: senderAccountId ? String(senderAccountId) : null,
+        sender_display_name: String(senderDisplayName),
+        visibility: String(visibility),
+        card_origin: String(cardOrigin),
+        is_learner_edited: Boolean(isLearnerEdited),
+        term: String(term),
+        sense: String(sense),
+        part_of_speech: String(partOfSpeech),
+        phonetic: String(phonetic),
+        topic: String(topic),
+        difficulty: String(difficulty),
+        target_language: String(targetLanguage),
+        native_language: String(nativeLanguage),
+        media_key: String(mediaKey),
+        photo_url: String(photoUrl),
+        is_official_seed: Boolean(isOfficialSeed),
+        moderation_status: String(moderationStatus),
+        rejection_reason: rejectionReason !== null && rejectionReason !== undefined ? String(rejectionReason) : null,
+        created_at: toIso(createdAt),
+        approved_at: toIso(approvedAt),
+        expires_at: toIso(expiresAt),
+        last_active_at: toIso(lastActiveAt),
+        withdrawn_at: toIso(withdrawnAt),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^UPDATE moments SET expires_at = \$2/i.test(sql)) {
+      const row = target.moments.get(String(params[0]));
+      if (row) {
+        row["expires_at"] = toIso(params[1]);
+        row["approved_at"] = toIso(params[2]);
+        row["last_active_at"] = toIso(params[3]);
+        row["moderation_status"] = String(params[4]);
+        row["rejection_reason"] =
+          params[5] !== null && params[5] !== undefined ? String(params[5]) : null;
+        row["withdrawn_at"] = toIso(params[6]);
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (/^UPDATE moments SET last_active_at = GREATEST/i.test(sql)) {
+      const row = target.moments.get(String(params[0]));
+      if (row) {
+        const currentMs = toMs(row["last_active_at"]);
+        const nextMs = toMs(params[1]);
+        if (nextMs > currentMs) {
+          row["last_active_at"] = toIso(params[1]);
+        }
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (/^SELECT .+ FROM moments WHERE moment_id = \$1/i.test(sql)) {
+      const row = target.moments.get(String(params[0]));
+      return { rows: row ? ([structuredClone(row)] as unknown as Row[]) : [], rowCount: row ? 1 : 0 };
+    }
+    if (/^SELECT .+ FROM moments\b/i.test(sql)) {
+      const rows = [...target.moments.values()].map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+
+    // moment_recipients
+    if (/^INSERT INTO moment_recipients\b/i.test(sql)) {
+      const [momentId, recipientAccountId, createdAt] = params;
+      const key = `${String(momentId)}:${String(recipientAccountId)}`;
+      if (!target.moment_recipients.has(key)) {
+        target.moment_recipients.set(key, {
+          moment_id: String(momentId),
+          recipient_account_id: String(recipientAccountId),
+          created_at: toIso(createdAt),
+        });
+      }
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT .+ FROM moment_recipients\b/i.test(sql)) {
+      const rows = [...target.moment_recipients.values()].map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+
+    // moment_saves
+    if (/^INSERT INTO moment_saves\b/i.test(sql)) {
+      const [momentId, saverAccountId, savedAt] = params;
+      const key = `${String(momentId)}:${String(saverAccountId)}`;
+      if (!target.moment_saves.has(key)) {
+        target.moment_saves.set(key, {
+          moment_id: String(momentId),
+          saver_account_id: String(saverAccountId),
+          saved_at: toIso(savedAt),
+        });
+      }
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT .+ FROM moment_saves\b/i.test(sql)) {
+      const rows = [...target.moment_saves.values()].map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+
+    // push_tokens
+    if (/^INSERT INTO push_tokens\b/i.test(sql)) {
+      const [accountId, platform, token, updatedAt] = params;
+      const key = `${String(accountId)}:${String(platform)}`;
+      target.push_tokens.set(key, {
+        account_id: String(accountId),
+        platform: String(platform),
+        token: String(token),
+        updated_at: toIso(updatedAt),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^DELETE FROM push_tokens WHERE account_id = \$1/i.test(sql)) {
+      const accountId = String(params[0]);
+      let count = 0;
+      for (const [key, row] of target.push_tokens.entries()) {
+        if (row["account_id"] === accountId) {
+          target.push_tokens.delete(key);
+          count += 1;
+        }
+      }
+      return { rows: [], rowCount: count };
+    }
+    if (/^SELECT .+ FROM push_tokens\b/i.test(sql)) {
+      const rows = [...target.push_tokens.values()].map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+
+    // moderation_cases
+    if (/^INSERT INTO moderation_cases\b/i.test(sql)) {
+      const [
+        caseId,
+        momentId,
+        senderAccountId,
+        status,
+        reportCount,
+        decision,
+        publicReason,
+        createdAt,
+        resolvedAt,
+      ] = params;
+      target.moderation_cases.set(String(caseId), {
+        case_id: String(caseId),
+        moment_id: String(momentId),
+        sender_account_id: String(senderAccountId),
+        status: String(status),
+        report_count: Number(reportCount),
+        decision: decision !== null && decision !== undefined ? String(decision) : null,
+        public_reason: publicReason !== null && publicReason !== undefined ? String(publicReason) : null,
+        created_at: toIso(createdAt),
+        resolved_at: toIso(resolvedAt),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT .+ FROM moderation_cases\b/i.test(sql)) {
+      const rows = [...target.moderation_cases.values()].map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+
+    // moderation_audit
+    if (/^INSERT INTO moderation_audit\b/i.test(sql)) {
+      const [auditId, moderatorSubject, action, targetId, detail, auditNotes, recordedAt] = params;
+      target.moderation_audit.set(String(auditId), {
+        audit_id: String(auditId),
+        moderator_subject: String(moderatorSubject),
+        action: String(action),
+        target_id: String(targetId),
+        detail: String(detail),
+        audit_notes: String(auditNotes),
+        recorded_at: toIso(recordedAt),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT .+ FROM moderation_audit\b/i.test(sql)) {
+      const rows = [...target.moderation_audit.values()]
+        .sort((a, b) => toMs(a["recorded_at"]) - toMs(b["recorded_at"]))
+        .map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+
+    // media_hard_delete_queue
+    if (/^INSERT INTO media_hard_delete_queue\b/i.test(sql)) {
+      const [queueId, mediaKey, reason, scheduledAt, deleteAfterAt] = params;
+      target.media_hard_delete_queue.set(String(queueId), {
+        queue_id: String(queueId),
+        media_key: String(mediaKey),
+        reason: String(reason),
+        scheduled_at: toIso(scheduledAt),
+        delete_after_at: toIso(deleteAfterAt),
+        completed_at: null,
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (/^SELECT .+ FROM media_hard_delete_queue WHERE completed_at IS NULL AND delete_after_at <= \$1/i.test(sql)) {
+      const asOfMs = toMs(params[0]);
+      const limit = Number(params[1] ?? 100);
+      const rows = [...target.media_hard_delete_queue.values()]
+        .filter((r) => r["completed_at"] === null && toMs(r["delete_after_at"]) <= asOfMs)
+        .sort((a, b) => toMs(a["delete_after_at"]) - toMs(b["delete_after_at"]))
+        .slice(0, limit)
+        .map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+    if (/^SELECT .+ FROM media_hard_delete_queue WHERE completed_at IS NULL/i.test(sql)) {
+      const rows = [...target.media_hard_delete_queue.values()]
+        .filter((r) => r["completed_at"] === null)
+        .sort((a, b) => toMs(a["scheduled_at"]) - toMs(b["scheduled_at"]))
+        .map((r) => structuredClone(r));
+      return { rows: rows as unknown as Row[], rowCount: rows.length };
+    }
+    if (/^UPDATE media_hard_delete_queue SET completed_at = \$2 WHERE queue_id = \$1/i.test(sql)) {
+      const row = target.media_hard_delete_queue.get(String(params[0]));
+      if (row) {
+        row["completed_at"] = toIso(params[1]);
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }
+
+    throw new Error(`InMemoryPostgresExecutor: unsupported SQL statement: ${sql}`);
+  }
+
+  const sql: SqlExecutor = {
+    async query<Row extends Record<string, unknown> = Record<string, unknown>>(
+      text: string,
+      params?: readonly unknown[],
+    ): Promise<SqlQueryResult<Row>> {
+      return runQuery<Row>(state, text, params);
+    },
+    async transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
+      txCount += 1;
+      const workingCopy = cloneStore(state);
+      const txExecutor: SqlExecutor = {
+        async query<Row extends Record<string, unknown> = Record<string, unknown>>(
+          text: string,
+          params?: readonly unknown[],
+        ): Promise<SqlQueryResult<Row>> {
+          return runQuery<Row>(workingCopy, text, params);
+        },
+      };
+      const result = await fn(txExecutor);
+      state = workingCopy;
+      return result;
+    },
+  };
+
+  return {
+    sql,
+    store: () => state,
+    transactionCount: () => txCount,
+    executedQueries,
+  };
+}
