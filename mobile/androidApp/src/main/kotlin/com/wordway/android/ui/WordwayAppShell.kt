@@ -27,6 +27,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.wordway.android.platform.AndroidAudioRecorder
+import com.wordway.android.platform.AndroidCameraController
+import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.widget.WordwayMomentWidgetStore
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.speech.TtsOrchestrator
@@ -52,6 +55,9 @@ private enum class CardsSubSection(
 fun WordwayAppShell(
     viewModel: WordwayViewModel,
     ttsOrchestrator: TtsOrchestrator,
+    cameraController: AndroidCameraController,
+    audioRecorder: AndroidAudioRecorder,
+    privacyBlurProcessor: AndroidPrivacyBlurProcessor,
     selectedPhotoUri: String?,
     onSelectPhotoUri: (String?) -> Unit,
     onPickGalleryPhoto: () -> Unit,
@@ -174,6 +180,7 @@ fun WordwayAppShell(
                                                         uiState = uiState,
                                                         viewModel = viewModel,
                                                         ttsOrchestrator = ttsOrchestrator,
+                                                        audioRecorder = audioRecorder,
                                                         onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
                                                         onOpenPlay = { activeTab = WordwayNavTab.PLAY },
                                                     )
@@ -185,6 +192,8 @@ fun WordwayAppShell(
                                         uiState = uiState,
                                         viewModel = viewModel,
                                         ttsOrchestrator = ttsOrchestrator,
+                                        cameraController = cameraController,
+                                        audioRecorder = audioRecorder,
                                         selectedPhotoUri = selectedPhotoUri,
                                         onSelectPhotoUri = onSelectPhotoUri,
                                         onPickGalleryPhoto = onPickGalleryPhoto,
@@ -198,6 +207,7 @@ fun WordwayAppShell(
                                         uiState = uiState,
                                         viewModel = viewModel,
                                         ttsOrchestrator = ttsOrchestrator,
+                                        audioRecorder = audioRecorder,
                                         onImmersiveChanged = { isPlayImmersive = it },
                                     )
                                 WordwayNavTab.MOMENTS ->
@@ -205,6 +215,7 @@ fun WordwayAppShell(
                                         uiState = uiState,
                                         viewModel = viewModel,
                                         ttsOrchestrator = ttsOrchestrator,
+                                        privacyBlurProcessor = privacyBlurProcessor,
                                         preselectedCardId = pendingShareCardId,
                                         onConsumePreselectedCard = { pendingShareCardId = null },
                                         onOpenCamera = { activeTab = WordwayNavTab.CAMERA },

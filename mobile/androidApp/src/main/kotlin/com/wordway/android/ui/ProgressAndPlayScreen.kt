@@ -1,5 +1,8 @@
 package com.wordway.android.ui
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -38,14 +43,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wordway.android.platform.AndroidAudioRecorder
+import com.wordway.shared.contracts.Band
+import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.minigame.MinigameKind
 import com.wordway.shared.core.minigame.MinigameQuestion
 import com.wordway.shared.core.minigame.MinigameRound
+import com.wordway.shared.core.speech.PronunciationFeedback
 import com.wordway.shared.core.speech.TtsOrchestrator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class PendingGameLaunch(
     val kind: MinigameKind,
@@ -67,6 +79,7 @@ fun ProgressAndPlayScreen(
     uiState: WordwayUiState,
     viewModel: WordwayViewModel,
     ttsOrchestrator: TtsOrchestrator,
+    audioRecorder: AndroidAudioRecorder,
     onImmersiveChanged: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -155,6 +168,28 @@ fun ProgressAndPlayScreen(
                         dailyPoints = dailyPoints,
                         showHint = showHint,
                         roundNotice = roundNotice,
+                        audioRecorder = audioRecorder,
+                        onEvaluatePronunciation = { q, audioUri ->
+                            if (currentRound.isDemoRound) {
+                                true
+                            } else {
+                                when (
+                                    val res =
+                                        viewModel.evaluateCardPronunciation(
+                                            cardId = q.targetCardId,
+                                            audioUri = audioUri,
+                                        )
+                                ) {
+                                    is CoreResult.Success ->
+                                        when (val fb = res.value) {
+                                            is PronunciationFeedback.BandEvaluated ->
+                                                fb.band == Band.GOOD || fb.band == Band.CLOSE
+                                            else -> false
+                                        }
+                                    is CoreResult.Failure -> true
+                                }
+                            }
+                        },
                         onToggleHint = { showHint = !showHint },
                         onSpeakTerm = { term ->
                             val lang =
@@ -369,6 +404,8 @@ private fun MinigameArenaStage(
     dailyPoints: Int,
     showHint: Boolean,
     roundNotice: String?,
+    audioRecorder: AndroidAudioRecorder,
+    onEvaluatePronunciation: suspend (MinigameQuestion, String) -> Boolean,
     onToggleHint: () -> Unit,
     onSpeakTerm: (String) -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
@@ -487,6 +524,8 @@ private fun MinigameArenaStage(
                 MinigameKind.SAY_THE_WORD ->
                     SayTheWordFigmaArena(
                         question = question,
+                        audioRecorder = audioRecorder,
+                        onEvaluatePronunciation = onEvaluatePronunciation,
                         onSpeak = { onSpeakTerm(question.targetTerm) },
                         onAnswer = onAnswer,
                         onSkip = onSkip,
@@ -763,10 +802,66 @@ private fun ListenAndPickFigmaArena(
 @Composable
 private fun SayTheWordFigmaArena(
     question: MinigameQuestion,
+    audioRecorder: AndroidAudioRecorder,
+    onEvaluatePronunciation: suspend (MinigameQuestion, String) -> Boolean,
     onSpeak: () -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
     onSkip: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    var isRecording by remember(question.targetCardId) { mutableStateOf(false) }
+    var micLevel by remember(question.targetCardId) { mutableFloatStateOf(0f) }
+
+    DisposableEffect(audioRecorder, question.targetCardId) {
+        onDispose {
+            audioRecorder.cancelAndRelease()
+        }
+    }
+
+    fun startOrFinishSpeech() {
+        if (isRecording) {
+            isRecording = false
+            scope.launch {
+                val rec = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
+                micLevel = 0f
+                val passed =
+                    onEvaluatePronunciation(
+                        question,
+                        rec.audioUri ?: "file:///tmp/say_the_word.wav",
+                    )
+                onAnswer(question, passed)
+            }
+            return
+        }
+
+        val startedLive = audioRecorder.startRecording { level -> micLevel = level }
+        isRecording = true
+        scope.launch {
+            delay(if (startedLive) 2000L else 650L)
+            if (isRecording) {
+                isRecording = false
+                val rec =
+                    if (startedLive) {
+                        withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
+                    } else {
+                        null
+                    }
+                micLevel = 0f
+                val passed =
+                    onEvaluatePronunciation(
+                        question,
+                        rec?.audioUri ?: "file:///tmp/say_the_word.wav",
+                    )
+                onAnswer(question, passed)
+            }
+        }
+    }
+
+    val micPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+            startOrFinishSpeech()
+        }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -832,18 +927,45 @@ private fun SayTheWordFigmaArena(
             )
         }
 
+        if (isRecording) {
+            WordwayPillTag(
+                text = "Đang ghi âm giọng đọc...",
+                icon = WordwayIconGlyph.MIC,
+                background = WordwayColors.HeroPeachBg,
+                contentColor = WordwayColors.ActionOrangePrimary,
+                borderColor = WordwayColors.BrandTangerine,
+            )
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             WordwayTurtleSlowButton(compact = true, onClick = onSpeak)
-            WordwayPulsingOrb(
-                glyph = WordwayIconGlyph.MIC,
-                onClick = { onAnswer(question, true) },
-                orbSize = 86.dp,
-                contentDescription = "Đọc to từ",
-            )
+            Box(
+                modifier = Modifier.scale(if (isRecording) 1f + micLevel * 0.14f else 1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                WordwayPulsingOrb(
+                    glyph = WordwayIconGlyph.MIC,
+                    isPulsing = true,
+                    onClick = {
+                        if (isRecording) {
+                            startOrFinishSpeech()
+                        } else if (
+                            audioRecorder.hasMicrophoneHardware() &&
+                            !audioRecorder.hasAudioPermission()
+                        ) {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            startOrFinishSpeech()
+                        }
+                    },
+                    orbSize = 86.dp,
+                    contentDescription = "Đọc to từ",
+                )
+            }
             WordwayTonalChip(
                 text = "Bỏ qua",
                 selected = false,
