@@ -3,6 +3,8 @@ package com.wordway.android.platform
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import java.io.File
@@ -46,14 +48,15 @@ class AndroidPhotoCompressor(
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: return null
 
-        val target = computeTargetDimensions(decoded.width, decoded.height, maxEdge)
+        val upright = applyExifRotationIfNeeded(sourceUri, decoded)
+        val target = computeTargetDimensions(upright.width, upright.height, maxEdge)
         val scaled =
-            if (target.width != decoded.width || target.height != decoded.height) {
-                Bitmap.createScaledBitmap(decoded, target.width, target.height, true).also {
-                    if (it != decoded) decoded.recycle()
+            if (target.width != upright.width || target.height != upright.height) {
+                Bitmap.createScaledBitmap(upright, target.width, target.height, true).also {
+                    if (it != upright) upright.recycle()
                 }
             } else {
-                decoded
+                upright
             }
 
         val photosDir = File(context.filesDir, "photos").apply { mkdirs() }
@@ -74,6 +77,36 @@ class AndroidPhotoCompressor(
         } finally {
             scaled.recycle()
         }
+    }
+
+    private fun applyExifRotationIfNeeded(
+        sourceUri: Uri,
+        bitmap: Bitmap,
+    ): Bitmap {
+        val rotationDegrees =
+            runCatching {
+                context.contentResolver.openInputStream(sourceUri)?.use { stream ->
+                    when (
+                        ExifInterface(stream).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL,
+                        )
+                    ) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                } ?: 0f
+            }.getOrDefault(0f)
+
+        if (rotationDegrees == 0f) return bitmap
+        val matrix = Matrix().apply { postRotate(rotationDegrees) }
+        return runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true).also { rotated ->
+                if (rotated != bitmap) bitmap.recycle()
+            }
+        }.getOrDefault(bitmap)
     }
 
     companion object {

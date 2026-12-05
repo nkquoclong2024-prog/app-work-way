@@ -30,7 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.wordway.android.platform.AndroidMomentPhotoProcessor
+import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.TargetLanguage
@@ -47,7 +47,6 @@ import com.wordway.shared.core.moments.SaveMomentOutcome
 import com.wordway.shared.core.moments.SeenMomentReason
 import com.wordway.shared.core.moments.SendMomentOutcome
 import com.wordway.shared.core.moments.SentMomentItem
-import com.wordway.shared.core.moments.SquarePhotoPayload
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.launch
 
@@ -63,6 +62,7 @@ fun MomentsScreen(
     uiState: WordwayUiState,
     viewModel: WordwayViewModel,
     ttsOrchestrator: TtsOrchestrator,
+    privacyBlurProcessor: AndroidPrivacyBlurProcessor,
     preselectedCardId: String? = null,
     onConsumePreselectedCard: () -> Unit = {},
     onOpenCamera: () -> Unit = {},
@@ -72,6 +72,7 @@ fun MomentsScreen(
     val account = uiState.momentsAccount
     var section by remember { mutableStateOf(MomentsSection.CIRCLE) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+    var isProcessingPrivacyBlur by remember { mutableStateOf(false) }
 
     var provider by remember { mutableStateOf(MomentAuthProvider.EMAIL_OTP) }
     var displayName by remember { mutableStateOf("Minh") }
@@ -510,14 +511,15 @@ fun MomentsScreen(
                                 )
                             }
                             val canSubmit =
-                                selectedCardId != null &&
+                                !isProcessingPrivacyBlur &&
+                                    selectedCardId != null &&
                                     (shareVisibility == MomentVisibility.PUBLIC || selectedFriendIds.isNotEmpty())
                             WordwayPrimaryButton(
                                 text =
-                                    if (shareVisibility == MomentVisibility.PUBLIC) {
-                                        "Đăng lên Discover"
-                                    } else {
-                                        "Gửi bạn ngay"
+                                    when {
+                                        isProcessingPrivacyBlur -> "Đang làm mờ khuôn mặt & biển số..."
+                                        shareVisibility == MomentVisibility.PUBLIC -> "Đăng lên Discover"
+                                        else -> "Gửi bạn ngay"
                                     },
                                 icon = WordwayIconGlyph.SHARE,
                                 tone = WordwayButtonTone.SUCCESS,
@@ -525,31 +527,37 @@ fun MomentsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     val cardId = selectedCardId ?: return@WordwayPrimaryButton
+                                    val sourceCard = eligibleCards.firstOrNull { it.id == cardId }
+                                    val shouldBlur =
+                                        applyPrivacyBlur || shareVisibility == MomentVisibility.PUBLIC
                                     scope.launch {
-                                        val demoPhoto =
-                                            SquarePhotoPayload(
-                                                localUri = "demo://moments/square_$cardId.webp",
-                                                contentType = "image/webp",
-                                                widthPx = 1080,
-                                                heightPx = 1080,
-                                                byteSize = 64_000,
-                                                sha256 =
-                                                    AndroidMomentPhotoProcessor.sha256Hex(
-                                                        cardId.encodeToByteArray(),
-                                                    ),
-                                                exifStripped = true,
-                                                facePlateBlurApplied =
-                                                    applyPrivacyBlur || shareVisibility == MomentVisibility.PUBLIC,
+                                        isProcessingPrivacyBlur = true
+                                        val blurResult =
+                                            privacyBlurProcessor.prepareMomentPhoto(
+                                                sourceUriString = sourceCard?.coverPhoto?.uri,
+                                                fallbackCardId = cardId,
+                                                applyPrivacyBlur = shouldBlur,
                                             )
+                                        isProcessingPrivacyBlur = false
+                                        val blurSummary =
+                                            if (shouldBlur && blurResult.totalRegionsBlurred > 0) {
+                                                " (đã làm mờ ${blurResult.facesDetected} khuôn mặt, " +
+                                                    "${blurResult.platesDetected} biển số)"
+                                            } else {
+                                                ""
+                                            }
                                         if (shareVisibility == MomentVisibility.PUBLIC) {
-                                            when (val res = viewModel.publishPublicMoment(cardId, demoPhoto)) {
+                                            when (
+                                                val res =
+                                                    viewModel.publishPublicMoment(cardId, blurResult.payload)
+                                            ) {
                                                 is CoreResult.Success -> {
                                                     statusBanner =
                                                         when (res.value.moderationStatus) {
                                                             MomentModerationStatus.APPROVED ->
-                                                                "Đã đăng thẻ lên Discover."
+                                                                "Đã đăng thẻ lên Discover$blurSummary."
                                                             MomentModerationStatus.PENDING ->
-                                                                "Thẻ đang chờ kiểm duyệt tự động."
+                                                                "Thẻ đang chờ kiểm duyệt tự động$blurSummary."
                                                             MomentModerationStatus.REJECTED,
                                                             MomentModerationStatus.HIDDEN,
                                                             ->
@@ -568,7 +576,7 @@ fun MomentsScreen(
                                                 val res =
                                                     viewModel.sendDirectMoment(
                                                         cardId = cardId,
-                                                        photo = demoPhoto,
+                                                        photo = blurResult.payload,
                                                         recipientAccountIds = selectedFriendIds.toList(),
                                                         ttl = selectedTtl,
                                                     )
@@ -577,7 +585,7 @@ fun MomentsScreen(
                                                     statusBanner =
                                                         when (res.value) {
                                                             is SendMomentOutcome.Sent ->
-                                                                "Đã gửi thẻ tới bạn thân."
+                                                                "Đã gửi thẻ tới bạn thân$blurSummary."
                                                             is SendMomentOutcome.QueuedOffline ->
                                                                 "Ngoại tuyến — thẻ sẽ tự gửi khi có mạng."
                                                         }

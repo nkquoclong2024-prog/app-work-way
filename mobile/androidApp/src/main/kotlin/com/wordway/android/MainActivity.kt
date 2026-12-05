@@ -9,8 +9,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
+import com.wordway.android.platform.AndroidAudioRecorder
+import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidDeviceCapabilityProbe
 import com.wordway.android.platform.AndroidPhotoCompressor
+import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.platform.AndroidTextToSpeechAdapter
 import com.wordway.android.ui.WordwayAppShell
 import com.wordway.shared.core.Level
@@ -25,6 +28,8 @@ class MainActivity : ComponentActivity() {
     private var viewModel: WordwayViewModel? = null
     private var ttsAdapter: AndroidTextToSpeechAdapter? = null
     private var localEngine: LocalEngine? = null
+    private var cameraController: AndroidCameraController? = null
+    private var audioRecorder: AndroidAudioRecorder? = null
     private val selectedPhotoUriState = mutableStateOf<String?>("demo://photos/cup.jpg")
 
     private lateinit var photoCompressor: AndroidPhotoCompressor
@@ -58,6 +63,11 @@ class MainActivity : ComponentActivity() {
         )
 
         photoCompressor = AndroidPhotoCompressor(applicationContext)
+        val camera = AndroidCameraController(applicationContext, photoCompressor)
+        cameraController = camera
+        val recorder = AndroidAudioRecorder(applicationContext)
+        audioRecorder = recorder
+        val privacyBlurProcessor = AndroidPrivacyBlurProcessor(applicationContext)
         val probe = AndroidDeviceCapabilityProbe(applicationContext)
         val adapter = AndroidTextToSpeechAdapter(applicationContext)
         ttsAdapter = adapter
@@ -87,6 +97,9 @@ class MainActivity : ComponentActivity() {
             WordwayAppShell(
                 viewModel = vm,
                 ttsOrchestrator = ttsOrchestrator,
+                cameraController = camera,
+                audioRecorder = recorder,
+                privacyBlurProcessor = privacyBlurProcessor,
                 selectedPhotoUri = selectedPhotoUriState.value,
                 onSelectPhotoUri = { selectedPhotoUriState.value = it },
                 onPickGalleryPhoto = {
@@ -101,6 +114,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cameraController?.shutdown()
+        cameraController = null
+        audioRecorder?.cancelAndRelease()
+        audioRecorder = null
         ttsAdapter?.shutdown()
         ttsAdapter = null
         viewModel?.close()

@@ -1,7 +1,10 @@
 package com.wordway.android.ui
 
+import android.Manifest
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -43,6 +46,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -72,6 +76,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.wordway.android.platform.AndroidAudioRecorder
+import com.wordway.android.platform.AndroidCameraController
+import com.wordway.android.platform.AudioCaptureAvailability
+import com.wordway.android.platform.CameraAvailabilityState
+import com.wordway.android.platform.WordwayLiveCameraPreview
 import com.wordway.shared.contracts.CardCandidate
 import com.wordway.shared.contracts.Response
 import com.wordway.shared.contracts.ResponseSegment
@@ -132,6 +141,8 @@ fun AskScreen(
     uiState: WordwayUiState,
     viewModel: WordwayViewModel,
     ttsOrchestrator: TtsOrchestrator,
+    cameraController: AndroidCameraController,
+    audioRecorder: AndroidAudioRecorder,
     selectedPhotoUri: String?,
     onSelectPhotoUri: (String?) -> Unit,
     onPickGalleryPhoto: () -> Unit,
@@ -148,6 +159,40 @@ fun AskScreen(
     var sheetDetent by remember { mutableStateOf(AskSheetDetent.HIDDEN) }
     var showScenarioSheet by remember { mutableStateOf(false) }
     var showDemoPickerSheet by remember { mutableStateOf(false) }
+
+    var cameraAvailability by remember {
+        mutableStateOf(cameraController.currentAvailability())
+    }
+    var useLiveViewfinder by remember { mutableStateOf(true) }
+    var isCapturingPhoto by remember { mutableStateOf(false) }
+
+    var audioAvailability by remember {
+        mutableStateOf(audioRecorder.currentAvailability())
+    }
+    var micAmplitude by remember { mutableFloatStateOf(0f) }
+
+    val cameraPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            cameraAvailability =
+                cameraController.currentAvailability(
+                    permissionPreviouslyRequested = true,
+                    bindFailed = false,
+                )
+            if (granted) {
+                useLiveViewfinder = true
+            }
+        }
+
+    val audioPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+            audioAvailability = audioRecorder.currentAvailability()
+        }
+
+    DisposableEffect(audioRecorder) {
+        onDispose {
+            audioRecorder.cancelAndRelease()
+        }
+    }
 
     var chatInput by remember { mutableStateOf("") }
     var attachedChatPhotoUri by remember { mutableStateOf<String?>(null) }
@@ -221,10 +266,12 @@ fun AskScreen(
         question: String,
         photoUri: String?,
         origin: AskInputKind,
+        audioUri: String? = null,
     ) {
         val cleaned = question.trim().ifBlank { defaultQuestionForPhoto() }
         scope.launch {
             isListeningVoice = false
+            micAmplitude = 0f
             isStreaming = true
             streamedSegments = emptyList()
             completedResponse = null
@@ -253,6 +300,7 @@ fun AskScreen(
                 .streamAndSpeak(
                     viewModel.streamAsk(
                         questionText = cleaned,
+                        audioUri = audioUri,
                         photoUri = effectivePhotoUri,
                         scenarioId = activeSessionId,
                     ),
@@ -319,22 +367,40 @@ fun AskScreen(
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         if (isListeningVoice) {
             isListeningVoice = false
-            submitStreamingAsk(
-                question = activeScenario?.starterQuestionVi ?: defaultQuestionForPhoto(),
-                photoUri = null,
-                origin = AskInputKind.VOICE,
-            )
-            return
-        }
-        isListeningVoice = true
-        scope.launch {
-            delay(850)
-            if (isListeningVoice && !isStreaming) {
-                isListeningVoice = false
+            scope.launch {
+                val rec = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
+                micAmplitude = 0f
                 submitStreamingAsk(
                     question = activeScenario?.starterQuestionVi ?: defaultQuestionForPhoto(),
                     photoUri = null,
                     origin = AskInputKind.VOICE,
+                    audioUri = rec.audioUri,
+                )
+            }
+            return
+        }
+        val startedLiveMic =
+            audioRecorder.startRecording { level ->
+                micAmplitude = level
+            }
+        audioAvailability = audioRecorder.currentAvailability()
+        isListeningVoice = true
+        scope.launch {
+            delay(if (startedLiveMic) 3200L else 850L)
+            if (isListeningVoice && !isStreaming) {
+                isListeningVoice = false
+                val rec =
+                    if (startedLiveMic) {
+                        withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
+                    } else {
+                        null
+                    }
+                micAmplitude = 0f
+                submitStreamingAsk(
+                    question = activeScenario?.starterQuestionVi ?: defaultQuestionForPhoto(),
+                    photoUri = null,
+                    origin = AskInputKind.VOICE,
+                    audioUri = rec?.audioUri,
                 )
             }
         }
@@ -408,6 +474,10 @@ fun AskScreen(
         when (inputKind) {
             AskInputKind.PHOTO -> {
                 PhotoViewfinderStage(
+                    cameraController = cameraController,
+                    cameraAvailability = cameraAvailability,
+                    useLiveViewfinder = useLiveViewfinder,
+                    isCapturingPhoto = isCapturingPhoto,
                     photoBitmap = realPhotoBitmap,
                     selectedPhotoUri = selectedPhotoUri,
                     matchedFixture = matchedDemoFixture,
@@ -416,26 +486,62 @@ fun AskScreen(
                     hasCollapsedResult = hasSheetResult && sheetDetent == AskSheetDetent.HIDDEN,
                     latestSummaryTag = latestSummaryTag,
                     scenarioHighlighted = showScenarioSheet || activeScenario != null,
+                    onCameraAvailabilityChanged = { nextState -> cameraAvailability = nextState },
+                    onRequestCameraPermission = {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    },
+                    onReturnToLiveCamera = {
+                        useLiveViewfinder = true
+                    },
                     onPickGallery = {
                         activeScenarioSession?.let { viewModel.completeScenarioSession(it.id) }
                         activeScenario = null
                         activeScenarioSession = null
+                        useLiveViewfinder = false
                         onPickGalleryPhoto()
                     },
                     onCaptureAsk = {
+                        if (isCapturingPhoto || isStreaming) return@PhotoViewfinderStage
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         flashActive = true
-                        submitStreamingAsk(
-                            question = defaultQuestionForPhoto(),
-                            photoUri = selectedPhotoUri,
-                            origin = AskInputKind.PHOTO,
-                        )
+                        if (cameraAvailability == CameraAvailabilityState.LIVE_READY && useLiveViewfinder) {
+                            scope.launch {
+                                isCapturingPhoto = true
+                                val capture =
+                                    cameraController.capturePhoto(
+                                        batterySaver = uiState.learner.batterySaver,
+                                    )
+                                isCapturingPhoto = false
+                                val capturedUri = capture.photoUri
+                                if (capturedUri != null) {
+                                    onSelectPhotoUri(capturedUri)
+                                    submitStreamingAsk(
+                                        question = "Vật trong ảnh này tiếng Anh gọi là gì?",
+                                        photoUri = capturedUri,
+                                        origin = AskInputKind.PHOTO,
+                                    )
+                                } else {
+                                    submitStreamingAsk(
+                                        question = defaultQuestionForPhoto(),
+                                        photoUri = selectedPhotoUri,
+                                        origin = AskInputKind.PHOTO,
+                                    )
+                                }
+                            }
+                        } else {
+                            submitStreamingAsk(
+                                question = defaultQuestionForPhoto(),
+                                photoUri = selectedPhotoUri,
+                                origin = AskInputKind.PHOTO,
+                            )
+                        }
                     },
                     onOpenScenarios = { showScenarioSheet = true },
                     onSelectDemo = { fixture ->
                         activeScenarioSession?.let { viewModel.completeScenarioSession(it.id) }
                         activeScenario = null
                         activeScenarioSession = null
+                        useLiveViewfinder = false
                         onResetFollowUp()
                         onSelectPhotoUri(fixture.photoUri)
                     },
@@ -449,10 +555,15 @@ fun AskScreen(
                     uiState = uiState,
                     viewModel = viewModel,
                     activeScenario = activeScenario,
+                    audioAvailability = audioAvailability,
+                    micAmplitude = micAmplitude,
                     isListening = isListeningVoice,
                     isStreaming = isStreaming,
                     hasCollapsedResult = hasSheetResult && sheetDetent == AskSheetDetent.HIDDEN,
                     latestSummaryTag = latestSummaryTag,
+                    onRequestMicPermission = {
+                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
                     onToggleVoice = { triggerVoiceCapture() },
                     onSpeakPrompt = { promptText ->
                         submitStreamingAsk(
@@ -727,6 +838,7 @@ fun AskScreen(
                                     activeScenarioSession?.let { viewModel.completeScenarioSession(it.id) }
                                     activeScenario = null
                                     activeScenarioSession = null
+                                    useLiveViewfinder = false
                                     onResetFollowUp()
                                     onSelectPhotoUri(fixture.photoUri)
                                 }
@@ -989,6 +1101,10 @@ private fun AskFixedTopHeader(
 
 @Composable
 private fun PhotoViewfinderStage(
+    cameraController: AndroidCameraController,
+    cameraAvailability: CameraAvailabilityState,
+    useLiveViewfinder: Boolean,
+    isCapturingPhoto: Boolean,
     photoBitmap: ImageBitmap?,
     selectedPhotoUri: String?,
     matchedFixture: DemoPromptFixture?,
@@ -997,6 +1113,9 @@ private fun PhotoViewfinderStage(
     hasCollapsedResult: Boolean,
     latestSummaryTag: String,
     scenarioHighlighted: Boolean,
+    onCameraAvailabilityChanged: (CameraAvailabilityState) -> Unit,
+    onRequestCameraPermission: () -> Unit,
+    onReturnToLiveCamera: () -> Unit,
     onPickGallery: () -> Unit,
     onCaptureAsk: () -> Unit,
     onOpenScenarios: () -> Unit,
@@ -1009,6 +1128,10 @@ private fun PhotoViewfinderStage(
         animationSpec = tween(160),
         label = "cameraFlash",
     )
+    val showLiveCamera = cameraAvailability == CameraAvailabilityState.LIVE_READY && useLiveViewfinder
+    val needsCameraPermission =
+        cameraAvailability == CameraAvailabilityState.PERMISSION_REQUIRED ||
+            cameraAvailability == CameraAvailabilityState.PERMISSION_DENIED
 
     Box(
         modifier =
@@ -1016,8 +1139,38 @@ private fun PhotoViewfinderStage(
                 .fillMaxSize()
                 .background(WordwayColors.CameraDark),
     ) {
-        // Full-bleed real photo OR warm radial Studio preview (zero raw .jpg filenames!)
-        if (photoBitmap != null) {
+        // Full-bleed CameraX live viewfinder OR picked real photo OR warm radial Studio preview
+        if (showLiveCamera) {
+            WordwayLiveCameraPreview(
+                controller = cameraController,
+                onAvailabilityChanged = onCameraAvailabilityChanged,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(170.dp)
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(WordwayColors.CameraDark.copy(alpha = 0.72f), Color.Transparent),
+                            ),
+                        ),
+            )
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(320.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, WordwayColors.CameraDark.copy(alpha = 0.88f)),
+                            ),
+                        ),
+            )
+        } else if (photoBitmap != null) {
             Image(
                 bitmap = photoBitmap,
                 contentDescription = "Ảnh trong khung ngắm",
@@ -1100,8 +1253,8 @@ private fun PhotoViewfinderStage(
             )
         }
 
-        // Centerpiece Studio subject card when using demo fixture or idle studio
-        if (photoBitmap == null) {
+        // Centerpiece Studio subject card when using demo fixture or idle studio (never covers live camera!)
+        if (!showLiveCamera && photoBitmap == null) {
             val subjectTitle =
                 matchedFixture?.title?.substringBefore(" (")?.trim()
                     ?: if (!selectedPhotoUri.isNullOrBlank()) "Ảnh đã sẵn sàng" else "Khung ngắm Wordway"
@@ -1156,6 +1309,46 @@ private fun PhotoViewfinderStage(
                     color = WordwayColors.InkOnDark.copy(alpha = 0.78f),
                     textAlign = TextAlign.Center,
                 )
+                if (needsCameraPermission) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(WordwayColors.CameraGlass)
+                                .border(1.5.dp, WordwayColors.BrandTangerine, RoundedCornerShape(999.dp))
+                                .clickable(onClick = onRequestCameraPermission)
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        WordwayIcon(
+                            glyph = WordwayIconGlyph.CAMERA,
+                            tint = WordwayColors.BrandTangerine,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        WordwayText(
+                            text = "Bật camera thật",
+                            style = WordwayDesign.typography.labelChip,
+                            fontWeight = FontWeight.Bold,
+                            color = WordwayColors.InkOnDark,
+                        )
+                    }
+                } else if (cameraAvailability == CameraAvailabilityState.UNAVAILABLE) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(WordwayColors.CameraGlass)
+                                .border(1.dp, WordwayColors.CameraGlassStroke, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 13.dp, vertical = 6.dp),
+                    ) {
+                        WordwayText(
+                            text = "Bé Cam Studio · Khung ngắm ngoại tuyến",
+                            style = WordwayDesign.typography.labelNav,
+                            color = WordwayColors.InkOnDark.copy(alpha = 0.80f),
+                        )
+                    }
+                }
             }
         }
 
@@ -1201,14 +1394,63 @@ private fun PhotoViewfinderStage(
                 }
             }
 
-            // Compact 1-row frosted offline demo strip
+            // Compact 1-row frosted offline demo strip (+ quick toggle back to live camera when ready)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (cameraAvailability == CameraAvailabilityState.LIVE_READY && !useLiveViewfinder) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(WordwayColors.BrandTangerine)
+                                .border(1.dp, WordwayColors.BrandTangerineBorder, RoundedCornerShape(999.dp))
+                                .clickable(onClick = onReturnToLiveCamera)
+                                .padding(horizontal = 13.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        WordwayIcon(
+                            glyph = WordwayIconGlyph.CAMERA,
+                            tint = WordwayColors.InkPrimary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        WordwayText(
+                            text = "Camera trực tiếp",
+                            style = WordwayDesign.typography.labelChip,
+                            color = WordwayColors.InkPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                } else if (needsCameraPermission && photoBitmap != null) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(WordwayColors.CameraGlass)
+                                .border(1.dp, WordwayColors.BrandTangerine, RoundedCornerShape(999.dp))
+                                .clickable(onClick = onRequestCameraPermission)
+                                .padding(horizontal = 13.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        WordwayIcon(
+                            glyph = WordwayIconGlyph.CAMERA,
+                            tint = WordwayColors.BrandTangerine,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        WordwayText(
+                            text = "Bật camera thật",
+                            style = WordwayDesign.typography.labelChip,
+                            color = WordwayColors.InkOnDark,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 OfflineDemoBundle.demoPrompts.take(4).forEach { fixture ->
-                    val picked = selectedPhotoUri == fixture.photoUri
+                    val picked = !showLiveCamera && selectedPhotoUri == fixture.photoUri
                     Row(
                         modifier =
                             Modifier
@@ -1281,6 +1523,7 @@ private fun PhotoViewfinderStage(
                 // 80dp Double-Ring Tactile Shutter
                 val shutterInteraction = remember { MutableInteractionSource() }
                 val shutterPressed by shutterInteraction.collectIsPressedAsState()
+                val shutterBusy = isStreaming || isCapturingPhoto
                 val innerScale by animateFloatAsState(
                     targetValue = if (shutterPressed) 0.87f else 1f,
                     animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
@@ -1293,13 +1536,13 @@ private fun PhotoViewfinderStage(
                             .clip(CircleShape)
                             .border(
                                 width = 3.5.dp,
-                                color = if (isStreaming) WordwayColors.BrandTangerine else WordwayColors.InkOnDark,
+                                color = if (shutterBusy) WordwayColors.BrandTangerine else WordwayColors.InkOnDark,
                                 shape = CircleShape,
                             ).padding(6.dp)
                             .clickable(
                                 interactionSource = shutterInteraction,
                                 indication = null,
-                                enabled = !isStreaming,
+                                enabled = !shutterBusy,
                                 onClick = onCaptureAsk,
                             ),
                     contentAlignment = Alignment.Center,
@@ -1311,12 +1554,12 @@ private fun PhotoViewfinderStage(
                                 .scale(innerScale)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isStreaming) WordwayColors.BrandTangerine else WordwayColors.InkOnDark,
+                                    if (shutterBusy) WordwayColors.BrandTangerine else WordwayColors.InkOnDark,
                                 ),
                         contentAlignment = Alignment.Center,
                     ) {
                         WordwayText(
-                            text = if (isStreaming) "..." else "Chụp",
+                            text = if (shutterBusy) "..." else "Chụp",
                             style = WordwayDesign.typography.labelButton,
                             color = WordwayColors.CameraDark,
                         )
@@ -1360,10 +1603,13 @@ private fun VoiceAskStage(
     uiState: WordwayUiState,
     viewModel: WordwayViewModel,
     activeScenario: CuratedScenario?,
+    audioAvailability: AudioCaptureAvailability,
+    micAmplitude: Float,
     isListening: Boolean,
     isStreaming: Boolean,
     hasCollapsedResult: Boolean,
     latestSummaryTag: String,
+    onRequestMicPermission: () -> Unit,
     onToggleVoice: () -> Unit,
     onSpeakPrompt: (String) -> Unit,
     onOpenScenarios: () -> Unit,
@@ -1456,12 +1702,37 @@ private fun VoiceAskStage(
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
                 Spacer(Modifier.height(4.dp))
-                WordwayPulsingOrb(
-                    glyph = WordwayIconGlyph.MIC,
-                    onClick = onToggleVoice,
-                    isPulsing = isListening || isStreaming,
-                    orbSize = 96.dp,
+                val animatedLevelScale by animateFloatAsState(
+                    targetValue = if (isListening) (1f + micAmplitude * 0.28f) else 1f,
+                    animationSpec = tween(90),
+                    label = "voiceMicLevel",
                 )
+                Box(contentAlignment = Alignment.Center) {
+                    if (isListening) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(138.dp)
+                                    .scale(animatedLevelScale)
+                                    .clip(CircleShape)
+                                    .background(WordwayColors.BrandTangerine.copy(alpha = 0.22f)),
+                        )
+                    }
+                    WordwayPulsingOrb(
+                        glyph = WordwayIconGlyph.MIC,
+                        onClick = onToggleVoice,
+                        isPulsing = isListening || isStreaming,
+                        orbSize = 96.dp,
+                    )
+                }
+                if (audioAvailability == AudioCaptureAvailability.PERMISSION_REQUIRED && !isListening) {
+                    WordwayTonalChip(
+                        text = "Bật micro thật",
+                        icon = WordwayIconGlyph.MIC,
+                        selected = false,
+                        onClick = onRequestMicPermission,
+                    )
+                }
             }
 
             // Quick spoken starter chips + Scenarios drawer trigger

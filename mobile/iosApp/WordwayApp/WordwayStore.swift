@@ -16,6 +16,8 @@ struct AskChatTurnItem: Identifiable {
 final class WordwayStore: ObservableObject {
     let viewModel: WordwayViewModel
     let tts = IosTextToSpeechAdapter()
+    let cameraController = IosCameraController()
+    let audioRecorder = IosAudioRecorderAdapter()
     private let deviceProbe = IosDeviceCapabilityProbe()
     private var stateTask: Task<Void, Never>?
 
@@ -30,6 +32,7 @@ final class WordwayStore: ObservableObject {
     @Published var lastAskedQuestion: String?
     @Published var statusNotice: String?
     @Published var isStreaming: Bool = false
+    @Published var isProcessingPrivacyBlur: Bool = false
     private var nextChatTurnId: Int = 1
     @Published var latestInviteCode: String?
     @Published var sentMoments: [SentMomentItem] = []
@@ -106,6 +109,7 @@ final class WordwayStore: ObservableObject {
         usePhoto: Bool = true,
         photoUriOverride: String? = nil,
         photoLabel: String? = nil,
+        audioUri: String? = nil,
         recordChatTurn: Bool = false
     ) {
         let cleaned = questionText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -121,7 +125,7 @@ final class WordwayStore: ObservableObject {
             let resolvedPhoto = (activeScenarioSessionId == nil && usePhoto) ? (photoUriOverride ?? selectedPhotoUri) : nil
             let flow = viewModel.streamAsk(
                 questionText: cleaned,
-                audioUri: nil,
+                audioUri: audioUri,
                 photoUri: resolvedPhoto,
                 scenarioId: activeScenarioSessionId,
                 trackId: nil,
@@ -281,6 +285,22 @@ final class WordwayStore: ObservableObject {
         }
     }
 
+    func evaluateCardPronunciation(
+        cardId: String,
+        audioUri: String
+    ) async -> PronunciationFeedback? {
+        let res = try? await viewModel.evaluateCardPronunciation(
+            cardId: cardId,
+            audioUri: audioUri,
+            saveAudioForReplay: false,
+            processingMode: uiState.processingMode
+        )
+        if let ok = res as? CoreResultSuccess<PronunciationFeedback> {
+            return ok.value
+        }
+        return nil
+    }
+
     func sendDirectMoment(
         cardId: String,
         recipientIds: [String],
@@ -288,26 +308,26 @@ final class WordwayStore: ObservableObject {
         applyBlur: Bool
     ) {
         Task {
-            let demoDigest = String(repeating: "a", count: 64)
-            let photo = SquarePhotoPayload(
-                localUri: "demo://moments/square_\(cardId).webp",
-                contentType: "image/webp",
-                widthPx: 1080,
-                heightPx: 1080,
-                byteSize: 64000,
-                sha256: demoDigest,
-                exifStripped: true,
-                facePlateBlurApplied: applyBlur
+            isProcessingPrivacyBlur = true
+            let sourceCard = viewModel.card(cardId: cardId)
+            let blurResult = await IosPrivacyBlurProcessor.prepareSquareMomentPhoto(
+                sourceUriString: sourceCard?.coverPhoto?.uri,
+                fallbackCardId: cardId,
+                applyPrivacyBlur: applyBlur
             )
+            isProcessingPrivacyBlur = false
             let res = try? await viewModel.sendDirectMoment(
                 cardId: cardId,
-                photo: photo,
+                photo: blurResult.payload,
                 recipientAccountIds: recipientIds,
                 ttl: ttl,
                 isOffline: false
             )
             if res is CoreResultSuccess<SendMomentOutcome> {
-                statusNotice = "Đã gửi thẻ tới bạn thân."
+                let blurNote = (applyBlur && blurResult.totalRegionsBlurred > 0)
+                    ? " (đã làm mờ \(blurResult.facesDetected) khuôn mặt, \(blurResult.platesDetected) biển số)"
+                    : ""
+                statusNotice = "Đã gửi thẻ tới bạn thân\(blurNote)."
                 refreshMoments()
             }
         }
@@ -403,23 +423,23 @@ final class WordwayStore: ObservableObject {
 
     func publishPublicMoment(cardId: String) {
         Task {
-            let demoDigest = String(repeating: "c", count: 64)
-            let photo = SquarePhotoPayload(
-                localUri: "demo://moments/public_\(cardId).webp",
-                contentType: "image/webp",
-                widthPx: 1080,
-                heightPx: 1080,
-                byteSize: 64000,
-                sha256: demoDigest,
-                exifStripped: true,
-                facePlateBlurApplied: true
+            isProcessingPrivacyBlur = true
+            let sourceCard = viewModel.card(cardId: cardId)
+            let blurResult = await IosPrivacyBlurProcessor.prepareSquareMomentPhoto(
+                sourceUriString: sourceCard?.coverPhoto?.uri,
+                fallbackCardId: cardId,
+                applyPrivacyBlur: true
             )
-            let res = try? await viewModel.publishPublicMoment(cardId: cardId, photo: photo)
+            isProcessingPrivacyBlur = false
+            let res = try? await viewModel.publishPublicMoment(cardId: cardId, photo: blurResult.payload)
             if let ok = res as? CoreResultSuccess<CachedMoment>, let moment = ok.value {
+                let blurNote = blurResult.totalRegionsBlurred > 0
+                    ? " (đã làm mờ \(blurResult.facesDetected) khuôn mặt, \(blurResult.platesDetected) biển số)"
+                    : ""
                 if moment.moderationStatus == MomentModerationStatus.approved {
-                    statusNotice = "Đã đăng thẻ lên Discover."
+                    statusNotice = "Đã đăng thẻ lên Discover\(blurNote)."
                 } else if moment.moderationStatus == MomentModerationStatus.pending {
-                    statusNotice = "Thẻ đang chờ kiểm duyệt tự động."
+                    statusNotice = "Thẻ đang chờ kiểm duyệt tự động\(blurNote)."
                 } else {
                     statusNotice = "Chưa được duyệt: \(moment.rejectionReason ?? "")"
                 }

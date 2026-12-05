@@ -1,5 +1,8 @@
 package com.wordway.android.ui
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -18,8 +21,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.shared.contracts.Band
 import com.wordway.shared.contracts.PhonemeAssessment
 import com.wordway.shared.contracts.RecallSource
@@ -41,13 +47,17 @@ import com.wordway.shared.core.cards.CardPhoto
 import com.wordway.shared.core.speech.PronunciationCapability
 import com.wordway.shared.core.speech.PronunciationFeedback
 import com.wordway.shared.core.speech.TtsOrchestrator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ReviewScreen(
     uiState: WordwayUiState,
     viewModel: WordwayViewModel,
     ttsOrchestrator: TtsOrchestrator,
+    audioRecorder: AndroidAudioRecorder,
     onOpenCamera: () -> Unit = {},
     onOpenPlay: () -> Unit = {},
 ) {
@@ -59,6 +69,113 @@ fun ReviewScreen(
     var spokenWordCheck by remember { mutableStateOf("") }
     var pronunciationBandFeedback by remember { mutableStateOf<PronunciationFeedback.BandEvaluated?>(null) }
     var pronunciationNotice by remember { mutableStateOf<String?>(null) }
+    var isRecordingPronunciation by remember { mutableStateOf(false) }
+    var pendingRecordCardId by remember { mutableStateOf<String?>(null) }
+    var micAmplitude by remember { mutableFloatStateOf(0f) }
+
+    DisposableEffect(audioRecorder) {
+        onDispose {
+            audioRecorder.cancelAndRelease()
+        }
+    }
+
+    suspend fun evaluateRecordedPronunciation(
+        cardId: String,
+        audioUri: String,
+    ) {
+        when (
+            val res =
+                viewModel.evaluateCardPronunciation(
+                    cardId = cardId,
+                    audioUri = audioUri,
+                )
+        ) {
+            is CoreResult.Success -> {
+                when (val fb = res.value) {
+                    is PronunciationFeedback.BandEvaluated -> {
+                        pronunciationBandFeedback = fb
+                        pronunciationNotice = null
+                    }
+                    is PronunciationFeedback.WrongWordSpoken -> {
+                        pronunciationBandFeedback = null
+                        pronunciationNotice = fb.messageVi
+                    }
+                    is PronunciationFeedback.AudioQualityRejected -> {
+                        pronunciationBandFeedback = null
+                        pronunciationNotice = fb.messageVi
+                    }
+                    is PronunciationFeedback.OutOfLexicon -> {
+                        pronunciationBandFeedback = null
+                        pronunciationNotice = fb.messageVi
+                    }
+                    is PronunciationFeedback.LanguageNotCalibrated -> {
+                        pronunciationBandFeedback = null
+                        pronunciationNotice = fb.messageVi
+                    }
+                    is PronunciationFeedback.OfflinePamUnavailable -> {
+                        pronunciationBandFeedback = null
+                        pronunciationNotice = fb.messageVi
+                    }
+                }
+            }
+            is CoreResult.Failure -> {
+                pronunciationBandFeedback = null
+                pronunciationNotice = "Chưa chấm được phát âm: ${res.error}"
+            }
+        }
+    }
+
+    fun startOrFinishPronunciationCapture(cardId: String) {
+        if (isRecordingPronunciation) {
+            isRecordingPronunciation = false
+            scope.launch {
+                val recorded = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
+                micAmplitude = 0f
+                evaluateRecordedPronunciation(
+                    cardId = cardId,
+                    audioUri = recorded.audioUri ?: "file:///tmp/practice.wav",
+                )
+            }
+            return
+        }
+
+        val startedLive =
+            audioRecorder.startRecording { level ->
+                micAmplitude = level
+            }
+        if (startedLive) {
+            isRecordingPronunciation = true
+            pronunciationNotice = "Đang ghi âm phát âm... Chạm lại để chấm ngay."
+            scope.launch {
+                delay(2400L)
+                if (isRecordingPronunciation) {
+                    isRecordingPronunciation = false
+                    val recorded = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
+                    micAmplitude = 0f
+                    evaluateRecordedPronunciation(
+                        cardId = cardId,
+                        audioUri = recorded.audioUri ?: "file:///tmp/practice.wav",
+                    )
+                }
+            }
+        } else {
+            scope.launch {
+                evaluateRecordedPronunciation(
+                    cardId = cardId,
+                    audioUri = "file:///tmp/practice.wav",
+                )
+            }
+        }
+    }
+
+    val micPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+            val targetCardId = pendingRecordCardId
+            pendingRecordCardId = null
+            if (targetCardId != null) {
+                startOrFinishPronunciationCapture(targetCardId)
+            }
+        }
 
     val pronunciationCapability =
         remember(uiState.activeTrack?.targetLanguage, uiState.processingMode, uiState.modelPacks) {
@@ -310,54 +427,34 @@ fun ReviewScreen(
                                 if (pronunciationCapability == PronunciationCapability.CALIBRATED_PAM_CLOUD ||
                                     pronunciationCapability == PronunciationCapability.CALIBRATED_PAM_OFFLINE
                                 ) {
+                                    val recordLabel =
+                                        if (isRecordingPronunciation) {
+                                            if (micAmplitude > 0.15f) "Đang thu..." else "Dừng đọc"
+                                        } else {
+                                            "Đọc thử"
+                                        }
                                     WordwayPrimaryButton(
-                                        text = "Đọc thử",
+                                        text = recordLabel,
                                         icon = WordwayIconGlyph.MIC,
                                         onClick = {
-                                            scope.launch {
-                                                when (
-                                                    val res =
-                                                        viewModel.evaluateCardPronunciation(
-                                                            cardId = currentCard.id,
-                                                            audioUri = "file:///tmp/practice.wav",
-                                                        )
-                                                ) {
-                                                    is CoreResult.Success -> {
-                                                        when (val fb = res.value) {
-                                                            is PronunciationFeedback.BandEvaluated -> {
-                                                                pronunciationBandFeedback = fb
-                                                                pronunciationNotice = null
-                                                            }
-                                                            is PronunciationFeedback.WrongWordSpoken -> {
-                                                                pronunciationBandFeedback = null
-                                                                pronunciationNotice = fb.messageVi
-                                                            }
-                                                            is PronunciationFeedback.AudioQualityRejected -> {
-                                                                pronunciationBandFeedback = null
-                                                                pronunciationNotice = fb.messageVi
-                                                            }
-                                                            is PronunciationFeedback.OutOfLexicon -> {
-                                                                pronunciationBandFeedback = null
-                                                                pronunciationNotice = fb.messageVi
-                                                            }
-                                                            is PronunciationFeedback.LanguageNotCalibrated -> {
-                                                                pronunciationBandFeedback = null
-                                                                pronunciationNotice = fb.messageVi
-                                                            }
-                                                            is PronunciationFeedback.OfflinePamUnavailable -> {
-                                                                pronunciationBandFeedback = null
-                                                                pronunciationNotice = fb.messageVi
-                                                            }
-                                                        }
-                                                    }
-                                                    is CoreResult.Failure -> {
-                                                        pronunciationBandFeedback = null
-                                                        pronunciationNotice = "Chưa chấm được phát âm: ${res.error}"
-                                                    }
-                                                }
+                                            if (isRecordingPronunciation) {
+                                                startOrFinishPronunciationCapture(currentCard.id)
+                                            } else if (
+                                                audioRecorder.hasMicrophoneHardware() &&
+                                                !audioRecorder.hasAudioPermission()
+                                            ) {
+                                                pendingRecordCardId = currentCard.id
+                                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            } else {
+                                                startOrFinishPronunciationCapture(currentCard.id)
                                             }
                                         },
-                                        tone = WordwayButtonTone.TANGERINE,
+                                        tone =
+                                            if (isRecordingPronunciation) {
+                                                WordwayButtonTone.BURNT_ORANGE
+                                            } else {
+                                                WordwayButtonTone.TANGERINE
+                                            },
                                         compact = true,
                                         modifier = Modifier.weight(1f),
                                     )
