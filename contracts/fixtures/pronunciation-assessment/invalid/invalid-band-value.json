@@ -1,0 +1,15 @@
+{
+  "overall": 95,
+  "band": "EXCELLENT",
+  "confidence": 0.9,
+  "model_version": "pam-0.1",
+  "words": [
+    {
+      "text": "cup",
+      "score": 95,
+      "phonemes": [
+        { "expected": "k", "heard": "k", "score": 95 }
+      ]
+    }
+  ]
+}

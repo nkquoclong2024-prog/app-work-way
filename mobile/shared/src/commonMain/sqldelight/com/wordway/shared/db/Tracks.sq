@@ -1,0 +1,53 @@
+CREATE TABLE tracks (
+    id TEXT NOT NULL PRIMARY KEY,
+    learner_id TEXT NOT NULL REFERENCES learner_profile(id) ON DELETE CASCADE,
+    native_language TEXT NOT NULL CHECK (length(trim(native_language)) > 0),
+    target_language TEXT NOT NULL CHECK (target_language IN ('en', 'ja', 'ko', 'zh', 'fr')),
+    level TEXT NOT NULL CHECK (level IN ('A1', 'A2', 'B1', 'B2', 'C1')),
+    daily_review_cap INTEGER NOT NULL DEFAULT 20 CHECK (daily_review_cap > 0),
+    created_at_utc_ms INTEGER NOT NULL,
+    updated_at_utc_ms INTEGER NOT NULL,
+    UNIQUE (learner_id, native_language, target_language)
+);
+
+CREATE INDEX idx_tracks_learner_id ON tracks(learner_id);
+
+insertTrack:
+INSERT INTO tracks (
+    id,
+    learner_id,
+    native_language,
+    target_language,
+    level,
+    daily_review_cap,
+    created_at_utc_ms,
+    updated_at_utc_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+selectTracksByLearner:
+SELECT *
+FROM tracks
+WHERE learner_id = ?
+ORDER BY created_at_utc_ms ASC, id ASC;
+
+selectTrackById:
+SELECT *
+FROM tracks
+WHERE id = ? AND learner_id = ?;
+
+selectTrackByLanguages:
+SELECT *
+FROM tracks
+WHERE learner_id = ? AND native_language = ? AND target_language = ?;
+
+updateTrackLevel:
+UPDATE tracks
+SET level = ?,
+    updated_at_utc_ms = ?
+WHERE id = ? AND learner_id = ?;
+
+updateTrackDailyReviewCap:
+UPDATE tracks
+SET daily_review_cap = ?,
+    updated_at_utc_ms = ?
+WHERE id = ? AND learner_id = ?;

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Optional local pre-commit guardrail. Enable once with:
+#   git config core.hooksPath .githooks
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+STAGED="$(git diff --cached --name-only --diff-filter=ACMR)"
+
+if [[ -z "$STAGED" ]]; then
+  exit 0
+fi
+
+if [[ -x "$ROOT_DIR/inference/.venv/bin/python" ]]; then
+  "$ROOT_DIR/inference/.venv/bin/python" "$ROOT_DIR/scripts/check-domain-guardrails.py"
+fi
+
+if printf '%s\n' "$STAGED" | grep -q '^mobile/'; then
+  (cd "$ROOT_DIR/mobile" && ./gradlew :shared:ktlintCheck :androidApp:ktlintCheck --warning-mode=summary)
+fi
+
+if printf '%s\n' "$STAGED" | grep -q '^server/'; then
+  pnpm --dir "$ROOT_DIR/server" run lint
+fi
+
+if printf '%s\n' "$STAGED" | grep -q '^inference/'; then
+  if [[ -x "$ROOT_DIR/inference/.venv/bin/ruff" ]]; then
+    (cd "$ROOT_DIR/inference" && .venv/bin/ruff check .)
+  fi
+fi

@@ -1,0 +1,16 @@
+{
+  "overall": 80,
+  "band": "CLOSE",
+  "confidence": 0.8,
+  "model_version": "pam-0.1",
+  "asr_transcript": "cup",
+  "words": [
+    {
+      "text": "cup",
+      "score": 80,
+      "phonemes": [
+        { "expected": "k", "heard": "k", "score": 80 }
+      ]
+    }
+  ]
+}

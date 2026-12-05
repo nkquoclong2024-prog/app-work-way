@@ -1,0 +1,17 @@
+{
+  "overall": 94,
+  "band": "GOOD",
+  "confidence": 0.93,
+  "model_version": "pam-0.1",
+  "words": [
+    {
+      "text": "three",
+      "score": 94,
+      "phonemes": [
+        { "expected": "θ", "heard": "θ", "score": 91 },
+        { "expected": "r", "heard": "r", "score": 95 },
+        { "expected": "iː", "heard": "iː", "score": 96 }
+      ]
+    }
+  ]
+}

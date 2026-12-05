@@ -1,0 +1,79 @@
+CREATE TABLE card_photos (
+    id TEXT NOT NULL PRIMARY KEY,
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    uri TEXT NOT NULL CHECK (length(trim(uri)) > 0),
+    is_cover INTEGER NOT NULL DEFAULT 0 CHECK (is_cover IN (0, 1)),
+    captured_at_utc_ms INTEGER NOT NULL,
+    last_shown_at_utc_ms INTEGER,
+    shown_count INTEGER NOT NULL DEFAULT 0 CHECK (shown_count >= 0)
+);
+
+CREATE INDEX idx_card_photos_card_id ON card_photos(card_id);
+CREATE UNIQUE INDEX idx_card_photos_one_cover ON card_photos(card_id) WHERE is_cover = 1;
+
+insertCardPhoto:
+INSERT INTO card_photos (
+    id,
+    card_id,
+    uri,
+    is_cover,
+    captured_at_utc_ms,
+    last_shown_at_utc_ms,
+    shown_count
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+selectPhotosByCardId:
+SELECT *
+FROM card_photos
+WHERE card_id = ?
+ORDER BY captured_at_utc_ms ASC, id ASC;
+
+selectPhotoByIdAndCardId:
+SELECT *
+FROM card_photos
+WHERE id = ? AND card_id = ?;
+
+selectNewestPhotoByCardId:
+SELECT *
+FROM card_photos
+WHERE card_id = ?
+ORDER BY captured_at_utc_ms DESC, id DESC
+LIMIT 1;
+
+selectNextReviewPhotoByCardId:
+SELECT *
+FROM card_photos
+WHERE card_id = ?
+ORDER BY
+    shown_count ASC,
+    CASE WHEN last_shown_at_utc_ms IS NULL THEN 0 ELSE 1 END ASC,
+    last_shown_at_utc_ms ASC,
+    captured_at_utc_ms ASC,
+    id ASC
+LIMIT 1;
+
+clearCoverForCard:
+UPDATE card_photos
+SET is_cover = 0
+WHERE card_id = ? AND is_cover = 1;
+
+setCoverPhotoById:
+UPDATE card_photos
+SET is_cover = 1
+WHERE id = ? AND card_id = ?;
+
+markPhotoShown:
+UPDATE card_photos
+SET shown_count = shown_count + 1,
+    last_shown_at_utc_ms = ?
+WHERE id = ? AND card_id = ?;
+
+reassignPhotosToCard:
+UPDATE card_photos
+SET card_id = ?,
+    is_cover = 0
+WHERE card_id = ?;
+
+deletePhotoById:
+DELETE FROM card_photos
+WHERE id = ? AND card_id = ?;

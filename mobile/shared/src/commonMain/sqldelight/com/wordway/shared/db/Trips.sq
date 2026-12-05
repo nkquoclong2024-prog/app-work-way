@@ -1,0 +1,52 @@
+CREATE TABLE trips (
+    id TEXT NOT NULL PRIMARY KEY,
+    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    start_date TEXT NOT NULL CHECK (length(start_date) = 10),
+    end_date TEXT CHECK (end_date IS NULL OR length(end_date) = 10),
+    is_active INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1))
+);
+
+CREATE INDEX idx_trips_track_id ON trips(track_id);
+CREATE UNIQUE INDEX idx_trips_one_active_per_track ON trips(track_id) WHERE is_active = 1;
+
+insertTrip:
+INSERT INTO trips (
+    id,
+    track_id,
+    name,
+    start_date,
+    end_date,
+    is_active
+) VALUES (?, ?, ?, ?, ?, ?);
+
+selectTripsByTrack:
+SELECT *
+FROM trips
+WHERE track_id = ?
+ORDER BY start_date DESC, id ASC;
+
+selectTripById:
+SELECT *
+FROM trips
+WHERE id = ? AND track_id = ?;
+
+selectActiveTripByTrack:
+SELECT *
+FROM trips
+WHERE track_id = ? AND is_active = 1
+LIMIT 1;
+
+deactivateTripsForTrack:
+UPDATE trips
+SET is_active = 0
+WHERE track_id = ? AND is_active = 1;
+
+updateTripActive:
+UPDATE trips
+SET is_active = ?
+WHERE id = ? AND track_id = ?;
+
+deleteTripById:
+DELETE FROM trips
+WHERE id = ? AND track_id = ?;

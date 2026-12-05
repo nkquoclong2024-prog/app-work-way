@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wordway.app/contracts/schemas/response.schema.json",
+  "title": "Response",
+  "description": "Canonical F-08 bilingual Response payload segmented by language for streaming multi-voice TTS playback, shared across Offline LocalEngine, CloudEngine, server, and Python GPU inference workers (ADR-0005, GLOSSARY.md).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "response_id",
+    "ask_id",
+    "native_language",
+    "target_language",
+    "processing_mode",
+    "confidence",
+    "is_low_confidence",
+    "model_version",
+    "segments"
+  ],
+  "properties": {
+    "response_id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Unique identifier for this Response."
+    },
+    "ask_id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Identifier of the originating Ask."
+    },
+    "native_language": {
+      "$ref": "#/$defs/LanguageCode",
+      "description": "Learner's native language code (locked to 'vi' in Wordway v1.0 UX while stored explicitly for future expansion)."
+    },
+    "target_language": {
+      "$ref": "#/$defs/TargetLanguageCode",
+      "description": "Active Track's target language code."
+    },
+    "processing_mode": {
+      "$ref": "#/$defs/ProcessingMode",
+      "description": "ProcessingMode that produced this Response (OFFLINE or CLOUD)."
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Overall model confidence in [0.0, 1.0] supporting F-11 low-confidence disclosure."
+    },
+    "is_low_confidence": {
+      "type": "boolean",
+      "description": "True when photo/text is unclear and the model communicates uncertainty instead of fabricating an answer (F-11, EC-02)."
+    },
+    "model_version": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Version identifier of the multimodal model that generated the Response."
+    },
+    "segments": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Ordered language-tagged text segments for immediate streaming TTS voice switching (F-08, F-16, F-17).",
+      "items": {
+        "$ref": "#/$defs/ResponseSegment"
+      }
+    },
+    "follow_up_suggestion": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Optional recapture hint on low confidence (F-11/EC-02) or contextual follow-up Ask (F-13)."
+    }
+  },
+  "$defs": {
+    "LanguageCode": {
+      "type": "string",
+      "enum": ["vi", "en", "ja", "ko", "zh", "fr"]
+    },
+    "TargetLanguageCode": {
+      "type": "string",
+      "enum": ["en", "ja", "ko", "zh", "fr"]
+    },
+    "ProcessingMode": {
+      "type": "string",
+      "enum": ["OFFLINE", "CLOUD"]
+    },
+    "ResponseSegment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "lang", "text"],
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based monotonic sequence index for ordered streaming playback."
+        },
+        "lang": {
+          "$ref": "#/$defs/LanguageCode",
+          "description": "Language tag selecting the TTS voice for this segment (F-08, F-17)."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Spoken and displayed text for this segment."
+        }
+      }
+    }
+  }
+}

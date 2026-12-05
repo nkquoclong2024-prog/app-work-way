@@ -1,0 +1,25 @@
+CREATE TABLE responses (
+    id TEXT NOT NULL PRIMARY KEY,
+    ask_id TEXT NOT NULL UNIQUE REFERENCES asks(id) ON DELETE CASCADE,
+    payload_json TEXT NOT NULL CHECK (length(trim(payload_json)) > 0),
+    card_candidates_json TEXT NOT NULL DEFAULT '[]',
+    created_at_utc_ms INTEGER NOT NULL
+);
+
+CREATE INDEX idx_responses_ask_id ON responses(ask_id);
+
+insertResponse:
+INSERT INTO responses (
+    id,
+    ask_id,
+    payload_json,
+    card_candidates_json,
+    created_at_utc_ms
+) VALUES (?, ?, ?, ?, ?);
+
+selectResponseByAskId:
+SELECT r.*
+FROM responses r
+INNER JOIN asks a ON a.id = r.ask_id
+INNER JOIN tracks t ON t.id = a.track_id
+WHERE r.ask_id = ? AND t.learner_id = ?;

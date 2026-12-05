@@ -1,0 +1,11 @@
+{
+  "response_id": "resp-invalid-02",
+  "ask_id": "ask-invalid-02",
+  "native_language": "vi",
+  "target_language": "en",
+  "processing_mode": "OFFLINE",
+  "confidence": 0.9,
+  "is_low_confidence": false,
+  "model_version": "gemma4-e2b-it-0.1",
+  "segments": []
+}

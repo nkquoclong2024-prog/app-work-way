@@ -1,0 +1,14 @@
+{
+  "overall": 78,
+  "confidence": 0.7,
+  "model_version": "pam-0.1",
+  "words": [
+    {
+      "text": "cup",
+      "score": 82,
+      "phonemes": [
+        { "expected": "k", "heard": "k", "score": 95 }
+      ]
+    }
+  ]
+}

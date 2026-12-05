@@ -1,0 +1,66 @@
+CREATE TABLE streak_state (
+    learner_id TEXT NOT NULL PRIMARY KEY REFERENCES learner_profile(id) ON DELETE CASCADE,
+    current_count INTEGER NOT NULL DEFAULT 0 CHECK (current_count >= 0),
+    longest_count INTEGER NOT NULL DEFAULT 0 CHECK (longest_count >= 0),
+    last_learning_day TEXT CHECK (last_learning_day IS NULL OR length(last_learning_day) = 10),
+    last_learning_utc_ms INTEGER,
+    high_water_utc_ms INTEGER,
+    updated_at_utc_ms INTEGER NOT NULL
+);
+
+CREATE TABLE learning_days (
+    learner_id TEXT NOT NULL REFERENCES learner_profile(id) ON DELETE CASCADE,
+    local_day TEXT NOT NULL CHECK (length(local_day) = 10),
+    saved_card_count INTEGER NOT NULL DEFAULT 0 CHECK (saved_card_count >= 0),
+    recall_count INTEGER NOT NULL DEFAULT 0 CHECK (recall_count >= 0),
+    first_activity_utc_ms INTEGER NOT NULL,
+    last_activity_utc_ms INTEGER NOT NULL,
+    PRIMARY KEY (learner_id, local_day),
+    CHECK (saved_card_count + recall_count > 0)
+);
+
+CREATE INDEX idx_learning_days_learner_day ON learning_days(learner_id, local_day ASC);
+
+selectStreakStateByLearner:
+SELECT *
+FROM streak_state
+WHERE learner_id = ?;
+
+upsertStreakState:
+INSERT OR REPLACE INTO streak_state (
+    learner_id,
+    current_count,
+    longest_count,
+    last_learning_day,
+    last_learning_utc_ms,
+    high_water_utc_ms,
+    updated_at_utc_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+selectLearningDaysByLearner:
+SELECT *
+FROM learning_days
+WHERE learner_id = ?
+ORDER BY local_day ASC;
+
+selectLearningDayByLearnerAndDay:
+SELECT *
+FROM learning_days
+WHERE learner_id = ? AND local_day = ?;
+
+insertLearningDay:
+INSERT INTO learning_days (
+    learner_id,
+    local_day,
+    saved_card_count,
+    recall_count,
+    first_activity_utc_ms,
+    last_activity_utc_ms
+) VALUES (?, ?, ?, ?, ?, ?);
+
+updateLearningDay:
+UPDATE learning_days
+SET saved_card_count = ?,
+    recall_count = ?,
+    last_activity_utc_ms = ?
+WHERE learner_id = ? AND local_day = ?;

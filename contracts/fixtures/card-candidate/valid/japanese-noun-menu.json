@@ -1,0 +1,16 @@
+{
+  "term": "メニュー",
+  "canonical_term": "メニュー",
+  "part_of_speech": "noun",
+  "sense": "thực đơn trong nhà hàng",
+  "phonetic": "menyū",
+  "example": {
+    "target": "すみません、メニューを見せてください。",
+    "native": "Xin lỗi, vui lòng cho tôi xem thực đơn."
+  },
+  "topic": "dining",
+  "difficulty": "A2",
+  "target_language": "ja",
+  "native_language": "vi",
+  "confidence": 0.91
+}

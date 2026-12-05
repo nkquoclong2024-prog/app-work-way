@@ -1,0 +1,38 @@
+CREATE TABLE model_packs (
+    id TEXT NOT NULL PRIMARY KEY,
+    learner_id TEXT NOT NULL REFERENCES learner_profile(id) ON DELETE CASCADE,
+    tier TEXT NOT NULL CHECK (tier IN ('CORE_OFFLINE', 'TARGET_LANGUAGE', 'PRONUNCIATION_PAM')),
+    target_language TEXT CHECK (target_language IS NULL OR target_language IN ('en', 'ja', 'ko', 'zh', 'fr')),
+    version TEXT NOT NULL CHECK (length(trim(version)) > 0),
+    size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+    downloaded_bytes INTEGER NOT NULL DEFAULT 0 CHECK (downloaded_bytes >= 0 AND downloaded_bytes <= size_bytes),
+    checksum_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('NOT_DOWNLOADED', 'DOWNLOADING', 'PAUSED', 'INSTALLED', 'FAILED')),
+    updated_at_utc_ms INTEGER NOT NULL
+);
+
+CREATE INDEX idx_model_packs_learner_tier ON model_packs(learner_id, tier);
+
+upsertModelPack:
+INSERT OR REPLACE INTO model_packs (
+    id,
+    learner_id,
+    tier,
+    target_language,
+    version,
+    size_bytes,
+    downloaded_bytes,
+    checksum_sha256,
+    status,
+    updated_at_utc_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectModelPacksByLearner:
+SELECT *
+FROM model_packs
+WHERE learner_id = ?
+ORDER BY tier ASC, id ASC;
+
+deleteModelPackById:
+DELETE FROM model_packs
+WHERE id = ? AND learner_id = ?;

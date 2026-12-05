@@ -1,0 +1,929 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Wordway Cloud API
+  version: 1.0.0
+  description: >-
+    Accountless, stateless Cloud Mode API (ADR-0003, PRD Section 8.1).
+    Every device request is authenticated via anonymous X-Device-Id, X-App-Version,
+    and mandatory platform App Attestation (Android Play Integrity / iOS App Attest).
+    Mutating requests require Idempotency-Key. Servers never require a Wordway Account
+    and delete all learner photos and audio immediately after each turn (F-41).
+servers:
+  - url: /api/cloud/v1
+    description: Wordway Cloud Mode API v1
+tags:
+  - name: DeviceClient
+    description: Stateless device endpoints authenticated via X-Device-Id and App Attestation (DEVICE_CLIENT).
+  - name: Admin
+    description: Internal operational configuration and anonymous metrics endpoints via SSO/VPN (ADMIN).
+paths:
+  /config:
+    get:
+      operationId: getCloudConfig
+      summary: Fetch dynamic Cloud runtime configuration, remaining daily device quotas, DeviceTier thresholds, and 3-tier model pack manifests (F-27, F-33, F-40, F-42).
+      tags:
+        - DeviceClient
+      security:
+        - DeviceIdHeader: []
+          AppVersionHeader: []
+          AppAttestationHeader: []
+      parameters:
+        - $ref: "#/components/parameters/XDeviceId"
+        - $ref: "#/components/parameters/XAppVersion"
+        - $ref: "#/components/parameters/XAppAttestation"
+      responses:
+        "200":
+          description: Active Cloud configuration and device quota snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudConfigResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/AttestationForbiddenError"
+        "426":
+          $ref: "#/components/responses/UpgradeRequiredError"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+
+  /asks:
+    post:
+      operationId: createCloudAsk
+      summary: Submit a stateless multimodal Ask or Scenario turn and stream language-tagged Response segments (F-08) followed by CardCandidates (F-10) over SSE.
+      description: >-
+        Multipart upload containing optional compressed EXIF-stripped photo (re-uploaded by the client on visual follow-ups up to 3 turns per F-13, omitted for Scenario turns up to 10 turns per F-14),
+        spoken audio or typed question_text, bounded short-lived session_context, Track languages, and Track Level.
+        Returns text/event-stream containing ordered F-08 language-tagged Response segments and F-10 CardCandidates.
+        Server is strictly stateless and deletes all media immediately after responding (F-41); audio playback uses on-device TTS (PRD 7.4).
+      tags:
+        - DeviceClient
+      security:
+        - DeviceIdHeader: []
+          AppVersionHeader: []
+          AppAttestationHeader: []
+      parameters:
+        - $ref: "#/components/parameters/XDeviceId"
+        - $ref: "#/components/parameters/XAppVersion"
+        - $ref: "#/components/parameters/XAppAttestation"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/CreateAskMultipartRequest"
+      responses:
+        "200":
+          description: >-
+            Server-Sent Events stream emitting `response_segment` events (F-08),
+            `response_complete` (full Response schema), and `card_candidates` (F-10 array),
+            or a terminal `error` event.
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/AskSseEvent"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/AttestationForbiddenError"
+        "413":
+          $ref: "#/components/responses/PayloadTooLargeError"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntityError"
+        "426":
+          $ref: "#/components/responses/UpgradeRequiredError"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+
+  /asks/{askId}:
+    delete:
+      operationId: cancelCloudAsk
+      summary: Cancel an in-flight Ask when the Learner revokes Cloud consent (EC-27) and confirm zero retained media.
+      tags:
+        - DeviceClient
+      security:
+        - DeviceIdHeader: []
+          AppVersionHeader: []
+          AppAttestationHeader: []
+      parameters:
+        - $ref: "#/components/parameters/XDeviceId"
+        - $ref: "#/components/parameters/XAppVersion"
+        - $ref: "#/components/parameters/XAppAttestation"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: askId
+          in: path
+          required: true
+          description: Client-generated Ask identifier to cancel.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Confirmation that the Ask was cancelled and no request media remains on the server.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CancelAskResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/AttestationForbiddenError"
+        "426":
+          $ref: "#/components/responses/UpgradeRequiredError"
+
+  /pronunciation-assessments:
+    post:
+      operationId: createPronunciationAssessment
+      summary: Evaluate a Learner PronunciationAttempt against a reference Term using Cloud PAM (F-62, PRD 7.5).
+      description: >-
+        Strictly decoupled from ASR transcription confidence. Accepts 16 kHz spoken audio and reference_term
+        for calibrated target languages (English in v1.0, F-65), deletes audio immediately after scoring (F-66, F-41),
+        and returns the canonical F-62 PronunciationAssessment payload.
+      tags:
+        - DeviceClient
+      security:
+        - DeviceIdHeader: []
+          AppVersionHeader: []
+          AppAttestationHeader: []
+      parameters:
+        - $ref: "#/components/parameters/XDeviceId"
+        - $ref: "#/components/parameters/XAppVersion"
+        - $ref: "#/components/parameters/XAppAttestation"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/PronunciationAssessmentMultipartRequest"
+      responses:
+        "200":
+          description: Canonical F-62 phoneme-level PronunciationAssessment result.
+          content:
+            application/json:
+              schema:
+                $ref: "../schemas/pronunciation-assessment.schema.json"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/AttestationForbiddenError"
+        "422":
+          description: >-
+            Unscorable attempt: AUDIO_QUALITY_LOW (EC-30), WORD_MISMATCH (EC-31),
+            OUT_OF_LEXICON (EC-32), or LANGUAGE_NOT_CALIBRATED (EC-35).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "426":
+          $ref: "#/components/responses/UpgradeRequiredError"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+
+  /feedback:
+    post:
+      operationId: submitCloudFeedback
+      summary: Submit Response helpfulness rating (F-15) or pronunciation dispute (F-70) with anonymous metadata by default.
+      description: >-
+        By default submits strictly anonymous technical metadata. Learner content or optional comments
+        are only accepted when include_content_consent is explicitly true (F-15, F-41, F-70).
+      tags:
+        - DeviceClient
+      security:
+        - DeviceIdHeader: []
+          AppVersionHeader: []
+          AppAttestationHeader: []
+      parameters:
+        - $ref: "#/components/parameters/XDeviceId"
+        - $ref: "#/components/parameters/XAppVersion"
+        - $ref: "#/components/parameters/XAppAttestation"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FeedbackRequest"
+      responses:
+        "202":
+          description: Feedback accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedbackAcceptedResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/AttestationForbiddenError"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+
+  /admin/config:
+    put:
+      operationId: updateAdminRuntimeConfig
+      summary: Update dynamic Cloud daily quotas, minimum API/app versions, DeviceTier thresholds, and 3-tier model pack manifests (ADMIN, F-42).
+      tags:
+        - Admin
+      security:
+        - InternalAdminSso: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminRuntimeConfigUpdateRequest"
+      responses:
+        "200":
+          description: Updated runtime configuration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminRuntimeConfigResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/AdminForbiddenError"
+
+  /admin/metrics:
+    get:
+      operationId: getAdminOperationalMetrics
+      summary: Query anonymous operational metrics (P50/P90 latency, error rates, estimated per-request cost) grouped by day and version (ADMIN, F-42).
+      tags:
+        - Admin
+      security:
+        - InternalAdminSso: []
+      parameters:
+        - name: from_date
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: to_date
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: app_version
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: model_version
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: endpoint
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - /asks
+              - /pronunciation-assessments
+              - /config
+              - /feedback
+      responses:
+        "200":
+          description: Anonymous operational telemetry buckets containing zero learner media or question text.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminMetricsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/AdminForbiddenError"
+
+components:
+  securitySchemes:
+    DeviceIdHeader:
+      type: apiKey
+      in: header
+      name: X-Device-Id
+      description: Anonymous random UUID generated on app install (never linked to an Account).
+    AppVersionHeader:
+      type: apiKey
+      in: header
+      name: X-App-Version
+      description: Semantic version of the mobile app for API compatibility enforcement (EC-23).
+    AppAttestationHeader:
+      type: apiKey
+      in: header
+      name: X-App-Attestation
+      description: Mandatory platform App Attestation token (Android Play Integrity API or iOS App Attest, ADR-0003).
+    InternalAdminSso:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Internal SSO/VPN bearer token scoped to the ADMIN role (PRD Section 5.2, F-42).
+
+  parameters:
+    XDeviceId:
+      name: X-Device-Id
+      in: header
+      required: true
+      description: Anonymous device installation UUID (ADR-0003).
+      schema:
+        type: string
+        format: uuid
+    XAppVersion:
+      name: X-App-Version
+      in: header
+      required: true
+      description: Client app semantic version (e.g., 1.0.0).
+      schema:
+        type: string
+        pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?$"
+    XAppAttestation:
+      name: X-App-Attestation
+      in: header
+      required: true
+      description: Mandatory Android Play Integrity or iOS App Attest token bound to X-Device-Id (ADR-0003).
+      schema:
+        type: string
+        minLength: 16
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Unique client-generated idempotency key preventing duplicate processing on retry or QueuedAsk drain (F-39, PRD 8.1).
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+
+  responses:
+    BadRequestError:
+      description: Malformed request parameters or payload.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    UnauthorizedError:
+      description: Missing or expired credentials / device attestation headers.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    AttestationForbiddenError:
+      description: Failed App Attestation check (tampered/unattested binary rejected before GPU queues, ADR-0003).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    AdminForbiddenError:
+      description: Authenticated principal lacks ADMIN role.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    PayloadTooLargeError:
+      description: Uploaded photo or audio exceeds configured max_request_bytes (F-36).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    UnprocessableEntityError:
+      description: Request rejected by safety/policy filter (EC-26) or domain validation; media immediately purged.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    UpgradeRequiredError:
+      description: App version is below min_app_version or incompatible with /api/cloud/v1 (EC-23).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    RateLimitError:
+      description: IP/subnet rate limit or daily X-Device-Id quota exceeded (F-40, EC-25).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ServiceUnavailableError:
+      description: GPU inference queue temporarily overloaded; client should enqueue as QueuedAsk (F-39, EC-21).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    LanguageCode:
+      type: string
+      enum: ["vi", "en", "ja", "ko", "zh", "fr"]
+    TargetLanguageCode:
+      type: string
+      enum: ["en", "ja", "ko", "zh", "fr"]
+    ProcessingMode:
+      type: string
+      enum: ["OFFLINE", "CLOUD"]
+    DeviceTier:
+      type: string
+      enum: ["A", "B", "C"]
+    Level:
+      type: string
+      enum: ["A1", "A2", "B1", "B2", "C1"]
+    Difficulty:
+      type: string
+      enum: ["A1", "A2", "B1", "B2", "C1", "C2"]
+    Band:
+      type: string
+      enum: ["GOOD", "CLOSE", "NEEDS_PRACTICE"]
+    Response:
+      $ref: "../schemas/response.schema.json"
+    CardCandidate:
+      $ref: "../schemas/card-candidate.schema.json"
+    PronunciationAssessment:
+      $ref: "../schemas/pronunciation-assessment.schema.json"
+
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          enum:
+            - BAD_REQUEST
+            - ATTESTATION_REQUIRED
+            - ATTESTATION_INVALID
+            - API_VERSION_UNSUPPORTED
+            - PAYLOAD_TOO_LARGE
+            - POLICY_VIOLATION
+            - QUOTA_EXCEEDED
+            - RATE_LIMITED
+            - AUDIO_QUALITY_LOW
+            - WORD_MISMATCH
+            - OUT_OF_LEXICON
+            - LANGUAGE_NOT_CALIBRATED
+            - SERVICE_UNAVAILABLE
+            - FORBIDDEN
+        message:
+          type: string
+          minLength: 1
+        min_supported_app_version:
+          type: [string, "null"]
+        retry_after_seconds:
+          type: [integer, "null"]
+          minimum: 0
+
+    PlatformDeviceTierThreshold:
+      type: object
+      additionalProperties: false
+      required:
+        - tier_a_min_ram_gb
+        - tier_b_min_ram_gb
+        - min_free_storage_mb
+      properties:
+        tier_a_min_ram_gb:
+          type: number
+          exclusiveMinimum: 0
+        tier_b_min_ram_gb:
+          type: number
+          exclusiveMinimum: 0
+        min_free_storage_mb:
+          type: integer
+          minimum: 512
+
+    DeviceTierThresholds:
+      type: object
+      additionalProperties: false
+      required:
+        - android
+        - ios
+      properties:
+        android:
+          $ref: "#/components/schemas/PlatformDeviceTierThreshold"
+        ios:
+          $ref: "#/components/schemas/PlatformDeviceTierThreshold"
+
+    ModelPackTier:
+      type: string
+      enum:
+        - CORE_OFFLINE
+        - TARGET_LANGUAGE
+        - PRONUNCIATION_PAM
+      description: 3-tier LiteRT/MediaPipe model pack architecture (F-27, PRD 8.4).
+
+    ModelPackManifest:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - tier
+        - version
+        - size_bytes
+        - checksum_sha256
+        - download_url
+      properties:
+        id:
+          type: string
+          minLength: 1
+        tier:
+          $ref: "#/components/schemas/ModelPackTier"
+        target_language:
+          type: [string, "null"]
+          enum: ["en", "ja", "ko", "zh", "fr", null]
+        version:
+          type: string
+          minLength: 1
+        size_bytes:
+          type: integer
+          minimum: 1
+        checksum_sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        download_url:
+          type: string
+          format: uri
+
+    DailyQuotaStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - asks_limit
+        - asks_remaining
+        - first_day_bonus_asks
+        - pam_limit
+        - pam_remaining
+        - resets_at_utc
+      properties:
+        asks_limit:
+          type: integer
+          minimum: 0
+        asks_remaining:
+          type: integer
+          minimum: 0
+        first_day_bonus_asks:
+          type: integer
+          minimum: 0
+        pam_limit:
+          type: integer
+          minimum: 0
+        pam_remaining:
+          type: integer
+          minimum: 0
+        resets_at_utc:
+          type: string
+          format: date-time
+
+    CloudConfigResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - min_api_version
+        - min_app_version
+        - max_request_bytes
+        - daily_quota
+        - device_tier_thresholds
+        - model_packs
+      properties:
+        min_api_version:
+          type: string
+          minLength: 1
+        min_app_version:
+          type: string
+          minLength: 1
+        max_request_bytes:
+          type: integer
+          minimum: 1024
+        daily_quota:
+          $ref: "#/components/schemas/DailyQuotaStatus"
+        device_tier_thresholds:
+          $ref: "#/components/schemas/DeviceTierThresholds"
+        model_packs:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelPackManifest"
+
+    CreateAskMultipartRequest:
+      type: object
+      required:
+        - ask_id
+        - native_language
+        - target_language
+        - level
+      properties:
+        ask_id:
+          type: string
+          format: uuid
+          description: Client-generated Ask identifier used for cancellation via DELETE /asks/{askId}.
+        native_language:
+          $ref: "#/components/schemas/LanguageCode"
+        target_language:
+          $ref: "#/components/schemas/TargetLanguageCode"
+        level:
+          $ref: "#/components/schemas/Level"
+        question_text:
+          type: string
+          minLength: 1
+          description: Typed question (F-04); either question_text or audio must be supplied.
+        audio:
+          type: string
+          contentEncoding: binary
+          description: Compressed, silence-trimmed spoken Ask audio (F-36). Deleted immediately after processing.
+        photo:
+          type: string
+          contentEncoding: binary
+          description: Compressed (<= 1080px), EXIF-stripped photo (F-36). Omitted for Scenario turns (F-14); re-uploaded on visual follow-ups (F-13, ADR-0003).
+        scenario_id:
+          type: string
+          minLength: 1
+          description: Curated Scenario identifier when Ask is a Scenario turn (F-14, up to 10 turns).
+        session_context:
+          type: string
+          description: JSON-encoded bounded short-lived text history (max 3 visual follow-up turns per F-13, or max 10 turns for Scenario per F-14).
+        battery_saver:
+          type: boolean
+          description: Indicates BatterySaver preference (F-31).
+
+    AskSseEvent:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - event
+            - data
+          properties:
+            event:
+              const: response_segment
+            data:
+              type: object
+              additionalProperties: false
+              required:
+                - ask_id
+                - response_id
+                - seq
+                - lang
+                - text
+              properties:
+                ask_id:
+                  type: string
+                  minLength: 1
+                response_id:
+                  type: string
+                  minLength: 1
+                seq:
+                  type: integer
+                  minimum: 0
+                lang:
+                  $ref: "#/components/schemas/LanguageCode"
+                text:
+                  type: string
+                  minLength: 1
+        - type: object
+          additionalProperties: false
+          required:
+            - event
+            - data
+          properties:
+            event:
+              const: response_complete
+            data:
+              $ref: "../schemas/response.schema.json"
+        - type: object
+          additionalProperties: false
+          required:
+            - event
+            - data
+          properties:
+            event:
+              const: card_candidates
+            data:
+              type: object
+              additionalProperties: false
+              required:
+                - ask_id
+                - response_id
+                - candidates
+              properties:
+                ask_id:
+                  type: string
+                  minLength: 1
+                response_id:
+                  type: string
+                  minLength: 1
+                candidates:
+                  type: array
+                  items:
+                    $ref: "../schemas/card-candidate.schema.json"
+        - type: object
+          additionalProperties: false
+          required:
+            - event
+            - data
+          properties:
+            event:
+              const: error
+            data:
+              $ref: "#/components/schemas/ErrorResponse"
+
+    CancelAskResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - ask_id
+        - cancelled
+        - media_purged
+        - purged_at_utc
+      properties:
+        ask_id:
+          type: string
+          minLength: 1
+        cancelled:
+          type: boolean
+        media_purged:
+          const: true
+        purged_at_utc:
+          type: string
+          format: date-time
+
+    PronunciationAssessmentMultipartRequest:
+      type: object
+      required:
+        - audio
+        - reference_term
+        - target_language
+      properties:
+        audio:
+          type: string
+          contentEncoding: binary
+          description: 16 kHz recording of Learner PronunciationAttempt; deleted immediately after scoring (F-66, F-41).
+        reference_term:
+          type: string
+          minLength: 1
+          description: Expected Term from the Card.
+        target_language:
+          $ref: "#/components/schemas/TargetLanguageCode"
+        native_language:
+          $ref: "#/components/schemas/LanguageCode"
+
+    FeedbackRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - feedback_type
+        - model_version
+        - target_language
+        - processing_mode
+        - include_content_consent
+      properties:
+        feedback_type:
+          type: string
+          enum:
+            - RESPONSE_HELPFUL
+            - RESPONSE_REPORT
+            - PRONUNCIATION_DISPUTE
+        helpful:
+          type: [boolean, "null"]
+        reason_code:
+          type: [string, "null"]
+        model_version:
+          type: string
+          minLength: 1
+        target_language:
+          $ref: "#/components/schemas/TargetLanguageCode"
+        processing_mode:
+          $ref: "#/components/schemas/ProcessingMode"
+        include_content_consent:
+          type: boolean
+          description: Must be explicitly true before attaching any optional comment or sample reference (F-15, F-41, F-70).
+        optional_comment:
+          type: [string, "null"]
+          maxLength: 500
+
+    FeedbackAcceptedResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - feedback_id
+        - accepted
+      properties:
+        feedback_id:
+          type: string
+          minLength: 1
+        accepted:
+          const: true
+
+    AdminRuntimeConfigUpdateRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - default_daily_asks
+        - first_day_bonus_asks
+        - default_daily_pam
+        - min_api_version
+        - min_app_version
+        - max_request_bytes
+        - device_tier_thresholds
+        - model_packs
+      properties:
+        default_daily_asks:
+          type: integer
+          minimum: 1
+        first_day_bonus_asks:
+          type: integer
+          minimum: 0
+        default_daily_pam:
+          type: integer
+          minimum: 1
+        min_api_version:
+          type: string
+          minLength: 1
+        min_app_version:
+          type: string
+          minLength: 1
+        max_request_bytes:
+          type: integer
+          minimum: 1024
+        device_tier_thresholds:
+          $ref: "#/components/schemas/DeviceTierThresholds"
+        model_packs:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelPackManifest"
+
+    AdminRuntimeConfigResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - updated_at_utc
+        - config
+      properties:
+        updated_at_utc:
+          type: string
+          format: date-time
+        config:
+          $ref: "#/components/schemas/AdminRuntimeConfigUpdateRequest"
+
+    AdminMetricBucket:
+      type: object
+      additionalProperties: false
+      required:
+        - date
+        - endpoint
+        - model_version
+        - total_requests
+        - error_rate
+        - p50_latency_ms
+        - p90_latency_ms
+        - estimated_cost_per_request_usd
+      properties:
+        date:
+          type: string
+          format: date
+        endpoint:
+          type: string
+        model_version:
+          type: string
+        app_version:
+          type: [string, "null"]
+        total_requests:
+          type: integer
+          minimum: 0
+        error_rate:
+          type: number
+          minimum: 0
+          maximum: 1
+        p50_latency_ms:
+          type: number
+          minimum: 0
+        p90_latency_ms:
+          type: number
+          minimum: 0
+        estimated_cost_per_request_usd:
+          type: number
+          minimum: 0
+
+    AdminMetricsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - buckets
+      properties:
+        buckets:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminMetricBucket"

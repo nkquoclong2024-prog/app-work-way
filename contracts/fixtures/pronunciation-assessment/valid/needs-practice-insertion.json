@@ -1,0 +1,26 @@
+{
+  "overall": 48,
+  "band": "NEEDS_PRACTICE",
+  "confidence": 0.81,
+  "model_version": "pam-0.1",
+  "words": [
+    {
+      "text": "hot",
+      "score": 52,
+      "phonemes": [
+        { "expected": "h", "heard": "h", "score": 88 },
+        { "expected": "ɒ", "heard": "oʊ", "score": 45, "error": "substitution" },
+        { "expected": "t", "heard": null, "score": 0, "error": "omission" }
+      ]
+    },
+    {
+      "text": "tea",
+      "score": 44,
+      "phonemes": [
+        { "expected": "t", "heard": "t", "score": 85 },
+        { "expected": "iː", "heard": "ɪ", "score": 50, "error": "substitution" },
+        { "expected": null, "heard": "s", "score": 0, "error": "insertion" }
+      ]
+    }
+  ]
+}

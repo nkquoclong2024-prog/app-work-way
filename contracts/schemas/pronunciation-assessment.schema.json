@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wordway.app/contracts/schemas/pronunciation-assessment.schema.json",
+  "title": "PronunciationAssessment",
+  "description": "Canonical F-62 phoneme-level PronunciationAssessment payload shared between Offline PAM and Cloud PAM (PRD Section 7.5, ADR-0005, GLOSSARY.md). Strictly decoupled from ASR transcription confidence.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "overall",
+    "band",
+    "confidence",
+    "model_version",
+    "words"
+  ],
+  "properties": {
+    "overall": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Internal aggregate pronunciation score in [0, 100] stored for calibration and Offline/Cloud drift checks; v1.0 UI displays Band instead of raw numbers (F-63)."
+    },
+    "band": {
+      "$ref": "#/$defs/Band",
+      "description": "Learner-facing qualitative Band outcome: GOOD (Tot), CLOSE (Gan dung), or NEEDS_PRACTICE (Can luyen)."
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Assessment confidence in [0.0, 1.0]."
+    },
+    "model_version": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "PAM model version identifier (e.g., 'pam-0.1') recorded for calibration and drift tracking (EC-34)."
+    },
+    "words": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Word-level alignment and phoneme breakdown against the expected Term.",
+      "items": {
+        "$ref": "#/$defs/WordAssessment"
+      }
+    }
+  },
+  "$defs": {
+    "Band": {
+      "type": "string",
+      "enum": ["GOOD", "CLOSE", "NEEDS_PRACTICE"]
+    },
+    "PhonemeErrorType": {
+      "type": "string",
+      "enum": ["omission", "substitution", "insertion"]
+    },
+    "WordAssessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "score", "phonemes"],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Evaluated word text from the expected Term."
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Word-level pronunciation score in [0, 100]."
+        },
+        "phonemes": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Ordered phoneme-level alignment comparisons.",
+          "items": {
+            "$ref": "#/$defs/PhonemeAssessment"
+          }
+        }
+      }
+    },
+    "PhonemeAssessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expected", "heard", "score"],
+      "properties": {
+        "expected": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Expected IPA/target phoneme, or null only when error is 'insertion'."
+        },
+        "heard": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Observed phoneme, or null only when error is 'omission'."
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Phoneme-level GOP/alignment score in [0, 100]."
+        },
+        "error": {
+          "$ref": "#/$defs/PhonemeErrorType",
+          "description": "Optional phoneme error classification; omitted when the phoneme matches cleanly."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "error": { "const": "omission" } },
+            "required": ["error"]
+          },
+          "then": {
+            "properties": {
+              "expected": { "type": "string" },
+              "heard": { "type": "null" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "error": { "const": "insertion" } },
+            "required": ["error"]
+          },
+          "then": {
+            "properties": {
+              "expected": { "type": "null" },
+              "heard": { "type": "string" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "error": { "const": "substitution" } },
+            "required": ["error"]
+          },
+          "then": {
+            "properties": {
+              "expected": { "type": "string" },
+              "heard": { "type": "string" }
+            }
+          }
+        },
+        {
+          "if": {
+            "not": { "required": ["error"] }
+          },
+          "then": {
+            "properties": {
+              "expected": { "type": "string" },
+              "heard": { "type": "string" }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "overall": 78,
+  "band": "CLOSE",
+  "confidence": 0.7,
+  "model_version": "pam-0.1",
+  "words": [
+    {
+      "text": "cup",
+      "score": 82,
+      "phonemes": [
+        { "expected": "k", "heard": "k", "score": 95 },
+        { "expected": "ʌ", "heard": "ɑ", "score": 60, "error": "substitution" },
+        { "expected": "p", "heard": null, "score": 0, "error": "omission" }
+      ]
+    }
+  ]
+}

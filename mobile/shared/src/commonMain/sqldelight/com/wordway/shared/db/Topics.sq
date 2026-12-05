@@ -1,0 +1,27 @@
+CREATE TABLE topics (
+    id TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL CHECK (length(trim(name)) > 0)
+);
+
+CREATE UNIQUE INDEX idx_topics_name_lower ON topics(lower(name));
+
+insertTopic:
+INSERT INTO topics (
+    id,
+    name
+) VALUES (?, ?);
+
+selectAllTopics:
+SELECT *
+FROM topics
+ORDER BY lower(name) ASC, id ASC;
+
+selectTopicById:
+SELECT *
+FROM topics
+WHERE id = ?;
+
+selectTopicByNormalizedName:
+SELECT *
+FROM topics
+WHERE lower(name) = lower(?);

@@ -1,0 +1,16 @@
+{
+  "term": "a cup",
+  "canonical_term": "cup",
+  "part_of_speech": "noun",
+  "sense": "cái cốc, tách uống nước",
+  "phonetic": "/kʌp/",
+  "example": {
+    "target": "Can I have a cup of hot tea?",
+    "native": "Cho tôi một tách trà nóng được không?"
+  },
+  "topic": "food_and_drink",
+  "difficulty": "A1",
+  "target_language": "en",
+  "native_language": "vi",
+  "confidence": 0.95
+}

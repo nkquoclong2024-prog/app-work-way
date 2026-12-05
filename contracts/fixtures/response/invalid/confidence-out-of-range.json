@@ -1,0 +1,17 @@
+{
+  "response_id": "resp-invalid-06",
+  "ask_id": "ask-invalid-06",
+  "native_language": "vi",
+  "target_language": "en",
+  "processing_mode": "OFFLINE",
+  "confidence": 1.25,
+  "is_low_confidence": false,
+  "model_version": "gemma4-e2b-it-0.1",
+  "segments": [
+    {
+      "seq": 0,
+      "lang": "en",
+      "text": "cup"
+    }
+  ]
+}

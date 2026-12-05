@@ -1,0 +1,15 @@
+{
+  "overall": 60,
+  "band": "NEEDS_PRACTICE",
+  "confidence": 0.8,
+  "model_version": "pam-0.1",
+  "words": [
+    {
+      "text": "cup",
+      "score": 60,
+      "phonemes": [
+        { "expected": "k", "heard": "g", "score": 40, "error": "distortion" }
+      ]
+    }
+  ]
+}

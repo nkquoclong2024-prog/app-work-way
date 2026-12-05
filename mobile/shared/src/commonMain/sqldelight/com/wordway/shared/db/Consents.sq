@@ -1,0 +1,49 @@
+CREATE TABLE consents (
+    seq INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    learner_id TEXT NOT NULL REFERENCES learner_profile(id) ON DELETE CASCADE,
+    consent_type TEXT NOT NULL CHECK (
+        consent_type IN (
+            'CLOUD_PROCESSING',
+            'ANONYMOUS_ANALYTICS',
+            'PRONUNCIATION_AUDIO_RETENTION',
+            'ERROR_REPORT_ATTACHMENT'
+        )
+    ),
+    decision TEXT NOT NULL CHECK (decision IN ('GRANTED', 'WITHDRAWN')),
+    policy_version TEXT NOT NULL CHECK (length(trim(policy_version)) > 0),
+    recorded_at_utc_ms INTEGER NOT NULL,
+    recorded_tz_offset_minutes INTEGER NOT NULL
+);
+
+CREATE INDEX idx_consents_learner_type_seq ON consents(learner_id, consent_type, seq DESC);
+
+insertConsent:
+INSERT INTO consents (
+    id,
+    learner_id,
+    consent_type,
+    decision,
+    policy_version,
+    recorded_at_utc_ms,
+    recorded_tz_offset_minutes
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+selectConsentsByLearner:
+SELECT *
+FROM consents
+WHERE learner_id = ?
+ORDER BY seq ASC;
+
+selectConsentsByLearnerAndType:
+SELECT *
+FROM consents
+WHERE learner_id = ? AND consent_type = ?
+ORDER BY seq ASC;
+
+selectLatestConsentByType:
+SELECT *
+FROM consents
+WHERE learner_id = ? AND consent_type = ?
+ORDER BY seq DESC
+LIMIT 1;

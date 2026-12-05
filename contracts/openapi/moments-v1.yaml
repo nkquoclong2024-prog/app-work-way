@@ -1,0 +1,1510 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Wordway Moments API
+  version: 1.0.0
+  description: >-
+    Optional social layer API for Wordway Moments and Discover (ADR-0004, PRD Sections 8.2 & 8.3).
+    Strictly separate from offline core learning and Cloud Mode. Accounts require Email OTP, Google,
+    or Apple authentication (no SMS OTP in v1.0) and a mandatory 16+ age gate with no child accounts.
+    Circle is a symmetric two-way friendship graph capped at 20 friends. Media uploads accept square
+    photos only (no sender audio; pronunciation is rendered by TTS on the recipient's device).
+    Discover fetches 50-item paginated batches filtered solely by targetLanguage for strictly on-device ranking.
+servers:
+  - url: /api/moments/v1
+    description: Wordway Moments API v1
+tags:
+  - name: Auth
+    description: Account creation with 16+ age gate, Email/Google/Apple sessions, and account deletion (F-71, F-84, F-85).
+  - name: Circle
+    description: Symmetric two-way Circle invites and friendship management capped at 20 friends (F-76, EC-40, ADR-0004).
+  - name: Media
+    description: Short-lived Presigned PUT URLs for square-photo-only uploads with EXIF stripped (PRD 8.3).
+  - name: Moments
+    description: DirectMoment and PublicMoment lifecycle, inbox/sent history, and saves (F-72 to F-86).
+  - name: Discover
+    description: Opt-in Discover toggle and 50-item targetLanguage-only batch fetch for on-device ranking (F-87 to F-92, ADR-0004).
+  - name: Safety
+    description: Reporting, blocking, and push token registration (F-83, EC-37).
+  - name: Moderator
+    description: Internal Web Moderation endpoints accessed via SSO/VPN by MODERATOR role (F-83, EC-38).
+paths:
+  /accounts:
+    post:
+      operationId: createMomentsAccount
+      summary: Create a Moments Account via Email OTP, Sign in with Google, or Sign in with Apple with mandatory 16+ age gate (F-71, F-84).
+      tags:
+        - Auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAccountRequest"
+      responses:
+        "201":
+          description: Account created with active session token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSessionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "403":
+          description: Rejected by 16+ age gate (AGE_GATE_UNDER_16, F-84, AC-07.4).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /sessions:
+    post:
+      operationId: createMomentsSession
+      summary: Sign in to an existing Moments Account via Email OTP, Google, or Apple (F-71).
+      tags:
+        - Auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSessionRequest"
+      responses:
+        "200":
+          description: Session established; restores symmetric Circle and active Moments (Collection remains local-only on device).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSessionResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          description: Account suspended by moderation (ACCOUNT_SUSPENDED).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+
+  /accounts/me:
+    delete:
+      operationId: deleteMyAccount
+      summary: Delete current Account, withdraw all sent Moments, sever Circle friendships, and hard-delete object storage media within 24h (F-85, EC-38).
+      tags:
+        - Auth
+      security:
+        - AccountSessionAuth: []
+      responses:
+        "200":
+          description: Account deletion completed and media purge scheduled within 24 hours.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteAccountResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /friends/invites:
+    post:
+      operationId: createFriendInvite
+      summary: Create an invite code/link for the Account's symmetric Circle (F-76, ADR-0004).
+      tags:
+        - Circle
+      security:
+        - AccountSessionAuth: []
+      responses:
+        "201":
+          description: Invite created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FriendInviteResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "409":
+          description: Inviter's Circle is already at the 20-friend limit (CIRCLE_LIMIT_REACHED, EC-40).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+
+  /friends/invites/{code}/accept:
+    post:
+      operationId: acceptFriendInvite
+      summary: Accept a Circle invite to create a symmetric two-way friendship checking the 20-friend cap on both sides (F-76, EC-40).
+      tags:
+        - Circle
+      security:
+        - AccountSessionAuth: []
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 6
+            maxLength: 64
+      responses:
+        "200":
+          description: Symmetric two-way friendship created for both Accounts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FriendshipResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          description: Either Account has reached the 20-friend Circle limit or is blocked (CIRCLE_LIMIT_REACHED).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+
+  /friends/{accountId}:
+    delete:
+      operationId: removeFriend
+      summary: Atomically sever symmetric two-way friendship on both sides (F-76, EC-40, ADR-0004).
+      tags:
+        - Circle
+      security:
+        - AccountSessionAuth: []
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Symmetric friendship removed for both Accounts.
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /media/uploads:
+    post:
+      operationId: createSquarePhotoUpload
+      summary: Issue a short-lived Presigned PUT URL for a square Moment photo only (PRD Section 8.3; audio uploads forbidden).
+      tags:
+        - Media
+      security:
+        - AccountSessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MediaUploadRequest"
+      responses:
+        "201":
+          description: Short-lived Presigned PUT URL for square photo upload.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MediaUploadResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "422":
+          description: Rejected non-square dimensions, unsupported MIME type, or excessive byte size.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+
+  /moments:
+    post:
+      operationId: createMoment
+      summary: Publish an immutable DirectMoment to selected Circle friends or a PublicMoment to Discover moderation (F-72, F-78, F-86, F-91).
+      description: >-
+        Immutable Card snapshot (Term, Sense, square photo, no Mastery, no sender audio).
+        ManualCard (card_origin = MANUAL) is rejected when visibility = PUBLIC (F-86, ADR-0004).
+        PublicMoment requires face/plate blur confirmation and passes automated moderation before Discover visibility (F-91, AC-08.3).
+      tags:
+        - Moments
+      security:
+        - AccountSessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateMomentRequest"
+      responses:
+        "201":
+          description: Moment created and queued for automated moderation (or approved for delivery).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentSummary"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          description: Public publishing temporarily paused due to moderation strikes (PUBLIC_POSTING_SUSPENDED, F-83).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+        "422":
+          description: ManualCard cannot be published publicly (MANUAL_CARD_NOT_ELIGIBLE_FOR_DISCOVER) or invalid Circle recipient.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+
+  /moments/{momentId}:
+    patch:
+      operationId: updateMomentTtl
+      summary: Update display TTL (24h, 7d, or 30d) of a DirectMoment (F-78).
+      tags:
+        - Moments
+      security:
+        - AccountSessionAuth: []
+      parameters:
+        - name: momentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMomentRequest"
+      responses:
+        "200":
+          description: Updated Moment metadata.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentSummary"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    delete:
+      operationId: withdrawMoment
+      summary: Withdraw a sent Moment and schedule hard deletion of its object storage photo within 24h without affecting recipients' saved Cards (F-78, F-92, AC-07.1).
+      tags:
+        - Moments
+      security:
+        - AccountSessionAuth: []
+      parameters:
+        - name: momentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Moment withdrawn; media scheduled for hard deletion within 24 hours.
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /moments/inbox:
+    get:
+      operationId: listInboxMoments
+      summary: List active DirectMoments received from Circle friends only (never non-friends, F-74, F-77, F-80).
+      tags:
+        - Moments
+      security:
+        - AccountSessionAuth: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        "200":
+          description: Paginated list of active DirectMoments from Circle friends.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentFeedResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /moments/sent:
+    get:
+      operationId: listSentMoments
+      summary: List sent DirectMoments and PublicMoments including moderation status and save metrics (F-77, F-79, F-83).
+      tags:
+        - Moments
+      security:
+        - AccountSessionAuth: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        "200":
+          description: Paginated list of sent Moments with moderation and save summaries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SentMomentFeedResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /moments/{momentId}/saves:
+    post:
+      operationId: recordMomentSave
+      summary: Record that the recipient saved a Moment locally as an independent Card (F-75, F-79, EC-42).
+      tags:
+        - Moments
+      security:
+        - AccountSessionAuth: []
+      parameters:
+        - name: momentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Save recorded (refreshes PublicMoment 90-day inactivity clock).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordSaveResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "410":
+          description: Moment was withdrawn, expired, or hidden by moderation (MOMENT_GONE, EC-42).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+
+  /settings/discover:
+    put:
+      operationId: updateDiscoverSetting
+      summary: Opt in or opt out of the Discover tab inside Moments (default disabled, F-87).
+      tags:
+        - Discover
+      security:
+        - AccountSessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DiscoverSettingRequest"
+      responses:
+        "200":
+          description: Updated Discover opt-in preference.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoverSettingRequest"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /discover:
+    get:
+      operationId: fetchDiscoverBatch
+      summary: Fetch a 50-item cursor-paginated batch of moderated PublicMoments filtered strictly by targetLanguage for on-device ranking (F-88, F-89, AC-08.2, ADR-0004).
+      description: >-
+        Privacy boundary (ADR-0004): This endpoint accepts ONLY targetLanguage, cursor, and limit (max 50).
+        The Learner's Collection, Topics, and Level never leave the device; KMP shared ranks the returned batch locally.
+        Includes clearly badged official seed moments (is_official_seed = true) during cold start (EC-41).
+      tags:
+        - Discover
+      security:
+        - AccountSessionAuth: []
+      parameters:
+        - name: targetLanguage
+          in: query
+          required: true
+          description: Active Track target language code.
+          schema:
+            $ref: "#/components/schemas/TargetLanguageCode"
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque approval-timestamp cursor from previous batch.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Batch size capped at 50 items per PRD 8.2 & F-88.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 50
+      responses:
+        "200":
+          description: Moderated PublicMoment batch (up to 50 items) ready for strictly on-device ranking.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoverBatchResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          description: Discover is not opted in for this Account (DISCOVER_NOT_ENABLED, F-87).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+
+  /reports:
+    post:
+      operationId: createReport
+      summary: Report a Moment or Account for MODERATOR review (F-83, F-90).
+      tags:
+        - Safety
+      security:
+        - AccountSessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReportRequest"
+      responses:
+        "201":
+          description: Report queued for moderation review.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportCreatedResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /blocks:
+    post:
+      operationId: blockAccount
+      summary: Block an Account, atomically severing symmetric friendship and hiding all Moments from that Account (F-83, EC-37, AC-07.5).
+      tags:
+        - Safety
+      security:
+        - AccountSessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockAccountRequest"
+      responses:
+        "201":
+          description: Account blocked and symmetric friendship severed if present.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockAccountResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /push-tokens:
+    post:
+      operationId: registerPushToken
+      summary: Register FCM or APNs push token for widget refresh and Moments notifications (F-74, EC-39).
+      tags:
+        - Safety
+      security:
+        - AccountSessionAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterPushTokenRequest"
+      responses:
+        "201":
+          description: Push token registered for Account device.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisterPushTokenResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /admin/moderation-cases:
+    get:
+      operationId: listModerationCases
+      summary: List flagged or reported moderation queue cases for MODERATOR review (F-83).
+      tags:
+        - Moderator
+      security:
+        - InternalModeratorSso: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["OPEN", "RESOLVED"]
+            default: OPEN
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 25
+      responses:
+        "200":
+          description: Paginated moderation queue cases.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModerationCaseListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /admin/moderation-cases/{caseId}/decision:
+    post:
+      operationId: submitModerationDecision
+      summary: Record a MODERATOR decision (approve, hide Moment with generalized reason, or warn Account) with audit log (F-83).
+      tags:
+        - Moderator
+      security:
+        - InternalModeratorSso: []
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModerationDecisionRequest"
+      responses:
+        "200":
+          description: Moderation decision recorded in audit log.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModerationCase"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /admin/accounts/{accountId}/suspend:
+    post:
+      operationId: suspendAccount
+      summary: Suspend an offending Account and withdraw all its Moments with 24h media hard-delete (MODERATOR, F-83, EC-38).
+      tags:
+        - Moderator
+      security:
+        - InternalModeratorSso: []
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SuspendAccountRequest"
+      responses:
+        "200":
+          description: Account suspended and all sent Moments withdrawn.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountSuspensionResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    delete:
+      operationId: unsuspendAccount
+      summary: Lift a suspension on an Account with audit trail (MODERATOR, F-83).
+      tags:
+        - Moderator
+      security:
+        - InternalModeratorSso: []
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Account suspension lifted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountSuspensionResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+components:
+  securitySchemes:
+    AccountSessionAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Moments Account session bearer token (ACCOUNT_SESSION, PRD 5.3 & 8.2).
+    InternalModeratorSso:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Internal SSO/VPN bearer token scoped to the MODERATOR role (PRD 5.2, F-83).
+
+  responses:
+    BadRequestError:
+      description: Invalid request input.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/MomentsErrorResponse"
+    UnauthorizedError:
+      description: Missing or invalid session token.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/MomentsErrorResponse"
+    ForbiddenError:
+      description: Principal is not authorized to perform this action.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/MomentsErrorResponse"
+    NotFoundError:
+      description: Resource not found.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/MomentsErrorResponse"
+    ConflictError:
+      description: State conflict (e.g., duplicate account or Circle limit reached).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/MomentsErrorResponse"
+
+  schemas:
+    LanguageCode:
+      type: string
+      enum: ["vi", "en", "ja", "ko", "zh", "fr"]
+    TargetLanguageCode:
+      type: string
+      enum: ["en", "ja", "ko", "zh", "fr"]
+    Difficulty:
+      type: string
+      enum: ["A1", "A2", "B1", "B2", "C1", "C2"]
+    PartOfSpeech:
+      type: string
+      enum:
+        - noun
+        - verb
+        - adjective
+        - adverb
+        - phrase
+        - interjection
+        - preposition
+        - conjunction
+        - pronoun
+        - numeral
+        - other
+    AuthProvider:
+      type: string
+      enum: ["EMAIL_OTP", "GOOGLE", "APPLE"]
+      description: Supported v1.0 authentication providers; SMS OTP is explicitly excluded (ADR-0004, F-71).
+    MomentVisibility:
+      type: string
+      enum: ["DIRECT", "PUBLIC"]
+    CardOrigin:
+      type: string
+      enum: ["AI", "MANUAL", "MOMENT"]
+      description: Card origin matching KMP CardOrigin (AI, MANUAL, MOMENT). POST /moments with visibility=PUBLIC rejects MANUAL per F-86.
+    DirectMomentTtl:
+      type: string
+      enum: ["24h", "7d", "30d"]
+    ModerationStatus:
+      type: string
+      enum: ["PENDING", "APPROVED", "REJECTED", "HIDDEN"]
+
+    MomentsErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          enum:
+            - BAD_REQUEST
+            - UNAUTHORIZED
+            - FORBIDDEN
+            - NOT_FOUND
+            - AGE_GATE_UNDER_16
+            - ACCOUNT_SUSPENDED
+            - CIRCLE_LIMIT_REACHED
+            - MANUAL_CARD_NOT_ELIGIBLE_FOR_DISCOVER
+            - PUBLIC_POSTING_SUSPENDED
+            - DISCOVER_NOT_ENABLED
+            - MOMENT_GONE
+            - INVALID_MEDIA_DIMENSIONS
+            - UNSUPPORTED_MEDIA_TYPE
+        message:
+          type: string
+          minLength: 1
+
+    CreateAccountRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - auth_provider
+        - provider_token
+        - display_name
+        - date_of_birth
+        - age_attested_16_plus
+      properties:
+        auth_provider:
+          $ref: "#/components/schemas/AuthProvider"
+        provider_token:
+          type: string
+          minLength: 1
+          description: Verified Email OTP code token, Google ID token, or Apple identity token.
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 50
+        date_of_birth:
+          type: string
+          format: date
+          description: Learner date of birth validated server-side to confirm age >= 16 (F-84, ADR-0004).
+        age_attested_16_plus:
+          const: true
+          description: Explicit learner self-attestation confirming age 16 or above.
+
+    CreateSessionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - auth_provider
+        - provider_token
+      properties:
+        auth_provider:
+          $ref: "#/components/schemas/AuthProvider"
+        provider_token:
+          type: string
+          minLength: 1
+
+    AccountSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - account_id
+        - display_name
+        - discover_enabled
+        - circle_count
+        - circle_limit
+        - created_at_utc
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+        discover_enabled:
+          type: boolean
+        circle_count:
+          type: integer
+          minimum: 0
+          maximum: 20
+        circle_limit:
+          const: 20
+        created_at_utc:
+          type: string
+          format: date-time
+
+    AuthSessionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - access_token
+        - refresh_token
+        - expires_at_utc
+        - account
+      properties:
+        access_token:
+          type: string
+          minLength: 1
+        refresh_token:
+          type: string
+          minLength: 1
+        expires_at_utc:
+          type: string
+          format: date-time
+        account:
+          $ref: "#/components/schemas/AccountSummary"
+
+    DeleteAccountResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - deleted
+        - media_hard_delete_within_hours
+      properties:
+        deleted:
+          const: true
+        media_hard_delete_within_hours:
+          const: 24
+
+    FriendInviteResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - invite_code
+        - invite_url
+        - expires_at_utc
+      properties:
+        invite_code:
+          type: string
+          minLength: 6
+        invite_url:
+          type: string
+          format: uri
+        expires_at_utc:
+          type: string
+          format: date-time
+
+    FriendshipResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - friendship_id
+        - friend_account_id
+        - friend_display_name
+        - created_at_utc
+        - circle_count
+        - circle_limit
+      properties:
+        friendship_id:
+          type: string
+          format: uuid
+        friend_account_id:
+          type: string
+          format: uuid
+        friend_display_name:
+          type: string
+        created_at_utc:
+          type: string
+          format: date-time
+        circle_count:
+          type: integer
+          minimum: 1
+          maximum: 20
+        circle_limit:
+          const: 20
+
+    MediaUploadRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - content_type
+        - width_px
+        - height_px
+        - is_square
+        - byte_size
+        - sha256
+        - exif_stripped
+        - face_plate_blur_applied
+      properties:
+        content_type:
+          type: string
+          enum: ["image/webp", "image/jpeg"]
+          description: Square photo MIME types only; audio uploads are strictly prohibited (PRD 8.3).
+        width_px:
+          type: integer
+          minimum: 256
+          maximum: 1080
+        height_px:
+          type: integer
+          minimum: 256
+          maximum: 1080
+        is_square:
+          const: true
+          description: Confirms width_px == height_px (1:1 square photo).
+        byte_size:
+          type: integer
+          minimum: 1024
+          maximum: 1048576
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        exif_stripped:
+          const: true
+          description: Confirms EXIF/GPS metadata was stripped on device prior to upload (F-82).
+        face_plate_blur_applied:
+          type: boolean
+          description: Required true when media is attached to a PublicMoment (F-81, F-91).
+
+    MediaUploadResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - media_key
+        - upload_url
+        - expires_at_utc
+      properties:
+        media_key:
+          type: string
+          minLength: 1
+        upload_url:
+          type: string
+          format: uri
+        expires_at_utc:
+          type: string
+          format: date-time
+
+    CreateMomentRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - visibility
+        - card_origin
+        - is_learner_edited
+        - term
+        - sense
+        - part_of_speech
+        - phonetic
+        - topic
+        - difficulty
+        - target_language
+        - native_language
+        - media_key
+      properties:
+        visibility:
+          $ref: "#/components/schemas/MomentVisibility"
+        card_origin:
+          $ref: "#/components/schemas/CardOrigin"
+        is_learner_edited:
+          type: boolean
+        term:
+          type: string
+          minLength: 1
+        sense:
+          type: string
+          minLength: 1
+        part_of_speech:
+          $ref: "#/components/schemas/PartOfSpeech"
+        phonetic:
+          type: string
+          minLength: 1
+        topic:
+          type: string
+          minLength: 1
+        difficulty:
+          $ref: "#/components/schemas/Difficulty"
+        target_language:
+          $ref: "#/components/schemas/TargetLanguageCode"
+        native_language:
+          $ref: "#/components/schemas/LanguageCode"
+        media_key:
+          type: string
+          minLength: 1
+        recipient_account_ids:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            format: uuid
+          description: Required non-empty Circle friend IDs for DIRECT visibility; must be omitted/empty for PUBLIC.
+        ttl:
+          $ref: "#/components/schemas/DirectMomentTtl"
+
+    UpdateMomentRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - ttl
+      properties:
+        ttl:
+          $ref: "#/components/schemas/DirectMomentTtl"
+
+    MomentSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - moment_id
+        - sender_account_id
+        - sender_display_name
+        - visibility
+        - term
+        - sense
+        - part_of_speech
+        - phonetic
+        - topic
+        - difficulty
+        - target_language
+        - native_language
+        - photo_url
+        - moderation_status
+        - is_official_seed
+        - created_at_utc
+      properties:
+        moment_id:
+          type: string
+          format: uuid
+        sender_account_id:
+          type: [string, "null"]
+          format: uuid
+        sender_display_name:
+          type: string
+        visibility:
+          $ref: "#/components/schemas/MomentVisibility"
+        term:
+          type: string
+        sense:
+          type: string
+        part_of_speech:
+          $ref: "#/components/schemas/PartOfSpeech"
+        phonetic:
+          type: string
+        topic:
+          type: string
+        difficulty:
+          $ref: "#/components/schemas/Difficulty"
+        target_language:
+          $ref: "#/components/schemas/TargetLanguageCode"
+        native_language:
+          $ref: "#/components/schemas/LanguageCode"
+        photo_url:
+          type: string
+          format: uri
+        moderation_status:
+          $ref: "#/components/schemas/ModerationStatus"
+        rejection_reason:
+          type: [string, "null"]
+        is_official_seed:
+          type: boolean
+        created_at_utc:
+          type: string
+          format: date-time
+        expires_at_utc:
+          type: [string, "null"]
+          format: date-time
+
+    SentMomentSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - moment
+        - save_count
+      properties:
+        moment:
+          $ref: "#/components/schemas/MomentSummary"
+        save_count:
+          type: integer
+          minimum: 0
+        saved_by_friends:
+          type: array
+          description: Populated for DIRECT moments only (F-79); omitted/empty for PUBLIC moments.
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - account_id
+              - display_name
+              - saved_at_utc
+            properties:
+              account_id:
+                type: string
+                format: uuid
+              display_name:
+                type: string
+              saved_at_utc:
+                type: string
+                format: date-time
+
+    MomentFeedResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - has_more
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MomentSummary"
+        next_cursor:
+          type: [string, "null"]
+        has_more:
+          type: boolean
+
+    SentMomentFeedResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - has_more
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SentMomentSummary"
+        next_cursor:
+          type: [string, "null"]
+        has_more:
+          type: boolean
+
+    RecordSaveResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - moment_id
+        - saved
+        - saved_at_utc
+      properties:
+        moment_id:
+          type: string
+          format: uuid
+        saved:
+          const: true
+        saved_at_utc:
+          type: string
+          format: date-time
+
+    DiscoverSettingRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - discover_enabled
+      properties:
+        discover_enabled:
+          type: boolean
+
+    DiscoverMomentItem:
+      type: object
+      additionalProperties: false
+      required:
+        - moment_id
+        - sender_display_name
+        - term
+        - sense
+        - part_of_speech
+        - phonetic
+        - topic
+        - difficulty
+        - target_language
+        - native_language
+        - photo_url
+        - is_official_seed
+        - approved_at_utc
+        - save_count
+      properties:
+        moment_id:
+          type: string
+          format: uuid
+        sender_display_name:
+          type: string
+        term:
+          type: string
+        sense:
+          type: string
+        part_of_speech:
+          $ref: "#/components/schemas/PartOfSpeech"
+        phonetic:
+          type: string
+        topic:
+          type: string
+        difficulty:
+          $ref: "#/components/schemas/Difficulty"
+        target_language:
+          $ref: "#/components/schemas/TargetLanguageCode"
+        native_language:
+          $ref: "#/components/schemas/LanguageCode"
+        photo_url:
+          type: string
+          format: uri
+        is_official_seed:
+          type: boolean
+        approved_at_utc:
+          type: string
+          format: date-time
+        save_count:
+          type: integer
+          minimum: 0
+
+    DiscoverBatchResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - has_more
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/DiscoverMomentItem"
+        next_cursor:
+          type: [string, "null"]
+        has_more:
+          type: boolean
+
+    CreateReportRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - target_type
+        - target_id
+        - reason_code
+      properties:
+        target_type:
+          type: string
+          enum: ["MOMENT", "ACCOUNT"]
+        target_id:
+          type: string
+          format: uuid
+        reason_code:
+          type: string
+          enum:
+            - SPAM_OR_SCAM
+            - INAPPROPRIATE_IMAGE
+            - HARASSMENT_OR_HATE
+            - PERSONAL_DATA_EXPOSURE
+            - NON_LEARNING_CONTENT
+            - OTHER
+        details:
+          type: [string, "null"]
+          maxLength: 500
+
+    ReportCreatedResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - report_id
+        - queued_for_review
+      properties:
+        report_id:
+          type: string
+          format: uuid
+        queued_for_review:
+          const: true
+
+    BlockAccountRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - target_account_id
+      properties:
+        target_account_id:
+          type: string
+          format: uuid
+
+    BlockAccountResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - blocked_account_id
+        - friendship_severed
+      properties:
+        blocked_account_id:
+          type: string
+          format: uuid
+        friendship_severed:
+          type: boolean
+
+    RegisterPushTokenRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - platform
+        - token
+      properties:
+        platform:
+          type: string
+          enum: ["ANDROID_FCM", "IOS_APNS"]
+        token:
+          type: string
+          minLength: 16
+
+    RegisterPushTokenResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - registered
+      properties:
+        registered:
+          const: true
+
+    ModerationCase:
+      type: object
+      additionalProperties: false
+      required:
+        - case_id
+        - moment_id
+        - sender_account_id
+        - status
+        - report_count
+        - created_at_utc
+      properties:
+        case_id:
+          type: string
+          format: uuid
+        moment_id:
+          type: string
+          format: uuid
+        sender_account_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: ["OPEN", "RESOLVED"]
+        report_count:
+          type: integer
+          minimum: 0
+        decision:
+          type: [string, "null"]
+          enum: ["APPROVE", "HIDE_MOMENT", "WARN_ACCOUNT", null]
+        public_reason:
+          type: [string, "null"]
+        created_at_utc:
+          type: string
+          format: date-time
+        resolved_at_utc:
+          type: [string, "null"]
+          format: date-time
+
+    ModerationCaseListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - has_more
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModerationCase"
+        next_cursor:
+          type: [string, "null"]
+        has_more:
+          type: boolean
+
+    ModerationDecisionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - decision
+        - audit_notes
+      properties:
+        decision:
+          type: string
+          enum: ["APPROVE", "HIDE_MOMENT", "WARN_ACCOUNT"]
+        public_reason:
+          type: [string, "null"]
+          maxLength: 200
+        audit_notes:
+          type: string
+          minLength: 1
+          maxLength: 1000
+
+    SuspendAccountRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - reason
+        - audit_notes
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+        audit_notes:
+          type: string
+          minLength: 1
+          maxLength: 1000
+
+    AccountSuspensionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - account_id
+        - suspended
+        - moments_withdrawn
+        - updated_at_utc
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        suspended:
+          type: boolean
+        moments_withdrawn:
+          type: boolean
+        updated_at_utc:
+          type: string
+          format: date-time

@@ -1,0 +1,50 @@
+CREATE TABLE recalls (
+    id TEXT NOT NULL PRIMARY KEY,
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    source TEXT NOT NULL CHECK (source IN ('REVIEW', 'MINIGAME', 'PRONUNCIATION')),
+    passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
+    recorded_at_utc_ms INTEGER NOT NULL,
+    recorded_local_day TEXT NOT NULL CHECK (length(recorded_local_day) = 10),
+    prev_interval_days INTEGER NOT NULL CHECK (prev_interval_days >= 0),
+    next_interval_days INTEGER NOT NULL CHECK (next_interval_days >= 0),
+    prev_mastery TEXT NOT NULL CHECK (prev_mastery IN ('NEW', 'LEARNING', 'MASTERED')),
+    next_mastery TEXT NOT NULL CHECK (next_mastery IN ('NEW', 'LEARNING', 'MASTERED'))
+);
+
+CREATE INDEX idx_recalls_card_track_time ON recalls(card_id, track_id, recorded_at_utc_ms ASC);
+CREATE INDEX idx_recalls_track_day ON recalls(track_id, recorded_local_day);
+CREATE INDEX idx_recalls_local_day ON recalls(recorded_local_day);
+
+insertRecall:
+INSERT INTO recalls (
+    id,
+    card_id,
+    track_id,
+    source,
+    passed,
+    recorded_at_utc_ms,
+    recorded_local_day,
+    prev_interval_days,
+    next_interval_days,
+    prev_mastery,
+    next_mastery
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectRecallsByCardAndTrack:
+SELECT *
+FROM recalls
+WHERE card_id = ? AND track_id = ?
+ORDER BY recorded_at_utc_ms ASC, rowid ASC;
+
+countDistinctReviewedCardsByTrackAndDay:
+SELECT COUNT(DISTINCT card_id)
+FROM recalls
+WHERE track_id = ?
+  AND recorded_local_day = ?
+  AND source = 'REVIEW';
+
+reassignRecallsToCard:
+UPDATE recalls
+SET card_id = ?
+WHERE card_id = ?;

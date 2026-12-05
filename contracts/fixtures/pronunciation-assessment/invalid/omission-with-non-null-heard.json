@@ -1,0 +1,15 @@
+{
+  "overall": 65,
+  "band": "CLOSE",
+  "confidence": 0.8,
+  "model_version": "pam-0.1",
+  "words": [
+    {
+      "text": "cup",
+      "score": 65,
+      "phonemes": [
+        { "expected": "p", "heard": "p", "score": 0, "error": "omission" }
+      ]
+    }
+  ]
+}

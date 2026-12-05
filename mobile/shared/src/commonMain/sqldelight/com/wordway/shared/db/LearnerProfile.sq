@@ -1,0 +1,60 @@
+CREATE TABLE learner_profile (
+    id TEXT NOT NULL PRIMARY KEY,
+    native_language TEXT NOT NULL DEFAULT 'vi' CHECK (native_language = 'vi'),
+    active_track_id TEXT REFERENCES tracks(id) ON DELETE SET NULL,
+    processing_mode TEXT NOT NULL DEFAULT 'OFFLINE' CHECK (processing_mode IN ('OFFLINE', 'CLOUD')),
+    device_tier TEXT CHECK (device_tier IS NULL OR device_tier IN ('A', 'B', 'C')),
+    offline_benchmark_passed INTEGER CHECK (offline_benchmark_passed IS NULL OR offline_benchmark_passed IN (0, 1)),
+    auto_save_enabled INTEGER NOT NULL DEFAULT 0 CHECK (auto_save_enabled IN (0, 1)),
+    battery_saver_enabled INTEGER NOT NULL DEFAULT 0 CHECK (battery_saver_enabled IN (0, 1)),
+    hands_free_enabled INTEGER NOT NULL DEFAULT 0 CHECK (hands_free_enabled IN (0, 1)),
+    created_at_utc_ms INTEGER NOT NULL,
+    updated_at_utc_ms INTEGER NOT NULL
+);
+
+selectLearnerProfile:
+SELECT *
+FROM learner_profile
+LIMIT 1;
+
+insertLearnerProfile:
+INSERT INTO learner_profile (
+    id,
+    native_language,
+    active_track_id,
+    processing_mode,
+    device_tier,
+    offline_benchmark_passed,
+    auto_save_enabled,
+    battery_saver_enabled,
+    hands_free_enabled,
+    created_at_utc_ms,
+    updated_at_utc_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateActiveTrack:
+UPDATE learner_profile
+SET active_track_id = ?,
+    updated_at_utc_ms = ?
+WHERE id = ?;
+
+updateProcessingMode:
+UPDATE learner_profile
+SET processing_mode = ?,
+    updated_at_utc_ms = ?
+WHERE id = ?;
+
+updateDeviceTier:
+UPDATE learner_profile
+SET device_tier = ?,
+    offline_benchmark_passed = ?,
+    updated_at_utc_ms = ?
+WHERE id = ?;
+
+updateSettings:
+UPDATE learner_profile
+SET auto_save_enabled = ?,
+    battery_saver_enabled = ?,
+    hands_free_enabled = ?,
+    updated_at_utc_ms = ?
+WHERE id = ?;

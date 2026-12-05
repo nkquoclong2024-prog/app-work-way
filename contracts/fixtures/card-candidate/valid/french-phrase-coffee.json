@@ -1,0 +1,15 @@
+{
+  "term": "prendre un café",
+  "canonical_term": "prendre un café",
+  "part_of_speech": "phrase",
+  "sense": "đi uống cà phê",
+  "phonetic": "/pʁɑ̃dʁ œ̃ kafe/",
+  "example": {
+    "target": "On va prendre un café après le travail?",
+    "native": "Sau giờ làm chúng ta đi uống cà phê nhé?"
+  },
+  "topic": "socializing",
+  "difficulty": "B1",
+  "target_language": "fr",
+  "native_language": "vi"
+}

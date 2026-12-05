@@ -1,0 +1,14 @@
+{
+  "overall": 80,
+  "band": "CLOSE",
+  "confidence": 0.8,
+  "words": [
+    {
+      "text": "cup",
+      "score": 80,
+      "phonemes": [
+        { "expected": "k", "heard": "k", "score": 80 }
+      ]
+    }
+  ]
+}

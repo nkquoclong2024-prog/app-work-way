@@ -1,0 +1,125 @@
+CREATE TABLE asks (
+    seq INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    processing_mode TEXT NOT NULL CHECK (processing_mode IN ('OFFLINE', 'CLOUD')),
+    status TEXT NOT NULL CHECK (
+        status IN ('QUEUED', 'IN_FLIGHT', 'COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED')
+    ),
+    question_text TEXT,
+    audio_uri TEXT,
+    photo_uri TEXT,
+    scenario_id TEXT REFERENCES scenario_sessions(id) ON DELETE SET NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    created_at_utc_ms INTEGER NOT NULL,
+    expires_at_utc_ms INTEGER,
+    updated_at_utc_ms INTEGER NOT NULL
+);
+
+CREATE INDEX idx_asks_track_status ON asks(track_id, status, seq ASC);
+CREATE INDEX idx_asks_status_expires ON asks(status, expires_at_utc_ms, seq ASC);
+
+insertAsk:
+INSERT INTO asks (
+    id,
+    track_id,
+    processing_mode,
+    status,
+    question_text,
+    audio_uri,
+    photo_uri,
+    scenario_id,
+    idempotency_key,
+    created_at_utc_ms,
+    expires_at_utc_ms,
+    updated_at_utc_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectAskById:
+SELECT a.*
+FROM asks a
+INNER JOIN tracks t ON t.id = a.track_id
+WHERE a.id = ? AND t.learner_id = ?;
+
+selectActiveQueuedAsksByLearner:
+SELECT a.*
+FROM asks a
+INNER JOIN tracks t ON t.id = a.track_id
+WHERE t.learner_id = ?
+  AND a.status = 'QUEUED'
+  AND (a.expires_at_utc_ms IS NULL OR a.expires_at_utc_ms > ?)
+ORDER BY a.created_at_utc_ms ASC, a.seq ASC;
+
+selectActiveQueuedAsksByTrack:
+SELECT a.*
+FROM asks a
+INNER JOIN tracks t ON t.id = a.track_id
+WHERE t.learner_id = ?
+  AND a.track_id = ?
+  AND a.status = 'QUEUED'
+  AND (a.expires_at_utc_ms IS NULL OR a.expires_at_utc_ms > ?)
+ORDER BY a.created_at_utc_ms ASC, a.seq ASC;
+
+selectExpiredQueuedAskIds:
+SELECT a.id
+FROM asks a
+INNER JOIN tracks t ON t.id = a.track_id
+WHERE t.learner_id = ?
+  AND a.status = 'QUEUED'
+  AND a.expires_at_utc_ms IS NOT NULL
+  AND a.expires_at_utc_ms <= ?
+ORDER BY a.created_at_utc_ms ASC, a.seq ASC;
+
+markExpiredQueuedAsks:
+UPDATE asks
+SET status = 'EXPIRED',
+    updated_at_utc_ms = ?
+WHERE status = 'QUEUED'
+  AND expires_at_utc_ms IS NOT NULL
+  AND expires_at_utc_ms <= ?
+  AND track_id IN (SELECT id FROM tracks WHERE learner_id = ?);
+
+countActiveQueuedAsksByLearner:
+SELECT COUNT(*)
+FROM asks a
+INNER JOIN tracks t ON t.id = a.track_id
+WHERE t.learner_id = ?
+  AND a.status = 'QUEUED'
+  AND (a.expires_at_utc_ms IS NULL OR a.expires_at_utc_ms > ?);
+
+updateAskStatus:
+UPDATE asks
+SET status = ?,
+    updated_at_utc_ms = ?
+WHERE id = ?;
+
+updateAskToQueued:
+UPDATE asks
+SET status = 'QUEUED',
+    expires_at_utc_ms = ?,
+    updated_at_utc_ms = ?
+WHERE id = ?;
+
+transitionQueuedAskToInFlight:
+UPDATE asks
+SET status = 'IN_FLIGHT',
+    updated_at_utc_ms = ?
+WHERE id = ? AND status = 'QUEUED';
+
+markInFlightCloudAsksCancelled:
+UPDATE asks
+SET status = 'CANCELLED',
+    updated_at_utc_ms = ?
+WHERE processing_mode = 'CLOUD'
+  AND status = 'IN_FLIGHT'
+  AND track_id IN (SELECT id FROM tracks WHERE learner_id = ?);
+
+deleteAskById:
+DELETE FROM asks
+WHERE id = ?;
+
+deleteQueuedAskById:
+DELETE FROM asks
+WHERE id = ?
+  AND status = 'QUEUED'
+  AND track_id IN (SELECT id FROM tracks WHERE learner_id = ?);

@@ -1,0 +1,23 @@
+{
+  "response_id": "resp-01j9k0c3d4e5f6g7h8i9j0k1l2",
+  "ask_id": "ask-01j9k0c3d4e5f6g7h8i9j0k1l2",
+  "native_language": "vi",
+  "target_language": "ja",
+  "processing_mode": "OFFLINE",
+  "confidence": 0.89,
+  "is_low_confidence": false,
+  "model_version": "gemma4-e2b-it-0.1",
+  "segments": [
+    {
+      "seq": 0,
+      "lang": "ja",
+      "text": "いらっしゃいませ。ご注文はお決まりですか？"
+    },
+    {
+      "seq": 1,
+      "lang": "vi",
+      "text": "Nghĩa là: Chào mừng quý khách, bạn đã chọn được món chưa?"
+    }
+  ],
+  "follow_up_suggestion": null
+}

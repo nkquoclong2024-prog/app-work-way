@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wordway.app/contracts/schemas/card-candidate.schema.json",
+  "title": "CardCandidate",
+  "description": "Canonical F-10 structured vocabulary CardCandidate extracted in background pass 2 from an Ask/Response (ADR-0005, GLOSSARY.md). Becomes a Card only when saved.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "term",
+    "canonical_term",
+    "part_of_speech",
+    "sense",
+    "phonetic",
+    "example",
+    "topic",
+    "difficulty",
+    "target_language",
+    "native_language"
+  ],
+  "properties": {
+    "term": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Surface target-language word or phrase taught by the Card (Term)."
+    },
+    "canonical_term": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(?:.*\\S)?$",
+      "not": {
+        "pattern": "[A-ZÀ-ÖØ-ÞĀĂĄĆĈĊČĎĐĒĔĖĘĚĜĞĠĢĤĦĨĪĬĮİĲĴĶĹĻĽĿŁŃŅŇŊŌŎŐŒŔŖŘŚŜŞŠŢŤŦŨŪŬŮŰŲŴŶŸŹŻŽƁƂƄƆƇƉ-ƋƎ-ƑƓƔƖ-ƘƜƝƟƠƢƤƦƧƩƬƮƯƱ-ƳƵƷƸƼǄǇǊǍǏǑǓǕǗǙǛǞǠǢǤǦǨǪǬǮǱǴǶ-ǸǺǼǾȀȂȄȆȈȊȌȎȐȒȔȖȘȚȜȞȠȢȤȦȨȪȬȮȰȲȺȻȽȾɁɃ-ɆɈɊɌɎḀḂḄḆḈḊḌḎḐḒḔḖḘḚḜḞḠḢḤḦḨḪḬḮḰḲḴḶḸḺḼḾṀṂṄṆṈṊṌṎṐṒṔṖṘṚṜṞṠṢṤṦṨṪṬṮṰṲṴṶṸṺṼṾẀẂẄẆẈẊẌẎẐẒẔẞẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸỺỼỾＡ-Ｚ]"
+      },
+      "description": "Trimmed, lowercased normalized Term (with language-appropriate leading articles stripped) used with part_of_speech for Track-scoped deduplication (EC-11)."
+    },
+    "part_of_speech": {
+      "$ref": "#/$defs/PartOfSpeech",
+      "description": "Grammatical part of speech paired with canonical_term for Card identity."
+    },
+    "sense": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Specific meaning of the Term in context in native_language (Sense)."
+    },
+    "phonetic": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Pronunciation guide (IPA, furigana/romaji, hangul/romanization, or pinyin)."
+    },
+    "example": {
+      "$ref": "#/$defs/CardExample",
+      "description": "Contextual bilingual example sentence tailored to the Track's Level (F-10, F-12)."
+    },
+    "topic": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Semantic Topic category assigned to the Card (editable by Learner, used for filtering and on-device Discover ranking)."
+    },
+    "difficulty": {
+      "$ref": "#/$defs/Difficulty",
+      "description": "Estimated CEFR Difficulty of the Term (A1-C2, editable by Learner)."
+    },
+    "target_language": {
+      "$ref": "#/$defs/TargetLanguageCode",
+      "description": "Target language code of the Term."
+    },
+    "native_language": {
+      "$ref": "#/$defs/LanguageCode",
+      "description": "Native language code of the Sense and example translation."
+    },
+    "confidence": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Optional extraction confidence score in [0.0, 1.0]."
+    }
+  },
+  "$defs": {
+    "LanguageCode": {
+      "type": "string",
+      "enum": ["vi", "en", "ja", "ko", "zh", "fr"]
+    },
+    "TargetLanguageCode": {
+      "type": "string",
+      "enum": ["en", "ja", "ko", "zh", "fr"]
+    },
+    "Difficulty": {
+      "type": "string",
+      "enum": ["A1", "A2", "B1", "B2", "C1", "C2"]
+    },
+    "PartOfSpeech": {
+      "type": "string",
+      "enum": [
+        "noun",
+        "verb",
+        "adjective",
+        "adverb",
+        "phrase",
+        "interjection",
+        "preposition",
+        "conjunction",
+        "pronoun",
+        "numeral",
+        "other"
+      ]
+    },
+    "CardExample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target", "native"],
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Example sentence in target_language."
+        },
+        "native": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Translation of the example sentence in native_language."
+        }
+      }
+    }
+  }
+}

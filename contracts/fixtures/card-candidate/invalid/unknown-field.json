@@ -1,0 +1,16 @@
+{
+  "term": "cup",
+  "canonical_term": "cup",
+  "part_of_speech": "noun",
+  "sense": "cái cốc",
+  "phonetic": "/kʌp/",
+  "example": {
+    "target": "This is a cup.",
+    "native": "Đây là một cái cốc."
+  },
+  "topic": "food_and_drink",
+  "difficulty": "A1",
+  "target_language": "en",
+  "native_language": "vi",
+  "translation": "must use sense, not translation"
+}

@@ -1,0 +1,33 @@
+{
+  "response_id": "resp-01j9k0a1b2c3d4e5f6g7h8i9j0",
+  "ask_id": "ask-01j9k0a1b2c3d4e5f6g7h8i9j0",
+  "native_language": "vi",
+  "target_language": "en",
+  "processing_mode": "OFFLINE",
+  "confidence": 0.94,
+  "is_low_confidence": false,
+  "model_version": "gemma4-e2b-it-0.1",
+  "segments": [
+    {
+      "seq": 0,
+      "lang": "vi",
+      "text": "Đây là một chiếc cốc, trong tiếng Anh gọi là"
+    },
+    {
+      "seq": 1,
+      "lang": "en",
+      "text": "cup"
+    },
+    {
+      "seq": 2,
+      "lang": "vi",
+      "text": ". Ví dụ:"
+    },
+    {
+      "seq": 3,
+      "lang": "en",
+      "text": "Can I have a cup of hot tea?"
+    }
+  ],
+  "follow_up_suggestion": "Bạn có thể hỏi thêm về chất liệu hoặc kích cỡ của chiếc cốc."
+}

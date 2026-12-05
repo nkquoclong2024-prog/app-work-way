@@ -1,0 +1,196 @@
+CREATE TABLE cards (
+    id TEXT NOT NULL PRIMARY KEY,
+    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    term TEXT NOT NULL CHECK (length(trim(term)) > 0),
+    canonical_term TEXT NOT NULL CHECK (length(trim(canonical_term)) > 0),
+    part_of_speech TEXT NOT NULL CHECK (
+        part_of_speech IN (
+            'NOUN',
+            'VERB',
+            'ADJECTIVE',
+            'ADVERB',
+            'PHRASE',
+            'INTERJECTION',
+            'PREPOSITION',
+            'CONJUNCTION',
+            'PRONOUN',
+            'NUMERAL',
+            'OTHER'
+        )
+    ),
+    sense TEXT CHECK (sense IS NULL OR length(trim(sense)) > 0),
+    phonetic TEXT,
+    example TEXT,
+    topic_id TEXT REFERENCES topics(id) ON DELETE SET NULL,
+    trip_id TEXT REFERENCES trips(id) ON DELETE SET NULL,
+    difficulty TEXT CHECK (difficulty IS NULL OR difficulty IN ('A1', 'A2', 'B1', 'B2', 'C1', 'C2')),
+    completeness TEXT NOT NULL CHECK (completeness IN ('COMPLETE', 'INCOMPLETE')),
+    origin TEXT NOT NULL CHECK (origin IN ('AI', 'MANUAL', 'MOMENT')),
+    is_learner_edited INTEGER NOT NULL DEFAULT 0 CHECK (is_learner_edited IN (0, 1)),
+    source_sender TEXT,
+    stability REAL NOT NULL DEFAULT 0.0 CHECK (stability >= 0.0),
+    difficulty_fsrs REAL NOT NULL DEFAULT 0.0 CHECK (difficulty_fsrs >= 0.0),
+    interval_days INTEGER NOT NULL DEFAULT 0 CHECK (interval_days >= 0),
+    due_local_day TEXT NOT NULL CHECK (length(due_local_day) = 10),
+    last_review_local_day TEXT CHECK (last_review_local_day IS NULL OR length(last_review_local_day) = 10),
+    last_interval_advanced_local_day TEXT CHECK (
+        last_interval_advanced_local_day IS NULL OR length(last_interval_advanced_local_day) = 10
+    ),
+    total_recalls INTEGER NOT NULL DEFAULT 0 CHECK (total_recalls >= 0),
+    has_non_pronunciation_pass INTEGER NOT NULL DEFAULT 0 CHECK (has_non_pronunciation_pass IN (0, 1)),
+    mastery TEXT NOT NULL DEFAULT 'NEW' CHECK (mastery IN ('NEW', 'LEARNING', 'MASTERED')),
+    created_at_utc_ms INTEGER NOT NULL,
+    updated_at_utc_ms INTEGER NOT NULL
+);
+
+CREATE INDEX idx_cards_track_id ON cards(track_id);
+CREATE INDEX idx_cards_track_canonical_pos ON cards(track_id, canonical_term, part_of_speech);
+CREATE INDEX idx_cards_track_due ON cards(track_id, completeness, due_local_day);
+CREATE INDEX idx_cards_track_trip ON cards(track_id, trip_id);
+CREATE INDEX idx_cards_track_topic ON cards(track_id, topic_id);
+
+insertCard:
+INSERT INTO cards (
+    id,
+    track_id,
+    term,
+    canonical_term,
+    part_of_speech,
+    sense,
+    phonetic,
+    example,
+    topic_id,
+    trip_id,
+    difficulty,
+    completeness,
+    origin,
+    is_learner_edited,
+    source_sender,
+    stability,
+    difficulty_fsrs,
+    interval_days,
+    due_local_day,
+    last_review_local_day,
+    last_interval_advanced_local_day,
+    total_recalls,
+    has_non_pronunciation_pass,
+    mastery,
+    created_at_utc_ms,
+    updated_at_utc_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectCardById:
+SELECT *
+FROM cards
+WHERE id = ?;
+
+selectCardByIdAndTrack:
+SELECT *
+FROM cards
+WHERE id = ? AND track_id = ?;
+
+selectCardsByTrack:
+SELECT *
+FROM cards
+WHERE track_id = ?
+ORDER BY created_at_utc_ms DESC, id ASC;
+
+selectFilteredCardsByTrack:
+SELECT *
+FROM cards
+WHERE track_id = :trackId
+  AND (:tripId IS NULL OR trip_id = :tripId)
+  AND (:topicId IS NULL OR topic_id = :topicId)
+  AND (:mastery IS NULL OR mastery = :mastery)
+  AND (:completeness IS NULL OR completeness = :completeness)
+ORDER BY created_at_utc_ms DESC, id ASC;
+
+countCardsByTrack:
+SELECT COUNT(*)
+FROM cards
+WHERE track_id = ?;
+
+countMasteredCardsByTrack:
+SELECT COUNT(*)
+FROM cards
+WHERE track_id = ?
+  AND completeness = 'COMPLETE'
+  AND mastery = 'MASTERED';
+
+selectCardsByTrackAndCanonicalTerm:
+SELECT *
+FROM cards
+WHERE track_id = ?
+  AND canonical_term = ?
+ORDER BY created_at_utc_ms ASC, id ASC;
+
+selectCompleteCardsByTrackCanonicalAndPos:
+SELECT *
+FROM cards
+WHERE track_id = ?
+  AND canonical_term = ?
+  AND part_of_speech = ?
+  AND completeness = 'COMPLETE'
+ORDER BY created_at_utc_ms ASC, id ASC;
+
+selectCompleteCardsByTrack:
+SELECT *
+FROM cards
+WHERE track_id = ?
+  AND completeness = 'COMPLETE'
+ORDER BY created_at_utc_ms DESC, id ASC;
+
+selectDueCompleteCardsByTrack:
+SELECT *
+FROM cards
+WHERE track_id = ?
+  AND completeness = 'COMPLETE'
+  AND (mastery = 'NEW' OR due_local_day <= ?)
+ORDER BY due_local_day ASC, created_at_utc_ms ASC, id ASC;
+
+selectPublicMomentEligibleCardsByTrack:
+SELECT *
+FROM cards
+WHERE track_id = ?
+  AND completeness = 'COMPLETE'
+  AND origin != 'MANUAL'
+ORDER BY created_at_utc_ms DESC, id ASC;
+
+updateCardContent:
+UPDATE cards
+SET term = ?,
+    canonical_term = ?,
+    part_of_speech = ?,
+    sense = ?,
+    phonetic = ?,
+    example = ?,
+    topic_id = ?,
+    trip_id = ?,
+    difficulty = ?,
+    completeness = ?,
+    is_learner_edited = ?,
+    updated_at_utc_ms = ?
+WHERE id = ? AND track_id = ?;
+
+updateCardSchedule:
+UPDATE cards
+SET stability = ?,
+    difficulty_fsrs = ?,
+    interval_days = ?,
+    due_local_day = ?,
+    last_review_local_day = ?,
+    last_interval_advanced_local_day = ?,
+    total_recalls = ?,
+    has_non_pronunciation_pass = ?,
+    mastery = ?,
+    updated_at_utc_ms = ?
+WHERE id = ? AND track_id = ?;
+
+touchCardUpdatedAt:
+UPDATE cards
+SET updated_at_utc_ms = ?
+WHERE id = ? AND track_id = ?;
+
+deleteCardById:
+DELETE FROM cards
+WHERE id = ? AND track_id = ?;

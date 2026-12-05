@@ -1,0 +1,44 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+*.iml
+
+# Mobile / Gradle / Android / Xcode
+mobile/.gradle/
+mobile/build/
+mobile/**/build/
+mobile/local.properties
+mobile/.kotlin/
+mobile/iosApp/DerivedData/
+mobile/iosApp/*.xcworkspace/xcuserdata/
+mobile/iosApp/*.xcodeproj/xcuserdata/
+mobile/iosApp/Pods/
+
+# Server / Node / pnpm
+node_modules/
+**/node_modules/
+**/dist/
+**/coverage/
+*.tsbuildinfo
+
+# Inference / Python
+inference/.venv/
+.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+
+# Environment secrets
+.env
+.env.*
+!.env.example

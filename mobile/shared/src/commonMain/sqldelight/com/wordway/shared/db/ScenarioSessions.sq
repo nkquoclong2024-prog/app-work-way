@@ -1,0 +1,55 @@
+CREATE TABLE scenario_sessions (
+    id TEXT NOT NULL PRIMARY KEY,
+    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    scenario_code TEXT NOT NULL CHECK (length(trim(scenario_code)) > 0),
+    turn_count INTEGER NOT NULL DEFAULT 0 CHECK (turn_count >= 0),
+    status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'COMPLETED', 'ABANDONED')),
+    started_at_utc_ms INTEGER NOT NULL,
+    updated_at_utc_ms INTEGER NOT NULL
+);
+
+CREATE INDEX idx_scenario_sessions_track_status ON scenario_sessions(track_id, status, updated_at_utc_ms DESC);
+
+insertScenarioSession:
+INSERT INTO scenario_sessions (
+    id,
+    track_id,
+    scenario_code,
+    turn_count,
+    status,
+    started_at_utc_ms,
+    updated_at_utc_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+selectScenarioSessionById:
+SELECT s.*
+FROM scenario_sessions s
+INNER JOIN tracks t ON t.id = s.track_id
+WHERE s.id = ? AND t.learner_id = ?;
+
+selectScenarioSessionByIdAndTrack:
+SELECT *
+FROM scenario_sessions
+WHERE id = ? AND track_id = ?;
+
+selectScenarioSessionsByTrack:
+SELECT *
+FROM scenario_sessions
+WHERE track_id = ?
+ORDER BY started_at_utc_ms DESC, id ASC;
+
+incrementScenarioTurnCount:
+UPDATE scenario_sessions
+SET turn_count = turn_count + 1,
+    updated_at_utc_ms = ?
+WHERE id = ?;
+
+updateScenarioSessionStatus:
+UPDATE scenario_sessions
+SET status = ?,
+    updated_at_utc_ms = ?
+WHERE id = ?;
+
+deleteScenarioSessionById:
+DELETE FROM scenario_sessions
+WHERE id = ?;

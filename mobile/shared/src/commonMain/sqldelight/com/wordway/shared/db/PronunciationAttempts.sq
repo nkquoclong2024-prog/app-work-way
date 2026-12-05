@@ -1,0 +1,46 @@
+CREATE TABLE pronunciation_attempts (
+    id TEXT NOT NULL PRIMARY KEY,
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    band TEXT NOT NULL CHECK (
+        band IN (
+            'GOOD',
+            'CLOSE',
+            'NEEDS_PRACTICE'
+        )
+    ),
+    assessment_json TEXT,
+    model_version TEXT,
+    audio_uri TEXT,
+    recall_id TEXT REFERENCES recalls(id) ON DELETE SET NULL,
+    recorded_at_utc_ms INTEGER NOT NULL,
+    recorded_local_day TEXT NOT NULL CHECK (length(recorded_local_day) = 10)
+);
+
+CREATE INDEX idx_pron_attempts_card_track_time ON pronunciation_attempts(card_id, track_id, recorded_at_utc_ms ASC);
+CREATE INDEX idx_pron_attempts_track_day ON pronunciation_attempts(track_id, recorded_local_day);
+
+insertPronunciationAttempt:
+INSERT INTO pronunciation_attempts (
+    id,
+    card_id,
+    track_id,
+    band,
+    assessment_json,
+    model_version,
+    audio_uri,
+    recall_id,
+    recorded_at_utc_ms,
+    recorded_local_day
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectPronunciationAttemptsByCardAndTrack:
+SELECT *
+FROM pronunciation_attempts
+WHERE card_id = ? AND track_id = ?
+ORDER BY recorded_at_utc_ms ASC, rowid ASC;
+
+reassignPronunciationAttemptsToCard:
+UPDATE pronunciation_attempts
+SET card_id = ?
+WHERE card_id = ?;
