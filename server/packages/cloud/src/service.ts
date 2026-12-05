@@ -19,7 +19,12 @@ import {
   isValidUuid,
   type AdminAuthVerifier,
   type AppAttestationVerifier,
+  type AttestationVerificationContext,
 } from "./security.js";
+import {
+  InMemoryCloudStateStore,
+  type CloudStateStore,
+} from "./state-store.js";
 import type {
   AdminMetricBucket,
   AdminMetricsResponse,
@@ -31,7 +36,6 @@ import type {
   CloudConfigResponse,
   CloudErrorCode,
   CloudErrorResponse,
-  DailyQuotaStatus,
   FeedbackAcceptedResponse,
   FeedbackRequest,
   MetricsEndpointName,
@@ -41,7 +45,9 @@ export interface DeviceHeaders {
   readonly deviceId: string;
   readonly appVersion: string;
   readonly attestation: string;
+  readonly attestationPlatform?: string;
   readonly idempotencyKey?: string;
+  readonly clientIp?: string;
 }
 
 export interface ServiceResult<T> {
@@ -49,11 +55,10 @@ export interface ServiceResult<T> {
   readonly body: T | CloudErrorResponse;
 }
 
-interface DeviceQuotaUsage {
-  readonly dayUtc: string;
-  readonly firstSeenDayUtc: string;
-  asksUsed: number;
-  pamUsed: number;
+export interface CloudRateLimitConfig {
+  readonly perIpLimit: number;
+  readonly perDeviceLimit: number;
+  readonly windowMs: number;
 }
 
 interface AnonymousMetricSample {
@@ -70,9 +75,20 @@ export interface CloudServiceOptions {
   readonly attestationVerifier?: AppAttestationVerifier;
   readonly adminAuthVerifier?: AdminAuthVerifier;
   readonly backend?: CloudInferenceBackend;
+  readonly stateStore?: CloudStateStore;
   readonly initialConfig?: AdminRuntimeConfig;
+  readonly rateLimits?: Partial<CloudRateLimitConfig>;
+  readonly idempotencyTtlSeconds?: number;
   readonly clock?: () => Date;
 }
+
+const DEFAULT_RATE_LIMITS: CloudRateLimitConfig = {
+  perIpLimit: 120,
+  perDeviceLimit: 60,
+  windowMs: 60_000,
+};
+
+const DEFAULT_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
 
 const DEFAULT_RUNTIME_CONFIG: AdminRuntimeConfig = {
   default_daily_asks: 30,
@@ -102,11 +118,6 @@ function utcDateKey(now: Date): string {
   return now.toISOString().slice(0, 10);
 }
 
-function nextUtcMidnightIso(now: Date): string {
-  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
-  return next.toISOString();
-}
-
 function percentile(values: readonly number[], pct: number): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
@@ -123,13 +134,13 @@ export class CloudService {
   private readonly attestationVerifier: AppAttestationVerifier;
   private readonly adminAuthVerifier: AdminAuthVerifier;
   private readonly backend: CloudInferenceBackend;
+  private readonly stateStore: CloudStateStore;
+  private readonly rateLimits: CloudRateLimitConfig;
+  private readonly idempotencyTtlSeconds: number;
   private readonly clock: () => Date;
 
   private runtimeConfig: AdminRuntimeConfig;
   private configUpdatedAtUtc: string;
-  private readonly deviceUsage = new Map<string, DeviceQuotaUsage>();
-  private readonly idempotencyAskCache = new Map<string, CloudAskJobResult>();
-  private readonly idempotencyPamCache = new Map<string, PronunciationAssessmentContract>();
   private readonly inFlightAsks = new Map<string, AbortController>();
   private readonly anonymousMetrics: AnonymousMetricSample[] = [];
   private readonly storedFeedback: Array<{
@@ -152,6 +163,13 @@ export class CloudService {
         "admin-dev-token": { subject: "admin@wordway.local", role: "ADMIN" },
       });
     this.backend = options.backend ?? createDeterministicMultilingualBackend();
+    this.stateStore = options.stateStore ?? new InMemoryCloudStateStore();
+    this.rateLimits = {
+      perIpLimit: options.rateLimits?.perIpLimit ?? DEFAULT_RATE_LIMITS.perIpLimit,
+      perDeviceLimit: options.rateLimits?.perDeviceLimit ?? DEFAULT_RATE_LIMITS.perDeviceLimit,
+      windowMs: options.rateLimits?.windowMs ?? DEFAULT_RATE_LIMITS.windowMs,
+    };
+    this.idempotencyTtlSeconds = options.idempotencyTtlSeconds ?? DEFAULT_IDEMPOTENCY_TTL_SECONDS;
     this.clock = options.clock ?? (() => new Date());
     this.runtimeConfig = options.initialConfig ?? DEFAULT_RUNTIME_CONFIG;
     this.configUpdatedAtUtc = this.clock().toISOString();
@@ -164,6 +182,20 @@ export class CloudService {
     };
   }
 
+  async loadRuntimeConfig(): Promise<AdminRuntimeConfigResponse> {
+    const persisted = await this.stateStore.getRuntimeConfig();
+    if (persisted) {
+      this.runtimeConfig = persisted.config;
+      this.configUpdatedAtUtc = persisted.updated_at_utc;
+      return persisted;
+    }
+    return this.getCurrentRuntimeConfig();
+  }
+
+  async close(): Promise<void> {
+    await this.stateStore.close();
+  }
+
   getStoredFeedbackCount(): number {
     return this.storedFeedback.length;
   }
@@ -174,25 +206,26 @@ export class CloudService {
 
   async getCloudConfig(headers: Partial<DeviceHeaders>): Promise<ServiceResult<CloudConfigResponse>> {
     const startMs = Date.now();
-    const authErr = await this.validateDeviceHeaders(headers, false);
+    const activeConfig = (await this.loadRuntimeConfig()).config;
+    const authErr = await this.validateDeviceHeaders(headers, false, activeConfig);
     if (authErr) {
       this.recordMetric("/config", "config", headers.appVersion ?? null, Date.now() - startMs, true, 0);
       return authErr;
     }
 
     const deviceId = (headers.deviceId ?? "").trim().toLowerCase();
-    const quota = this.computeQuotaStatus(deviceId);
+    const quota = await this.stateStore.getDailyQuotaStatus(deviceId, activeConfig, this.clock());
     this.recordMetric("/config", "config", headers.appVersion ?? null, Date.now() - startMs, false, 0);
 
     return {
       statusCode: 200,
       body: {
-        min_api_version: this.runtimeConfig.min_api_version,
-        min_app_version: this.runtimeConfig.min_app_version,
-        max_request_bytes: this.runtimeConfig.max_request_bytes,
+        min_api_version: activeConfig.min_api_version,
+        min_app_version: activeConfig.min_app_version,
+        max_request_bytes: activeConfig.max_request_bytes,
         daily_quota: quota,
-        device_tier_thresholds: this.runtimeConfig.device_tier_thresholds,
-        model_packs: this.runtimeConfig.model_packs,
+        device_tier_thresholds: activeConfig.device_tier_thresholds,
+        model_packs: activeConfig.model_packs,
       },
     };
   }
@@ -204,18 +237,19 @@ export class CloudService {
   ): Promise<ServiceResult<CloudAskJobResult>> {
     const startMs = Date.now();
     try {
-      const authErr = await this.validateDeviceHeaders(headers, true);
+      const activeConfig = (await this.loadRuntimeConfig()).config;
+      const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
       if (authErr) {
         this.recordMetric("/asks", "gateway", headers.appVersion ?? null, Date.now() - startMs, true, 0);
         return authErr;
       }
 
-      if (payloadBytes > this.runtimeConfig.max_request_bytes) {
+      if (payloadBytes > activeConfig.max_request_bytes) {
         this.recordMetric("/asks", "gateway", headers.appVersion ?? null, Date.now() - startMs, true, 0);
         return errorResult(
           413,
           "PAYLOAD_TOO_LARGE",
-          `Payload ${payloadBytes} exceeds max_request_bytes (${this.runtimeConfig.max_request_bytes}).`,
+          `Payload ${payloadBytes} exceeds max_request_bytes (${activeConfig.max_request_bytes}).`,
         );
       }
 
@@ -223,17 +257,24 @@ export class CloudService {
         return errorResult(400, "BAD_REQUEST", "Either question_text or audio is required.");
       }
 
+      const now = this.clock();
       const deviceId = (headers.deviceId ?? "").trim().toLowerCase();
       const idempotencyKey = `${deviceId}:${(headers.idempotencyKey ?? "").trim()}`;
-      const cached = this.idempotencyAskCache.get(idempotencyKey);
+      const cached = await this.stateStore.getIdempotentAsk(idempotencyKey, now);
       if (cached) {
         return { statusCode: 200, body: cached };
       }
 
-      const quota = this.computeQuotaStatus(deviceId);
-      if (quota.asks_remaining <= 0) {
+      const quotaCheck = await this.stateStore.consumeDailyAskQuota(deviceId, activeConfig, now);
+      if (!quotaCheck.allowed) {
         this.recordMetric("/asks", "gateway", headers.appVersion ?? null, Date.now() - startMs, true, 0);
-        return errorResult(429, "QUOTA_EXCEEDED", "Daily Cloud Ask quota exceeded (F-40).", null, 3600);
+        return errorResult(
+          429,
+          "QUOTA_EXCEEDED",
+          "Daily Cloud Ask quota exceeded (F-40).",
+          null,
+          quotaCheck.retryAfterSeconds,
+        );
       }
 
       const abortController = new AbortController();
@@ -243,8 +284,12 @@ export class CloudService {
           ...input,
           signal: abortController.signal,
         });
-        this.incrementAskUsage(deviceId);
-        this.idempotencyAskCache.set(idempotencyKey, result);
+        await this.stateStore.setIdempotentAsk(
+          idempotencyKey,
+          result,
+          this.idempotencyTtlSeconds,
+          now,
+        );
         this.recordMetric(
           "/asks",
           result.response.model_version,
@@ -255,6 +300,7 @@ export class CloudService {
         );
         return { statusCode: 200, body: result };
       } catch (err) {
+        await this.stateStore.refundDailyAskQuota(deviceId, now);
         this.recordMetric("/asks", "inference", headers.appVersion ?? null, Date.now() - startMs, true, 0);
         if (err instanceof CloudInferenceError) {
           return errorResult(err.statusCode, err.code, err.message, null, err.retryAfterSeconds);
@@ -272,7 +318,8 @@ export class CloudService {
     headers: Partial<DeviceHeaders>,
     askId: string,
   ): Promise<ServiceResult<CancelAskResponse>> {
-    const authErr = await this.validateDeviceHeaders(headers, true);
+    const activeConfig = (await this.loadRuntimeConfig()).config;
+    const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
     if (authErr) {
       return authErr;
     }
@@ -308,7 +355,8 @@ export class CloudService {
   ): Promise<ServiceResult<PronunciationAssessmentContract>> {
     const startMs = Date.now();
     try {
-      const authErr = await this.validateDeviceHeaders(headers, true);
+      const activeConfig = (await this.loadRuntimeConfig()).config;
+      const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
       if (authErr) {
         this.recordMetric(
           "/pronunciation-assessments",
@@ -325,15 +373,16 @@ export class CloudService {
         return errorResult(400, "BAD_REQUEST", "reference_term must be non-empty.");
       }
 
+      const now = this.clock();
       const deviceId = (headers.deviceId ?? "").trim().toLowerCase();
       const idempotencyKey = `${deviceId}:${(headers.idempotencyKey ?? "").trim()}`;
-      const cached = this.idempotencyPamCache.get(idempotencyKey);
+      const cached = await this.stateStore.getIdempotentPam(idempotencyKey, now);
       if (cached) {
         return { statusCode: 200, body: cached };
       }
 
-      const quota = this.computeQuotaStatus(deviceId);
-      if (quota.pam_remaining <= 0) {
+      const quotaCheck = await this.stateStore.consumeDailyPamQuota(deviceId, activeConfig, now);
+      if (!quotaCheck.allowed) {
         this.recordMetric(
           "/pronunciation-assessments",
           "gateway",
@@ -342,13 +391,23 @@ export class CloudService {
           true,
           0,
         );
-        return errorResult(429, "QUOTA_EXCEEDED", "Daily Cloud PAM quota exceeded.", null, 3600);
+        return errorResult(
+          429,
+          "QUOTA_EXCEEDED",
+          "Daily Cloud PAM quota exceeded.",
+          null,
+          quotaCheck.retryAfterSeconds,
+        );
       }
 
       try {
         const result = await this.backend.runPronunciationAssessment(input);
-        this.incrementPamUsage(deviceId);
-        this.idempotencyPamCache.set(idempotencyKey, result.assessment);
+        await this.stateStore.setIdempotentPam(
+          idempotencyKey,
+          result.assessment,
+          this.idempotencyTtlSeconds,
+          now,
+        );
         this.recordMetric(
           "/pronunciation-assessments",
           result.assessment.model_version,
@@ -359,6 +418,7 @@ export class CloudService {
         );
         return { statusCode: 200, body: result.assessment };
       } catch (err) {
+        await this.stateStore.refundDailyPamQuota(deviceId, now);
         this.recordMetric(
           "/pronunciation-assessments",
           "pam-inference",
@@ -382,7 +442,8 @@ export class CloudService {
     payload: FeedbackRequest,
   ): Promise<ServiceResult<FeedbackAcceptedResponse>> {
     const startMs = Date.now();
-    const authErr = await this.validateDeviceHeaders(headers, true);
+    const activeConfig = (await this.loadRuntimeConfig()).config;
+    const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
     if (authErr) {
       return authErr;
     }
@@ -415,12 +476,12 @@ export class CloudService {
     };
   }
 
-  updateAdminRuntimeConfig(
+  async updateAdminRuntimeConfig(
     authorizationHeader: string | undefined,
     idempotencyKey: string | undefined,
     update: AdminRuntimeConfig,
-  ): ServiceResult<AdminRuntimeConfigResponse> {
-    const adminErr = this.validateAdminAuth(authorizationHeader);
+  ): Promise<ServiceResult<AdminRuntimeConfigResponse>> {
+    const adminErr = await this.validateAdminAuth(authorizationHeader);
     if (adminErr) return adminErr;
 
     if (!idempotencyKey || idempotencyKey.trim().length < 8) {
@@ -437,18 +498,20 @@ export class CloudService {
       return errorResult(400, "BAD_REQUEST", "Invalid AdminRuntimeConfigUpdateRequest values.");
     }
 
-    this.runtimeConfig = update;
-    this.configUpdatedAtUtc = this.clock().toISOString();
+    const updated: AdminRuntimeConfigResponse = {
+      updated_at_utc: this.clock().toISOString(),
+      config: update,
+    };
+    this.runtimeConfig = updated.config;
+    this.configUpdatedAtUtc = updated.updated_at_utc;
+    await this.stateStore.setRuntimeConfig(updated);
     return {
       statusCode: 200,
-      body: {
-        updated_at_utc: this.configUpdatedAtUtc,
-        config: this.runtimeConfig,
-      },
+      body: updated,
     };
   }
 
-  getAdminMetrics(
+  async getAdminMetrics(
     authorizationHeader: string | undefined,
     query: {
       readonly fromDate: string;
@@ -457,8 +520,8 @@ export class CloudService {
       readonly modelVersion?: string;
       readonly endpoint?: MetricsEndpointName;
     },
-  ): ServiceResult<AdminMetricsResponse> {
-    const adminErr = this.validateAdminAuth(authorizationHeader);
+  ): Promise<ServiceResult<AdminMetricsResponse>> {
+    const adminErr = await this.validateAdminAuth(authorizationHeader);
     if (adminErr) return adminErr;
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(query.fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(query.toDate)) {
@@ -508,11 +571,13 @@ export class CloudService {
     return { statusCode: 200, body: { buckets } };
   }
 
-  private validateAdminAuth(authorizationHeader: string | undefined): ServiceResult<never> | null {
+  private async validateAdminAuth(
+    authorizationHeader: string | undefined,
+  ): Promise<ServiceResult<never> | null> {
     if (!authorizationHeader) {
       return errorResult(401, "ATTESTATION_REQUIRED", "Missing InternalAdminSso Bearer token.");
     }
-    const principal = this.adminAuthVerifier.verify(authorizationHeader);
+    const principal = await this.adminAuthVerifier.verify(authorizationHeader);
     if (!principal) {
       return errorResult(401, "ATTESTATION_INVALID", "Invalid or expired Admin Bearer token.");
     }
@@ -525,7 +590,28 @@ export class CloudService {
   private async validateDeviceHeaders(
     headers: Partial<DeviceHeaders>,
     requireIdempotencyKey: boolean,
+    activeConfig: AdminRuntimeConfig,
   ): Promise<ServiceResult<never> | null> {
+    const now = this.clock();
+    const clientIp = headers.clientIp?.trim();
+    if (clientIp) {
+      const ipLimit = await this.stateStore.checkRateLimit(
+        `ip:${clientIp}`,
+        this.rateLimits.perIpLimit,
+        this.rateLimits.windowMs,
+        now,
+      );
+      if (!ipLimit.allowed) {
+        return errorResult(
+          429,
+          "RATE_LIMITED",
+          "IP rate limit exceeded; retry after backoff (EC-25).",
+          null,
+          ipLimit.retryAfterSeconds,
+        );
+      }
+    }
+
     const deviceId = headers.deviceId?.trim() ?? "";
     const appVersion = headers.appVersion?.trim() ?? "";
     const attestation = headers.attestation?.trim() ?? "";
@@ -550,7 +636,12 @@ export class CloudService {
       }
     }
 
-    const attestResult = await this.attestationVerifier.verify(deviceId, attestation);
+    const attestContext: AttestationVerificationContext = {
+      ...(headers.attestationPlatform ? { platform: headers.attestationPlatform } : {}),
+      ...(appVersion ? { appVersion } : {}),
+      ...(clientIp ? { clientIp } : {}),
+    };
+    const attestResult = await this.attestationVerifier.verify(deviceId, attestation, attestContext);
     if (!attestResult.valid) {
       return errorResult(
         403,
@@ -559,70 +650,33 @@ export class CloudService {
       );
     }
 
-    if (compareSemver(appVersion, this.runtimeConfig.min_app_version) < 0) {
+    if (compareSemver(appVersion, activeConfig.min_app_version) < 0) {
       return errorResult(
         426,
         "API_VERSION_UNSUPPORTED",
-        `App version ${appVersion} is below min_app_version ${this.runtimeConfig.min_app_version}.`,
-        this.runtimeConfig.min_app_version,
+        `App version ${appVersion} is below min_app_version ${activeConfig.min_app_version}.`,
+        activeConfig.min_app_version,
+      );
+    }
+
+    const normalizedDeviceId = deviceId.toLowerCase();
+    const deviceLimit = await this.stateStore.checkRateLimit(
+      `device:${normalizedDeviceId}`,
+      this.rateLimits.perDeviceLimit,
+      this.rateLimits.windowMs,
+      now,
+    );
+    if (!deviceLimit.allowed) {
+      return errorResult(
+        429,
+        "RATE_LIMITED",
+        "Device rate limit exceeded; retry after backoff (EC-25).",
+        null,
+        deviceLimit.retryAfterSeconds,
       );
     }
 
     return null;
-  }
-
-  private getOrInitUsage(deviceId: string): DeviceQuotaUsage {
-    const today = utcDateKey(this.clock());
-    const existing = this.deviceUsage.get(deviceId);
-    if (!existing) {
-      const created: DeviceQuotaUsage = {
-        dayUtc: today,
-        firstSeenDayUtc: today,
-        asksUsed: 0,
-        pamUsed: 0,
-      };
-      this.deviceUsage.set(deviceId, created);
-      return created;
-    }
-    if (existing.dayUtc !== today) {
-      const reset: DeviceQuotaUsage = {
-        dayUtc: today,
-        firstSeenDayUtc: existing.firstSeenDayUtc,
-        asksUsed: 0,
-        pamUsed: 0,
-      };
-      this.deviceUsage.set(deviceId, reset);
-      return reset;
-    }
-    return existing;
-  }
-
-  private computeQuotaStatus(deviceId: string): DailyQuotaStatus {
-    const now = this.clock();
-    const usage = this.getOrInitUsage(deviceId);
-    const isFirstDay = usage.dayUtc === usage.firstSeenDayUtc;
-    const bonus = isFirstDay ? this.runtimeConfig.first_day_bonus_asks : 0;
-    const asksLimit = this.runtimeConfig.default_daily_asks + bonus;
-    const pamLimit = this.runtimeConfig.default_daily_pam;
-
-    return {
-      asks_limit: asksLimit,
-      asks_remaining: Math.max(0, asksLimit - usage.asksUsed),
-      first_day_bonus_asks: bonus,
-      pam_limit: pamLimit,
-      pam_remaining: Math.max(0, pamLimit - usage.pamUsed),
-      resets_at_utc: nextUtcMidnightIso(now),
-    };
-  }
-
-  private incrementAskUsage(deviceId: string): void {
-    const usage = this.getOrInitUsage(deviceId);
-    usage.asksUsed += 1;
-  }
-
-  private incrementPamUsage(deviceId: string): void {
-    const usage = this.getOrInitUsage(deviceId);
-    usage.pamUsed += 1;
   }
 
   private recordMetric(

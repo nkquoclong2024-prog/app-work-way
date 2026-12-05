@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type {
+  AdminAuthVerifier,
   AdminMetricsResponse,
+  AdminPrincipal,
   AdminRuntimeConfig,
   AdminRuntimeConfigResponse,
   CloudService,
@@ -9,6 +12,7 @@ import type {
   ModerationAuditEntry,
   ModerationCaseListResponse,
   ModerationCaseStatus,
+  ModeratorAuthVerifier,
   MomentsService,
 } from "@wordway/moments";
 
@@ -224,6 +228,56 @@ function writeJson(res: ServerResponse, statusCode: number, body: unknown): void
   res.end(JSON.stringify(body));
 }
 
+export interface AdminWebServerOptions {
+  /**
+   * Optional async OIDC/JWKS verifier for `/moderation*` routes (enforces MODERATOR role
+   * before delegating to MomentsService). For `/admin*` routes, pass the same verifier to
+   * `CloudService({ adminAuthVerifier })`.
+   */
+  readonly moderationAuthVerifier?: AdminAuthVerifier;
+  readonly resolveMomentsAuthHeader?: (
+    principal: AdminPrincipal,
+    rawAuthHeader: string | undefined,
+  ) => { readonly header: string | undefined; readonly cleanup?: () => void };
+}
+
+export interface OidcModeratorBridge {
+  readonly moderatorAuthVerifier: ModeratorAuthVerifier;
+  readonly resolveMomentsAuthHeader: (
+    principal: AdminPrincipal,
+  ) => { readonly header: string; readonly cleanup: () => void };
+}
+
+/**
+ * Bridges verified async OIDC MODERATOR principals from `@wordway/admin-web` into
+ * `@wordway/moments`'s synchronous `ModeratorAuthVerifier` using ephemeral single-request
+ * nonce tokens so moderator audit logs preserve the exact OIDC subject/email.
+ */
+export function createOidcModeratorBridge(): OidcModeratorBridge {
+  const activeTokens = new Map<string, AdminPrincipal>();
+  return {
+    moderatorAuthVerifier: {
+      verify(authorizationHeader: string | undefined) {
+        if (!authorizationHeader?.startsWith("Bearer ")) {
+          return null;
+        }
+        const token = authorizationHeader.slice("Bearer ".length).trim();
+        return activeTokens.get(token) ?? null;
+      },
+    },
+    resolveMomentsAuthHeader(principal: AdminPrincipal) {
+      const nonceToken = `oidc-mod-${randomUUID()}`;
+      activeTokens.set(nonceToken, principal);
+      return {
+        header: `Bearer ${nonceToken}`,
+        cleanup: () => {
+          activeTokens.delete(nonceToken);
+        },
+      };
+    },
+  };
+}
+
 /**
  * Internal Admin & Moderation Web HTTP server (PRD §5.4, F-42, F-83).
  * Enforces strict role separation:
@@ -233,6 +287,7 @@ function writeJson(res: ServerResponse, statusCode: number, body: unknown): void
 export function createAdminWebServer(
   cloudService: CloudService,
   momentsService?: MomentsService,
+  options?: AdminWebServerOptions,
 ): Server {
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -253,13 +308,13 @@ export function createAdminWebServer(
       if (method === "GET" && url.pathname === "/admin") {
         const fromDate = url.searchParams.get("from_date") ?? "2000-01-01";
         const toDate = url.searchParams.get("to_date") ?? today;
-        const metricsResult = cloudService.getAdminMetrics(auth, { fromDate, toDate });
+        const metricsResult = await cloudService.getAdminMetrics(auth, { fromDate, toDate });
         if (metricsResult.statusCode !== 200) {
           writeJson(res, metricsResult.statusCode, metricsResult.body);
           return;
         }
         const html = renderAdminDashboardHtml(
-          cloudService.getCurrentRuntimeConfig(),
+          await cloudService.loadRuntimeConfig(),
           metricsResult.body as AdminMetricsResponse,
         );
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
@@ -276,7 +331,7 @@ export function createAdminWebServer(
           writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
           return;
         }
-        const result = cloudService.updateAdminRuntimeConfig(
+        const result = await cloudService.updateAdminRuntimeConfig(
           auth,
           headerValue(req, "idempotency-key"),
           payload,
@@ -285,56 +340,71 @@ export function createAdminWebServer(
         return;
       }
 
-      if (momentsService) {
-        if (method === "GET" && url.pathname === "/moderation") {
-          const statusParam = (url.searchParams.get("status") ?? "OPEN") as ModerationCaseStatus;
-          const casesResult = momentsService.listModerationCases(auth, { status: statusParam });
-          if (casesResult.statusCode !== 200) {
-            writeJson(res, casesResult.statusCode, casesResult.body);
+      if (momentsService && url.pathname.startsWith("/moderation")) {
+        let delegatedAuth = auth;
+        let cleanup: (() => void) | undefined;
+
+        if (options?.moderationAuthVerifier) {
+          if (!auth) {
+            writeJson(res, 401, {
+              code: "UNAUTHORIZED",
+              message: "Missing Moderator SSO Bearer token.",
+            });
             return;
           }
-          const auditResult = momentsService.getModerationAuditLog(auth);
-          const auditEntries =
-            auditResult.statusCode === 200
-              ? (auditResult.body as { readonly entries: readonly ModerationAuditEntry[] }).entries
-              : [];
-          const html = renderModerationDashboardHtml(
-            casesResult.body as ModerationCaseListResponse,
-            auditEntries,
-            momentsService,
-            statusParam,
-          );
-          res.writeHead(200, {
-            "content-type": "text/html; charset=utf-8",
-            "cache-control": "no-store",
-          });
-          res.end(html);
-          return;
-        }
-
-        const decisionMatch = /^\/moderation\/cases\/([^/]+)\/decision$/.exec(url.pathname);
-        if (method === "POST" && decisionMatch?.[1]) {
-          const raw = await readBodyText(req);
-          let payload: unknown;
-          try {
-            payload = JSON.parse(raw) as unknown;
-          } catch {
-            writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
+          const principal = await options.moderationAuthVerifier.verify(auth);
+          if (!principal) {
+            writeJson(res, 401, {
+              code: "UNAUTHORIZED",
+              message: "Invalid or expired Moderator SSO Bearer token.",
+            });
             return;
           }
-          const result = momentsService.submitModerationDecision(
-            auth,
-            decodeURIComponent(decisionMatch[1]),
-            payload,
-          );
-          writeJson(res, result.statusCode, result.body);
-          return;
+          if (principal.role !== "MODERATOR") {
+            writeJson(res, 403, {
+              code: "FORBIDDEN",
+              message: "Moderation console requires MODERATOR role (PRD §5.4).",
+            });
+            return;
+          }
+          if (options.resolveMomentsAuthHeader) {
+            const resolved = options.resolveMomentsAuthHeader(principal, auth);
+            delegatedAuth = resolved.header;
+            cleanup = resolved.cleanup;
+          }
         }
 
-        const suspendMatch = /^\/moderation\/accounts\/([^/]+)\/suspend$/.exec(url.pathname);
-        if (suspendMatch?.[1]) {
-          const accountId = decodeURIComponent(suspendMatch[1]);
-          if (method === "POST") {
+        try {
+          if (method === "GET" && url.pathname === "/moderation") {
+            const statusParam = (url.searchParams.get("status") ?? "OPEN") as ModerationCaseStatus;
+            const casesResult = momentsService.listModerationCases(delegatedAuth, {
+              status: statusParam,
+            });
+            if (casesResult.statusCode !== 200) {
+              writeJson(res, casesResult.statusCode, casesResult.body);
+              return;
+            }
+            const auditResult = momentsService.getModerationAuditLog(delegatedAuth);
+            const auditEntries =
+              auditResult.statusCode === 200
+                ? (auditResult.body as { readonly entries: readonly ModerationAuditEntry[] }).entries
+                : [];
+            const html = renderModerationDashboardHtml(
+              casesResult.body as ModerationCaseListResponse,
+              auditEntries,
+              momentsService,
+              statusParam,
+            );
+            res.writeHead(200, {
+              "content-type": "text/html; charset=utf-8",
+              "cache-control": "no-store",
+            });
+            res.end(html);
+            return;
+          }
+
+          const decisionMatch = /^\/moderation\/cases\/([^/]+)\/decision$/.exec(url.pathname);
+          if (method === "POST" && decisionMatch?.[1]) {
             const raw = await readBodyText(req);
             let payload: unknown;
             try {
@@ -343,15 +413,39 @@ export function createAdminWebServer(
               writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
               return;
             }
-            const result = momentsService.suspendAccount(auth, accountId, payload);
+            const result = momentsService.submitModerationDecision(
+              delegatedAuth,
+              decodeURIComponent(decisionMatch[1]),
+              payload,
+            );
             writeJson(res, result.statusCode, result.body);
             return;
           }
-          if (method === "DELETE") {
-            const result = momentsService.unsuspendAccount(auth, accountId);
-            writeJson(res, result.statusCode, result.body);
-            return;
+
+          const suspendMatch = /^\/moderation\/accounts\/([^/]+)\/suspend$/.exec(url.pathname);
+          if (suspendMatch?.[1]) {
+            const accountId = decodeURIComponent(suspendMatch[1]);
+            if (method === "POST") {
+              const raw = await readBodyText(req);
+              let payload: unknown;
+              try {
+                payload = JSON.parse(raw) as unknown;
+              } catch {
+                writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
+                return;
+              }
+              const result = momentsService.suspendAccount(delegatedAuth, accountId, payload);
+              writeJson(res, result.statusCode, result.body);
+              return;
+            }
+            if (method === "DELETE") {
+              const result = momentsService.unsuspendAccount(delegatedAuth, accountId);
+              writeJson(res, result.statusCode, result.body);
+              return;
+            }
           }
+        } finally {
+          cleanup?.();
         }
       }
 
@@ -359,3 +453,10 @@ export function createAdminWebServer(
     })();
   });
 }
+
+export {
+  assertProductionAdminWebEnv,
+  parseAdminWebEnv,
+  startAdminWebServerFromEnv,
+  type AdminWebEnvConfig,
+} from "./main.js";
