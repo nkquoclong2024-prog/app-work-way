@@ -67,6 +67,10 @@ sealed interface MomentsTransportFailure {
         val message: String,
     ) : MomentsTransportFailure
 
+    data class DiscoverNotEnabled(
+        val message: String,
+    ) : MomentsTransportFailure
+
     data class MomentGone(
         val message: String,
     ) : MomentsTransportFailure
@@ -174,6 +178,22 @@ interface MomentsTransport {
         platform: PushTokenPlatform,
         token: String,
     ): MomentsTransportResult<Unit>
+
+    suspend fun updateDiscoverSetting(
+        accessToken: String,
+        enabled: Boolean,
+    ): MomentsTransportResult<Boolean>
+
+    /**
+     * Privacy boundary (F-89, AC-08.2, ADR-0004): transmits ONLY targetLanguage, cursor, and limit (<= 50).
+     * Never transmits Collection, Topics, Track Level, or seen_moment_ids.
+     */
+    suspend fun fetchDiscoverBatch(
+        accessToken: String,
+        targetLanguage: TargetLanguage,
+        cursor: String? = null,
+        limit: Int = 50,
+    ): MomentsTransportResult<DiscoverBatchPage>
 }
 
 /**
@@ -184,8 +204,21 @@ interface MomentsTransport {
 class InMemoryDemoMomentsTransport(
     private val clock: Clock = systemClock(),
     private val idGenerator: IdGenerator = RandomUuidGenerator,
+    includeOfficialSeeds: Boolean = true,
 ) : MomentsTransport {
     var simulateOffline: Boolean = false
+    var forcePendingPublicModeration: Boolean = false
+    var forceRejectPublicReason: String? = null
+
+    data class RecordedDiscoverRequest(
+        val targetLanguage: TargetLanguage,
+        val cursor: String?,
+        val limit: Int,
+    )
+
+    private val _recordedDiscoverRequests = mutableListOf<RecordedDiscoverRequest>()
+    val recordedDiscoverRequests: List<RecordedDiscoverRequest>
+        get() = _recordedDiscoverRequests.toList()
 
     private data class AccountRec(
         val accountId: String,
@@ -222,6 +255,57 @@ class InMemoryDemoMomentsTransport(
     private val moments = mutableMapOf<String, MomentRec>()
     private val reports = mutableListOf<String>()
     private val pushTokens = mutableMapOf<String, MutableMap<PushTokenPlatform, String>>()
+
+    init {
+        if (includeOfficialSeeds) {
+            seedDefaultOfficialDiscoverCatalog()
+        }
+    }
+
+    private fun seedDefaultOfficialDiscoverCatalog() {
+        val seeds =
+            listOf(
+                Triple(TargetLanguage.EN, "iced coffee" to "cà phê đá", "cafe" to Difficulty.A1),
+                Triple(TargetLanguage.EN, "croissant" to "bánh sừng bò", "food" to Difficulty.A2),
+                Triple(TargetLanguage.EN, "boarding pass" to "thẻ lên máy bay", "travel" to Difficulty.A2),
+                Triple(TargetLanguage.EN, "receipt" to "hóa đơn mua hàng", "shopping" to Difficulty.B1),
+                Triple(TargetLanguage.JA, "ラーメン" to "mì ramen", "food" to Difficulty.A1),
+                Triple(TargetLanguage.JA, "抹茶ラテ" to "trà xanh sữa", "cafe" to Difficulty.A1),
+                Triple(TargetLanguage.JA, "切符" to "vé tàu", "transport" to Difficulty.A2),
+                Triple(TargetLanguage.KO, "김밥" to "cơm cuộn rong biển", "food" to Difficulty.A1),
+                Triple(TargetLanguage.KO, "영수증" to "hóa đơn", "shopping" to Difficulty.A2),
+                Triple(TargetLanguage.ZH, "珍珠奶茶" to "trà sữa trân châu", "cafe" to Difficulty.A1),
+                Triple(TargetLanguage.ZH, "登机牌" to "thẻ lên máy bay", "travel" to Difficulty.A2),
+                Triple(TargetLanguage.FR, "baguette" to "bánh mì dài kiểu Pháp", "food" to Difficulty.A1),
+                Triple(TargetLanguage.FR, "café crème" to "cà phê kem sữa", "cafe" to Difficulty.A1),
+                Triple(TargetLanguage.FR, "billet de métro" to "vé tàu điện ngầm", "transport" to Difficulty.A2),
+            )
+        val baseUtc = 1_767_225_600_000L
+        seeds.forEachIndexed { idx, (lang, termSense, topicDiff) ->
+            val momentId = "seed-${lang.isoCode}-${idx + 1}"
+            val cached =
+                CachedMoment(
+                    momentId = momentId,
+                    senderAccountId = null,
+                    senderDisplayName = "Từ Wordway",
+                    visibility = MomentVisibility.PUBLIC,
+                    term = termSense.first,
+                    sense = termSense.second,
+                    partOfSpeech = PartOfSpeech.NOUN,
+                    phonetic = "/${termSense.first}/",
+                    topic = topicDiff.first,
+                    difficulty = topicDiff.second,
+                    targetLanguage = lang,
+                    nativeLanguage = LanguageCode.VI,
+                    photoUrl = "https://cdn.wordway.app/official-seeds/$momentId.webp",
+                    moderationStatus = MomentModerationStatus.APPROVED,
+                    isOfficialSeed = true,
+                    createdAtUtcMs = baseUtc + idx * 1_000L,
+                    expiresAtUtcMs = null,
+                )
+            moments[momentId] = MomentRec(moment = cached, recipientAccountIds = emptyList())
+        }
+    }
 
     fun seedFriendMoment(
         senderAccountId: String,
@@ -599,6 +683,14 @@ class InMemoryDemoMomentsTransport(
                 MomentsTransportFailure.ApiError(400, "BAD_REQUEST", "Invalid mediaKey"),
             )
         }
+        if (payload.visibility == MomentVisibility.PUBLIC && !media.second) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.InvalidMedia(
+                    "INVALID_MEDIA_DIMENSIONS",
+                    "Public Moments require face and license-plate privacy blur",
+                ),
+            )
+        }
         if (payload.visibility == MomentVisibility.DIRECT) {
             val myFriends = friendSet(acc.accountId)
             if (payload.recipientAccountIds.isEmpty() ||
@@ -617,6 +709,18 @@ class InMemoryDemoMomentsTransport(
             } else {
                 null
             }
+        val (modStatus, rejectReason) =
+            if (payload.visibility == MomentVisibility.PUBLIC) {
+                when {
+                    forceRejectPublicReason != null -> MomentModerationStatus.REJECTED to forceRejectPublicReason
+                    forcePendingPublicModeration -> MomentModerationStatus.PENDING to null
+                    payload.isLearnerEdited && payload.term.contains("http", ignoreCase = true) ->
+                        MomentModerationStatus.REJECTED to "External links are not allowed in public Moments."
+                    else -> MomentModerationStatus.APPROVED to null
+                }
+            } else {
+                MomentModerationStatus.APPROVED to null
+            }
         val cached =
             CachedMoment(
                 momentId = momentId,
@@ -632,7 +736,8 @@ class InMemoryDemoMomentsTransport(
                 targetLanguage = payload.targetLanguage,
                 nativeLanguage = payload.nativeLanguage,
                 photoUrl = "https://cdn.wordway.app/${payload.mediaKey}",
-                moderationStatus = MomentModerationStatus.APPROVED,
+                moderationStatus = modStatus,
+                rejectionReason = rejectReason,
                 createdAtUtcMs = now,
                 expiresAtUtcMs = expiresAt,
             )
@@ -815,5 +920,88 @@ class InMemoryDemoMomentsTransport(
             }
         pushTokens.getOrPut(acc.accountId) { mutableMapOf() }[platform] = token
         return MomentsTransportResult.Success(Unit)
+    }
+
+    override suspend fun updateDiscoverSetting(
+        accessToken: String,
+        enabled: Boolean,
+    ): MomentsTransportResult<Boolean> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        acc.discoverEnabled = enabled
+        return MomentsTransportResult.Success(acc.discoverEnabled)
+    }
+
+    override suspend fun fetchDiscoverBatch(
+        accessToken: String,
+        targetLanguage: TargetLanguage,
+        cursor: String?,
+        limit: Int,
+    ): MomentsTransportResult<DiscoverBatchPage> {
+        val acc =
+            when (val res = requireAccount(accessToken)) {
+                is MomentsTransportResult.Success -> res.value
+                is MomentsTransportResult.Failure -> return res
+            }
+        if (!acc.discoverEnabled) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.DiscoverNotEnabled("Opt in to Discover before browsing PublicMoments"),
+            )
+        }
+        val clampedLimit = limit.coerceIn(1, 50)
+        _recordedDiscoverRequests.add(RecordedDiscoverRequest(targetLanguage, cursor, clampedLimit))
+
+        val offset = cursor?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val matching =
+            moments.values
+                .filter { rec ->
+                    val m = rec.moment
+                    !rec.withdrawn &&
+                        m.visibility == MomentVisibility.PUBLIC &&
+                        m.moderationStatus == MomentModerationStatus.APPROVED &&
+                        m.targetLanguage == targetLanguage &&
+                        (m.senderAccountId == null || !isBlockedEitherWay(acc.accountId, m.senderAccountId)) &&
+                        (
+                            m.senderAccountId == null ||
+                                accounts[m.senderAccountId]?.let { !it.deleted && !it.suspended } == true
+                        )
+                }.sortedWith(
+                    compareBy<MomentRec> { it.moment.isOfficialSeed }
+                        .thenByDescending { it.moment.createdAtUtcMs }
+                        .thenBy { it.moment.momentId },
+                )
+
+        val slice = matching.drop(offset).take(clampedLimit)
+        val hasMore = offset + clampedLimit < matching.size
+        val items =
+            slice.map { rec ->
+                val m = rec.moment
+                DiscoverMoment(
+                    momentId = m.momentId,
+                    senderDisplayName = m.senderDisplayName,
+                    term = m.term,
+                    sense = m.sense,
+                    partOfSpeech = m.partOfSpeech,
+                    phonetic = m.phonetic,
+                    topic = m.topic,
+                    difficulty = m.difficulty,
+                    targetLanguage = m.targetLanguage,
+                    nativeLanguage = m.nativeLanguage,
+                    photoUrl = m.photoUrl,
+                    isOfficialSeed = m.isOfficialSeed,
+                    approvedAtUtcMs = m.createdAtUtcMs,
+                    saveCount = rec.saves.size,
+                )
+            }
+        return MomentsTransportResult.Success(
+            DiscoverBatchPage(
+                items = items,
+                nextCursor = if (hasMore) (offset + clampedLimit).toString() else null,
+                hasMore = hasMore,
+            ),
+        )
     }
 }

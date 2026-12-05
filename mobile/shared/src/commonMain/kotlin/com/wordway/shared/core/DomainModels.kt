@@ -5,6 +5,7 @@ import com.wordway.shared.core.engine.EngineFailure
 import com.wordway.shared.core.engine.QueuedAsk
 import com.wordway.shared.core.moments.CachedMoment
 import com.wordway.shared.core.moments.CircleFriend
+import com.wordway.shared.core.moments.DiscoverMoment
 import com.wordway.shared.core.moments.MomentsAccountState
 import com.wordway.shared.core.moments.PendingMomentSend
 import com.wordway.shared.core.moments.WidgetMomentSnapshot
@@ -255,6 +256,12 @@ sealed interface CoreError {
         val code: String,
         val reason: String,
     ) : CoreError
+
+    data object DiscoverNotEnabled : CoreError
+
+    data class ManualCardNotEligibleForDiscover(
+        val reason: String,
+    ) : CoreError
 }
 
 sealed interface CoreResult<out T> {
@@ -294,6 +301,8 @@ data class WordwayUiState(
     val inboxMoments: List<CachedMoment> = emptyList(),
     val pendingMomentSends: List<PendingMomentSend> = emptyList(),
     val latestWidgetMoment: WidgetMomentSnapshot? = null,
+    val discoverFeed: List<DiscoverMoment> = emptyList(),
+    val discoverExhaustedNoticeVi: String? = null,
 ) {
     val isOfflineCoreReady: Boolean
         get() =

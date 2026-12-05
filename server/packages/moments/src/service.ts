@@ -7,6 +7,7 @@ import type {
   TargetLanguageCode,
 } from "@wordway/contracts";
 import { createDefaultAutomatedModerator, type AutomatedModerator } from "./moderation.js";
+import { OFFICIAL_DISCOVER_SEEDS, OFFICIAL_SEED_SENDER_NAME } from "./seeds.js";
 import {
   calculateAgeYears,
   createDefaultProviderTokenVerifier,
@@ -238,6 +239,7 @@ export interface MomentsServiceOptions {
   readonly automatedModerator?: AutomatedModerator;
   readonly clock?: () => Date;
   readonly publicBaseUrl?: string;
+  readonly includeOfficialSeeds?: boolean;
 }
 
 export interface FriendListItem {
@@ -302,6 +304,46 @@ export class MomentsService {
     this.automatedModerator = options.automatedModerator ?? createDefaultAutomatedModerator();
     this.clock = options.clock ?? (() => new Date());
     this.publicBaseUrl = (options.publicBaseUrl ?? "https://cdn.wordway.app").replace(/\/+$/, "");
+
+    if (options.includeOfficialSeeds ?? true) {
+      this.seedOfficialDiscoverMoments();
+    }
+  }
+
+  private seedOfficialDiscoverMoments(): void {
+    const baseMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    OFFICIAL_DISCOVER_SEEDS.forEach((seed, idx) => {
+      const createdAtMs = baseMs + idx * 1000;
+      const mediaKey = `official-seeds/${seed.photoSlug}`;
+      this.moments.set(seed.seedId, {
+        momentId: seed.seedId,
+        senderAccountId: null,
+        senderDisplayName: OFFICIAL_SEED_SENDER_NAME,
+        visibility: "PUBLIC",
+        cardOrigin: "AI",
+        isLearnerEdited: false,
+        term: seed.term,
+        sense: seed.sense,
+        partOfSpeech: seed.partOfSpeech,
+        phonetic: seed.phonetic,
+        topic: seed.topic,
+        difficulty: seed.difficulty,
+        targetLanguage: seed.targetLanguage,
+        nativeLanguage: "vi",
+        mediaKey,
+        photoUrl: `${this.publicBaseUrl}/${mediaKey}`,
+        recipientAccountIds: [],
+        isOfficialSeed: true,
+        createdAtMs,
+        expiresAtMs: null,
+        approvedAtMs: createdAtMs,
+        lastActivityAtMs: createdAtMs,
+        moderationStatus: "APPROVED",
+        rejectionReason: null,
+        withdrawn: false,
+        savesByAccount: new Map<string, number>(),
+      });
+    });
   }
 
   private now(): Date {
@@ -1052,11 +1094,12 @@ export class MomentsService {
     });
 
     const momentId = randomUUID();
-    const moderationStatus: ModerationStatus = moderation.approved ? "APPROVED" : "REJECTED";
-    const rejectionReason = moderation.approved
-      ? null
-      : (moderation.generalizedReason ??
-          "Content did not meet community learning guidelines.");
+    const moderationStatus: ModerationStatus =
+      moderation.decision ?? (moderation.approved ? "APPROVED" : "REJECTED");
+    const rejectionReason =
+      moderationStatus === "REJECTED"
+        ? (moderation.generalizedReason ?? "Content did not meet community learning guidelines.")
+        : null;
 
     const record: MomentRecord = {
       momentId,
@@ -1079,7 +1122,7 @@ export class MomentsService {
       isOfficialSeed: false,
       createdAtMs: nowMs,
       expiresAtMs,
-      approvedAtMs: moderation.approved ? nowMs : null,
+      approvedAtMs: moderationStatus === "APPROVED" ? nowMs : null,
       lastActivityAtMs: nowMs,
       moderationStatus,
       rejectionReason,
@@ -1088,7 +1131,7 @@ export class MomentsService {
     };
     this.moments.set(momentId, record);
 
-    if (!moderation.approved) {
+    if (moderationStatus === "REJECTED") {
       auth.account.rejectionTimestampsMs.push(nowMs);
       const windowStart = nowMs - PUBLIC_STRIKE_WINDOW_MS;
       const recentRejections = auth.account.rejectionTimestampsMs.filter(
@@ -1392,7 +1435,13 @@ export class MomentsService {
       eligible.push(record);
     }
 
-    eligible.sort((a, b) => (b.approvedAtMs ?? b.createdAtMs) - (a.approvedAtMs ?? a.createdAtMs));
+    // EC-41: Naturally prioritize real community Moments ahead of official cold-start seeds.
+    eligible.sort((a, b) => {
+      if (a.isOfficialSeed !== b.isOfficialSeed) {
+        return a.isOfficialSeed ? 1 : -1;
+      }
+      return (b.approvedAtMs ?? b.createdAtMs) - (a.approvedAtMs ?? a.createdAtMs);
+    });
     const slice = eligible.slice(offset, offset + limit);
     const hasMore = offset + limit < eligible.length;
 
@@ -1797,6 +1846,30 @@ export class MomentsService {
         entries: [...this.auditLog].reverse(),
       },
     };
+  }
+
+  /**
+   * Sweeps PublicMoments inactive for >= 90 days (no new saves) and schedules 24h hard media delete (F-92).
+   */
+  purgeInactivePublicMoments(): number {
+    const nowMs = this.nowMs();
+    let purged = 0;
+    for (const record of this.moments.values()) {
+      if (
+        record.visibility !== "PUBLIC" ||
+        record.isOfficialSeed ||
+        record.withdrawn ||
+        record.moderationStatus !== "APPROVED"
+      ) {
+        continue;
+      }
+      if (nowMs - record.lastActivityAtMs >= PUBLIC_INACTIVITY_WINDOW_MS) {
+        record.withdrawn = true;
+        this.scheduleMediaHardDelete(record.mediaKey, "PUBLIC_INACTIVE_90D");
+        purged += 1;
+      }
+    }
+    return purged;
   }
 
   getScheduledMediaHardDeletes(): readonly MediaHardDeleteEntry[] {

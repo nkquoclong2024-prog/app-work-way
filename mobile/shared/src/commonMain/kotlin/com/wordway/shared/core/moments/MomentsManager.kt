@@ -16,6 +16,7 @@ import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.CardCompleteness
 import com.wordway.shared.core.cards.CardManager
 import com.wordway.shared.core.cards.CardOrigin
+import com.wordway.shared.core.cards.CollectionFilter
 import com.wordway.shared.core.cards.DuplicateResolution
 import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.db.Circle_friends
@@ -35,10 +36,18 @@ internal class MomentsManager(
     private val idGenerator: IdGenerator,
     private val transport: MomentsTransport?,
     private val cardManager: CardManager,
+    private val activeTrack: () -> Track?,
     private val allTracks: () -> List<Track>,
     private val createTrackForLanguage: (TargetLanguage, Level) -> CoreResult<Track>,
     private val refreshState: () -> Unit,
 ) {
+    private var cachedDiscoverFeed: List<DiscoverMoment> = emptyList()
+    private var latestDiscoverExhaustedNoticeVi: String? = null
+
+    fun currentDiscoverFeed(): List<DiscoverMoment> = cachedDiscoverFeed
+
+    fun currentDiscoverExhaustedNoticeVi(): String? = latestDiscoverExhaustedNoticeVi
+
     fun currentAccountState(): MomentsAccountState {
         val row = database.momentsQueries.selectMomentsAccount(learnerId).executeAsOneOrNull()
         val friendsCount =
@@ -226,7 +235,10 @@ internal class MomentsManager(
                     database.momentsQueries.deleteAllCircleFriends()
                     database.momentsQueries.deleteAllCachedMoments()
                     database.momentsQueries.deleteAllPendingMoments()
+                    database.momentsQueries.deleteAllSeenMomentIds()
                 }
+                cachedDiscoverFeed = emptyList()
+                latestDiscoverExhaustedNoticeVi = null
                 refreshState()
                 CoreResult.Success(res.value)
             }
@@ -868,6 +880,302 @@ internal class MomentsManager(
         }
     }
 
+    // --- M5 Discover & PublicMoments (EPIC-08: F-86..F-92, EC-41, EC-42, AC-08.1..08.4) ---
+
+    suspend fun setDiscoverEnabled(enabled: Boolean): CoreResult<Boolean> {
+        val accessToken =
+            when (val tok = requireAccessToken()) {
+                is CoreResult.Success -> tok.value
+                is CoreResult.Failure -> return tok
+            }
+        val net =
+            when (val t = requireTransport()) {
+                is CoreResult.Success -> t.value
+                is CoreResult.Failure -> return t
+            }
+        return when (val res = net.updateDiscoverSetting(accessToken, enabled)) {
+            is MomentsTransportResult.Failure -> CoreResult.Failure(mapTransportFailure(res.failure))
+            is MomentsTransportResult.Success -> {
+                val existing = database.momentsQueries.selectMomentsAccount(learnerId).executeAsOneOrNull()
+                if (existing != null) {
+                    database.momentsQueries.upsertMomentsAccount(
+                        learner_id = learnerId,
+                        account_id = existing.account_id,
+                        display_name = existing.display_name,
+                        auth_provider = existing.auth_provider,
+                        access_token = existing.access_token,
+                        refresh_token = existing.refresh_token,
+                        expires_at_utc_ms = existing.expires_at_utc_ms,
+                        discover_enabled = if (res.value) 1L else 0L,
+                        age_gate_blocked = existing.age_gate_blocked,
+                        age_gate_blocked_at_utc_ms = existing.age_gate_blocked_at_utc_ms,
+                        updated_at_utc_ms = clock.utcMs,
+                    )
+                }
+                if (!res.value) {
+                    cachedDiscoverFeed = emptyList()
+                    latestDiscoverExhaustedNoticeVi = null
+                }
+                refreshState()
+                CoreResult.Success(res.value)
+            }
+        }
+    }
+
+    /**
+     * Publishes a PublicMoment to Discover (F-86, F-91, AC-08.3).
+     * Strictly rejects ManualCards (`origin == MANUAL`) and requires on-device privacy blur.
+     */
+    suspend fun publishPublicMoment(
+        card: Card,
+        track: Track,
+        photo: SquarePhotoPayload,
+    ): CoreResult<CachedMoment> {
+        if (card.completeness != CardCompleteness.COMPLETE || card.sense.isNullOrBlank()) {
+            return CoreResult.Failure(CoreError.IncompleteCardNotEligible(card.id))
+        }
+        if (card.origin == CardOrigin.MANUAL) {
+            return CoreResult.Failure(CoreError.ManualCardNotEligibleForDiscover(card.id))
+        }
+        val photoError = photo.validateFor(MomentVisibility.PUBLIC)
+        if (photoError != null) {
+            return CoreResult.Failure(CoreError.InvalidMomentInput(photoError))
+        }
+        val accessToken =
+            when (val tok = requireAccessToken()) {
+                is CoreResult.Success -> tok.value
+                is CoreResult.Failure -> return tok
+            }
+        val net =
+            when (val t = requireTransport()) {
+                is CoreResult.Success -> t.value
+                is CoreResult.Failure -> return t
+            }
+        val ticket =
+            when (val uploadRes = net.requestMediaUpload(accessToken, photo)) {
+                is MomentsTransportResult.Success -> uploadRes.value
+                is MomentsTransportResult.Failure -> return CoreResult.Failure(mapTransportFailure(uploadRes.failure))
+            }
+        val payload =
+            CreateMomentPayload(
+                visibility = MomentVisibility.PUBLIC,
+                cardOrigin = card.origin,
+                isLearnerEdited = card.isLearnerEdited,
+                term = card.term,
+                sense = requireNotNull(card.sense),
+                partOfSpeech = card.partOfSpeech,
+                phonetic = card.phonetic?.takeIf { it.isNotBlank() } ?: "/${card.term}/",
+                topic = card.topic?.name ?: "general",
+                difficulty = card.difficulty ?: Difficulty.A2,
+                targetLanguage = track.targetLanguage,
+                nativeLanguage = track.nativeLanguage,
+                mediaKey = ticket.mediaKey,
+                recipientAccountIds = emptyList(),
+            )
+        return when (val createRes = net.createMoment(accessToken, payload)) {
+            is MomentsTransportResult.Success -> {
+                refreshState()
+                CoreResult.Success(createRes.value)
+            }
+            is MomentsTransportResult.Failure -> CoreResult.Failure(mapTransportFailure(createRes.failure))
+        }
+    }
+
+    /**
+     * Fetches a 50-item batch of moderated PublicMoments sending ONLY (targetLanguage, cursor, limit)
+     * and ranks strictly on-device against local Collection Topics, Track Level, and `seen_moment_ids`
+     * (F-87, F-88, F-89, EC-41, AC-08.1, AC-08.2, AC-08.4).
+     */
+    suspend fun refreshDiscoverFeed(
+        cursor: String? = null,
+        limit: Int = 50,
+    ): CoreResult<DiscoverFeedState> {
+        val track = activeTrack() ?: return CoreResult.Failure(CoreError.NoActiveTrack)
+        val account = currentAccountState()
+        if (!account.isSignedIn) {
+            return CoreResult.Failure(
+                if (account.ageGateLockedUnder16) CoreError.MomentsAgeGateLocked else CoreError.MomentsAccountRequired,
+            )
+        }
+        if (!account.discoverEnabled) {
+            return CoreResult.Failure(CoreError.DiscoverNotEnabled)
+        }
+        val accessToken =
+            when (val tok = requireAccessToken()) {
+                is CoreResult.Success -> tok.value
+                is CoreResult.Failure -> return tok
+            }
+        val net =
+            when (val t = requireTransport()) {
+                is CoreResult.Success -> t.value
+                is CoreResult.Failure -> return t
+            }
+        val batchRes =
+            net.fetchDiscoverBatch(
+                accessToken = accessToken,
+                targetLanguage = track.targetLanguage,
+                cursor = cursor,
+                limit = limit.coerceIn(1, 50),
+            )
+        return when (batchRes) {
+            is MomentsTransportResult.Failure -> CoreResult.Failure(mapTransportFailure(batchRes.failure))
+            is MomentsTransportResult.Success -> {
+                val seenIds =
+                    database.momentsQueries
+                        .selectAllSeenMomentIds()
+                        .executeAsList()
+                        .toSet()
+                val localCards = cardManager.collection(activeTrackId = track.id, filter = CollectionFilter())
+                val ranked =
+                    DiscoverRanker.rank(
+                        batch = batchRes.value.items,
+                        targetLanguage = track.targetLanguage,
+                        trackLevel = track.level,
+                        localCards = localCards,
+                        seenMomentIds = seenIds,
+                        nowUtcMs = clock.utcMs,
+                    )
+                val emptyNotice =
+                    if (ranked.isEmpty() && !batchRes.value.hasMore) {
+                        "Bạn đã xem hết Moment ${track.targetLanguage.isoCode.uppercase()} hiện có — " +
+                            "hãy chụp học thêm bằng camera hoặc chuyển Lộ trình khác."
+                    } else {
+                        null
+                    }
+                cachedDiscoverFeed = ranked
+                latestDiscoverExhaustedNoticeVi = emptyNotice
+                refreshState()
+                CoreResult.Success(
+                    DiscoverFeedState(
+                        items = ranked,
+                        nextCursor = batchRes.value.nextCursor,
+                        hasMore = batchRes.value.hasMore,
+                        exhaustedNoticeVi = emptyNotice,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun markDiscoverMomentSeen(
+        momentId: String,
+        reason: SeenMomentReason = SeenMomentReason.VIEWED,
+    ) {
+        database.momentsQueries.insertSeenMomentId(
+            moment_id = momentId,
+            reason = reason.name,
+            recorded_at_utc_ms = clock.utcMs,
+        )
+        cachedDiscoverFeed = cachedDiscoverFeed.filterNot { it.momentId == momentId }
+        if (cachedDiscoverFeed.isEmpty()) {
+            val lang = activeTrack()?.targetLanguage?.isoCode?.uppercase() ?: ""
+            latestDiscoverExhaustedNoticeVi =
+                "Bạn đã xem hết Moment $lang hiện có — hãy chụp học thêm bằng camera hoặc chuyển Lộ trình khác."
+        }
+        refreshState()
+    }
+
+    /**
+     * Saves a Discover PublicMoment into Learner's local Collection as an independent Card (F-90, EC-42).
+     * If server returns 410 MOMENT_GONE (withdrawn/hidden after batch fetch), removes item from Discover cleanly.
+     */
+    suspend fun saveDiscoverMomentAsCard(
+        momentId: String,
+        resolution: DuplicateResolution = DuplicateResolution.PromptOnSenseMismatch,
+    ): CoreResult<SaveDiscoverMomentOutcome> {
+        val item =
+            cachedDiscoverFeed.firstOrNull { it.momentId == momentId }
+                ?: return CoreResult.Failure(CoreError.MomentNotFound(momentId))
+        val track = activeTrack() ?: return CoreResult.Failure(CoreError.NoActiveTrack)
+        val accessToken =
+            when (val tok = requireAccessToken()) {
+                is CoreResult.Success -> tok.value
+                is CoreResult.Failure -> return tok
+            }
+        val net =
+            when (val t = requireTransport()) {
+                is CoreResult.Success -> t.value
+                is CoreResult.Failure -> return t
+            }
+
+        when (val saveNotify = net.recordMomentSave(accessToken, momentId)) {
+            is MomentsTransportResult.Failure -> {
+                if (saveNotify.failure is MomentsTransportFailure.MomentGone) {
+                    markDiscoverMomentSeen(momentId, SeenMomentReason.GONE)
+                    return CoreResult.Success(
+                        SaveDiscoverMomentOutcome.MomentGone(
+                            momentId = momentId,
+                            noticeVi = "Moment này không còn khả dụng và đã được gỡ khỏi Discover.",
+                        ),
+                    )
+                }
+                return CoreResult.Failure(mapTransportFailure(saveNotify.failure))
+            }
+            is MomentsTransportResult.Success -> Unit
+        }
+
+        val candidate =
+            CardCandidate(
+                term = item.term,
+                canonicalTerm = item.term,
+                partOfSpeech = item.partOfSpeech,
+                sense = item.sense,
+                phonetic = item.phonetic,
+                example = CardExample(target = item.term, native = item.sense),
+                topic = item.topic,
+                difficulty = item.difficulty,
+                targetLanguage = item.targetLanguage,
+                nativeLanguage = item.nativeLanguage,
+            )
+        val saveRes =
+            cardManager.saveCardCandidate(
+                activeTrack = track,
+                candidate = candidate,
+                photoUri = item.photoUrl,
+                tripId = null,
+                origin = CardOrigin.MOMENT,
+                sourceSender = item.senderDisplayName,
+                resolution = resolution,
+            )
+        return when (saveRes) {
+            is CoreResult.Failure -> saveRes
+            is CoreResult.Success ->
+                when (val outcome = saveRes.value) {
+                    is SaveCardOutcome.DuplicateMatch ->
+                        CoreResult.Success(
+                            SaveDiscoverMomentOutcome.DuplicateFound(
+                                existingCardId = outcome.existingCards.first().id,
+                                momentId = momentId,
+                            ),
+                        )
+                    is SaveCardOutcome.Created -> {
+                        markDiscoverMomentSeen(momentId, SeenMomentReason.SAVED)
+                        CoreResult.Success(SaveDiscoverMomentOutcome.Saved(outcome.card))
+                    }
+                    is SaveCardOutcome.AutoMerged -> {
+                        markDiscoverMomentSeen(momentId, SeenMomentReason.SAVED)
+                        CoreResult.Success(SaveDiscoverMomentOutcome.Saved(outcome.card))
+                    }
+                    is SaveCardOutcome.MergedIntoExisting -> {
+                        markDiscoverMomentSeen(momentId, SeenMomentReason.SAVED)
+                        CoreResult.Success(SaveDiscoverMomentOutcome.Saved(outcome.card))
+                    }
+                }
+        }
+    }
+
+    suspend fun reportDiscoverMoment(
+        momentId: String,
+        reason: MomentReportReason,
+        details: String? = null,
+    ): CoreResult<String> {
+        val result = reportMoment(momentId = momentId, reason = reason, details = details)
+        if (result is CoreResult.Success) {
+            markDiscoverMomentSeen(momentId, SeenMomentReason.REPORTED)
+        }
+        return result
+    }
+
     private fun lockDeviceUnder16() {
         val now = clock.utcMs
         database.momentsQueries.upsertMomentsAccount(
@@ -972,9 +1280,10 @@ internal class MomentsManager(
             is MomentsTransportFailure.CircleLimitReached ->
                 CoreError.CircleLimitReached(MomentsAccountState.CIRCLE_LIMIT)
             is MomentsTransportFailure.ManualCardNotEligible ->
-                CoreError.MomentsRequestFailed("MANUAL_CARD_NOT_ELIGIBLE_FOR_DISCOVER", failure.message)
+                CoreError.ManualCardNotEligibleForDiscover(failure.message)
             is MomentsTransportFailure.PublicPostingSuspended ->
                 CoreError.MomentsRequestFailed("PUBLIC_POSTING_SUSPENDED", failure.message)
+            is MomentsTransportFailure.DiscoverNotEnabled -> CoreError.DiscoverNotEnabled
             is MomentsTransportFailure.MomentGone ->
                 CoreError.MomentsRequestFailed("MOMENT_GONE", failure.message)
             is MomentsTransportFailure.InvalidMedia ->

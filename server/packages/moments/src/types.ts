@@ -295,7 +295,12 @@ export interface MediaHardDeleteEntry {
   readonly media_key: string;
   readonly scheduled_at_utc: string;
   readonly purge_deadline_utc: string;
-  readonly reason: "MOMENT_WITHDRAWN" | "ACCOUNT_DELETED" | "ACCOUNT_SUSPENDED" | "MODERATION_HIDDEN";
+  readonly reason:
+    | "MOMENT_WITHDRAWN"
+    | "ACCOUNT_DELETED"
+    | "ACCOUNT_SUSPENDED"
+    | "MODERATION_HIDDEN"
+    | "PUBLIC_INACTIVE_90D";
 }
 
 export interface ServiceResult<T> {

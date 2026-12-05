@@ -43,6 +43,8 @@ import com.wordway.shared.core.moments.BlockSenderOutcome
 import com.wordway.shared.core.moments.CachedMoment
 import com.wordway.shared.core.moments.CircleFriend
 import com.wordway.shared.core.moments.DirectMomentTtl
+import com.wordway.shared.core.moments.DiscoverFeedState
+import com.wordway.shared.core.moments.DiscoverMoment
 import com.wordway.shared.core.moments.DrainPendingMomentsResult
 import com.wordway.shared.core.moments.FriendInvite
 import com.wordway.shared.core.moments.MomentAuthProvider
@@ -52,7 +54,9 @@ import com.wordway.shared.core.moments.MomentsManager
 import com.wordway.shared.core.moments.MomentsTransport
 import com.wordway.shared.core.moments.PendingMomentSend
 import com.wordway.shared.core.moments.PushTokenPlatform
+import com.wordway.shared.core.moments.SaveDiscoverMomentOutcome
 import com.wordway.shared.core.moments.SaveMomentOutcome
+import com.wordway.shared.core.moments.SeenMomentReason
 import com.wordway.shared.core.moments.SendMomentOutcome
 import com.wordway.shared.core.moments.SentMomentItem
 import com.wordway.shared.core.moments.SquarePhotoPayload
@@ -212,6 +216,7 @@ class WordwayCore(
                 idGenerator = idGenerator,
                 transport = momentsTransport,
                 cardManager = cardManager,
+                activeTrack = { activeTrack() },
                 allTracks = { tracks() },
                 createTrackForLanguage = { lang, level ->
                     createTrack(targetLanguage = lang, level = level, activate = false)
@@ -1278,6 +1283,49 @@ class WordwayCore(
             token = token,
         )
 
+    // --- M5 Discover Public Feed & On-Device Ranking (EPIC-08) ---
+
+    fun discoverFeed(): List<DiscoverMoment> = momentsManager.currentDiscoverFeed()
+
+    suspend fun setDiscoverEnabled(enabled: Boolean): CoreResult<Boolean> = momentsManager.setDiscoverEnabled(enabled)
+
+    suspend fun publishPublicMoment(
+        cardId: String,
+        photo: SquarePhotoPayload,
+    ): CoreResult<CachedMoment> {
+        val track = activeTrack() ?: return CoreResult.Failure(CoreError.NoActiveTrack)
+        val targetCard = card(cardId) ?: return CoreResult.Failure(CoreError.CardNotFound(cardId))
+        return momentsManager.publishPublicMoment(
+            card = targetCard,
+            track = track,
+            photo = photo,
+        )
+    }
+
+    suspend fun refreshDiscoverFeed(
+        cursor: String? = null,
+        limit: Int = 50,
+    ): CoreResult<DiscoverFeedState> = momentsManager.refreshDiscoverFeed(cursor = cursor, limit = limit)
+
+    fun markDiscoverMomentSeen(
+        momentId: String,
+        reason: SeenMomentReason = SeenMomentReason.VIEWED,
+    ) {
+        momentsManager.markDiscoverMomentSeen(momentId = momentId, reason = reason)
+    }
+
+    suspend fun saveDiscoverMomentAsCard(
+        momentId: String,
+        resolution: DuplicateResolution = DuplicateResolution.PromptOnSenseMismatch,
+    ): CoreResult<SaveDiscoverMomentOutcome> =
+        momentsManager.saveDiscoverMomentAsCard(momentId = momentId, resolution = resolution)
+
+    suspend fun reportDiscoverMoment(
+        momentId: String,
+        reason: MomentReportReason,
+        details: String? = null,
+    ): CoreResult<String> = momentsManager.reportDiscoverMoment(momentId = momentId, reason = reason, details = details)
+
     internal fun addStateListener(listener: (WordwayUiState) -> Unit): () -> Unit {
         stateListeners.add(listener)
         return { stateListeners.remove(listener) }
@@ -1351,6 +1399,8 @@ class WordwayCore(
         val inboxMoments = momentsManager.cachedInboxMoments()
         val pendingMomentSends = momentsManager.pendingMomentSends()
         val latestWidgetMoment = momentsManager.latestWidgetMoment()
+        val discoverFeed = momentsManager.currentDiscoverFeed()
+        val discoverExhaustedNoticeVi = momentsManager.currentDiscoverExhaustedNoticeVi()
 
         return WordwayUiState(
             learner = learner,
@@ -1372,6 +1422,8 @@ class WordwayCore(
             inboxMoments = inboxMoments,
             pendingMomentSends = pendingMomentSends,
             latestWidgetMoment = latestWidgetMoment,
+            discoverFeed = discoverFeed,
+            discoverExhaustedNoticeVi = discoverExhaustedNoticeVi,
         )
     }
 

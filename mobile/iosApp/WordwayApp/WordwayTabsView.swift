@@ -439,11 +439,12 @@ struct MomentsTabView: View {
     @State private var selectedFriendId: String?
     @State private var selectedTtl: DirectMomentTtl = .days7
     @State private var applyPrivacyBlur: Bool = true
+    @State private var publishToDiscover: Bool = false
 
     var body: some View {
         NavigationStack {
             let account = store.uiState.momentsAccount
-            let eligibleCards = store.viewModel.momentEligibleCards(publicOnly: false)
+            let eligibleCards = store.viewModel.momentEligibleCards(publicOnly: publishToDiscover)
             List {
                 if let notice = store.statusNotice {
                     Section { Text(notice).font(.footnote) }
@@ -522,7 +523,13 @@ struct MomentsTabView: View {
                         }
                     }
 
-                    Section("Gửi DirectMoment cho bạn thân (F-72)") {
+                    Section("Gửi Moment (Mặc định: Nhóm bạn thân)") {
+                        Toggle("Đăng công khai lên Discover (F-86)", isOn: $publishToDiscover)
+                        if publishToDiscover {
+                            Text("ManualCard không thể đăng công khai. Bắt buộc làm mờ khuôn mặt/biển số & qua kiểm duyệt tự động (F-91).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         Picker("Chọn thẻ", selection: Binding(
                             get: { selectedCardId ?? eligibleCards.first?.id ?? "" },
                             set: { selectedCardId = $0 }
@@ -531,32 +538,37 @@ struct MomentsTabView: View {
                                 Text(card.term).tag(card.id)
                             }
                         }
-                        Picker("Người nhận (Circle)", selection: Binding(
-                            get: { selectedFriendId ?? store.uiState.circleFriends.first?.accountId ?? "" },
-                            set: { selectedFriendId = $0 }
-                        )) {
-                            ForEach(store.uiState.circleFriends, id: \.accountId) { friend in
-                                Text(friend.displayName).tag(friend.accountId)
+                        if !publishToDiscover {
+                            Picker("Người nhận (Circle)", selection: Binding(
+                                get: { selectedFriendId ?? store.uiState.circleFriends.first?.accountId ?? "" },
+                                set: { selectedFriendId = $0 }
+                            )) {
+                                ForEach(store.uiState.circleFriends, id: \.accountId) { friend in
+                                    Text(friend.displayName).tag(friend.accountId)
+                                }
+                            }
+                            Picker("Thời hạn hiển thị (TTL)", selection: $selectedTtl) {
+                                Text("24h").tag(DirectMomentTtl.hours24)
+                                Text("7 ngày").tag(DirectMomentTtl.days7)
+                                Text("30 ngày").tag(DirectMomentTtl.days30)
+                            }
+                            Toggle("Làm mờ khuôn mặt / biển số (F-81)", isOn: $applyPrivacyBlur)
+                        }
+                        Button(publishToDiscover ? "Đăng công khai lên Discover" : "Gửi bạn ngay") {
+                            if let cId = selectedCardId ?? eligibleCards.first?.id {
+                                if publishToDiscover {
+                                    store.publishPublicMoment(cardId: cId)
+                                } else if let fId = selectedFriendId ?? store.uiState.circleFriends.first?.accountId {
+                                    store.sendDirectMoment(
+                                        cardId: cId,
+                                        recipientIds: [fId],
+                                        ttl: selectedTtl,
+                                        applyBlur: applyPrivacyBlur
+                                    )
+                                }
                             }
                         }
-                        Picker("Thời hạn hiển thị (TTL)", selection: $selectedTtl) {
-                            Text("24h").tag(DirectMomentTtl.hours24)
-                            Text("7 ngày").tag(DirectMomentTtl.days7)
-                            Text("30 ngày").tag(DirectMomentTtl.days30)
-                        }
-                        Toggle("Làm mờ khuôn mặt / biển số (F-81)", isOn: $applyPrivacyBlur)
-                        Button("Gửi bạn ngay") {
-                            if let cId = selectedCardId ?? eligibleCards.first?.id,
-                               let fId = selectedFriendId ?? store.uiState.circleFriends.first?.accountId {
-                                store.sendDirectMoment(
-                                    cardId: cId,
-                                    recipientIds: [fId],
-                                    ttl: selectedTtl,
-                                    applyBlur: applyPrivacyBlur
-                                )
-                            }
-                        }
-                        .disabled(eligibleCards.isEmpty || store.uiState.circleFriends.isEmpty)
+                        .disabled(eligibleCards.isEmpty || (!publishToDiscover && store.uiState.circleFriends.isEmpty))
                     }
 
                     Section("Hộp thư từ bạn thân (\(store.uiState.inboxMoments.count))") {
@@ -596,6 +608,51 @@ struct MomentsTabView: View {
                                         store.withdrawMoment(momentId: sent.moment.momentId)
                                     }
                                     .font(.caption)
+                                }
+                            }
+                        }
+                    }
+
+                    Section("Discover Cộng đồng (EPIC-08 — F-87..F-90)") {
+                        Toggle(
+                            "Bật Discover (tắt mặc định)",
+                            isOn: Binding(
+                                get: { account.discoverEnabled },
+                                set: { store.setDiscoverEnabled($0) }
+                            )
+                        )
+                        Text("Xếp hạng hoàn toàn trên thiết bị — Bộ sưu tập và Trình độ không rời máy (F-89). Chỉ có Lưu & Báo cáo.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if account.discoverEnabled {
+                            Button("Tải & xếp hạng Discover") { store.refreshDiscoverFeed() }
+                                .buttonStyle(.bordered)
+                            if store.uiState.discoverFeed.isEmpty, let emptyNotice = store.uiState.discoverExhaustedNoticeVi {
+                                Text(emptyNotice)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(store.uiState.discoverFeed, id: \.momentId) { item in
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        let badge = item.isOfficialSeed ? "Từ Wordway" : item.senderDisplayName
+                                        Text("\(item.term) • \(item.difficulty.name) • \(badge)")
+                                            .font(.headline)
+                                        Text("Nghĩa: \(item.sense) • \(item.phonetic)")
+                                        Text("Chủ đề: \(item.topic) • Lượt lưu: \(item.saveCount)")
+                                            .font(.caption)
+                                        HStack {
+                                            Button("Nghe TTS") {
+                                                let lang = LanguageCode.companion.fromIsoCode(isoCode: item.targetLanguage.isoCode)
+                                                store.tts.speak(text: item.term, language: lang)
+                                            }
+                                            Button("Lưu thẻ") { store.saveDiscoverMoment(momentId: item.momentId) }
+                                            Button("Bỏ qua") { store.markDiscoverSeen(momentId: item.momentId) }
+                                            Button("Báo cáo", role: .destructive) {
+                                                store.reportDiscoverMoment(momentId: item.momentId)
+                                            }
+                                        }
+                                        .buttonStyle(.bordered)
+                                    }
                                 }
                             }
                         }

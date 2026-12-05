@@ -321,4 +321,87 @@ final class WordwayStore: ObservableObject {
             statusNotice = "Đã xóa tài khoản Moments (xóa ảnh trong 24h). Thẻ học ngoại tuyến vẫn còn nguyên."
         }
     }
+
+    // MARK: - M5 Discover & PublicMoments (EPIC-08)
+
+    func setDiscoverEnabled(_ enabled: Bool) {
+        Task {
+            let res = try? await viewModel.setDiscoverEnabled(enabled: enabled)
+            if let ok = res as? CoreResultSuccess<KotlinBoolean>, ok.value?.boolValue == true {
+                _ = try? await viewModel.refreshDiscoverFeed(cursor: nil, limit: 50)
+                statusNotice = "Đã bật Discover và xếp hạng cục bộ trên thiết bị."
+            } else if !enabled {
+                statusNotice = "Đã tắt Discover."
+            }
+        }
+    }
+
+    func refreshDiscoverFeed() {
+        Task {
+            _ = try? await viewModel.refreshDiscoverFeed(cursor: nil, limit: 50)
+            statusNotice = "Đã tải lô Discover (tối đa 50 thẻ) và xếp hạng cục bộ."
+        }
+    }
+
+    func publishPublicMoment(cardId: String) {
+        Task {
+            let demoDigest = String(repeating: "c", count: 64)
+            let photo = SquarePhotoPayload(
+                localUri: "demo://moments/public_\(cardId).webp",
+                contentType: "image/webp",
+                widthPx: 1080,
+                heightPx: 1080,
+                byteSize: 64000,
+                sha256: demoDigest,
+                exifStripped: true,
+                facePlateBlurApplied: true
+            )
+            let res = try? await viewModel.publishPublicMoment(cardId: cardId, photo: photo)
+            if let ok = res as? CoreResultSuccess<CachedMoment>, let moment = ok.value {
+                if moment.moderationStatus == MomentModerationStatus.approved {
+                    statusNotice = "Đã đăng PublicMoment lên Discover (90 ngày không lưu tự rút)."
+                } else if moment.moderationStatus == MomentModerationStatus.pending {
+                    statusNotice = "PublicMoment đang chờ kiểm duyệt tự động (AC-08.3)."
+                } else {
+                    statusNotice = "Không được duyệt: \(moment.rejectionReason ?? "")"
+                }
+                refreshMoments()
+            } else {
+                statusNotice = "Không thể đăng công khai (ManualCard không hỗ trợ Discover — F-86)."
+            }
+        }
+    }
+
+    func saveDiscoverMoment(momentId: String) {
+        Task {
+            let res = try? await viewModel.saveDiscoverMomentAsCard(
+                momentId: momentId,
+                resolution: DuplicateResolutionPromptOnSenseMismatch.shared
+            )
+            if let ok = res as? CoreResultSuccess<SaveDiscoverMomentOutcome>, let out = ok.value {
+                if let saved = out as? SaveDiscoverMomentOutcomeSaved {
+                    statusNotice = "Đã lưu thẻ '\(saved.card.term)' từ Discover."
+                } else if let gone = out as? SaveDiscoverMomentOutcomeMomentGone {
+                    statusNotice = gone.noticeVi
+                } else {
+                    statusNotice = "Thẻ đã có trong Bộ sưu tập."
+                }
+            }
+        }
+    }
+
+    func reportDiscoverMoment(momentId: String) {
+        Task {
+            _ = try? await viewModel.reportDiscoverMoment(
+                momentId: momentId,
+                reason: MomentReportReason.nonLearningContent,
+                details: nil
+            )
+            statusNotice = "Đã báo cáo và ẩn Moment khỏi Discover."
+        }
+    }
+
+    func markDiscoverSeen(momentId: String) {
+        viewModel.markDiscoverMomentSeen(momentId: momentId, reason: SeenMomentReason.viewed)
+    }
 }

@@ -269,6 +269,65 @@ data class BlockSenderOutcome(
     val savedCardsAnonymized: Int,
 )
 
+@Serializable
+enum class SeenMomentReason {
+    VIEWED,
+    SAVED,
+    REPORTED,
+    GONE,
+}
+
+/**
+ * Moderated PublicMoment item fetched in 50-item cursor batches for on-device Discover ranking (F-88, F-89).
+ * Never enters local `moments_cache` or Home-Screen Widgets (AC-08.1).
+ */
+@Serializable
+data class DiscoverMoment(
+    val momentId: String,
+    val senderDisplayName: String,
+    val term: String,
+    val sense: String,
+    val partOfSpeech: PartOfSpeech,
+    val phonetic: String,
+    val topic: String,
+    val difficulty: Difficulty,
+    val targetLanguage: TargetLanguage,
+    val nativeLanguage: LanguageCode,
+    val photoUrl: String,
+    val isOfficialSeed: Boolean,
+    val approvedAtUtcMs: Long,
+    val saveCount: Int,
+)
+
+data class DiscoverBatchPage(
+    val items: List<DiscoverMoment>,
+    val nextCursor: String? = null,
+    val hasMore: Boolean = false,
+)
+
+data class DiscoverFeedState(
+    val items: List<DiscoverMoment>,
+    val nextCursor: String? = null,
+    val hasMore: Boolean = false,
+    val exhaustedNoticeVi: String? = null,
+)
+
+sealed interface SaveDiscoverMomentOutcome {
+    data class Saved(
+        val card: Card,
+    ) : SaveDiscoverMomentOutcome
+
+    data class DuplicateFound(
+        val existingCardId: String,
+        val momentId: String,
+    ) : SaveDiscoverMomentOutcome
+
+    data class MomentGone(
+        val momentId: String,
+        val noticeVi: String,
+    ) : SaveDiscoverMomentOutcome
+}
+
 internal object MomentsAgeCalculator {
     fun completedAgeYearsUtc(
         dateOfBirth: String,

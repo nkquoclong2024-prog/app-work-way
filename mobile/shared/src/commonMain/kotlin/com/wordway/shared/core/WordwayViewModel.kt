@@ -34,6 +34,8 @@ import com.wordway.shared.core.moments.BlockSenderOutcome
 import com.wordway.shared.core.moments.CachedMoment
 import com.wordway.shared.core.moments.CircleFriend
 import com.wordway.shared.core.moments.DirectMomentTtl
+import com.wordway.shared.core.moments.DiscoverFeedState
+import com.wordway.shared.core.moments.DiscoverMoment
 import com.wordway.shared.core.moments.DrainPendingMomentsResult
 import com.wordway.shared.core.moments.FriendInvite
 import com.wordway.shared.core.moments.MomentAuthProvider
@@ -41,7 +43,9 @@ import com.wordway.shared.core.moments.MomentReportReason
 import com.wordway.shared.core.moments.MomentsAccountState
 import com.wordway.shared.core.moments.PendingMomentSend
 import com.wordway.shared.core.moments.PushTokenPlatform
+import com.wordway.shared.core.moments.SaveDiscoverMomentOutcome
 import com.wordway.shared.core.moments.SaveMomentOutcome
+import com.wordway.shared.core.moments.SeenMomentReason
 import com.wordway.shared.core.moments.SendMomentOutcome
 import com.wordway.shared.core.moments.SentMomentItem
 import com.wordway.shared.core.moments.SquarePhotoPayload
@@ -689,6 +693,47 @@ class WordwayViewModel(
         token: String,
     ): CoreResult<Unit> =
         core.registerPushToken(platform = platform, token = token).also { result -> applyResult(result) }
+
+    fun discoverFeed(): List<DiscoverMoment> = core.discoverFeed()
+
+    suspend fun setDiscoverEnabled(enabled: Boolean): CoreResult<Boolean> =
+        core.setDiscoverEnabled(enabled).also { result -> applyResult(result) }
+
+    suspend fun publishPublicMoment(
+        cardId: String,
+        photo: SquarePhotoPayload,
+    ): CoreResult<CachedMoment> =
+        core.publishPublicMoment(cardId = cardId, photo = photo).also { result -> applyResult(result) }
+
+    suspend fun refreshDiscoverFeed(
+        cursor: String? = null,
+        limit: Int = 50,
+    ): CoreResult<DiscoverFeedState> =
+        core.refreshDiscoverFeed(cursor = cursor, limit = limit).also { result -> applyResult(result) }
+
+    fun markDiscoverMomentSeen(
+        momentId: String,
+        reason: SeenMomentReason = SeenMomentReason.VIEWED,
+    ) {
+        core.markDiscoverMomentSeen(momentId = momentId, reason = reason)
+    }
+
+    suspend fun saveDiscoverMomentAsCard(
+        momentId: String,
+        resolution: DuplicateResolution = DuplicateResolution.PromptOnSenseMismatch,
+    ): CoreResult<SaveDiscoverMomentOutcome> =
+        core
+            .saveDiscoverMomentAsCard(momentId = momentId, resolution = resolution)
+            .also { result -> applyResult(result) }
+
+    suspend fun reportDiscoverMoment(
+        momentId: String,
+        reason: MomentReportReason,
+        details: String? = null,
+    ): CoreResult<String> =
+        core
+            .reportDiscoverMoment(momentId = momentId, reason = reason, details = details)
+            .also { result -> applyResult(result) }
 
     override fun close() {
         unsubscribe()

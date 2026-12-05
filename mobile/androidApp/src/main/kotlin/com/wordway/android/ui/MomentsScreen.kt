@@ -38,8 +38,12 @@ import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.moments.DirectMomentTtl
 import com.wordway.shared.core.moments.MomentAuthProvider
+import com.wordway.shared.core.moments.MomentModerationStatus
 import com.wordway.shared.core.moments.MomentReportReason
+import com.wordway.shared.core.moments.MomentVisibility
+import com.wordway.shared.core.moments.SaveDiscoverMomentOutcome
 import com.wordway.shared.core.moments.SaveMomentOutcome
+import com.wordway.shared.core.moments.SeenMomentReason
 import com.wordway.shared.core.moments.SendMomentOutcome
 import com.wordway.shared.core.moments.SentMomentItem
 import com.wordway.shared.core.moments.SquarePhotoPayload
@@ -65,9 +69,10 @@ fun MomentsScreen(
     var providerToken by remember { mutableStateOf("minh@wordway.app") }
     var attested16Plus by remember { mutableStateOf(false) }
 
-    // Circle & send state (F-72, F-76, F-78, F-81)
+    // Circle & send state (F-72, F-76, F-78, F-81, F-86, F-91)
     var latestInviteCode by remember { mutableStateOf<String?>(null) }
     var inviteCodeInput by remember { mutableStateOf("") }
+    var shareVisibility by remember { mutableStateOf(MomentVisibility.DIRECT) }
     var selectedCardId by remember(preselectedCardId) { mutableStateOf(preselectedCardId) }
     var selectedFriendIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedTtl by remember { mutableStateOf(DirectMomentTtl.DAYS_7) }
@@ -76,8 +81,8 @@ fun MomentsScreen(
     var missingTrackPrompt by remember { mutableStateOf<Pair<String, TargetLanguage>?>(null) }
 
     val eligibleCards =
-        remember(uiState.savedCardCount, uiState.activeTrack?.id) {
-            viewModel.momentEligibleCards(publicOnly = false)
+        remember(uiState.savedCardCount, uiState.activeTrack?.id, shareVisibility) {
+            viewModel.momentEligibleCards(publicOnly = shareVisibility == MomentVisibility.PUBLIC)
         }
 
     LazyColumn(
@@ -308,14 +313,37 @@ fun MomentsScreen(
                 }
             }
 
-            // Quick Send DirectMoment composer (F-72, F-73, F-78, F-81, F-82)
+            // Quick Send DirectMoment / PublicMoment composer (F-72, F-73, F-78, F-81, F-86, F-91)
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Gửi DirectMoment cho bạn thân (F-72)", style = MaterialTheme.typography.titleMedium)
+                        Text("Gửi Moment (Mặc định: Nhóm bạn thân)", style = MaterialTheme.typography.titleMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = shareVisibility == MomentVisibility.DIRECT,
+                                onClick = { shareVisibility = MomentVisibility.DIRECT },
+                                label = { Text("Bạn thân (F-72)") },
+                            )
+                            FilterChip(
+                                selected = shareVisibility == MomentVisibility.PUBLIC,
+                                onClick = {
+                                    shareVisibility = MomentVisibility.PUBLIC
+                                    applyPrivacyBlur = true
+                                },
+                                label = { Text("Công khai Discover (F-86)") },
+                            )
+                        }
+                        if (shareVisibility == MomentVisibility.PUBLIC) {
+                            Text(
+                                text =
+                                    "ManualCard không thể đăng công khai. " +
+                                        "Bắt buộc làm mờ khuôn mặt/biển số & qua kiểm duyệt tự động (F-91).",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -331,35 +359,37 @@ fun MomentsScreen(
                                 )
                             }
                         }
-                        if (uiState.circleFriends.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                uiState.circleFriends.forEach { friend ->
-                                    val picked = friend.accountId in selectedFriendIds
-                                    FilterChip(
-                                        selected = picked,
-                                        onClick = {
-                                            selectedFriendIds =
-                                                if (picked) {
-                                                    selectedFriendIds - friend.accountId
-                                                } else {
-                                                    selectedFriendIds + friend.accountId
-                                                }
-                                        },
-                                        label = { Text(friend.displayName) },
-                                    )
+                        if (shareVisibility == MomentVisibility.DIRECT) {
+                            if (uiState.circleFriends.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    uiState.circleFriends.forEach { friend ->
+                                        val picked = friend.accountId in selectedFriendIds
+                                        FilterChip(
+                                            selected = picked,
+                                            onClick = {
+                                                selectedFriendIds =
+                                                    if (picked) {
+                                                        selectedFriendIds - friend.accountId
+                                                    } else {
+                                                        selectedFriendIds + friend.accountId
+                                                    }
+                                            },
+                                            label = { Text(friend.displayName) },
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            DirectMomentTtl.entries.forEach { ttl ->
-                                FilterChip(
-                                    selected = selectedTtl == ttl,
-                                    onClick = { selectedTtl = ttl },
-                                    label = { Text("TTL ${ttl.wireValue}") },
-                                )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                DirectMomentTtl.entries.forEach { ttl ->
+                                    FilterChip(
+                                        selected = selectedTtl == ttl,
+                                        onClick = { selectedTtl = ttl },
+                                        label = { Text("TTL ${ttl.wireValue}") },
+                                    )
+                                }
                             }
                         }
                         Row(
@@ -367,11 +397,24 @@ fun MomentsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Làm mờ khuôn mặt / biển số (F-81)", style = MaterialTheme.typography.bodySmall)
-                            Switch(checked = applyPrivacyBlur, onCheckedChange = { applyPrivacyBlur = it })
+                            val blurLabel =
+                                if (shareVisibility == MomentVisibility.PUBLIC) {
+                                    "Làm mờ khuôn mặt / biển số (Bắt buộc — F-91)"
+                                } else {
+                                    "Làm mờ khuôn mặt / biển số (F-81)"
+                                }
+                            Text(blurLabel, style = MaterialTheme.typography.bodySmall)
+                            Switch(
+                                checked = applyPrivacyBlur || shareVisibility == MomentVisibility.PUBLIC,
+                                enabled = shareVisibility == MomentVisibility.DIRECT,
+                                onCheckedChange = { applyPrivacyBlur = it },
+                            )
                         }
+                        val canSubmit =
+                            selectedCardId != null &&
+                                (shareVisibility == MomentVisibility.PUBLIC || selectedFriendIds.isNotEmpty())
                         Button(
-                            enabled = selectedCardId != null && selectedFriendIds.isNotEmpty(),
+                            enabled = canSubmit,
                             onClick = {
                                 val cardId = selectedCardId ?: return@Button
                                 scope.launch {
@@ -384,37 +427,69 @@ fun MomentsScreen(
                                             byteSize = 64_000,
                                             sha256 = AndroidMomentPhotoProcessor.sha256Hex(cardId.encodeToByteArray()),
                                             exifStripped = true,
-                                            facePlateBlurApplied = applyPrivacyBlur,
+                                            facePlateBlurApplied =
+                                                applyPrivacyBlur || shareVisibility == MomentVisibility.PUBLIC,
                                         )
-                                    when (
-                                        val res =
-                                            viewModel.sendDirectMoment(
-                                                cardId = cardId,
-                                                photo = demoPhoto,
-                                                recipientAccountIds = selectedFriendIds.toList(),
-                                                ttl = selectedTtl,
-                                            )
-                                    ) {
-                                        is CoreResult.Success -> {
-                                            statusBanner =
-                                                when (res.value) {
-                                                    is SendMomentOutcome.Sent ->
-                                                        "Đã gửi DirectMoment (ảnh vuông, không gửi Mastery/audio)."
-                                                    is SendMomentOutcome.QueuedOffline ->
-                                                        "Ngoại tuyến — đã lưu Moment vào hàng đợi gửi lại."
+                                    if (shareVisibility == MomentVisibility.PUBLIC) {
+                                        when (val res = viewModel.publishPublicMoment(cardId, demoPhoto)) {
+                                            is CoreResult.Success -> {
+                                                val status = res.value.moderationStatus
+                                                statusBanner =
+                                                    when (status) {
+                                                        MomentModerationStatus.APPROVED ->
+                                                            "Đã đăng PublicMoment lên Discover (90 ngày không lưu tự rút)."
+                                                        MomentModerationStatus.PENDING ->
+                                                            "PublicMoment đang chờ kiểm duyệt tự động (AC-08.3)."
+                                                        MomentModerationStatus.REJECTED,
+                                                        MomentModerationStatus.HIDDEN,
+                                                        ->
+                                                            "Không được duyệt: ${res.value.rejectionReason ?: ""}"
+                                                    }
+                                                val sent = viewModel.listSentMoments()
+                                                if (sent is CoreResult.Success) {
+                                                    sentMoments = sent.value
                                                 }
-                                            val sent = viewModel.listSentMoments()
-                                            if (sent is CoreResult.Success) {
-                                                sentMoments = sent.value
                                             }
+                                            is CoreResult.Failure ->
+                                                statusBanner = "Không đăng được PublicMoment: ${res.error}"
                                         }
-                                        is CoreResult.Failure ->
-                                            statusBanner = "Không gửi được Moment: ${res.error}"
+                                    } else {
+                                        when (
+                                            val res =
+                                                viewModel.sendDirectMoment(
+                                                    cardId = cardId,
+                                                    photo = demoPhoto,
+                                                    recipientAccountIds = selectedFriendIds.toList(),
+                                                    ttl = selectedTtl,
+                                                )
+                                        ) {
+                                            is CoreResult.Success -> {
+                                                statusBanner =
+                                                    when (res.value) {
+                                                        is SendMomentOutcome.Sent ->
+                                                            "Đã gửi DirectMoment (ảnh vuông, không gửi Mastery/audio)."
+                                                        is SendMomentOutcome.QueuedOffline ->
+                                                            "Ngoại tuyến — đã lưu Moment vào hàng đợi gửi lại."
+                                                    }
+                                                val sent = viewModel.listSentMoments()
+                                                if (sent is CoreResult.Success) {
+                                                    sentMoments = sent.value
+                                                }
+                                            }
+                                            is CoreResult.Failure ->
+                                                statusBanner = "Không gửi được Moment: ${res.error}"
+                                        }
                                     }
                                 }
                             },
                         ) {
-                            Text("Gửi bạn ngay")
+                            Text(
+                                if (shareVisibility == MomentVisibility.PUBLIC) {
+                                    "Đăng công khai lên Discover"
+                                } else {
+                                    "Gửi bạn ngay"
+                                },
+                            )
                         }
                     }
                 }
@@ -554,6 +629,151 @@ fun MomentsScreen(
                                 },
                             ) {
                                 Text("Thu hồi Moment")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Discover Public Feed (EPIC-08: F-87..F-90, EC-41, EC-42, AC-08.1..08.4)
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Discover Cộng đồng (F-87)", style = MaterialTheme.typography.titleMedium)
+                            Switch(
+                                checked = account.discoverEnabled,
+                                onCheckedChange = { enabled ->
+                                    scope.launch {
+                                        val res = viewModel.setDiscoverEnabled(enabled)
+                                        if (res is CoreResult.Success && res.value) {
+                                            viewModel.refreshDiscoverFeed()
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        Text(
+                            text =
+                                "Tắt mặc định. Xếp hạng hoàn toàn trên thiết bị theo Chủ đề & Trình độ " +
+                                    "— Bộ sưu tập không rời máy (F-89). Chỉ có Lưu & Báo cáo (F-90).",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (account.discoverEnabled) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        viewModel.refreshDiscoverFeed()
+                                        statusBanner = "Đã tải lô Discover và xếp hạng cục bộ."
+                                    }
+                                },
+                            ) {
+                                Text("Tải & xếp hạng Discover")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (account.discoverEnabled) {
+                if (uiState.discoverFeed.isEmpty()) {
+                    uiState.discoverExhaustedNoticeVi?.let { notice ->
+                        item {
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = notice,
+                                    modifier = Modifier.padding(12.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(uiState.discoverFeed, key = { "disc-${it.momentId}" }) { item ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                val sourceBadge =
+                                    if (item.isOfficialSeed) {
+                                        "Từ Wordway"
+                                    } else {
+                                        item.senderDisplayName
+                                    }
+                                Text(
+                                    text = "${item.term} • ${item.difficulty.name} • $sourceBadge",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text("Nghĩa: ${item.sense} • ${item.phonetic}")
+                                Text(
+                                    text = "Chủ đề: ${item.topic} • Lượt lưu: ${item.saveCount}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val lang = LanguageCode.fromIsoCode(item.targetLanguage.isoCode)
+                                            scope.launch { ttsOrchestrator.speakWordByWord(item.term, lang) }
+                                        },
+                                    ) {
+                                        Text("Nghe TTS")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            scope.launch {
+                                                when (val res = viewModel.saveDiscoverMomentAsCard(item.momentId)) {
+                                                    is CoreResult.Success ->
+                                                        when (val out = res.value) {
+                                                            is SaveDiscoverMomentOutcome.Saved ->
+                                                                statusBanner =
+                                                                    "Đã lưu thẻ '${out.card.term}' từ Discover."
+                                                            is SaveDiscoverMomentOutcome.DuplicateFound ->
+                                                                statusBanner = "Thẻ đã có trong Bộ sưu tập."
+                                                            is SaveDiscoverMomentOutcome.MomentGone ->
+                                                                statusBanner = out.noticeVi
+                                                        }
+                                                    is CoreResult.Failure ->
+                                                        statusBanner = "Lỗi lưu từ Discover: ${res.error}"
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        Text("Lưu thẻ")
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            viewModel.markDiscoverMomentSeen(
+                                                momentId = item.momentId,
+                                                reason = SeenMomentReason.VIEWED,
+                                            )
+                                        },
+                                    ) {
+                                        Text("Bỏ qua")
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                viewModel.reportDiscoverMoment(
+                                                    momentId = item.momentId,
+                                                    reason = MomentReportReason.NON_LEARNING_CONTENT,
+                                                )
+                                                statusBanner = "Đã báo cáo và ẩn Moment khỏi Discover."
+                                            }
+                                        },
+                                    ) {
+                                        Text("Báo cáo")
+                                    }
+                                }
                             }
                         }
                     }
