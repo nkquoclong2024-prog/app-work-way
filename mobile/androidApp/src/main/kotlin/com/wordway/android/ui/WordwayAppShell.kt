@@ -30,7 +30,8 @@ private enum class AppTab(
     ASK("Hỏi đáp"),
     COLLECTION("Thẻ"),
     REVIEW("Ôn tập"),
-    PACKS("Gói & Cài đặt"),
+    PROGRESS_PLAY("Chơi"),
+    PACKS("Cài đặt"),
 }
 
 @Composable
@@ -97,6 +98,12 @@ fun WordwayAppShell(
                             )
                         AppTab.REVIEW ->
                             ReviewScreen(
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                ttsOrchestrator = ttsOrchestrator,
+                            )
+                        AppTab.PROGRESS_PLAY ->
+                            ProgressAndPlayScreen(
                                 uiState = uiState,
                                 viewModel = viewModel,
                                 ttsOrchestrator = ttsOrchestrator,

@@ -123,3 +123,9 @@ DELETE FROM asks
 WHERE id = ?
   AND status = 'QUEUED'
   AND track_id IN (SELECT id FROM tracks WHERE learner_id = ?);
+
+countCompletedAsksByTrack:
+SELECT COUNT(*)
+FROM asks
+WHERE track_id = ?
+  AND status = 'COMPLETED';

@@ -24,17 +24,28 @@ import com.wordway.shared.core.engine.AskSubmissionOutcome
 import com.wordway.shared.core.engine.DrainQueuedAsksResult
 import com.wordway.shared.core.engine.PronunciationAssessmentContract
 import com.wordway.shared.core.engine.ScenarioSession
+import com.wordway.shared.core.minigame.MinigameAnswerOutcome
+import com.wordway.shared.core.minigame.MinigameAvailability
+import com.wordway.shared.core.minigame.MinigameKind
+import com.wordway.shared.core.minigame.MinigamePreferences
+import com.wordway.shared.core.minigame.MinigameQuestion
+import com.wordway.shared.core.minigame.MinigameRound
 import com.wordway.shared.core.packs.DeviceAssessment
 import com.wordway.shared.core.packs.DeviceCapabilities
 import com.wordway.shared.core.packs.DeviceTierThresholds
 import com.wordway.shared.core.packs.ModelPackEntry
 import com.wordway.shared.core.packs.NetworkPolicy
+import com.wordway.shared.core.progress.DailyGoal
+import com.wordway.shared.core.progress.ProgressSnapshot
 import com.wordway.shared.core.review.PronunciationAttemptOutcome
 import com.wordway.shared.core.review.PronunciationAttemptRecord
 import com.wordway.shared.core.review.RecallOutcome
 import com.wordway.shared.core.review.RecallRecord
 import com.wordway.shared.core.scenarios.CuratedScenario
 import com.wordway.shared.core.scenarios.OfflineAsrStrategy
+import com.wordway.shared.core.speech.PronunciationCapability
+import com.wordway.shared.core.speech.PronunciationFeedback
+import com.wordway.shared.core.speech.WordCheckOutcome
 import com.wordway.shared.core.streak.LearningDay
 import com.wordway.shared.core.streak.StreakState
 import kotlinx.coroutines.flow.Flow
@@ -376,6 +387,67 @@ class WordwayViewModel(
     fun streak(): StreakState = core.streak()
 
     fun learningDays(): List<LearningDay> = core.learningDays()
+
+    fun dailyGoal(): DailyGoal = core.dailyGoal()
+
+    fun updateDailyGoal(goal: DailyGoal): DailyGoal = core.updateDailyGoal(goal)
+
+    fun progressSnapshot(): ProgressSnapshot = core.progressSnapshot()
+
+    fun minigamePreferences(): MinigamePreferences = core.minigamePreferences()
+
+    fun updateMinigamePreferences(preferences: MinigamePreferences): MinigamePreferences =
+        core.updateMinigamePreferences(preferences)
+
+    fun minigameDailyPoints(): Int = core.minigameDailyPoints()
+
+    fun minigameAvailability(
+        osOfflineAsrAvailable: Boolean = true,
+        remainingCloudAsks: Int? = null,
+    ): List<MinigameAvailability> =
+        core.minigameAvailability(
+            osOfflineAsrAvailable = osOfflineAsrAvailable,
+            remainingCloudAsks = remainingCloudAsks,
+        )
+
+    fun startMinigameRound(
+        kind: MinigameKind,
+        maxQuestions: Int = 5,
+    ): MinigameRound? = core.startMinigameRound(kind = kind, maxQuestions = maxQuestions)
+
+    fun startDemoMinigameRound(
+        kind: MinigameKind,
+        maxQuestions: Int = 4,
+    ): MinigameRound = core.startDemoMinigameRound(kind = kind, maxQuestions = maxQuestions)
+
+    fun submitMinigameAnswer(
+        question: MinigameQuestion,
+        correct: Boolean,
+    ): MinigameAnswerOutcome = core.submitMinigameAnswer(question = question, correct = correct)
+
+    fun pronunciationCapability(): PronunciationCapability = core.pronunciationCapability()
+
+    fun evaluateWordCheck(
+        cardId: String,
+        spokenTranscript: String,
+    ): CoreResult<WordCheckOutcome> =
+        core
+            .evaluateWordCheck(cardId = cardId, spokenTranscript = spokenTranscript)
+            .also { result -> applyResult(result) }
+
+    suspend fun evaluateCardPronunciation(
+        cardId: String,
+        audioUri: String,
+        saveAudioForReplay: Boolean = false,
+        processingMode: ProcessingMode = core.learner().processingMode,
+    ): CoreResult<PronunciationFeedback> =
+        core
+            .evaluateCardPronunciation(
+                cardId = cardId,
+                audioUri = audioUri,
+                saveAudioForReplay = saveAudioForReplay,
+                processingMode = processingMode,
+            ).also { result -> applyResult(result) }
 
     fun startScenarioSession(
         scenarioCode: String,

@@ -1,0 +1,448 @@
+package com.wordway.shared.core.minigame
+
+import com.wordway.shared.contracts.Mastery
+import com.wordway.shared.contracts.RecallSource
+import com.wordway.shared.core.Clock
+import com.wordway.shared.core.CoreResult
+import com.wordway.shared.core.ProcessingMode
+import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.cards.Card
+import com.wordway.shared.core.cards.LocalDateCodec
+import com.wordway.shared.core.demo.OfflineDemoBundle
+import com.wordway.shared.core.review.RecallOutcome
+import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
+import com.wordway.shared.core.scenarios.OfflineAsrStrategy
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class MinigameKind(
+    val titleVi: String,
+    val minRequiredCards: Int,
+) {
+    MATCH_PHOTO_TERM("Ghép ảnh và từ (F-52)", 4),
+    LISTEN_AND_PICK("Nghe và chọn (F-53)", 4),
+    SAY_THE_WORD("Nói đúng từ (F-54)", 1),
+    MEMORY_FLIP("Lật thẻ trí nhớ (F-55)", 4),
+    LETTER_SCRAMBLE("Xếp chữ (F-56)", 1),
+    FILL_IN_THE_BLANK("Điền vào chỗ trống (F-57)", 1),
+    OBJECT_HUNT("Săn đồ vật (F-58)", 1),
+}
+
+@Serializable
+enum class MinigameLockReason {
+    NOT_ENOUGH_COMPLETE_CARDS,
+    MISSING_EXAMPLES,
+    OFFLINE_ASR_UNAVAILABLE,
+    CLOUD_QUOTA_EXCEEDED,
+    DISABLED_BY_LEARNER,
+}
+
+@Serializable
+data class MinigamePreferences(
+    val disabledKinds: Set<MinigameKind> = emptySet(),
+    val soundEffectsEnabled: Boolean = true,
+)
+
+@Serializable
+data class MinigameAvailability(
+    val kind: MinigameKind,
+    val titleVi: String,
+    val isAvailable: Boolean,
+    val lockReason: MinigameLockReason? = null,
+    val lockMessageVi: String? = null,
+    val canTryWithDemoCards: Boolean = false,
+    val remainingCloudAsks: Int? = null,
+)
+
+@Serializable
+data class MinigameChoice(
+    val cardId: String,
+    val term: String,
+    val sense: String,
+    val photoUri: String?,
+)
+
+@Serializable
+data class MinigameQuestion(
+    val kind: MinigameKind,
+    val targetCardId: String,
+    val targetTerm: String,
+    val targetSense: String,
+    val promptText: String,
+    val photoUri: String?,
+    val choices: List<MinigameChoice> = emptyList(),
+    val scrambledLetters: List<String> = emptyList(),
+    val blankSentence: String? = null,
+    val isDemoRound: Boolean = false,
+)
+
+@Serializable
+data class MinigameRound(
+    val kind: MinigameKind,
+    val questions: List<MinigameQuestion>,
+    val isDemoRound: Boolean,
+    val dailyBonusPointsCap: Int = DAILY_POINTS_CAP,
+) {
+    companion object {
+        const val DAILY_POINTS_CAP = 100
+        const val POINTS_PER_CORRECT_ANSWER = 10
+    }
+}
+
+@Serializable
+data class MinigameAnswerOutcome(
+    val correct: Boolean,
+    val recallRecorded: Boolean,
+    val pointsAwarded: Int,
+    val dailyPointsTotal: Int,
+    val dailyCapReached: Boolean,
+)
+
+/**
+ * Offline-first Minigame round generator, eligibility evaluator, and grader (EPIC-05: F-52..F-58,
+ * EC-29, AC-05.1, AC-05.2). Records graded answers through unified FSRS-5 RecallSource.MINIGAME (0.7x).
+ */
+internal class MinigameEngine(
+    private val clock: Clock,
+    private val recordMinigameRecall: (cardId: String, passed: Boolean) -> CoreResult<RecallOutcome>,
+) {
+    private var preferences = MinigamePreferences()
+    private var pointsDay: String = ""
+    private var pointsToday: Int = 0
+
+    fun currentPreferences(): MinigamePreferences = preferences
+
+    fun updatePreferences(updated: MinigamePreferences): MinigamePreferences {
+        preferences = updated
+        return preferences
+    }
+
+    fun dailyPointsEarned(): Int {
+        rollDayIfNeeded()
+        return pointsToday
+    }
+
+    fun evaluateAvailability(
+        eligibleCards: List<Card>,
+        targetLanguage: TargetLanguage?,
+        processingMode: ProcessingMode,
+        osOfflineAsrAvailable: Boolean = true,
+        remainingCloudAsks: Int? = null,
+    ): List<MinigameAvailability> {
+        val completeCount = eligibleCards.size
+        val withExamplesCount = eligibleCards.count { it.example != null && it.example.target.isNotBlank() }
+
+        return MinigameKind.entries.map { kind ->
+            if (kind in preferences.disabledKinds) {
+                return@map MinigameAvailability(
+                    kind = kind,
+                    titleVi = kind.titleVi,
+                    isAvailable = false,
+                    lockReason = MinigameLockReason.DISABLED_BY_LEARNER,
+                    lockMessageVi = "Bạn đang tắt minigame này trong cài đặt.",
+                )
+            }
+
+            if (kind == MinigameKind.SAY_THE_WORD &&
+                processingMode == ProcessingMode.OFFLINE &&
+                targetLanguage != null &&
+                CuratedScenarioCatalog.offlineAsrStrategy(targetLanguage) ==
+                OfflineAsrStrategy.OS_OFFLINE_OR_KEYBOARD_FALLBACK &&
+                !osOfflineAsrAvailable
+            ) {
+                return@map MinigameAvailability(
+                    kind = kind,
+                    titleVi = kind.titleVi,
+                    isAvailable = false,
+                    lockReason = MinigameLockReason.OFFLINE_ASR_UNAVAILABLE,
+                    lockMessageVi =
+                        "Ngôn ngữ '${targetLanguage.isoCode}' chưa có ASR offline trên máy; " +
+                            "bật ASR hệ thống hoặc đổi ProcessingMode sang CLOUD (F-54).",
+                )
+            }
+
+            if (kind == MinigameKind.OBJECT_HUNT &&
+                processingMode == ProcessingMode.CLOUD &&
+                remainingCloudAsks != null &&
+                remainingCloudAsks <= 0
+            ) {
+                return@map MinigameAvailability(
+                    kind = kind,
+                    titleVi = kind.titleVi,
+                    isAvailable = false,
+                    lockReason = MinigameLockReason.CLOUD_QUOTA_EXCEEDED,
+                    lockMessageVi = "Đã hết lượt Cloud Ask trong ngày cho Săn đồ vật (F-58).",
+                    remainingCloudAsks = 0,
+                )
+            }
+
+            if (completeCount < kind.minRequiredCards) {
+                return@map MinigameAvailability(
+                    kind = kind,
+                    titleVi = kind.titleVi,
+                    isAvailable = false,
+                    lockReason = MinigameLockReason.NOT_ENOUGH_COMPLETE_CARDS,
+                    lockMessageVi =
+                        "Cần ít nhất ${kind.minRequiredCards} thẻ đầy đủ (hiện có $completeCount). " +
+                            "Bạn có thể chơi thử bằng bộ thẻ Demo (EC-29).",
+                    canTryWithDemoCards = true,
+                    remainingCloudAsks = if (kind == MinigameKind.OBJECT_HUNT) remainingCloudAsks else null,
+                )
+            }
+
+            if (kind == MinigameKind.FILL_IN_THE_BLANK && withExamplesCount == 0) {
+                return@map MinigameAvailability(
+                    kind = kind,
+                    titleVi = kind.titleVi,
+                    isAvailable = false,
+                    lockReason = MinigameLockReason.MISSING_EXAMPLES,
+                    lockMessageVi = "Chưa có thẻ kèm câu ví dụ. Bạn có thể chơi thử bằng bộ thẻ Demo.",
+                    canTryWithDemoCards = true,
+                )
+            }
+
+            MinigameAvailability(
+                kind = kind,
+                titleVi = kind.titleVi,
+                isAvailable = true,
+                canTryWithDemoCards = false,
+                remainingCloudAsks = if (kind == MinigameKind.OBJECT_HUNT) remainingCloudAsks else null,
+            )
+        }
+    }
+
+    fun startRound(
+        kind: MinigameKind,
+        eligibleCards: List<Card>,
+        maxQuestions: Int = 5,
+    ): MinigameRound? {
+        if (eligibleCards.size < kind.minRequiredCards) {
+            return null
+        }
+
+        val today = LocalDateCodec.localDateString(clock)
+        // Adaptive selection: prioritize due & non-mastered cards, space out mastered cards.
+        val prioritized =
+            eligibleCards.sortedWith(
+                compareBy<Card> { it.mastery == Mastery.MASTERED }
+                    .thenBy { it.dueLocalDay > today }
+                    .thenBy { it.schedule.stability }
+                    .thenBy { it.id },
+            )
+
+        val candidates =
+            if (kind == MinigameKind.FILL_IN_THE_BLANK) {
+                prioritized.filter { it.example != null && it.example.target.isNotBlank() }
+            } else {
+                prioritized
+            }
+        if (candidates.isEmpty()) return null
+
+        val chosen = candidates.take(maxQuestions.coerceIn(1, 6))
+        val questions =
+            chosen.mapIndexed { idx, target ->
+                buildQuestion(
+                    kind = kind,
+                    targetId = target.id,
+                    targetTerm = target.term,
+                    targetSense = target.sense.orEmpty(),
+                    photoUri = target.coverPhoto?.uri,
+                    exampleTarget = target.example?.target,
+                    distractorPool =
+                        prioritized
+                            .filter { it.id != target.id }
+                            .map {
+                                MinigameChoice(
+                                    cardId = it.id,
+                                    term = it.term,
+                                    sense = it.sense.orEmpty(),
+                                    photoUri = it.coverPhoto?.uri,
+                                )
+                            },
+                    seedIndex = idx,
+                    isDemoRound = false,
+                )
+            }
+        return MinigameRound(kind = kind, questions = questions, isDemoRound = false)
+    }
+
+    /**
+     * EC-29: Fallback demo round using OfflineDemoBundle cards when learner has < 4 complete cards.
+     * Demo rounds never mutate FSRS-5 schedules or real saved cards.
+     */
+    fun startDemoRound(
+        kind: MinigameKind,
+        maxQuestions: Int = 4,
+    ): MinigameRound {
+        val demoChoices =
+            OfflineDemoBundle.demoCards.mapIndexed { idx, c ->
+                MinigameChoice(
+                    cardId = "demo-card-$idx",
+                    term = c.term,
+                    sense = c.sense,
+                    photoUri = "demo://photos/${c.canonicalTerm.replace(' ', '-')}.jpg",
+                )
+            }
+        val questions =
+            OfflineDemoBundle.demoCards.take(maxQuestions.coerceIn(1, demoChoices.size)).mapIndexed { idx, c ->
+                val selfId = "demo-card-$idx"
+                buildQuestion(
+                    kind = kind,
+                    targetId = selfId,
+                    targetTerm = c.term,
+                    targetSense = c.sense,
+                    photoUri = "demo://photos/${c.canonicalTerm.replace(' ', '-')}.jpg",
+                    exampleTarget = c.example.target,
+                    distractorPool = demoChoices.filter { it.cardId != selfId },
+                    seedIndex = idx,
+                    isDemoRound = true,
+                )
+            }
+        return MinigameRound(kind = kind, questions = questions, isDemoRound = true)
+    }
+
+    fun submitAnswer(
+        question: MinigameQuestion,
+        correct: Boolean,
+    ): MinigameAnswerOutcome {
+        rollDayIfNeeded()
+        var recallRecorded = false
+        if (!question.isDemoRound) {
+            val res = recordMinigameRecall(question.targetCardId, correct)
+            recallRecorded = res is CoreResult.Success
+        }
+
+        val awarded =
+            if (correct && pointsToday < MinigameRound.DAILY_POINTS_CAP) {
+                val room = MinigameRound.DAILY_POINTS_CAP - pointsToday
+                minOf(MinigameRound.POINTS_PER_CORRECT_ANSWER, room).also { pointsToday += it }
+            } else {
+                0
+            }
+
+        return MinigameAnswerOutcome(
+            correct = correct,
+            recallRecorded = recallRecorded,
+            pointsAwarded = awarded,
+            dailyPointsTotal = pointsToday,
+            dailyCapReached = pointsToday >= MinigameRound.DAILY_POINTS_CAP,
+        )
+    }
+
+    private fun buildQuestion(
+        kind: MinigameKind,
+        targetId: String,
+        targetTerm: String,
+        targetSense: String,
+        photoUri: String?,
+        exampleTarget: String?,
+        distractorPool: List<MinigameChoice>,
+        seedIndex: Int,
+        isDemoRound: Boolean,
+    ): MinigameQuestion {
+        val selfChoice = MinigameChoice(targetId, targetTerm, targetSense, photoUri)
+        val fourChoices =
+            (listOf(selfChoice) + distractorPool.take(3))
+                .let { list -> rotateList(list, seedIndex) }
+
+        return when (kind) {
+            MinigameKind.MATCH_PHOTO_TERM,
+            MinigameKind.LISTEN_AND_PICK,
+            MinigameKind.MEMORY_FLIP,
+            ->
+                MinigameQuestion(
+                    kind = kind,
+                    targetCardId = targetId,
+                    targetTerm = targetTerm,
+                    targetSense = targetSense,
+                    promptText =
+                        when (kind) {
+                            MinigameKind.LISTEN_AND_PICK -> "Nghe từ '$targetTerm' và chọn đúng thẻ:"
+                            MinigameKind.MEMORY_FLIP -> "Tìm cặp trùng với '$targetTerm':"
+                            else -> "Ghép từ '$targetTerm' với nghĩa / ảnh đúng:"
+                        },
+                    photoUri = photoUri,
+                    choices = fourChoices,
+                    isDemoRound = isDemoRound,
+                )
+            MinigameKind.LETTER_SCRAMBLE ->
+                MinigameQuestion(
+                    kind = kind,
+                    targetCardId = targetId,
+                    targetTerm = targetTerm,
+                    targetSense = targetSense,
+                    promptText = "Xếp chữ cho nghĩa '$targetSense':",
+                    photoUri = photoUri,
+                    scrambledLetters = scrambleCharacters(targetTerm, seedIndex),
+                    isDemoRound = isDemoRound,
+                )
+            MinigameKind.FILL_IN_THE_BLANK -> {
+                val sentence = exampleTarget ?: "This is $targetTerm."
+                val masked = sentence.replace(targetTerm, "____", ignoreCase = true)
+                MinigameQuestion(
+                    kind = kind,
+                    targetCardId = targetId,
+                    targetTerm = targetTerm,
+                    targetSense = targetSense,
+                    promptText = "Điền từ còn thiếu vào câu ví dụ:",
+                    photoUri = photoUri,
+                    choices = fourChoices,
+                    blankSentence = masked,
+                    isDemoRound = isDemoRound,
+                )
+            }
+            MinigameKind.SAY_THE_WORD ->
+                MinigameQuestion(
+                    kind = kind,
+                    targetCardId = targetId,
+                    targetTerm = targetTerm,
+                    targetSense = targetSense,
+                    promptText = "Đọc to từ tương ứng với '$targetSense':",
+                    photoUri = photoUri,
+                    isDemoRound = isDemoRound,
+                )
+            MinigameKind.OBJECT_HUNT ->
+                MinigameQuestion(
+                    kind = kind,
+                    targetCardId = targetId,
+                    targetTerm = targetTerm,
+                    targetSense = targetSense,
+                    promptText = "Hướng camera tìm '$targetSense' ($targetTerm):",
+                    photoUri = photoUri,
+                    isDemoRound = isDemoRound,
+                )
+        }
+    }
+
+    private fun rollDayIfNeeded() {
+        val today = LocalDateCodec.localDateString(clock)
+        if (pointsDay != today) {
+            pointsDay = today
+            pointsToday = 0
+        }
+    }
+
+    private fun <T> rotateList(
+        items: List<T>,
+        shift: Int,
+    ): List<T> {
+        if (items.size <= 1) return items
+        val n = items.size
+        val k = ((shift % n) + n) % n
+        return items.drop(k) + items.take(k)
+    }
+
+    private fun scrambleCharacters(
+        term: String,
+        seed: Int,
+    ): List<String> {
+        val letters = term.filter { !it.isWhitespace() }.map { it.toString() }
+        if (letters.size <= 1) return letters
+        val rotated = rotateList(letters, (seed % (letters.size - 1)) + 1)
+        return if (rotated == letters) letters.reversed() else rotated
+    }
+
+    companion object {
+        val RECALL_SOURCE = RecallSource.MINIGAME
+    }
+}

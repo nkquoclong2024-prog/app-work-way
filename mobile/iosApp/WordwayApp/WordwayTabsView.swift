@@ -15,8 +15,11 @@ struct WordwayRootView: View {
             ReviewTabView(store: store)
                 .tabItem { Label("Ôn tập", systemImage: "brain.head.profile") }
 
+            ProgressPlayTabView(store: store)
+                .tabItem { Label("Chơi", systemImage: "chart.bar.xaxis") }
+
             PacksSettingsTabView(store: store)
-                .tabItem { Label("Gói & Cài đặt", systemImage: "slider.horizontal.3") }
+                .tabItem { Label("Cài đặt", systemImage: "slider.horizontal.3") }
         }
     }
 }
@@ -173,10 +176,13 @@ struct CollectionTabView: View {
 struct ReviewTabView: View {
     @ObservedObject var store: WordwayStore
     @State private var revealed: Bool = false
+    @State private var wordCheckInput: String = ""
+    @State private var pronunciationMessage: String?
 
     var body: some View {
         NavigationStack {
             let queue = store.viewModel.reviewQueue(limit: nil)
+            let capability = store.viewModel.pronunciationCapability()
             VStack(spacing: 16) {
                 Text("Chuỗi ngày học: \(store.uiState.streakCount) ngày • Đến hạn: \(queue.count)")
                     .font(.subheadline)
@@ -189,6 +195,34 @@ struct ReviewTabView: View {
                                 Text(phonetic).font(.caption)
                             }
                             Text("Nghĩa: \(card.sense ?? "")").font(.title3)
+
+                            if capability == PronunciationCapability.listenAndRepeatOnly {
+                                Text("Chấm điểm phát âm v1.0 chỉ bật cho tiếng Anh — nghe mẫu và nhắc lại.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else if capability == PronunciationCapability.wordCheckOnlyOffline {
+                                TextField("WordCheck Offline (F-68)...", text: $wordCheckInput)
+                                    .textFieldStyle(.roundedBorder)
+                                Button("Kiểm tra từ (WordCheck)") {
+                                    let wc = store.viewModel.evaluateWordCheck(
+                                        cardId: card.id,
+                                        spokenTranscript: wordCheckInput
+                                    )
+                                    if let ok = wc as? CoreResultSuccess<WordCheckOutcome>, let value = ok.value {
+                                        pronunciationMessage = value.matched
+                                            ? "WordCheck: Khớp từ '\(card.term)'!"
+                                            : "WordCheck: Chưa khớp từ '\(card.term)'."
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                            } else {
+                                Text("Sẵn sàng chấm phát âm PAM tiếng Anh (F-63 — chỉ hiển thị Mức).")
+                                    .font(.caption)
+                            }
+                            if let msg = pronunciationMessage {
+                                Text(msg).font(.footnote)
+                            }
+
                             HStack(spacing: 12) {
                                 Button("Quên — Ôn lại") {
                                     _ = store.viewModel.recordRecall(
@@ -197,6 +231,7 @@ struct ReviewTabView: View {
                                         passed: false
                                     )
                                     revealed = false
+                                    pronunciationMessage = nil
                                 }
                                 .buttonStyle(.bordered)
 
@@ -207,6 +242,7 @@ struct ReviewTabView: View {
                                         passed: true
                                     )
                                     revealed = false
+                                    pronunciationMessage = nil
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
@@ -224,6 +260,94 @@ struct ReviewTabView: View {
             }
             .padding()
             .navigationTitle("Ôn tập FSRS-5")
+        }
+    }
+}
+
+struct ProgressPlayTabView: View {
+    @ObservedObject var store: WordwayStore
+    @State private var activeRound: MinigameRound?
+    @State private var questionIndex: Int = 0
+    @State private var roundNotice: String?
+
+    var body: some View {
+        NavigationStack {
+            let snap = store.viewModel.progressSnapshot()
+            let availability = store.viewModel.minigameAvailability(
+                osOfflineAsrAvailable: true,
+                remainingCloudAsks: nil
+            )
+            List {
+                Section("Tiến độ học (EPIC-04)") {
+                    Text("Chuỗi: \(snap.streak.currentCount) ngày • Đã lưu: \(snap.savedCardsTotal) • Thuộc: \(snap.masteredCardsCount)")
+                    Text("Ước lượng CEFR (F-50): \(snap.cefrEstimate.rangeLabel)")
+                        .font(.subheadline.bold())
+                    Text(snap.cefrEstimate.disclaimerVi).font(.caption)
+                    if let weak = snap.weakestTopic {
+                        Text("Chủ đề cần ôn nhanh: \(weak.topicName) (\(weak.dueCards) thẻ đến hạn)")
+                            .font(.footnote)
+                    }
+                }
+
+                Section("Cột mốc cá nhân (F-47)") {
+                    ForEach(snap.milestones, id: \.id) { milestone in
+                        Text("\(milestone.unlocked ? "✓" : "○") \(milestone.titleVi) (\(milestone.currentValue)/\(milestone.targetValue))")
+                            .font(.footnote)
+                    }
+                }
+
+                if let round = activeRound {
+                    Section("Ván đang chơi: \(round.kind.titleVi)") {
+                        if questionIndex < round.questions.count {
+                            let q = round.questions[questionIndex]
+                            Text(q.promptText).font(.headline)
+                            ForEach(q.choices, id: \.cardId) { choice in
+                                Button("\(choice.term) — \(choice.sense)") {
+                                    let ok = choice.cardId == q.targetCardId
+                                    _ = store.viewModel.submitMinigameAnswer(question: q, correct: ok)
+                                    roundNotice = ok ? "Đúng rồi!" : "Đáp án đúng: \(q.targetTerm)"
+                                    questionIndex += 1
+                                }
+                            }
+                        } else {
+                            Text("Hoàn thành ván chơi!")
+                            Button("Đóng ván") { activeRound = nil }
+                        }
+                        if let notice = roundNotice {
+                            Text(notice).font(.caption)
+                        }
+                    }
+                }
+
+                Section("Minigames (EPIC-05)") {
+                    ForEach(availability, id: \.kind) { entry in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(entry.titleVi).font(.subheadline.bold())
+                            if entry.isAvailable {
+                                Button("Chơi ngay") {
+                                    activeRound = store.viewModel.startMinigameRound(kind: entry.kind, maxQuestions: 5)
+                                    questionIndex = 0
+                                    roundNotice = nil
+                                }
+                                .buttonStyle(.borderedProminent)
+                            } else {
+                                if let reason = entry.lockMessageVi {
+                                    Text(reason).font(.caption)
+                                }
+                                if entry.canTryWithDemoCards {
+                                    Button("Chơi thử bằng thẻ Demo (EC-29)") {
+                                        activeRound = store.viewModel.startDemoMinigameRound(kind: entry.kind, maxQuestions: 4)
+                                        questionIndex = 0
+                                        roundNotice = nil
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Tiến độ & Chơi")
         }
     }
 }

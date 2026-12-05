@@ -48,3 +48,9 @@ reassignRecallsToCard:
 UPDATE recalls
 SET card_id = ?
 WHERE card_id = ?;
+
+selectRecallsByTrack:
+SELECT *
+FROM recalls
+WHERE track_id = ?
+ORDER BY recorded_at_utc_ms ASC, rowid ASC;

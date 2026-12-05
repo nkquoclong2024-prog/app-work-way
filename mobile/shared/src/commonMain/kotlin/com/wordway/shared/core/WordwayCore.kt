@@ -26,11 +26,19 @@ import com.wordway.shared.core.engine.AskStreamEvent
 import com.wordway.shared.core.engine.AskSubmissionOutcome
 import com.wordway.shared.core.engine.DrainQueuedAsksResult
 import com.wordway.shared.core.engine.Engine
+import com.wordway.shared.core.engine.EngineFailure
 import com.wordway.shared.core.engine.PronunciationAssessmentContract
 import com.wordway.shared.core.engine.QueuedAsk
 import com.wordway.shared.core.engine.ScenarioSession
 import com.wordway.shared.core.engine.ScenarioSessionStatus
 import com.wordway.shared.core.engine.StoredResponse
+import com.wordway.shared.core.minigame.MinigameAnswerOutcome
+import com.wordway.shared.core.minigame.MinigameAvailability
+import com.wordway.shared.core.minigame.MinigameEngine
+import com.wordway.shared.core.minigame.MinigameKind
+import com.wordway.shared.core.minigame.MinigamePreferences
+import com.wordway.shared.core.minigame.MinigameQuestion
+import com.wordway.shared.core.minigame.MinigameRound
 import com.wordway.shared.core.packs.DeviceAssessment
 import com.wordway.shared.core.packs.DeviceCapabilities
 import com.wordway.shared.core.packs.DeviceTierClassifier
@@ -38,6 +46,9 @@ import com.wordway.shared.core.packs.DeviceTierThresholds
 import com.wordway.shared.core.packs.ModelPackEntry
 import com.wordway.shared.core.packs.ModelPackManager
 import com.wordway.shared.core.packs.NetworkPolicy
+import com.wordway.shared.core.progress.DailyGoal
+import com.wordway.shared.core.progress.ProgressSnapshot
+import com.wordway.shared.core.progress.ProgressTracker
 import com.wordway.shared.core.review.PronunciationAttemptOutcome
 import com.wordway.shared.core.review.PronunciationAttemptRecord
 import com.wordway.shared.core.review.RecallOutcome
@@ -46,6 +57,12 @@ import com.wordway.shared.core.review.ReviewScheduler
 import com.wordway.shared.core.scenarios.CuratedScenario
 import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
 import com.wordway.shared.core.scenarios.OfflineAsrStrategy
+import com.wordway.shared.core.speech.PronunciationBandLabels
+import com.wordway.shared.core.speech.PronunciationCapability
+import com.wordway.shared.core.speech.PronunciationCapabilityResolver
+import com.wordway.shared.core.speech.PronunciationFeedback
+import com.wordway.shared.core.speech.WordCheckEvaluator
+import com.wordway.shared.core.speech.WordCheckOutcome
 import com.wordway.shared.core.streak.LearningDay
 import com.wordway.shared.core.streak.StreakState
 import com.wordway.shared.core.streak.StreakTracker
@@ -87,6 +104,8 @@ class WordwayCore(
     private val reviewScheduler: ReviewScheduler
     private val askCoordinator: AskEngineCoordinator
     private val modelPackManager: ModelPackManager
+    private val progressTracker: ProgressTracker
+    private val minigameEngine: MinigameEngine
     private var latestDeviceAssessment: DeviceAssessment? = null
     private val stateListeners = mutableListOf<(WordwayUiState) -> Unit>()
     private val _state: MutableStateFlow<WordwayUiState>
@@ -150,6 +169,18 @@ class WordwayCore(
                 clock = clock,
                 currentPacks = { loadPersistedModelPacks(learnerId) },
                 refreshState = { refreshState() },
+            )
+        progressTracker =
+            ProgressTracker(
+                database = database,
+                clock = clock,
+            )
+        minigameEngine =
+            MinigameEngine(
+                clock = clock,
+                recordMinigameRecall = { cardId, passed ->
+                    recordRecall(cardId = cardId, source = RecallSource.MINIGAME, passed = passed)
+                },
             )
         _state = MutableStateFlow(loadUiState())
     }
@@ -832,6 +863,162 @@ class WordwayCore(
     fun streak(): StreakState = streakTracker.currentStreak()
 
     fun learningDays(): List<LearningDay> = streakTracker.learningDays()
+
+    fun dailyGoal(): DailyGoal = progressTracker.currentDailyGoal()
+
+    fun updateDailyGoal(goal: DailyGoal): DailyGoal = progressTracker.updateDailyGoal(goal)
+
+    fun progressSnapshot(): ProgressSnapshot =
+        progressTracker.snapshot(
+            activeTrack = activeTrack(),
+            trackCards = collection(),
+            trackTrips = trips(),
+            streak = streak(),
+            learningDays = learningDays(),
+        )
+
+    fun minigamePreferences(): MinigamePreferences = minigameEngine.currentPreferences()
+
+    fun updateMinigamePreferences(preferences: MinigamePreferences): MinigamePreferences =
+        minigameEngine.updatePreferences(preferences)
+
+    fun minigameDailyPoints(): Int = minigameEngine.dailyPointsEarned()
+
+    fun minigameAvailability(
+        osOfflineAsrAvailable: Boolean = true,
+        remainingCloudAsks: Int? = null,
+    ): List<MinigameAvailability> =
+        minigameEngine.evaluateAvailability(
+            eligibleCards = minigameEligibleCards(),
+            targetLanguage = activeTrack()?.targetLanguage,
+            processingMode = learner().processingMode,
+            osOfflineAsrAvailable = osOfflineAsrAvailable,
+            remainingCloudAsks = remainingCloudAsks,
+        )
+
+    fun startMinigameRound(
+        kind: MinigameKind,
+        maxQuestions: Int = 5,
+    ): MinigameRound? =
+        minigameEngine.startRound(kind = kind, eligibleCards = minigameEligibleCards(), maxQuestions = maxQuestions)
+
+    fun startDemoMinigameRound(
+        kind: MinigameKind,
+        maxQuestions: Int = 4,
+    ): MinigameRound = minigameEngine.startDemoRound(kind = kind, maxQuestions = maxQuestions)
+
+    fun submitMinigameAnswer(
+        question: MinigameQuestion,
+        correct: Boolean,
+    ): MinigameAnswerOutcome = minigameEngine.submitAnswer(question = question, correct = correct)
+
+    fun pronunciationCapability(): PronunciationCapability =
+        PronunciationCapabilityResolver.resolve(
+            targetLanguage = activeTrack()?.targetLanguage,
+            processingMode = learner().processingMode,
+            isOfflinePamPackInstalled = isPronunciationPamReady(),
+        )
+
+    fun evaluateWordCheck(
+        cardId: String,
+        spokenTranscript: String,
+    ): CoreResult<WordCheckOutcome> {
+        val track = activeTrack() ?: return CoreResult.Failure(CoreError.NoActiveTrack)
+        val card = card(cardId) ?: return CoreResult.Failure(CoreError.CardNotFound(cardId))
+        val outcome =
+            WordCheckEvaluator.evaluate(
+                expectedTerm = card.term,
+                spokenTranscript = spokenTranscript,
+                targetLanguage = track.targetLanguage,
+            )
+        if (outcome.matched && card.isEligibleForMinigame) {
+            recordRecall(cardId = card.id, source = RecallSource.MINIGAME, passed = true)
+        }
+        return CoreResult.Success(outcome)
+    }
+
+    suspend fun evaluateCardPronunciation(
+        cardId: String,
+        audioUri: String,
+        saveAudioForReplay: Boolean = false,
+        processingMode: ProcessingMode = learner().processingMode,
+    ): CoreResult<PronunciationFeedback> {
+        val track = activeTrack() ?: return CoreResult.Failure(CoreError.NoActiveTrack)
+        val card = card(cardId) ?: return CoreResult.Failure(CoreError.CardNotFound(cardId))
+
+        val capability =
+            PronunciationCapabilityResolver.resolve(
+                targetLanguage = track.targetLanguage,
+                processingMode = processingMode,
+                isOfflinePamPackInstalled = isPronunciationPamReady(),
+            )
+        when (capability) {
+            PronunciationCapability.LISTEN_AND_REPEAT_ONLY ->
+                return CoreResult.Success(PronunciationFeedback.LanguageNotCalibrated(track.targetLanguage))
+            PronunciationCapability.WORD_CHECK_ONLY_OFFLINE ->
+                return CoreResult.Success(PronunciationFeedback.OfflinePamUnavailable())
+            PronunciationCapability.CALIBRATED_PAM_CLOUD,
+            PronunciationCapability.CALIBRATED_PAM_OFFLINE,
+            -> Unit
+        }
+
+        val engineResult =
+            assessPronunciation(
+                referenceTerm = card.term,
+                audioUri = audioUri,
+                trackId = track.id,
+                processingMode = processingMode,
+            )
+
+        return when (engineResult) {
+            is CoreResult.Failure -> {
+                val err = engineResult.error
+                if (err is CoreError.EngineRequestFailed) {
+                    val failure = err.failure
+                    if (failure is EngineFailure.InvalidRequest) {
+                        when (failure.code) {
+                            "WORD_MISMATCH" ->
+                                return CoreResult.Success(PronunciationFeedback.WrongWordSpoken(card.term))
+                            "AUDIO_QUALITY_LOW" ->
+                                return CoreResult.Success(PronunciationFeedback.AudioQualityRejected())
+                            "OUT_OF_LEXICON" ->
+                                return CoreResult.Success(PronunciationFeedback.OutOfLexicon())
+                            "LANGUAGE_NOT_CALIBRATED" ->
+                                return CoreResult.Success(
+                                    PronunciationFeedback.LanguageNotCalibrated(track.targetLanguage),
+                                )
+                        }
+                    }
+                }
+                CoreResult.Failure(err)
+            }
+            is CoreResult.Success -> {
+                val assessment = engineResult.value
+                // F-66: audio is ephemeral unless learner explicitly opts to save for replay.
+                val persistedAudio = if (saveAudioForReplay) audioUri else null
+                val attemptRes =
+                    recordPronunciationAttempt(
+                        cardId = card.id,
+                        band = assessment.band,
+                        assessment = assessment,
+                        audioUri = persistedAudio,
+                    )
+                when (attemptRes) {
+                    is CoreResult.Failure -> CoreResult.Failure(attemptRes.error)
+                    is CoreResult.Success ->
+                        CoreResult.Success(
+                            PronunciationFeedback.BandEvaluated(
+                                band = assessment.band,
+                                bandLabelVi = PronunciationBandLabels.labelVi(assessment.band),
+                                phonemesToPractice = PronunciationBandLabels.phonemesNeedingPractice(assessment),
+                                assessment = assessment,
+                                recallRecorded = attemptRes.value.recallOutcome != null,
+                            ),
+                        )
+                }
+            }
+        }
+    }
 
     suspend fun submitAsk(
         questionText: String? = null,
