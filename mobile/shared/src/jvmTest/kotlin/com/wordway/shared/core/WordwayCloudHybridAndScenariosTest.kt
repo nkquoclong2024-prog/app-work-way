@@ -1,0 +1,368 @@
+package com.wordway.shared.core
+
+import com.wordway.shared.contracts.Band
+import com.wordway.shared.contracts.CardCandidate
+import com.wordway.shared.contracts.CardExample
+import com.wordway.shared.contracts.ContractCodec
+import com.wordway.shared.contracts.Difficulty
+import com.wordway.shared.contracts.PartOfSpeech
+import com.wordway.shared.contracts.PhonemeAssessment
+import com.wordway.shared.contracts.PronunciationAssessment
+import com.wordway.shared.contracts.Response
+import com.wordway.shared.contracts.ResponseSegment
+import com.wordway.shared.contracts.WordAssessment
+import com.wordway.shared.core.cards.SaveCardOutcome
+import com.wordway.shared.core.engine.AppAttestationProvider
+import com.wordway.shared.core.engine.AskStreamEvent
+import com.wordway.shared.core.engine.AskSubmissionOutcome
+import com.wordway.shared.core.engine.CloudEngine
+import com.wordway.shared.core.engine.CloudHttpRequest
+import com.wordway.shared.core.engine.CloudHttpResponse
+import com.wordway.shared.core.engine.CloudHttpTransport
+import com.wordway.shared.core.engine.CloudSseFrame
+import com.wordway.shared.core.engine.CloudSseParser
+import com.wordway.shared.core.engine.EngineFailure
+import com.wordway.shared.core.engine.HybridEngine
+import com.wordway.shared.core.engine.LocalEngine
+import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
+import com.wordway.shared.core.scenarios.OfflineAsrStrategy
+import com.wordway.shared.db.createInMemorySqlDriver
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+private class RecordingCloudTransport(
+    var onStreamAsk: suspend (CloudHttpRequest, suspend (CloudSseFrame) -> Unit) -> Unit,
+    var onCancelAsk: (CloudHttpRequest) -> CloudHttpResponse = {
+        CloudHttpResponse(200, """{"cancelled":true,"media_purged":true}""")
+    },
+    var onAssessPam: (CloudHttpRequest) -> CloudHttpResponse = {
+        CloudHttpResponse(
+            200,
+            ContractCodec.encodePronunciationAssessment(
+                PronunciationAssessment(
+                    overall = 88.0,
+                    band = Band.GOOD,
+                    confidence = 0.93,
+                    modelVersion = "pam-cloud-v1",
+                    words =
+                        listOf(
+                            WordAssessment(
+                                text = "cup",
+                                score = 88.0,
+                                phonemes =
+                                    listOf(
+                                        PhonemeAssessment(expected = "k", heard = "k", score = 92.0),
+                                        PhonemeAssessment(expected = "ʌ", heard = "ʌ", score = 85.0),
+                                        PhonemeAssessment(expected = "p", heard = "p", score = 87.0),
+                                    ),
+                            ),
+                        ),
+                ),
+            ),
+        )
+    },
+) : CloudHttpTransport {
+    val askRequests = mutableListOf<CloudHttpRequest>()
+    val cancelRequests = mutableListOf<CloudHttpRequest>()
+    val pamRequests = mutableListOf<CloudHttpRequest>()
+
+    override fun streamAsk(request: CloudHttpRequest): Flow<CloudSseFrame> =
+        flow {
+            askRequests.add(request)
+            onStreamAsk(request) { frame -> emit(frame) }
+        }
+
+    override suspend fun cancelAsk(request: CloudHttpRequest): CloudHttpResponse {
+        cancelRequests.add(request)
+        return onCancelAsk(request)
+    }
+
+    override suspend fun assessPronunciation(request: CloudHttpRequest): CloudHttpResponse {
+        pamRequests.add(request)
+        return onAssessPam(request)
+    }
+}
+
+class WordwayCloudHybridAndScenariosTest {
+    @Test
+    fun f14AndF29CuratedScenarioCatalogCovers12ScenariosAcrossAll5TargetLanguages() {
+        assertEquals(12, CuratedScenarioCatalog.scenarios.size)
+        CuratedScenarioCatalog.scenarios.forEach { scenario ->
+            assertEquals(5, scenario.sampleTerms.size)
+            TargetLanguage.entries.forEach { lang ->
+                val sample = assertNotNull(scenario.sampleTerms[lang])
+                val candidate = sample.toCardCandidate(lang, scenario.topic)
+                assertEquals(candidate, ContractCodec.decodeCardCandidate(ContractCodec.encodeCardCandidate(candidate)))
+            }
+        }
+        assertEquals(OfflineAsrStrategy.LITERT_ON_DEVICE, CuratedScenarioCatalog.offlineAsrStrategy(TargetLanguage.EN))
+        listOf(TargetLanguage.JA, TargetLanguage.KO, TargetLanguage.ZH, TargetLanguage.FR).forEach { lang ->
+            assertEquals(
+                OfflineAsrStrategy.OS_OFFLINE_OR_KEYBOARD_FALLBACK,
+                CuratedScenarioCatalog.offlineAsrStrategy(lang),
+            )
+        }
+    }
+
+    @Test
+    fun ac01_4Ac03_1Ac03_2AndEc21ToEc27HybridEngineRoutesOfflineVsCloudAndEnforcesAttestationSseAndContext() =
+        runTest {
+            val driver = createInMemorySqlDriver()
+            driver.use {
+                val clock = FakeClock(utcMs = 1_796_600_000_000L, tzOffsetMinutes = 420)
+                var attestationToken: String? = "play-integrity-valid-token-123456"
+
+                val transport =
+                    RecordingCloudTransport(
+                        onStreamAsk = { req, emitFrame ->
+                            val askId = requireNotNull(req.fields["ask_id"])
+                            val targetLang = TargetLanguage.fromIsoCode(requireNotNull(req.fields["target_language"]))
+                            val response =
+                                Response(
+                                    responseId = "cloud-resp-$askId",
+                                    askId = askId,
+                                    nativeLanguage = LanguageCode.VI,
+                                    targetLanguage = targetLang,
+                                    processingMode = ProcessingMode.CLOUD,
+                                    confidence = 0.95,
+                                    isLowConfidence = false,
+                                    modelVersion = "gemma4-cloud-v1",
+                                    segments =
+                                        listOf(
+                                            ResponseSegment(0, LanguageCode.VI, "Trong tiếng Nhật gọi là"),
+                                            ResponseSegment(1, LanguageCode.fromIsoCode(targetLang.isoCode), "お茶"),
+                                        ),
+                                )
+                            val candidate =
+                                CardCandidate(
+                                    term = "お茶",
+                                    canonicalTerm = "お茶",
+                                    partOfSpeech = PartOfSpeech.NOUN,
+                                    sense = "trà",
+                                    phonetic = "ocha",
+                                    example = CardExample(target = "お茶をください。", native = "Cho tôi xin trà."),
+                                    topic = "Dining",
+                                    difficulty = Difficulty.A1,
+                                    targetLanguage = targetLang,
+                                    nativeLanguage = LanguageCode.VI,
+                                    confidence = 0.95,
+                                )
+                            val rawSse =
+                                buildString {
+                                    append("event: response_segment\n")
+                                    append(
+                                        """data: {"ask_id":"$askId","response_id":"cloud-resp-$askId","seq":0,"lang":"vi","text":"Trong tiếng Nhật gọi là"}""",
+                                    )
+                                    append("\n\n")
+                                    append("event: response_segment\n")
+                                    append(
+                                        """data: {"ask_id":"$askId","response_id":"cloud-resp-$askId","seq":1,"lang":"${targetLang.isoCode}","text":"お茶"}""",
+                                    )
+                                    append("\n\n")
+                                    append("event: response_complete\n")
+                                    append("data: ${ContractCodec.encodeResponse(response)}\n\n")
+                                    append("event: card_candidates\n")
+                                    append(
+                                        """data: {"ask_id":"$askId","response_id":"cloud-resp-$askId","candidates":[${ContractCodec.encodeCardCandidate(
+                                            candidate,
+                                        )}]}""",
+                                    )
+                                    append("\n\n")
+                                }
+                            CloudSseParser.parseRawSse(rawSse).forEach { emitFrame(it) }
+                        },
+                    )
+
+                val cloudEngine =
+                    CloudEngine(
+                        transport = transport,
+                        deviceIdProvider = { "11111111-1111-4111-8111-111111111111" },
+                        appVersion = "1.0.0",
+                        attestationProvider =
+                            object : AppAttestationProvider {
+                                override suspend fun attestationToken(deviceId: String): String? = attestationToken
+                            },
+                    )
+                val hybrid = HybridEngine(localEngine = LocalEngine.demo(), cloudEngine = cloudEngine)
+                val core = WordwayCore(driver = it, clock = clock, engine = hybrid)
+                val vm = WordwayViewModel(core)
+                vm.createTrack(TargetLanguage.JA, Level.A1)
+
+                // 1. Offline Scenario turn (AC-01.4) succeeds with ZERO Cloud calls and no photo required.
+                val scenarioSession = vm.startScenarioSession("order_restaurant").getOrThrow()
+                val offlineScenarioOutcome =
+                    assertIs<AskSubmissionOutcome.Completed>(
+                        vm
+                            .submitAsk(
+                                questionText = "Đặt món ăn tại nhà hàng",
+                                photoUri = null,
+                                scenarioId = scenarioSession.id,
+                                processingMode = ProcessingMode.OFFLINE,
+                            ).getOrThrow(),
+                    )
+                assertTrue(transport.askRequests.isEmpty())
+                assertEquals(1, offlineScenarioOutcome.cardCandidates.size)
+                assertEquals("おすすめは何ですか", offlineScenarioOutcome.cardCandidates.single().canonicalTerm)
+                assertIs<SaveCardOutcome.Created>(
+                    vm.saveCardCandidate(offlineScenarioOutcome.cardCandidates.single()).getOrThrow(),
+                )
+
+                // 2. AC-03.1: Cloud without consent fails before CloudEngine runs.
+                assertEquals(
+                    CoreResult.Failure(CoreError.CloudConsentRequired),
+                    vm.submitAsk(
+                        questionText = "Trà tiếng Nhật là gì?",
+                        processingMode = ProcessingMode.CLOUD,
+                    ),
+                )
+                assertTrue(transport.askRequests.isEmpty())
+
+                // 3. Grant Cloud consent -> Cloud SSE ask streams headers + re-uploads photo on follow-up (ADR-0003).
+                vm.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
+                vm.selectProcessingMode(ProcessingMode.CLOUD)
+
+                val events =
+                    vm
+                        .streamAsk(
+                            questionText = "Cốc trà này là gì?",
+                            photoUri = "file:///photos/tea.webp",
+                        ).toList()
+                val completed = assertIs<AskStreamEvent.Completed>(events.last())
+                assertEquals(
+                    "お茶",
+                    completed.outcome.cardCandidates
+                        .single()
+                        .canonicalTerm,
+                )
+                assertEquals(1, transport.askRequests.size)
+                val firstCloudReq = transport.askRequests.single()
+                assertEquals(
+                    "11111111-1111-4111-8111-111111111111",
+                    firstCloudReq.headers[CloudEngine.HEADER_DEVICE_ID],
+                )
+                assertEquals("1.0.0", firstCloudReq.headers[CloudEngine.HEADER_APP_VERSION])
+                assertEquals(
+                    "play-integrity-valid-token-123456",
+                    firstCloudReq.headers[CloudEngine.HEADER_APP_ATTESTATION],
+                )
+                assertEquals("file:///photos/tea.webp", firstCloudReq.photoUri)
+
+                // Follow-up turn without new photo re-sends original photo + bounded session_context (ADR-0003).
+                vm.submitAsk(questionText = "Còn ấm trà bên cạnh?", photoUri = null).getOrThrow()
+                val followUpReq = transport.askRequests.last()
+                assertEquals("file:///photos/tea.webp", followUpReq.photoUri)
+                assertNotNull(followUpReq.fields["session_context"])
+
+                // Scenario turn in Cloud Mode NEVER sends photo (F-14).
+                vm
+                    .submitAsk(
+                        questionText = "Cho tôi gọi thêm trà",
+                        photoUri = "file:///photos/ignored.webp",
+                        scenarioId = scenarioSession.id,
+                    ).getOrThrow()
+                assertNull(transport.askRequests.last().photoUri)
+
+                // 4. EC-23 (426 Upgrade Required) & EC-25 (429 Quota) & Attestation failure (403) map cleanly.
+                transport.onStreamAsk = { _, emitFrame ->
+                    emitFrame(
+                        CloudSseFrame.HttpError(
+                            426,
+                            """{"code":"API_VERSION_UNSUPPORTED","message":"Update required","min_supported_app_version":"1.2.0"}""",
+                        ),
+                    )
+                }
+                val upgradeErr =
+                    assertIs<CoreError.EngineRequestFailed>(
+                        assertIs<CoreResult.Failure>(vm.submitAsk(questionText = "Old app")).error,
+                    )
+                val unsupported = assertIs<EngineFailure.ApiVersionUnsupported>(upgradeErr.failure)
+                assertEquals("1.2.0", unsupported.minSupportedAppVersion)
+
+                // 5. Missing attestation token fails before hitting transport (ADR-0003).
+                val countBeforeMissingAttest = transport.askRequests.size
+                attestationToken = null
+                val attestErr =
+                    assertIs<CoreError.EngineRequestFailed>(
+                        assertIs<CoreResult.Failure>(vm.submitAsk(questionText = "No attest")).error,
+                    )
+                assertIs<EngineFailure.AttestationFailed>(attestErr.failure)
+                assertEquals(countBeforeMissingAttest, transport.askRequests.size)
+
+                // 6. AC-03.2: Cloud 503 enqueues QueuedAsk and drains cleanly once service recovers!
+                attestationToken = "play-integrity-valid-token-123456"
+                transport.onStreamAsk = { _, emitFrame ->
+                    emitFrame(
+                        CloudSseFrame.HttpError(
+                            503,
+                            """{"code":"SERVICE_UNAVAILABLE","message":"GPU busy","retry_after_seconds":15}""",
+                        ),
+                    )
+                }
+                val queued =
+                    assertIs<AskSubmissionOutcome.Queued>(
+                        vm.submitAsk(questionText = "Queued during outage").getOrThrow(),
+                    )
+                assertEquals(1, vm.uiState.value.queuedAskCount)
+                vm.deleteQueuedAsk(queued.queuedAsk.id)
+                assertEquals(0, vm.uiState.value.queuedAskCount)
+
+                // Cloud PAM endpoint succeeds with valid attestation.
+                val pam =
+                    vm
+                        .assessPronunciation(
+                            referenceTerm = "cup",
+                            audioUri = "file:///audio/cup.wav",
+                            processingMode = ProcessingMode.CLOUD,
+                        ).getOrThrow()
+                assertEquals(Band.GOOD, pam.band)
+                assertEquals(1, transport.pamRequests.size)
+
+                // 7. EC-27: Withdrawing Cloud consent mid-stream dispatches DELETE /api/cloud/v1/asks/{askId}.
+                val seg0Received = CompletableDeferred<String>()
+                val blockStream = CompletableDeferred<Unit>()
+                transport.onStreamAsk = { req, emitFrame ->
+                    val askId = requireNotNull(req.fields["ask_id"])
+                    emitFrame(
+                        CloudSseFrame.Event(
+                            event = "response_segment",
+                            data =
+                                """{"ask_id":"$askId","response_id":"resp-$askId","seq":0,"lang":"vi","text":"Đang xử lý..."}""",
+                        ),
+                    )
+                    blockStream.await()
+                }
+                val inFlightJob =
+                    async {
+                        vm.streamAsk(questionText = "In-flight Cloud ask").collect { ev ->
+                            if (ev is AskStreamEvent.Segment) {
+                                seg0Received.complete(ev.askId)
+                            }
+                        }
+                    }
+                val inFlightAskId = seg0Received.await()
+                vm.withdrawCloudConsent()
+                inFlightJob.await()
+
+                assertEquals(1, transport.cancelRequests.size)
+                assertTrue(
+                    transport.cancelRequests
+                        .single()
+                        .path
+                        .endsWith("/asks/$inFlightAskId"),
+                )
+                assertNull(core.responseForAsk(inFlightAskId))
+
+                vm.close()
+            }
+        }
+}

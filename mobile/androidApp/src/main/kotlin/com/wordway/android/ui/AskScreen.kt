@@ -45,6 +45,9 @@ import com.wordway.shared.core.cards.DuplicateResolution
 import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.core.demo.OfflineDemoBundle
 import com.wordway.shared.core.engine.AskStreamEvent
+import com.wordway.shared.core.engine.ScenarioSession
+import com.wordway.shared.core.scenarios.CuratedScenario
+import com.wordway.shared.core.scenarios.OfflineAsrStrategy
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.launch
 
@@ -76,6 +79,9 @@ fun AskScreen(
     var candidates by remember { mutableStateOf<List<CardCandidate>>(emptyList()) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
     var pendingDuplicate by remember { mutableStateOf<PendingDuplicateDialog?>(null) }
+    var activeScenario by remember { mutableStateOf<CuratedScenario?>(null) }
+    var activeScenarioSession by remember { mutableStateOf<ScenarioSession?>(null) }
+    val curatedScenarios = remember { viewModel.curatedScenarios() }
 
     fun submitStreamingAsk(
         question: String,
@@ -89,11 +95,13 @@ fun AskScreen(
             statusNotice = null
             ttsOrchestrator.clearWarnings()
 
+            val activeSessionId = activeScenarioSession?.id
             ttsOrchestrator
                 .streamAndSpeak(
                     viewModel.streamAsk(
                         questionText = question,
-                        photoUri = photoUri,
+                        photoUri = if (activeSessionId != null) null else photoUri,
+                        scenarioId = activeSessionId,
                     ),
                 ).collect { event ->
                     when (event) {
@@ -204,13 +212,108 @@ fun AskScreen(
             ) {
                 OfflineDemoBundle.demoPrompts.forEach { fixture ->
                     FilterChip(
-                        selected = selectedPhotoUri == fixture.photoUri,
+                        selected = activeScenario == null && selectedPhotoUri == fixture.photoUri,
                         onClick = {
+                            activeScenario = null
+                            activeScenarioSession = null
                             onSelectPhotoUri(fixture.photoUri)
                             questionText = fixture.questionText
                         },
                         label = { Text(fixture.title) },
                     )
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "Hội thoại tình huống (${curatedScenarios.size} kịch bản — F-14)",
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                curatedScenarios.forEach { scenario ->
+                    FilterChip(
+                        selected = activeScenario?.code == scenario.code,
+                        onClick = {
+                            when (val started = viewModel.startScenarioSession(scenario.code)) {
+                                is CoreResult.Success -> {
+                                    activeScenario = scenario
+                                    activeScenarioSession = started.value
+                                    questionText = scenario.starterQuestionVi
+                                    statusNotice = "Đã mở kịch bản '${scenario.titleVi}' (không cần ảnh)."
+                                }
+                                is CoreResult.Failure -> {
+                                    statusNotice = "Không mở được kịch bản: ${started.error}"
+                                }
+                            }
+                        },
+                        label = { Text(scenario.titleVi) },
+                    )
+                }
+            }
+            val currentScenario = activeScenario
+            if (currentScenario != null) {
+                val targetLang = uiState.activeTrack?.targetLanguage
+                val asrNote =
+                    if (targetLang != null &&
+                        viewModel.offlineAsrStrategyFor(targetLang) ==
+                        OfflineAsrStrategy.OS_OFFLINE_OR_KEYBOARD_FALLBACK
+                    ) {
+                        " • Gợi ý Offline ASR: dùng OS offline ASR hoặc bàn phím (vẫn phát TTS song ngữ)."
+                    } else {
+                        ""
+                    }
+                Card(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Kịch bản: ${currentScenario.titleVi} (${currentScenario.maxTurns} lượt)",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = "${currentScenario.objectiveVi}$asrNote",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton(
+                            onClick = {
+                                activeScenarioSession?.let { viewModel.completeScenarioSession(it.id) }
+                                activeScenario = null
+                                activeScenarioSession = null
+                            },
+                        ) {
+                            Text("Kết thúc kịch bản")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (uiState.queuedAskCount > 0) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Hàng đợi Cloud: ${uiState.queuedAskCount} lượt chờ (F-39)",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    viewModel.drainQueuedAsks()
+                                }
+                            },
+                        ) {
+                            Text("Gửi lại")
+                        }
+                    }
                 }
             }
         }

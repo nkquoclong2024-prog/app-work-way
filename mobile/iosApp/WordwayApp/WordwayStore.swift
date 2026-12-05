@@ -12,6 +12,8 @@ final class WordwayStore: ObservableObject {
 
     @Published var uiState: WordwayUiState
     @Published var selectedPhotoUri: String? = "demo://photos/cup.jpg"
+    @Published var activeScenarioCode: String?
+    @Published var activeScenarioSessionId: String?
     @Published var streamedSegments: [ResponseSegment] = []
     @Published var completedResponse: Response?
     @Published var candidates: [CardCandidate] = []
@@ -50,6 +52,29 @@ final class WordwayStore: ObservableObject {
         viewModel.close()
     }
 
+    func startScenario(_ scenario: CuratedScenario) {
+        let res = viewModel.startScenarioSession(scenarioCode: scenario.code, trackId: nil)
+        if let ok = res as? CoreResultSuccess<ScenarioSession> {
+            activeScenarioCode = scenario.code
+            activeScenarioSessionId = ok.value?.id
+            statusNotice = "Đã mở kịch bản '\(scenario.titleVi)' (không cần ảnh)."
+        }
+    }
+
+    func endScenario() {
+        if let sid = activeScenarioSessionId {
+            _ = viewModel.completeScenarioSession(sessionId: sid)
+        }
+        activeScenarioCode = nil
+        activeScenarioSessionId = nil
+    }
+
+    func drainQueuedAsks() {
+        Task {
+            _ = try? await viewModel.drainQueuedAsks()
+        }
+    }
+
     func streamAsk(questionText: String) {
         Task {
             isStreaming = true
@@ -62,8 +87,8 @@ final class WordwayStore: ObservableObject {
             let flow = viewModel.streamAsk(
                 questionText: questionText,
                 audioUri: nil,
-                photoUri: selectedPhotoUri,
-                scenarioId: nil,
+                photoUri: activeScenarioSessionId == nil ? selectedPhotoUri : nil,
+                scenarioId: activeScenarioSessionId,
                 trackId: nil,
                 processingMode: uiState.processingMode,
                 isOffline: false

@@ -1,8 +1,12 @@
 package com.wordway.shared.core.engine
 
 import com.wordway.shared.contracts.ContractCodec
+import com.wordway.shared.contracts.LanguageCode
+import com.wordway.shared.contracts.Response
+import com.wordway.shared.contracts.ResponseSegment
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.demo.OfflineDemoBundle
+import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
@@ -51,6 +55,59 @@ class DemoOnDeviceInferencePort : OnDeviceInferencePort {
             val req = input.request
             if (req.askId in cancelledIds) {
                 emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
+                return@flow
+            }
+
+            // F-14 / AC-01.4: Curated multilingual Scenario turns do not require a photo.
+            if (!req.scenarioId.isNullOrBlank()) {
+                val matchedScenario =
+                    CuratedScenarioCatalog.scenarios.firstOrNull {
+                        req.questionText?.contains(it.titleVi, ignoreCase = true) == true ||
+                            req.scenarioId.contains(it.code, ignoreCase = true)
+                    } ?: CuratedScenarioCatalog.scenarios.first()
+                val sample =
+                    matchedScenario.sampleTerms[req.targetLanguage]
+                        ?: matchedScenario.sampleTerms.values.first()
+                val targetLangCode = LanguageCode.fromIsoCode(req.targetLanguage.isoCode)
+                val responseId = "resp-${req.askId}"
+                val segments =
+                    listOf(
+                        ResponseSegment(
+                            0,
+                            LanguageCode.VI,
+                            "Trong tình huống '${matchedScenario.titleVi}', bạn có thể nói:",
+                        ),
+                        ResponseSegment(1, targetLangCode, sample.exampleTarget),
+                        ResponseSegment(2, LanguageCode.VI, "Cụm từ chính: ${sample.term} (${sample.senseVi})."),
+                    )
+                val response =
+                    Response(
+                        responseId = responseId,
+                        askId = req.askId,
+                        nativeLanguage = req.nativeLanguage,
+                        targetLanguage = req.targetLanguage,
+                        processingMode = ProcessingMode.OFFLINE,
+                        confidence = 0.94,
+                        isLowConfidence = false,
+                        modelVersion = "wordway-demo-scenario-1.0",
+                        segments = segments,
+                        followUpSuggestion = "Thử tiếp lượt tiếp theo hoặc lưu cụm từ này nhé!",
+                    )
+                for (segment in response.segments) {
+                    if (req.askId in cancelledIds) {
+                        emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
+                        return@flow
+                    }
+                    emit(EngineAskEvent.Segment(req.askId, responseId, segment))
+                }
+                emit(EngineAskEvent.ResponseCompleted(response))
+                emit(
+                    EngineAskEvent.CardCandidatesReady(
+                        askId = req.askId,
+                        responseId = responseId,
+                        candidates = listOf(sample.toCardCandidate(req.targetLanguage, matchedScenario.topic)),
+                    ),
+                )
                 return@flow
             }
 

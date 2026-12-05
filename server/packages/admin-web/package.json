@@ -10,7 +10,12 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
+  "dependencies": {
+    "@wordway/cloud": "workspace:*",
+    "@wordway/contracts": "workspace:*"
+  },
   "devDependencies": {
+    "@types/node": "^22.15.0",
     "vitest": "^4.0.0"
   }
 }

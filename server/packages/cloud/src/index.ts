@@ -1,3 +1,9 @@
+export * from "./inference.js";
+export * from "./security.js";
+export * from "./server.js";
+export * from "./service.js";
+export type * from "./types.js";
+
 export interface CloudModuleManifest {
   readonly name: "cloud";
   readonly apiPrefix: "/api/cloud/v1";

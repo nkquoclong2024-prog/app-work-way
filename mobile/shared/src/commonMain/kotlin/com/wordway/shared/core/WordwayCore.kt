@@ -43,6 +43,9 @@ import com.wordway.shared.core.review.PronunciationAttemptRecord
 import com.wordway.shared.core.review.RecallOutcome
 import com.wordway.shared.core.review.RecallRecord
 import com.wordway.shared.core.review.ReviewScheduler
+import com.wordway.shared.core.scenarios.CuratedScenario
+import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
+import com.wordway.shared.core.scenarios.OfflineAsrStrategy
 import com.wordway.shared.core.streak.LearningDay
 import com.wordway.shared.core.streak.StreakState
 import com.wordway.shared.core.streak.StreakTracker
@@ -889,6 +892,13 @@ class WordwayCore(
             scenarioCode = scenarioCode,
             trackId = trackId,
         )
+
+    fun curatedScenarios(): List<CuratedScenario> = CuratedScenarioCatalog.scenarios
+
+    fun curatedScenario(code: String): CuratedScenario? = CuratedScenarioCatalog.byCode(code)
+
+    fun offlineAsrStrategyFor(targetLanguage: TargetLanguage): OfflineAsrStrategy =
+        CuratedScenarioCatalog.offlineAsrStrategy(targetLanguage)
 
     fun scenarioSession(sessionId: String): ScenarioSession? = askCoordinator.scenarioSession(sessionId)
 

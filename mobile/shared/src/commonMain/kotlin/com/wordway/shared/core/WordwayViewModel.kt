@@ -33,6 +33,8 @@ import com.wordway.shared.core.review.PronunciationAttemptOutcome
 import com.wordway.shared.core.review.PronunciationAttemptRecord
 import com.wordway.shared.core.review.RecallOutcome
 import com.wordway.shared.core.review.RecallRecord
+import com.wordway.shared.core.scenarios.CuratedScenario
+import com.wordway.shared.core.scenarios.OfflineAsrStrategy
 import com.wordway.shared.core.streak.LearningDay
 import com.wordway.shared.core.streak.StreakState
 import kotlinx.coroutines.flow.Flow
@@ -384,6 +386,13 @@ class WordwayViewModel(
                 scenarioCode = scenarioCode,
                 trackId = trackId,
             ).also { result -> applyResult(result) }
+
+    fun curatedScenarios(): List<CuratedScenario> = core.curatedScenarios()
+
+    fun curatedScenario(code: String): CuratedScenario? = core.curatedScenario(code)
+
+    fun offlineAsrStrategyFor(targetLanguage: TargetLanguage): OfflineAsrStrategy =
+        core.offlineAsrStrategyFor(targetLanguage)
 
     fun scenarioSession(sessionId: String): ScenarioSession? = core.scenarioSession(sessionId)
 

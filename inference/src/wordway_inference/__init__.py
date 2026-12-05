@@ -24,6 +24,16 @@ from wordway_inference.contracts import (
     WordAssessment,
     locate_contracts_root,
 )
+from wordway_inference.pipeline import (
+    InferAskOutput,
+    InferAskRequest,
+    InferPronunciationOutput,
+    InferPronunciationRequest,
+    StatelessInferenceWorker,
+    WorkerDomainError,
+    create_internal_worker_server,
+    ephemeral_media_buffer,
+)
 from wordway_inference.worker import (
     ComputeRuntime,
     WorkerConfig,
@@ -41,6 +51,10 @@ __all__ = [
     "ContractValidator",
     "DeviceTier",
     "Difficulty",
+    "InferAskOutput",
+    "InferAskRequest",
+    "InferPronunciationOutput",
+    "InferPronunciationRequest",
     "LanguageCode",
     "Level",
     "Mastery",
@@ -54,10 +68,14 @@ __all__ = [
     "RecallSource",
     "ResponseContract",
     "ResponseSegment",
+    "StatelessInferenceWorker",
     "TargetLanguageCode",
     "WordAssessment",
     "WorkerConfig",
+    "WorkerDomainError",
     "WorkerReadiness",
+    "create_internal_worker_server",
+    "ephemeral_media_buffer",
     "evaluate_worker_readiness",
     "locate_contracts_root",
 ]

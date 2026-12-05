@@ -33,11 +33,42 @@ struct AskTabView: View {
                         HStack {
                             ForEach(OfflineDemoBundle.shared.demoPrompts, id: \.id) { fixture in
                                 Button(fixture.title) {
+                                    store.endScenario()
                                     store.selectedPhotoUri = fixture.photoUri
                                     questionText = fixture.questionText
                                 }
                                 .buttonStyle(.bordered)
                             }
+                        }
+                    }
+                }
+
+                Section("Hội thoại tình huống (12 kịch bản — F-14)") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack {
+                            ForEach(store.viewModel.curatedScenarios(), id: \.code) { scenario in
+                                Button(scenario.titleVi) {
+                                    store.startScenario(scenario)
+                                    questionText = scenario.starterQuestionVi
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                    if store.activeScenarioCode != nil {
+                        Button("Kết thúc kịch bản hiện tại", role: .destructive) {
+                            store.endScenario()
+                        }
+                    }
+                }
+
+                if store.uiState.queuedAskCount > 0 {
+                    Section("Hàng đợi Cloud (F-39)") {
+                        HStack {
+                            Text("\(store.uiState.queuedAskCount) lượt chờ gửi lại")
+                            Spacer()
+                            Button("Gửi lại") { store.drainQueuedAsks() }
+                                .buttonStyle(.bordered)
                         }
                     }
                 }
