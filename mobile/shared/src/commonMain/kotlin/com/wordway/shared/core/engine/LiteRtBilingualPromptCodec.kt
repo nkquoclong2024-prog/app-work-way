@@ -9,6 +9,7 @@ import com.wordway.shared.contracts.Response
 import com.wordway.shared.contracts.ResponseSegment
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.Level
+import com.wordway.shared.core.Persona
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.cards.TermNormalizer
@@ -72,6 +73,7 @@ object LiteRtBilingualPromptCodec {
         lines.add(
             "You are Wordway, an offline contextual bilingual language tutor for a $nativeName ($nativeIso) learner studying $targetName ($targetIso) at CEFR Level ${req.level.name}.",
         )
+        lines.add(personaInstruction(req.persona))
         lines.add(brevityLine)
         lines.add(
             "Return ONLY a single valid JSON object with NO markdown fences and NO extra commentary.",
@@ -111,10 +113,26 @@ object LiteRtBilingualPromptCodec {
             }
         }
 
-        val question = req.questionText?.trim()?.takeIf { it.isNotEmpty() } ?: "(spoken audio question)"
+        val question =
+            req.questionText?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (!req.audioUri.isNullOrBlank()) {
+                    "(listen to the attached learner spoken audio question and answer it directly)"
+                } else {
+                    "(spoken audio question)"
+                }
         lines.add("Learner question: $question")
         return lines.joinToString("\n")
     }
+
+    private fun personaInstruction(persona: Persona): String =
+        when (persona) {
+            Persona.BUDDY ->
+                "Persona (Buddy): speak warmly, encouragingly, and conversationally like a supportive bilingual friend."
+            Persona.COACH ->
+                "Persona (Coach): teach clearly and structurally, highlighting nuance, natural usage, and pronunciation tips."
+            Persona.TRAVELER ->
+                "Persona (Traveler): stay brief, practical, and action-oriented with phrases ready to use immediately in real life."
+        }
 
     fun parseAskOutput(
         rawText: String,

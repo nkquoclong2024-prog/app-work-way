@@ -201,6 +201,7 @@ internal class AskEngineCoordinator(
                 photoUri = prepared.photoUri,
                 scenarioId = prepared.scenarioId,
                 batterySaver = currentLearner().batterySaver,
+                persona = currentLearner().persona,
             )
 
         return when (val dispatch = dispatchEngineAsk(activeEngine, request)) {
@@ -332,6 +333,7 @@ internal class AskEngineCoordinator(
                     photoUri = prepared.photoUri,
                     scenarioId = prepared.scenarioId,
                     batterySaver = currentLearner().batterySaver,
+                    persona = currentLearner().persona,
                 )
 
             var completedResponse: ResponseContract? = null
@@ -734,6 +736,7 @@ internal class AskEngineCoordinator(
                         photoUri = current.photo_uri,
                         scenarioId = current.scenario_id,
                         batterySaver = currentLearner().batterySaver,
+                        persona = currentLearner().persona,
                     )
 
                 when (val dispatch = dispatchEngineAsk(activeEngine, request)) {

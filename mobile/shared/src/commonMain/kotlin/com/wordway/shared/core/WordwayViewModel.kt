@@ -53,8 +53,10 @@ import com.wordway.shared.core.moments.WidgetMomentSnapshot
 import com.wordway.shared.core.packs.DeviceAssessment
 import com.wordway.shared.core.packs.DeviceCapabilities
 import com.wordway.shared.core.packs.DeviceTierThresholds
+import com.wordway.shared.core.packs.ModelPackDescriptor
 import com.wordway.shared.core.packs.ModelPackEntry
 import com.wordway.shared.core.packs.NetworkPolicy
+import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import com.wordway.shared.core.progress.DailyGoal
 import com.wordway.shared.core.progress.ProgressSnapshot
 import com.wordway.shared.core.review.PronunciationAttemptOutcome
@@ -226,6 +228,17 @@ class WordwayViewModel(
             handsFree = handsFree,
         )
     }
+
+    fun setPersona(persona: Persona) {
+        core.setPersona(persona)
+    }
+
+    fun selectActiveCorePack(packId: String): CoreResult<Learner> =
+        core.selectActiveCorePack(packId).also { result -> applyResult(result) }
+
+    fun activeCoreModelPackDescriptor(): ModelPackDescriptor? = core.activeCoreModelPackDescriptor()
+
+    fun recordOfflineBenchmark(metrics: OfflineBenchmarkMetrics): Learner = core.recordOfflineBenchmark(metrics)
 
     fun dismissError() {
         _uiState.value = _uiState.value.copy(lastError = null)
@@ -450,6 +463,12 @@ class WordwayViewModel(
         kind: MinigameKind,
         maxQuestions: Int = 5,
     ): MinigameRound? = core.startMinigameRound(kind = kind, maxQuestions = maxQuestions)
+
+    fun startArcadeBlitzRound(maxQuestions: Int = 16): MinigameRound =
+        core.startArcadeBlitzRound(maxQuestions = maxQuestions)
+
+    fun recordArcadeBlitzScore(score: Int): CoreResult<Int> =
+        core.recordArcadeBlitzScore(score).also { result -> applyResult(result) }
 
     fun startDemoMinigameRound(
         kind: MinigameKind,

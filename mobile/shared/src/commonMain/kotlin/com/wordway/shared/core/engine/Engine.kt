@@ -2,6 +2,7 @@ package com.wordway.shared.core.engine
 
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.Level
+import com.wordway.shared.core.Persona
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import kotlinx.coroutines.flow.Flow
@@ -91,6 +92,7 @@ data class EngineAskRequest(
     val photoUri: String? = null,
     val scenarioId: String? = null,
     val batterySaver: Boolean = false,
+    val persona: Persona = Persona.BUDDY,
 )
 
 sealed interface EngineAskEvent {

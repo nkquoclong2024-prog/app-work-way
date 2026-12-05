@@ -15,7 +15,7 @@ class ModelPackCatalogAndReconcileTest {
     @Test
     fun catalogContainsLiveVerifiedLitertMetadataUniqueLocalFilesAndMirrorOverride() {
         val entries = ModelPackCatalog.entries
-        assertEquals(7, entries.size)
+        assertEquals(8, entries.size)
 
         // Every pack has a unique localFileName so removing one language pack never deletes another's file.
         val localFiles = entries.map { it.localFileName }

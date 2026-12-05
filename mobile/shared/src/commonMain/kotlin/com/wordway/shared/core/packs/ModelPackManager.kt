@@ -28,6 +28,7 @@ data class ModelPackDescriptor(
     val licenseSpdx: String = "Apache-2.0",
     val requiresCustomMirror: Boolean = false,
     val customMirrorNoticeVi: String? = null,
+    val recommendedMinRamMb: Int? = null,
 ) {
     /**
      * Resolves the effective download URL for this pack.
@@ -102,8 +103,24 @@ data class ModelPackDownloadSnapshot(
 /**
  * Canonical 3-tier offline ModelPack catalog per PRD F-27 and ADR-0002.
  */
+@Serializable
+data class OfflineBenchmarkMetrics(
+    val packId: String,
+    val initTimeMs: Long,
+    val ttftMs: Long,
+    val prefillTokensPerSec: Double,
+    val decodeTokensPerSec: Double,
+    val ramUsedMb: Int,
+    val recordedAtUtcMs: Long,
+) {
+    fun passedLatencyThreshold(
+        maxAcceptableTtftMs: Long = DeviceTierThresholds.DEFAULT.maxAcceptableBenchmarkLatencyMs,
+    ): Boolean = ttftMs in 1L..maxAcceptableTtftMs
+}
+
 object ModelPackCatalog {
     const val CORE_OFFLINE_PACK_ID = "core-offline-v1"
+    const val CORE_OFFLINE_E4B_PACK_ID = "core-offline-e4b-v1"
     const val PRONUNCIATION_PAM_EN_PACK_ID = "pam-en-v1"
     const val PAM_CUSTOM_MIRROR_NOTICE_VI =
         "Gói PAM Offline cần máy chủ mirror nội bộ hoặc dùng AI đám mây"
@@ -123,7 +140,7 @@ object ModelPackCatalog {
                 id = CORE_OFFLINE_PACK_ID,
                 tier = ModelPackTier.CORE_OFFLINE,
                 targetLanguage = null,
-                displayName = "Gói lõi Offline (VLM + ASR/TTS Việt–Anh)",
+                displayName = "Gemma 4 E2B — Gói lõi tiêu chuẩn (VLM + Audio)",
                 version = "1.0.0",
                 sizeBytes = 2_588_147_712L,
                 checksumSha256 = "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
@@ -133,6 +150,23 @@ object ModelPackCatalog {
                     "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
                 licenseSpdx = "Apache-2.0",
                 requiresCustomMirror = false,
+                recommendedMinRamMb = 6144,
+            ),
+            ModelPackDescriptor(
+                id = CORE_OFFLINE_E4B_PACK_ID,
+                tier = ModelPackTier.CORE_OFFLINE,
+                targetLanguage = null,
+                displayName = "Gemma 4 E4B — Chất lượng cao (khuyên dùng RAM ≥ 8 GB)",
+                version = "1.0.0",
+                sizeBytes = 3_659_530_240L,
+                checksumSha256 = "0b2a8980ce155fd97673d8e820b4d29d9c7d99b8fa6806f425d969b145bd52e0",
+                fileName = "gemma-4-E4B-it.litertlm",
+                localFileName = "$CORE_OFFLINE_E4B_PACK_ID.litertlm",
+                downloadUrl =
+                    "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
+                licenseSpdx = "Apache-2.0",
+                requiresCustomMirror = false,
+                recommendedMinRamMb = 8192,
             ),
             ModelPackDescriptor(
                 id = targetLanguagePackId(TargetLanguage.EN),
@@ -226,6 +260,8 @@ object ModelPackCatalog {
     fun targetLanguagePackId(targetLanguage: TargetLanguage): String = "lang-${targetLanguage.isoCode}-v1"
 
     fun descriptorFor(packId: String): ModelPackDescriptor? = entries.firstOrNull { it.id == packId }
+
+    fun coreDescriptors(): List<ModelPackDescriptor> = entries.filter { it.tier == ModelPackTier.CORE_OFFLINE }
 }
 
 /**

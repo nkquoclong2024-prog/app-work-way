@@ -19,6 +19,7 @@ enum class MinigameKind(
     val titleVi: String,
     val minRequiredCards: Int,
 ) {
+    ARCADE_BLITZ("Phản xạ 60s", 0),
     MATCH_PHOTO_TERM("Ghép ảnh và từ", 4),
     LISTEN_AND_PICK("Nghe và chọn ảnh", 4),
     SAY_THE_WORD("Nói đúng từ", 1),
@@ -267,6 +268,112 @@ internal class MinigameEngine(
     }
 
     /**
+     * Generates a 60-second Arcade Blitz round (`ARCADE_BLITZ`) prioritizing real saved Cards and
+     * topping up with demo cards/distractors when the learner has fewer than 4 complete cards.
+     * Demo items are tagged `isDemoRound = true` so `submitAnswer` records SRS Recalls ONLY for real cards.
+     */
+    fun startArcadeBlitzRound(
+        eligibleCards: List<Card>,
+        maxQuestions: Int = 16,
+    ): MinigameRound {
+        val today = LocalDateCodec.localDateString(clock)
+        val prioritizedReal =
+            eligibleCards.sortedWith(
+                compareBy<Card> { it.mastery == Mastery.MASTERED }
+                    .thenBy { it.dueLocalDay > today }
+                    .thenBy { it.schedule.stability }
+                    .thenBy { it.id },
+            )
+        val realChoices =
+            prioritizedReal.map { card ->
+                MinigameChoice(
+                    cardId = card.id,
+                    term = card.term,
+                    sense = card.sense.orEmpty(),
+                    photoUri = card.coverPhoto?.uri,
+                )
+            }
+        val demoChoices =
+            OfflineDemoBundle.demoCards.mapIndexed { idx, c ->
+                MinigameChoice(
+                    cardId = "demo-card-$idx",
+                    term = c.term,
+                    sense = c.sense,
+                    photoUri = "demo://photos/${c.canonicalTerm.replace(' ', '-')}.jpg",
+                )
+            }
+        val combinedPool =
+            (realChoices + demoChoices).distinctBy { it.term.trim().lowercase() }
+
+        val targetCount = maxQuestions.coerceIn(4, 24)
+        val questions = mutableListOf<MinigameQuestion>()
+
+        // Queue real cards first, then fill remaining slots with demo cards (if < 4 real) or cycle real cards.
+        var idx = 0
+        for (card in prioritizedReal) {
+            if (questions.size >= targetCount) break
+            val distractors =
+                combinedPool
+                    .filter { it.cardId != card.id && !it.term.equals(card.term, ignoreCase = true) }
+            questions.add(
+                buildQuestion(
+                    kind = MinigameKind.ARCADE_BLITZ,
+                    targetId = card.id,
+                    targetTerm = card.term,
+                    targetSense = card.sense.orEmpty(),
+                    photoUri = card.coverPhoto?.uri,
+                    exampleTarget = card.example?.target,
+                    distractorPool = rotateList(distractors, idx),
+                    seedIndex = idx,
+                    isDemoRound = false,
+                ),
+            )
+            idx += 1
+        }
+
+        if (prioritizedReal.size < 4) {
+            val realTermsLower = prioritizedReal.map { it.term.trim().lowercase() }.toSet()
+            val unusedDemo =
+                OfflineDemoBundle.demoCards.mapIndexedNotNull { demoIdx, c ->
+                    if (c.term.trim().lowercase() in realTermsLower) null else demoIdx to c
+                }
+            for ((demoIdx, c) in unusedDemo) {
+                if (questions.size >= targetCount) break
+                val selfId = "demo-card-$demoIdx"
+                val distractors =
+                    combinedPool.filter { it.cardId != selfId && !it.term.equals(c.term, ignoreCase = true) }
+                questions.add(
+                    buildQuestion(
+                        kind = MinigameKind.ARCADE_BLITZ,
+                        targetId = selfId,
+                        targetTerm = c.term,
+                        targetSense = c.sense,
+                        photoUri = "demo://photos/${c.canonicalTerm.replace(' ', '-')}.jpg",
+                        exampleTarget = c.example.target,
+                        distractorPool = rotateList(distractors, idx),
+                        seedIndex = idx,
+                        isDemoRound = true,
+                    ),
+                )
+                idx += 1
+            }
+        }
+
+        // Top up to targetCount for rapid 60-second play by cycling existing real/demo prompts cleanly.
+        val baseQuestions = questions.toList()
+        while (questions.size < targetCount && baseQuestions.isNotEmpty()) {
+            val source = baseQuestions[questions.size % baseQuestions.size]
+            questions.add(source.copy(choices = rotateList(source.choices, questions.size)))
+        }
+
+        return MinigameRound(
+            kind = MinigameKind.ARCADE_BLITZ,
+            questions = questions,
+            isDemoRound = prioritizedReal.isEmpty(),
+        )
+    }
+
+    /**
      * EC-29: Fallback demo round using OfflineDemoBundle cards when learner has < 4 complete cards.
      * Demo rounds never mutate FSRS-5 schedules or real saved cards.
      */
@@ -346,6 +453,7 @@ internal class MinigameEngine(
                 .let { list -> rotateList(list, seedIndex) }
 
         return when (kind) {
+            MinigameKind.ARCADE_BLITZ,
             MinigameKind.MATCH_PHOTO_TERM,
             MinigameKind.LISTEN_AND_PICK,
             MinigameKind.MEMORY_FLIP,
@@ -357,6 +465,7 @@ internal class MinigameEngine(
                     targetSense = targetSense,
                     promptText =
                         when (kind) {
+                            MinigameKind.ARCADE_BLITZ -> "Chọn nhanh từ đúng cho ảnh này!"
                             MinigameKind.LISTEN_AND_PICK -> "Nghe từ '$targetTerm' và chọn đúng thẻ:"
                             MinigameKind.MEMORY_FLIP -> "Tìm cặp trùng với '$targetTerm':"
                             else -> "Ghép từ '$targetTerm' với nghĩa / ảnh đúng:"

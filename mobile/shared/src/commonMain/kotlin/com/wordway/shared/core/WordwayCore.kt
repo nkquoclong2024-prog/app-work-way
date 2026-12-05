@@ -65,9 +65,12 @@ import com.wordway.shared.core.packs.DeviceAssessment
 import com.wordway.shared.core.packs.DeviceCapabilities
 import com.wordway.shared.core.packs.DeviceTierClassifier
 import com.wordway.shared.core.packs.DeviceTierThresholds
+import com.wordway.shared.core.packs.ModelPackCatalog
+import com.wordway.shared.core.packs.ModelPackDescriptor
 import com.wordway.shared.core.packs.ModelPackEntry
 import com.wordway.shared.core.packs.ModelPackManager
 import com.wordway.shared.core.packs.NetworkPolicy
+import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import com.wordway.shared.core.progress.DailyGoal
 import com.wordway.shared.core.progress.ProgressSnapshot
 import com.wordway.shared.core.progress.ProgressTracker
@@ -98,6 +101,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.Json
 
 /**
  * Seam 1: Application Façade for Wordway's shared KMP core learning engine.
@@ -470,6 +474,67 @@ class WordwayCore(
         return refreshState().learner
     }
 
+    fun setPersona(persona: Persona): Learner {
+        database.learnerProfileQueries.updatePersona(
+            persona = persona.name,
+            updated_at_utc_ms = clock.utcMs,
+            id = learnerId,
+        )
+        return refreshState().learner
+    }
+
+    fun selectActiveCorePack(packId: String): CoreResult<Learner> {
+        val descriptor =
+            ModelPackCatalog.descriptorFor(packId)
+                ?: return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
+        if (descriptor.tier != ModelPackTier.CORE_OFFLINE) {
+            return CoreResult.Failure(
+                CoreError.InvalidModelPack("Pack '$packId' is not a CORE_OFFLINE model pack"),
+            )
+        }
+        val persisted = modelPacks().firstOrNull { it.id == packId }
+        if (persisted == null || persisted.status != ModelPackStatus.INSTALLED) {
+            return CoreResult.Failure(
+                CoreError.InvalidModelPack("Model pack '$packId' must be installed before activation"),
+            )
+        }
+        database.learnerProfileQueries.updateActiveCorePackId(
+            active_core_pack_id = descriptor.id,
+            updated_at_utc_ms = clock.utcMs,
+            id = learnerId,
+        )
+        return CoreResult.Success(refreshState().learner)
+    }
+
+    fun activeCoreModelPackDescriptor(): ModelPackDescriptor? {
+        val installedCoreIds =
+            modelPacks()
+                .filter { it.tier == ModelPackTier.CORE_OFFLINE && it.status == ModelPackStatus.INSTALLED }
+                .map { it.id }
+                .toSet()
+        val chosen = learner().activeCorePackId
+        if (chosen in installedCoreIds) {
+            return ModelPackCatalog.descriptorFor(chosen)
+        }
+        val fallbackInstalledId = installedCoreIds.firstOrNull()
+        if (fallbackInstalledId != null) {
+            return ModelPackCatalog.descriptorFor(fallbackInstalledId)
+        }
+        return ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
+    }
+
+    fun recordOfflineBenchmark(metrics: OfflineBenchmarkMetrics): Learner {
+        val passed = metrics.passedLatencyThreshold()
+        val encoded = benchmarkJson.encodeToString(OfflineBenchmarkMetrics.serializer(), metrics)
+        database.learnerProfileQueries.updateLastBenchmark(
+            offline_benchmark_passed = if (passed) 1L else 0L,
+            last_benchmark_json = encoded,
+            updated_at_utc_ms = clock.utcMs,
+            id = learnerId,
+        )
+        return refreshState().learner
+    }
+
     fun modelPacks(): List<ModelPack> = _state.value.modelPacks
 
     fun assessDevice(
@@ -535,7 +600,26 @@ class WordwayCore(
         )
     }
 
-    fun removeModelPack(packId: String): CoreResult<Unit> = modelPackManager.removePack(packId)
+    fun removeModelPack(packId: String): CoreResult<Unit> {
+        val result = modelPackManager.removePack(packId)
+        if (result is CoreResult.Success && learner().activeCorePackId == packId) {
+            val nextInstalledCoreId =
+                modelPacks()
+                    .firstOrNull {
+                        it.tier == ModelPackTier.CORE_OFFLINE &&
+                            it.status == ModelPackStatus.INSTALLED &&
+                            it.id != packId
+                    }?.id
+                    ?: ModelPackCatalog.CORE_OFFLINE_PACK_ID
+            database.learnerProfileQueries.updateActiveCorePackId(
+                active_core_pack_id = nextInstalledCoreId,
+                updated_at_utc_ms = clock.utcMs,
+                id = learnerId,
+            )
+            refreshState()
+        }
+        return result
+    }
 
     fun isOfflineCoreReady(): Boolean = modelPackManager.isOfflineCoreReady()
 
@@ -956,7 +1040,33 @@ class WordwayCore(
         kind: MinigameKind,
         maxQuestions: Int = 5,
     ): MinigameRound? =
-        minigameEngine.startRound(kind = kind, eligibleCards = minigameEligibleCards(), maxQuestions = maxQuestions)
+        if (kind == MinigameKind.ARCADE_BLITZ) {
+            startArcadeBlitzRound(maxQuestions = maxQuestions.coerceAtLeast(12))
+        } else {
+            minigameEngine.startRound(kind = kind, eligibleCards = minigameEligibleCards(), maxQuestions = maxQuestions)
+        }
+
+    fun startArcadeBlitzRound(maxQuestions: Int = 16): MinigameRound =
+        minigameEngine.startArcadeBlitzRound(
+            eligibleCards = minigameEligibleCards(),
+            maxQuestions = maxQuestions,
+        )
+
+    fun recordArcadeBlitzScore(score: Int): CoreResult<Int> {
+        val track = activeTrack() ?: return CoreResult.Failure(CoreError.NoActiveTrack)
+        val clamped = score.coerceAtLeast(0)
+        val best = maxOf(track.arcadeBestScore, clamped)
+        if (best != track.arcadeBestScore) {
+            database.tracksQueries.updateTrackArcadeBestScore(
+                arcade_best_score = best.toLong(),
+                updated_at_utc_ms = clock.utcMs,
+                id = track.id,
+                learner_id = learnerId,
+            )
+            refreshState()
+        }
+        return CoreResult.Success(best)
+    }
 
     fun startDemoMinigameRound(
         kind: MinigameKind,
@@ -1370,6 +1480,9 @@ class WordwayCore(
             auto_save_enabled = 0L,
             battery_saver_enabled = 0L,
             hands_free_enabled = 0L,
+            persona = Persona.BUDDY.name,
+            active_core_pack_id = ModelPackCatalog.CORE_OFFLINE_PACK_ID,
+            last_benchmark_json = null,
             created_at_utc_ms = now,
             updated_at_utc_ms = now,
         )
@@ -1466,8 +1579,19 @@ class WordwayCore(
         const val DEFAULT_CONSENT_POLICY_VERSION: String = "v1.0"
         const val MAX_QUEUED_ASKS: Int = AskEngineCoordinator.MAX_QUEUED_ASKS
         const val QUEUED_ASK_TTL_MS: Long = AskEngineCoordinator.QUEUED_ASK_TTL_MS
+
+        private val benchmarkJson =
+            Json {
+                ignoreUnknownKeys = true
+                encodeDefaults = true
+            }
     }
 }
+
+private val learnerBenchmarkJson =
+    Json {
+        ignoreUnknownKeys = true
+    }
 
 private fun Learner_profile.toDomain(): Learner =
     Learner(
@@ -1480,6 +1604,16 @@ private fun Learner_profile.toDomain(): Learner =
         autoSave = auto_save_enabled != 0L,
         batterySaver = battery_saver_enabled != 0L,
         handsFree = hands_free_enabled != 0L,
+        persona = runCatching { Persona.valueOf(persona) }.getOrDefault(Persona.BUDDY),
+        activeCorePackId = active_core_pack_id.ifBlank { ModelPackCatalog.CORE_OFFLINE_PACK_ID },
+        lastBenchmark =
+            last_benchmark_json
+                ?.takeIf { it.isNotBlank() }
+                ?.let { raw ->
+                    runCatching {
+                        learnerBenchmarkJson.decodeFromString(OfflineBenchmarkMetrics.serializer(), raw)
+                    }.getOrNull()
+                },
         createdAtUtcMs = created_at_utc_ms,
         updatedAtUtcMs = updated_at_utc_ms,
     )
@@ -1492,6 +1626,7 @@ private fun Tracks.toDomain(): Track =
         targetLanguage = TargetLanguage.fromIsoCode(target_language),
         level = Level.valueOf(level),
         dailyReviewCap = daily_review_cap.toInt(),
+        arcadeBestScore = arcade_best_score.toInt().coerceAtLeast(0),
         createdAtUtcMs = created_at_utc_ms,
         updatedAtUtcMs = updated_at_utc_ms,
     )

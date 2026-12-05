@@ -1283,6 +1283,16 @@ private fun ComboStreakBanner(
 
 private fun gameCardTheme(kind: MinigameKind): GameCardTheme =
     when (kind) {
+        MinigameKind.ARCADE_BLITZ ->
+            GameCardTheme(
+                cardBg = WordwayColors.HeroPeachBg,
+                borderColor = WordwayColors.ActionOrangePrimary,
+                lipColor = WordwayColors.BrandTangerineLip,
+                badgeBg = WordwayColors.SurfaceElevated,
+                badgeInk = WordwayColors.ActionOrangePrimary,
+                glyph = WordwayIconGlyph.GAMEPAD,
+                mascotPose = WordwayMascotPose.CARDS,
+            )
         MinigameKind.MATCH_PHOTO_TERM ->
             GameCardTheme(
                 cardBg = WordwayColors.HeroPeachBg,
@@ -1361,11 +1371,15 @@ private fun gameMascotPose(kind: MinigameKind): WordwayMascotPose =
         MinigameKind.SAY_THE_WORD -> WordwayMascotPose.MIC
         MinigameKind.OBJECT_HUNT -> WordwayMascotPose.CAMERA
         MinigameKind.LETTER_SCRAMBLE, MinigameKind.FILL_IN_THE_BLANK -> WordwayMascotPose.BOOK
-        MinigameKind.MATCH_PHOTO_TERM, MinigameKind.MEMORY_FLIP -> WordwayMascotPose.CARDS
+        MinigameKind.ARCADE_BLITZ,
+        MinigameKind.MATCH_PHOTO_TERM,
+        MinigameKind.MEMORY_FLIP,
+        -> WordwayMascotPose.CARDS
     }
 
 private fun loadingLabelVi(kind: MinigameKind): String =
     when (kind) {
+        MinigameKind.ARCADE_BLITZ -> "Đang bật đồng hồ 60 giây..."
         MinigameKind.LISTEN_AND_PICK -> "Đang chuẩn bị âm thanh..."
         MinigameKind.SAY_THE_WORD -> "Đang bật micro luyện nói..."
         MinigameKind.OBJECT_HUNT -> "Đang mở khung săn đồ vật..."
@@ -1374,6 +1388,7 @@ private fun loadingLabelVi(kind: MinigameKind): String =
 
 private fun cleanMinigameTitle(kind: MinigameKind): String =
     when (kind) {
+        MinigameKind.ARCADE_BLITZ -> "Phản xạ 60s"
         MinigameKind.MATCH_PHOTO_TERM -> "Ghép ảnh và từ"
         MinigameKind.LISTEN_AND_PICK -> "Nghe và chọn ảnh"
         MinigameKind.SAY_THE_WORD -> "Nói đúng từ"
@@ -1385,6 +1400,7 @@ private fun cleanMinigameTitle(kind: MinigameKind): String =
 
 private fun minigameSubtitleVi(kind: MinigameKind): String =
     when (kind) {
+        MinigameKind.ARCADE_BLITZ -> "60 giây · 3 tim · Chọn nhanh từ đúng với ảnh vật thể."
         MinigameKind.MATCH_PHOTO_TERM -> "Ghép từ đúng với ảnh bạn đã chụp."
         MinigameKind.LISTEN_AND_PICK -> "Nghe phát âm chậm và chọn đúng ảnh."
         MinigameKind.SAY_THE_WORD -> "Nhìn ảnh và đọc to từ để luyện phát âm."

@@ -10,7 +10,9 @@ import com.wordway.shared.core.moments.MomentsAccountState
 import com.wordway.shared.core.moments.PendingMomentSend
 import com.wordway.shared.core.moments.WidgetMomentSnapshot
 import com.wordway.shared.core.packs.DeviceAssessment
+import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackEntry
+import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import com.wordway.shared.core.streak.StreakState
 import kotlinx.serialization.Serializable
 
@@ -36,6 +38,29 @@ enum class ConsentDecision {
 }
 
 @Serializable
+enum class Persona(
+    val displayNameVi: String,
+    val badgeEn: String,
+    val descriptionVi: String,
+) {
+    BUDDY(
+        displayNameVi = "Bạn đồng hành",
+        badgeEn = "Buddy",
+        descriptionVi = "Thân thiện, gần gũi và khích lệ tự nhiên",
+    ),
+    COACH(
+        displayNameVi = "Gia sư bài bản",
+        badgeEn = "Coach",
+        descriptionVi = "Giải thích rõ cấu trúc, phát âm và sắc thái từ",
+    ),
+    TRAVELER(
+        displayNameVi = "Hướng dẫn du lịch",
+        badgeEn = "Traveler",
+        descriptionVi = "Ngắn gọn, ưu tiên câu giao tiếp thực chiến",
+    ),
+}
+
+@Serializable
 enum class ModelPackStatus {
     NOT_DOWNLOADED,
     DOWNLOADING,
@@ -55,6 +80,9 @@ data class Learner(
     val autoSave: Boolean,
     val batterySaver: Boolean,
     val handsFree: Boolean,
+    val persona: Persona = Persona.BUDDY,
+    val activeCorePackId: String = ModelPackCatalog.CORE_OFFLINE_PACK_ID,
+    val lastBenchmark: OfflineBenchmarkMetrics? = null,
     val createdAtUtcMs: Long,
     val updatedAtUtcMs: Long,
 ) {
@@ -87,6 +115,7 @@ data class Track(
     val targetLanguage: TargetLanguage,
     val level: Level,
     val dailyReviewCap: Int,
+    val arcadeBestScore: Int = 0,
     val createdAtUtcMs: Long,
     val updatedAtUtcMs: Long,
 )
