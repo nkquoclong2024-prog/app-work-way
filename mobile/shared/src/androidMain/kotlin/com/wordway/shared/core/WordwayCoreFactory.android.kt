@@ -1,9 +1,13 @@
 package com.wordway.shared.core
 
 import android.content.Context
+import com.wordway.shared.core.engine.AppAttestationProvider
+import com.wordway.shared.core.engine.CloudHttpTransport
 import com.wordway.shared.core.engine.Engine
 import com.wordway.shared.core.engine.LocalEngine
+import com.wordway.shared.core.engine.StreamingEngine
 import com.wordway.shared.core.moments.InMemoryDemoMomentsTransport
+import com.wordway.shared.core.moments.MomentsRawHttpClient
 import com.wordway.shared.core.moments.MomentsTransport
 import com.wordway.shared.db.createAndroidSqlDriver
 
@@ -18,6 +22,33 @@ fun createAndroidWordwayCore(
         engine = engine,
         momentsTransport = momentsTransport,
     )
+
+fun createConfiguredAndroidWordwayCore(
+    context: Context,
+    localEngine: StreamingEngine,
+    endpointConfig: WordwayEndpointConfig,
+    cloudTransportFactory: (cloudBaseUrl: String) -> CloudHttpTransport,
+    momentsHttpClientFactory: () -> MomentsRawHttpClient,
+    deviceIdProvider: () -> String,
+    attestationProvider: AppAttestationProvider,
+    databaseName: String = "wordway.db",
+): WordwayCore {
+    val wiring =
+        WordwayBackendWiring.build(
+            localEngine = localEngine,
+            config = endpointConfig,
+            cloudTransportFactory = cloudTransportFactory,
+            momentsHttpClientFactory = momentsHttpClientFactory,
+            deviceIdProvider = deviceIdProvider,
+            attestationProvider = attestationProvider,
+        )
+    return createAndroidWordwayCore(
+        context = context,
+        databaseName = databaseName,
+        engine = wiring.engine,
+        momentsTransport = wiring.momentsTransport,
+    )
+}
 
 fun createOfflineDemoAndroidWordwayCore(
     context: Context,

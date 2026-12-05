@@ -15,6 +15,10 @@ struct AskChatTurnItem: Identifiable {
 @MainActor
 final class WordwayStore: ObservableObject {
     let viewModel: WordwayViewModel
+    let endpointConfig: WordwayEndpointConfig
+    private let backendHandle: WordwayIosBackendHandle
+    private let httpTransport: IosHttpTransport
+    private let attestationProvider: IosAttestationProvider
     let tts = IosTextToSpeechAdapter()
     let cameraController = IosCameraController()
     let audioRecorder = IosAudioRecorderAdapter()
@@ -39,8 +43,27 @@ final class WordwayStore: ObservableObject {
     @Published var missingTrackMomentId: String?
     @Published var missingTrackLanguage: TargetLanguageCode?
 
-    init(databaseName: String = "wordway.db") {
-        let vm = WordwayIosFactory.shared.createOfflineDemoViewModel(databaseName: databaseName)
+    init(
+        databaseName: String = "wordway.db",
+        endpointConfig: WordwayEndpointConfig = WordwayEndpointConfig.fromBundleAndEnvironment()
+    ) {
+        let transport = IosHttpTransport(cloudBaseUrl: endpointConfig.cloudBaseUrl ?? "")
+        let attestation = IosAttestationProvider(
+            devAttestationSecret: WordwayEndpointConfig.devAttestationSecret()
+        )
+        let handle = WordwayIosFactory.shared.createConfiguredBackend(
+            databaseName: databaseName,
+            endpointConfig: endpointConfig,
+            cloudBridge: transport,
+            momentsBridge: transport,
+            deviceIdProvider: { IosDeviceIdStore.getOrCreateDeviceId() },
+            attestationBridge: attestation
+        )
+        self.endpointConfig = handle.endpointConfig
+        self.backendHandle = handle
+        self.httpTransport = transport
+        self.attestationProvider = attestation
+        let vm = handle.viewModel
         self.viewModel = vm
         self.uiState = vm.uiState.value
 
@@ -96,6 +119,7 @@ final class WordwayStore: ObservableObject {
     }
 
     func clearChat() {
+        backendHandle.resetFollowUpSessions()
         chatTurns = []
         streamedSegments = []
         completedResponse = nil

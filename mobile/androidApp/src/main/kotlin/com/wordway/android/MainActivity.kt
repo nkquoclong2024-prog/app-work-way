@@ -10,16 +10,20 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
 import com.wordway.android.platform.AndroidAudioRecorder
+import com.wordway.android.platform.AndroidBackendFactory
 import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidDeviceCapabilityProbe
+import com.wordway.android.platform.AndroidDeviceIdStore
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.platform.AndroidTextToSpeechAdapter
 import com.wordway.android.ui.WordwayAppShell
 import com.wordway.shared.core.Level
 import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.WordwayEndpointConfig
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.createAndroidWordwayCore
+import com.wordway.shared.core.engine.CloudEngine
 import com.wordway.shared.core.engine.DemoOnDeviceInferencePort
 import com.wordway.shared.core.engine.LocalEngine
 import com.wordway.shared.core.speech.TtsOrchestrator
@@ -28,6 +32,7 @@ class MainActivity : ComponentActivity() {
     private var viewModel: WordwayViewModel? = null
     private var ttsAdapter: AndroidTextToSpeechAdapter? = null
     private var localEngine: LocalEngine? = null
+    private var cloudEngine: CloudEngine? = null
     private var cameraController: AndroidCameraController? = null
     private var audioRecorder: AndroidAudioRecorder? = null
     private val selectedPhotoUriState = mutableStateOf<String?>("demo://photos/cup.jpg")
@@ -82,7 +87,28 @@ class MainActivity : ComponentActivity() {
             )
         localEngine = engine
 
-        val core = createAndroidWordwayCore(context = applicationContext, engine = engine)
+        val endpointConfig =
+            WordwayEndpointConfig.fromRaw(
+                cloudBaseUrl = BuildConfig.WORDWAY_CLOUD_BASE_URL,
+                momentsBaseUrl = BuildConfig.WORDWAY_MOMENTS_BASE_URL,
+                appVersion = BuildConfig.WORDWAY_APP_VERSION,
+            )
+        val deviceIdStore = AndroidDeviceIdStore(applicationContext)
+        val backendWiring =
+            AndroidBackendFactory.build(
+                localEngine = engine,
+                config = endpointConfig,
+                deviceIdProvider = { deviceIdStore.getOrCreateDeviceId() },
+                devAttestationSecret = BuildConfig.WORDWAY_ATTESTATION_SECRET_DEV,
+            )
+        cloudEngine = backendWiring.cloudEngine
+
+        val core =
+            createAndroidWordwayCore(
+                context = applicationContext,
+                engine = backendWiring.engine,
+                momentsTransport = backendWiring.momentsTransport,
+            )
         readyCheck = { core.isOfflineCoreReady() }
 
         val vm = WordwayViewModel(core)
@@ -107,7 +133,10 @@ class MainActivity : ComponentActivity() {
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                     )
                 },
-                onResetFollowUp = { engine.resetFollowUpSession() },
+                onResetFollowUp = {
+                    engine.resetFollowUpSession()
+                    cloudEngine?.resetVisualSession()
+                },
                 freeStorageBytesProvider = { StatFs(filesDir.absolutePath).availableBytes },
             )
         }
@@ -122,6 +151,7 @@ class MainActivity : ComponentActivity() {
         ttsAdapter = null
         viewModel?.close()
         viewModel = null
+        cloudEngine = null
         localEngine = null
         super.onDestroy()
     }

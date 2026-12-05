@@ -16,7 +16,7 @@ struct WordwayWidgetMomentPayload: Codable, Equatable {
 }
 
 enum WordwayMomentWidgetStore {
-    static let suiteName = "group.com.wordway.app.moments"
+    static let suiteName = "group.com.wordway.app"
     private static let payloadKey = "latest_widget_moment_payload"
 
     static func save(_ payload: WordwayWidgetMomentPayload?) {
@@ -114,4 +114,13 @@ struct WordwayMomentWidget: Widget {
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
+
+#if WORDWAY_WIDGET_EXTENSION
+@main
+struct WordwayMomentWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        WordwayMomentWidget()
+    }
+}
+#endif
 #endif

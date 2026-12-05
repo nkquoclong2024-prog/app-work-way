@@ -1,10 +1,138 @@
 package com.wordway.shared.core
 
+import com.wordway.shared.core.engine.AppAttestationProvider
+import com.wordway.shared.core.engine.CloudEngine
+import com.wordway.shared.core.engine.CloudHttpRequest
+import com.wordway.shared.core.engine.CloudHttpResponse
+import com.wordway.shared.core.engine.CloudHttpTransport
+import com.wordway.shared.core.engine.CloudSseFrame
+import com.wordway.shared.core.engine.DemoOnDeviceInferencePort
 import com.wordway.shared.core.engine.Engine
 import com.wordway.shared.core.engine.LocalEngine
 import com.wordway.shared.core.moments.InMemoryDemoMomentsTransport
+import com.wordway.shared.core.moments.MomentsRawHttpClient
+import com.wordway.shared.core.moments.MomentsRawHttpRequest
+import com.wordway.shared.core.moments.MomentsRawHttpResponse
 import com.wordway.shared.core.moments.MomentsTransport
 import com.wordway.shared.db.createNativeSqlDriver
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+
+/**
+ * Callback-based iOS URLSession bridge for [CloudHttpTransport] (avoids Swift constructing Kotlin Flows).
+ */
+interface IosCloudHttpBridge {
+    fun streamAsk(
+        request: CloudHttpRequest,
+        onFrame: (CloudSseFrame) -> Unit,
+        onComplete: () -> Unit,
+    )
+
+    fun cancelAsk(
+        request: CloudHttpRequest,
+        completion: (CloudHttpResponse) -> Unit,
+    )
+
+    fun assessPronunciation(
+        request: CloudHttpRequest,
+        completion: (CloudHttpResponse) -> Unit,
+    )
+}
+
+/**
+ * Callback-based iOS URLSession bridge for [MomentsRawHttpClient].
+ */
+interface IosMomentsHttpBridge {
+    fun execute(
+        request: MomentsRawHttpRequest,
+        completion: (MomentsRawHttpResponse) -> Unit,
+    )
+}
+
+/**
+ * Callback-based iOS App Attest / staging attestation bridge for [AppAttestationProvider].
+ */
+interface IosAttestationBridge {
+    fun attestationToken(
+        deviceId: String,
+        completion: (String?) -> Unit,
+    )
+}
+
+class WordwayIosBackendHandle(
+    val viewModel: WordwayViewModel,
+    val localEngine: LocalEngine,
+    val cloudEngine: CloudEngine?,
+    val endpointConfig: WordwayEndpointConfig,
+) {
+    fun resetFollowUpSessions() {
+        localEngine.resetFollowUpSession()
+        cloudEngine?.resetVisualSession()
+    }
+}
+
+private class BridgedIosCloudTransport(
+    private val bridge: IosCloudHttpBridge,
+) : CloudHttpTransport {
+    override fun streamAsk(request: CloudHttpRequest): Flow<CloudSseFrame> =
+        callbackFlow {
+            bridge.streamAsk(
+                request = request,
+                onFrame = { frame -> trySend(frame) },
+                onComplete = { close() },
+            )
+            awaitClose { }
+        }
+
+    override suspend fun cancelAsk(request: CloudHttpRequest): CloudHttpResponse =
+        suspendCancellableCoroutine { cont ->
+            bridge.cancelAsk(request) { response ->
+                if (cont.isActive) {
+                    cont.resume(response)
+                }
+            }
+        }
+
+    override suspend fun assessPronunciation(request: CloudHttpRequest): CloudHttpResponse =
+        suspendCancellableCoroutine { cont ->
+            bridge.assessPronunciation(request) { response ->
+                if (cont.isActive) {
+                    cont.resume(response)
+                }
+            }
+        }
+}
+
+private class BridgedIosMomentsHttpClient(
+    private val bridge: IosMomentsHttpBridge,
+) : MomentsRawHttpClient {
+    override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse =
+        suspendCancellableCoroutine { cont ->
+            bridge.execute(request) { response ->
+                if (cont.isActive) {
+                    cont.resume(response)
+                }
+            }
+        }
+}
+
+private class BridgedIosAttestationProvider(
+    private val bridge: IosAttestationBridge?,
+) : AppAttestationProvider {
+    override suspend fun attestationToken(deviceId: String): String? {
+        val activeBridge = bridge ?: return null
+        return suspendCancellableCoroutine { cont ->
+            activeBridge.attestationToken(deviceId) { token ->
+                if (cont.isActive) {
+                    cont.resume(token)
+                }
+            }
+        }
+    }
+}
 
 object WordwayIosFactory {
     fun createCore(
@@ -33,4 +161,59 @@ object WordwayIosFactory {
             engine = LocalEngine.demo(),
             momentsTransport = InMemoryDemoMomentsTransport(),
         )
+
+    /**
+     * Constructs an offline-first `WordwayViewModel` wired with `HybridEngine` (when Cloud URL
+     * and bridge are provided) and `HttpMomentsTransport` (when Moments URL and bridge are provided).
+     */
+    fun createConfiguredBackend(
+        databaseName: String = "wordway.db",
+        endpointConfig: WordwayEndpointConfig,
+        cloudBridge: IosCloudHttpBridge?,
+        momentsBridge: IosMomentsHttpBridge?,
+        deviceIdProvider: () -> String,
+        attestationBridge: IosAttestationBridge?,
+    ): WordwayIosBackendHandle {
+        var readyCheck: () -> Boolean = { false }
+        val localEngine =
+            LocalEngine(
+                inferencePort = DemoOnDeviceInferencePort(),
+                isCorePackReady = { readyCheck() },
+                allowDemoFallback = true,
+            )
+
+        val effectiveConfig =
+            endpointConfig.copy(
+                cloudBaseUrl = endpointConfig.cloudBaseUrl?.takeIf { cloudBridge != null },
+                momentsBaseUrl = endpointConfig.momentsBaseUrl?.takeIf { momentsBridge != null },
+            )
+        val wiring =
+            WordwayBackendWiring.build(
+                localEngine = localEngine,
+                config = effectiveConfig,
+                cloudTransportFactory = {
+                    BridgedIosCloudTransport(requireNotNull(cloudBridge))
+                },
+                momentsHttpClientFactory = {
+                    BridgedIosMomentsHttpClient(requireNotNull(momentsBridge))
+                },
+                deviceIdProvider = deviceIdProvider,
+                attestationProvider = BridgedIosAttestationProvider(attestationBridge),
+            )
+
+        val core =
+            createCore(
+                databaseName = databaseName,
+                engine = wiring.engine,
+                momentsTransport = wiring.momentsTransport,
+            )
+        readyCheck = { core.isOfflineCoreReady() }
+
+        return WordwayIosBackendHandle(
+            viewModel = WordwayViewModel(core = core),
+            localEngine = localEngine,
+            cloudEngine = wiring.cloudEngine,
+            endpointConfig = effectiveConfig,
+        )
+    }
 }
