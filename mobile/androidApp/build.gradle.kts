@@ -1,10 +1,39 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
 
 plugins {
     alias(libs.plugins.androidApplication)
     alias(libs.plugins.kotlinAndroid)
     alias(libs.plugins.kotlinCompose)
 }
+
+fun resolveConfigValue(
+    key: String,
+    defaultValue: String = "",
+): String {
+    val fromProp = (project.findProperty(key) as? String)?.trim()
+    if (!fromProp.isNullOrEmpty()) return fromProp
+    val fromEnv = System.getenv(key)?.trim()
+    if (!fromEnv.isNullOrEmpty()) return fromEnv
+    return defaultValue
+}
+
+fun quoteForBuildConfig(value: String): String {
+    val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+    return "\"$escaped\""
+}
+
+val releaseKeystorePath = resolveConfigValue("WORDWAY_KEYSTORE_PATH")
+val releaseKeystorePassword = resolveConfigValue("WORDWAY_KEYSTORE_PASSWORD")
+val releaseKeyAlias = resolveConfigValue("WORDWAY_KEY_ALIAS")
+val releaseKeyPassword = resolveConfigValue("WORDWAY_KEY_PASSWORD")
+val releaseKeystoreFile = releaseKeystorePath.takeIf { it.isNotEmpty() }?.let { File(it) }
+val hasReleaseSigning =
+    releaseKeystoreFile != null &&
+        releaseKeystoreFile.isFile &&
+        releaseKeystorePassword.isNotEmpty() &&
+        releaseKeyAlias.isNotEmpty() &&
+        releaseKeyPassword.isNotEmpty()
 
 android {
     namespace = "com.wordway.android"
@@ -25,10 +54,46 @@ android {
                 .toInt()
         versionCode = 1
         versionName = "0.1.0"
+
+        val cloudBaseUrl = resolveConfigValue("WORDWAY_CLOUD_BASE_URL")
+        val momentsBaseUrl = resolveConfigValue("WORDWAY_MOMENTS_BASE_URL")
+        val attestationSecretDev = resolveConfigValue("WORDWAY_ATTESTATION_SECRET_DEV")
+        val appVersion = resolveConfigValue("WORDWAY_APP_VERSION", versionName ?: "0.1.0")
+
+        buildConfigField("String", "WORDWAY_CLOUD_BASE_URL", quoteForBuildConfig(cloudBaseUrl))
+        buildConfigField("String", "WORDWAY_MOMENTS_BASE_URL", quoteForBuildConfig(momentsBaseUrl))
+        buildConfigField("String", "WORDWAY_ATTESTATION_SECRET_DEV", quoteForBuildConfig(attestationSecretDev))
+        buildConfigField("String", "WORDWAY_APP_VERSION", quoteForBuildConfig(appVersion))
+    }
+
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigning && releaseKeystoreFile != null) {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {

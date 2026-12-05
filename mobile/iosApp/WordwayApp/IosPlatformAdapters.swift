@@ -5,6 +5,9 @@ import CoreImage
 #if canImport(CryptoKit)
 import CryptoKit
 #endif
+#if canImport(DeviceCheck)
+import DeviceCheck
+#endif
 import Foundation
 #if canImport(UIKit)
 import UIKit
@@ -561,4 +564,404 @@ enum IosPrivacyBlurProcessor {
         return UIImage(cgImage: outCg, scale: 1.0, orientation: .up)
     }
     #endif
+}
+
+// MARK: - M7 Backend Endpoint Config, App Attestation & URLSession Transport
+
+extension WordwayEndpointConfig {
+    /// Reads backend URLs from `ProcessInfo.processInfo.environment` (scheme overrides) with
+    /// fallback to `Bundle.main.infoDictionary` (populated from `project.yml` build settings).
+    /// Blank or unresolved `$(...)` placeholders keep the app strictly offline-first.
+    static func fromBundleAndEnvironment(
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> WordwayEndpointConfig {
+        let cloudUrl = resolveConfigValue(key: "WORDWAY_CLOUD_BASE_URL", bundle: bundle, environment: environment)
+        let momentsUrl = resolveConfigValue(key: "WORDWAY_MOMENTS_BASE_URL", bundle: bundle, environment: environment)
+        let appVersion =
+            resolveConfigValue(key: "WORDWAY_APP_VERSION", bundle: bundle, environment: environment)
+                ?? (bundle.infoDictionary?["CFBundleShortVersionString"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? WordwayEndpointConfig.companion.DEFAULT_APP_VERSION
+
+        return WordwayEndpointConfig.companion.fromRaw(
+            cloudBaseUrl: cloudUrl,
+            momentsBaseUrl: momentsUrl,
+            appVersion: appVersion
+        )
+    }
+
+    static func devAttestationSecret(
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String? {
+        resolveConfigValue(key: "WORDWAY_ATTESTATION_SECRET_DEV", bundle: bundle, environment: environment)
+    }
+
+    private static func resolveConfigValue(
+        key: String,
+        bundle: Bundle,
+        environment: [String: String]
+    ) -> String? {
+        if let envValue = sanitizeConfigString(environment[key]) {
+            return envValue
+        }
+        if let plistValue = bundle.infoDictionary?[key] as? String {
+            return sanitizeConfigString(plistValue)
+        }
+        return nil
+    }
+
+    private static func sanitizeConfigString(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        // Ignore unexpanded Xcode build-setting placeholders such as "$(WORDWAY_CLOUD_BASE_URL)".
+        if trimmed.hasPrefix("$(") && trimmed.hasSuffix(")") {
+            return nil
+        }
+        return trimmed
+    }
+}
+
+/// Anonymous installation-scoped `X-Device-Id` stored strictly on-device (never linked to
+/// any Moments Account, per ADR-0003).
+enum IosDeviceIdStore {
+    private static let key = "wordway_anonymous_device_id"
+
+    static func getOrCreateDeviceId(defaults: UserDefaults = .standard) -> String {
+        if let existing = defaults.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !existing.isEmpty {
+            return existing
+        }
+        let created = UUID().uuidString.lowercased()
+        defaults.set(created, forKey: key)
+        return created
+    }
+}
+
+/// Platform App Attestation provider for iOS `/api/cloud/v1` requests (ADR-0003).
+/// Prefers an injected Apple App Attest token hook, falls back to staging HMAC-SHA256
+/// (`ww-attest.<hex>`) when `WORDWAY_ATTESTATION_SECRET_DEV` is configured, and fails closed
+/// (`nil`) otherwise so unattested binaries never reach Cloud inference.
+final class IosAttestationProvider: NSObject, IosAttestationBridge {
+    private let appAttestTokenFetcher: ((String) async -> String?)?
+    private let devAttestationSecret: String?
+
+    init(
+        appAttestTokenFetcher: ((String) async -> String?)? = nil,
+        devAttestationSecret: String? = nil
+    ) {
+        self.appAttestTokenFetcher = appAttestTokenFetcher
+        self.devAttestationSecret = devAttestationSecret
+        super.init()
+    }
+
+    var isAppAttestSupported: Bool {
+        #if canImport(DeviceCheck) && os(iOS)
+        return DCAppAttestService.shared.isSupported
+        #else
+        return false
+        #endif
+    }
+
+    func attestationToken(deviceId: String, completion: @escaping (String?) -> Void) {
+        let normalizedId = deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedId.isEmpty else {
+            completion(nil)
+            return
+        }
+
+        Task {
+            if let fetcher = appAttestTokenFetcher,
+               let platformToken = await fetcher(normalizedId)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !platformToken.isEmpty {
+                completion(platformToken)
+                return
+            }
+
+            if let secret = devAttestationSecret?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !secret.isEmpty,
+               let signed = Self.signHmacAttestationToken(deviceId: normalizedId, secret: secret) {
+                completion(signed)
+                return
+            }
+
+            completion(nil)
+        }
+    }
+
+    static func signHmacAttestationToken(deviceId: String, secret: String) -> String? {
+        #if canImport(CryptoKit)
+        let key = SymmetricKey(data: Data(secret.utf8))
+        let payload = Data(deviceId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().utf8)
+        let mac = HMAC<SHA256>.authenticationCode(for: payload, using: key)
+        let hex = mac.map { String(format: "%02x", $0) }.joined()
+        return "ww-attest.\(hex)"
+        #else
+        return nil
+        #endif
+    }
+}
+
+/// Native iOS `URLSession` transport implementing both KMP network seams:
+/// - `IosCloudHttpBridge` -> `CloudHttpTransport` (`/api/cloud/v1` multipart + SSE streaming)
+/// - `IosMomentsHttpBridge` -> `MomentsRawHttpClient` (`/api/moments/v1` JSON API)
+final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge {
+    private let cloudOrigin: String
+    private let session: URLSession
+
+    init(
+        cloudBaseUrl: String = "",
+        session: URLSession = .shared
+    ) {
+        self.cloudOrigin = WordwayEndpointConfig.companion.normalizeCloudBaseUrl(raw: cloudBaseUrl)
+            ?? cloudBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        self.session = session
+        super.init()
+    }
+
+    func streamAsk(
+        request: CloudHttpRequest,
+        onFrame: @escaping (CloudSseFrame) -> Void,
+        onComplete: @escaping () -> Void
+    ) {
+        guard let urlRequest = buildCloudUrlRequest(request) else {
+            onFrame(
+                CloudSseFrameTransportError(
+                    kind: CloudTransportErrorKind.networkUnavailable,
+                    message: "Invalid Cloud API URL"
+                )
+            )
+            onComplete()
+            return
+        }
+
+        Task {
+            defer { onComplete() }
+            do {
+                let (bytes, response) = try await session.bytes(for: urlRequest)
+                guard let httpResp = response as? HTTPURLResponse else {
+                    onFrame(
+                        CloudSseFrameTransportError(
+                            kind: CloudTransportErrorKind.networkUnavailable,
+                            message: "Non-HTTP Cloud response"
+                        )
+                    )
+                    return
+                }
+
+                let statusCode = Int32(httpResp.statusCode)
+                if !(200...299).contains(httpResp.statusCode) {
+                    var errorBytes = Data()
+                    for try await byte in bytes {
+                        errorBytes.append(byte)
+                    }
+                    let errorText = String(data: errorBytes, encoding: .utf8) ?? ""
+                    onFrame(CloudSseFrameHttpError(statusCode: statusCode, body: errorText))
+                    return
+                }
+
+                var currentEvent: String?
+                var dataLines: [String] = []
+
+                func flushEvent() {
+                    if let ev = currentEvent, !ev.isEmpty, !dataLines.isEmpty {
+                        onFrame(CloudSseFrameEvent(event: ev, data: dataLines.joined(separator: "\n")))
+                    }
+                    currentEvent = nil
+                    dataLines.removeAll(keepingCapacity: true)
+                }
+
+                for try await rawLine in bytes.lines {
+                    let line = rawLine.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+                    if line.isEmpty {
+                        flushEvent()
+                    } else if line.hasPrefix("event:") {
+                        currentEvent = String(line.dropFirst("event:".count)).trimmingCharacters(in: .whitespaces)
+                    } else if line.hasPrefix("data:") {
+                        dataLines.append(String(line.dropFirst("data:".count)).trimmingCharacters(in: .whitespaces))
+                    }
+                }
+                flushEvent()
+            } catch let urlError as URLError where urlError.code == .timedOut {
+                onFrame(
+                    CloudSseFrameTransportError(
+                        kind: CloudTransportErrorKind.timeout,
+                        message: urlError.localizedDescription
+                    )
+                )
+            } catch is CancellationError {
+                onFrame(
+                    CloudSseFrameTransportError(
+                        kind: CloudTransportErrorKind.cancelled,
+                        message: "Cloud request cancelled"
+                    )
+                )
+            } catch {
+                onFrame(
+                    CloudSseFrameTransportError(
+                        kind: CloudTransportErrorKind.networkUnavailable,
+                        message: error.localizedDescription
+                    )
+                )
+            }
+        }
+    }
+
+    func cancelAsk(
+        request: CloudHttpRequest,
+        completion: @escaping (CloudHttpResponse) -> Void
+    ) {
+        guard let urlRequest = buildCloudUrlRequest(request) else {
+            completion(CloudHttpResponse(statusCode: 0, body: "{\"code\":\"BAD_REQUEST\",\"message\":\"Invalid URL\"}"))
+            return
+        }
+        Task {
+            do {
+                let (data, response) = try await session.data(for: urlRequest)
+                let status = Int32((response as? HTTPURLResponse)?.statusCode ?? 0)
+                let body = String(data: data, encoding: .utf8) ?? ""
+                completion(CloudHttpResponse(statusCode: status, body: body))
+            } catch {
+                completion(CloudHttpResponse(statusCode: 0, body: "{\"code\":\"SERVICE_UNAVAILABLE\",\"message\":\"Network error\"}"))
+            }
+        }
+    }
+
+    func assessPronunciation(
+        request: CloudHttpRequest,
+        completion: @escaping (CloudHttpResponse) -> Void
+    ) {
+        guard let urlRequest = buildCloudUrlRequest(request) else {
+            completion(CloudHttpResponse(statusCode: 503, body: "{\"code\":\"SERVICE_UNAVAILABLE\",\"message\":\"Invalid URL\"}"))
+            return
+        }
+        Task {
+            do {
+                let (data, response) = try await session.data(for: urlRequest)
+                let status = Int32((response as? HTTPURLResponse)?.statusCode ?? 503)
+                let body = String(data: data, encoding: .utf8) ?? ""
+                completion(CloudHttpResponse(statusCode: status, body: body))
+            } catch {
+                completion(CloudHttpResponse(statusCode: 503, body: "{\"code\":\"SERVICE_UNAVAILABLE\",\"message\":\"Network error\"}"))
+            }
+        }
+    }
+
+    func execute(
+        request: MomentsRawHttpRequest,
+        completion: @escaping (MomentsRawHttpResponse) -> Void
+    ) {
+        guard let url = URL(string: request.url) else {
+            completion(MomentsRawHttpResponseNetworkError(message: "Invalid Moments URL"))
+            return
+        }
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = request.method.uppercased()
+        urlRequest.timeoutInterval = 30
+        for (key, value) in request.headers {
+            urlRequest.setValue(value, forHTTPHeaderField: key)
+        }
+        if let jsonBody = request.jsonBody {
+            urlRequest.httpBody = Data(jsonBody.utf8)
+            if urlRequest.value(forHTTPHeaderField: "Content-Type") == nil {
+                urlRequest.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            }
+        }
+
+        Task {
+            do {
+                let (data, response) = try await session.data(for: urlRequest)
+                guard let httpResp = response as? HTTPURLResponse else {
+                    completion(MomentsRawHttpResponseNetworkError(message: "Non-HTTP Moments response"))
+                    return
+                }
+                let body = httpResp.statusCode == 204 ? "" : (String(data: data, encoding: .utf8) ?? "")
+                completion(MomentsRawHttpResponseHttp(statusCode: Int32(httpResp.statusCode), body: body))
+            } catch {
+                completion(MomentsRawHttpResponseNetworkError(message: error.localizedDescription))
+            }
+        }
+    }
+
+    private func buildCloudUrlRequest(_ request: CloudHttpRequest) -> URLRequest? {
+        let normalizedPath = request.path.hasPrefix("/") ? request.path : "/\(request.path)"
+        guard let url = URL(string: "\(cloudOrigin)\(normalizedPath)") else {
+            return nil
+        }
+
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = request.method.uppercased()
+        urlRequest.timeoutInterval = 45
+        for (key, value) in request.headers {
+            urlRequest.setValue(value, forHTTPHeaderField: key)
+        }
+
+        if let jsonBody = request.jsonBody {
+            urlRequest.httpBody = Data(jsonBody.utf8)
+            if urlRequest.value(forHTTPHeaderField: "Content-Type") == nil {
+                urlRequest.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            }
+        } else if request.method.uppercased() == "POST" {
+            let boundary = "----WordwayBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+            urlRequest.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            urlRequest.httpBody = buildMultipartData(boundary: boundary, request: request)
+        }
+        return urlRequest
+    }
+
+    private func buildMultipartData(boundary: String, request: CloudHttpRequest) -> Data {
+        var body = Data()
+        func appendUtf8(_ string: String) {
+            body.append(Data(string.utf8))
+        }
+
+        for (name, value) in request.fields {
+            appendUtf8("--\(boundary)\r\n")
+            appendUtf8("Content-Disposition: form-data; name=\"\(name)\"\r\n")
+            appendUtf8("Content-Type: text/plain; charset=utf-8\r\n\r\n")
+            appendUtf8(value)
+            appendUtf8("\r\n")
+        }
+
+        if let photoUri = request.photoUri, let data = Self.readLocalFileData(uriString: photoUri), !data.isEmpty {
+            let lower = photoUri.lowercased()
+            let (fileName, mimeType) = lower.hasSuffix(".webp")
+                ? ("photo.webp", "image/webp")
+                : (lower.hasSuffix(".png") ? ("photo.png", "image/png") : ("photo.jpg", "image/jpeg"))
+            appendUtf8("--\(boundary)\r\n")
+            appendUtf8("Content-Disposition: form-data; name=\"photo\"; filename=\"\(fileName)\"\r\n")
+            appendUtf8("Content-Type: \(mimeType)\r\n\r\n")
+            body.append(data)
+            appendUtf8("\r\n")
+        }
+
+        if let audioUri = request.audioUri, let data = Self.readLocalFileData(uriString: audioUri), !data.isEmpty {
+            let lower = audioUri.lowercased()
+            let (fileName, mimeType) = (lower.hasSuffix(".m4a") || lower.hasSuffix(".mp4"))
+                ? ("audio.m4a", "audio/mp4")
+                : ("audio.wav", "audio/wav")
+            appendUtf8("--\(boundary)\r\n")
+            appendUtf8("Content-Disposition: form-data; name=\"audio\"; filename=\"\(fileName)\"\r\n")
+            appendUtf8("Content-Type: \(mimeType)\r\n\r\n")
+            body.append(data)
+            appendUtf8("\r\n")
+        }
+
+        appendUtf8("--\(boundary)--\r\n")
+        return body
+    }
+
+    private static func readLocalFileData(uriString: String) -> Data? {
+        let trimmed = uriString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("demo://") else { return nil }
+        if let url = URL(string: trimmed), url.isFileURL {
+            return try? Data(contentsOf: url)
+        }
+        if FileManager.default.fileExists(atPath: trimmed) {
+            return try? Data(contentsOf: URL(fileURLWithPath: trimmed))
+        }
+        return nil
+    }
 }
