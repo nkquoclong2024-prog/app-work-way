@@ -53,12 +53,12 @@ android {
                 .get()
                 .toInt()
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
 
         val cloudBaseUrl = resolveConfigValue("WORDWAY_CLOUD_BASE_URL")
         val momentsBaseUrl = resolveConfigValue("WORDWAY_MOMENTS_BASE_URL")
         val attestationSecretDev = resolveConfigValue("WORDWAY_ATTESTATION_SECRET_DEV")
-        val appVersion = resolveConfigValue("WORDWAY_APP_VERSION", versionName ?: "0.1.0")
+        val appVersion = resolveConfigValue("WORDWAY_APP_VERSION", versionName ?: "1.0.0")
 
         buildConfigField("String", "WORDWAY_CLOUD_BASE_URL", quoteForBuildConfig(cloudBaseUrl))
         buildConfigField("String", "WORDWAY_MOMENTS_BASE_URL", quoteForBuildConfig(momentsBaseUrl))

@@ -473,6 +473,7 @@ class AndroidPrivacyBlurProcessor(
                             sha256 = sha256,
                             exifStripped = true,
                             facePlateBlurApplied = applyPrivacyBlur,
+                            photoBytes = bytes,
                         ),
                     facesDetected = facesDetected,
                     platesDetected = platesDetected,

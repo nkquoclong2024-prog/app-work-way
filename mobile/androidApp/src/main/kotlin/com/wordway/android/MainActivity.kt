@@ -15,8 +15,10 @@ import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidDeviceCapabilityProbe
 import com.wordway.android.platform.AndroidDeviceIdStore
 import com.wordway.android.platform.AndroidPhotoCompressor
+import com.wordway.android.platform.AndroidPlayIntegrityProvider
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.platform.AndroidTextToSpeechAdapter
+import com.wordway.android.platform.GooglePlayIntegritySdkBridge
 import com.wordway.android.ui.WordwayAppShell
 import com.wordway.shared.core.Level
 import com.wordway.shared.core.TargetLanguage
@@ -92,14 +94,21 @@ class MainActivity : ComponentActivity() {
                 cloudBaseUrl = BuildConfig.WORDWAY_CLOUD_BASE_URL,
                 momentsBaseUrl = BuildConfig.WORDWAY_MOMENTS_BASE_URL,
                 appVersion = BuildConfig.WORDWAY_APP_VERSION,
+                attestationPlatform = CloudEngine.ATTESTATION_PLATFORM_ANDROID,
             )
         val deviceIdStore = AndroidDeviceIdStore(applicationContext)
+        val attestationProvider =
+            AndroidPlayIntegrityProvider(
+                playIntegrityBridge = GooglePlayIntegritySdkBridge(applicationContext),
+                devAttestationSecret = BuildConfig.WORDWAY_ATTESTATION_SECRET_DEV,
+                isDebugBuild = BuildConfig.DEBUG,
+            )
         val backendWiring =
             AndroidBackendFactory.build(
                 localEngine = engine,
                 config = endpointConfig,
                 deviceIdProvider = { deviceIdStore.getOrCreateDeviceId() },
-                devAttestationSecret = BuildConfig.WORDWAY_ATTESTATION_SECRET_DEV,
+                attestationProvider = attestationProvider,
             )
         cloudEngine = backendWiring.cloudEngine
 

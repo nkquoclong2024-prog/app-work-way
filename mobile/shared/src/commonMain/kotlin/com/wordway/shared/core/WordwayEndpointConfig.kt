@@ -18,6 +18,7 @@ data class WordwayEndpointConfig(
     val cloudBaseUrl: String? = null,
     val momentsBaseUrl: String? = null,
     val appVersion: String = DEFAULT_APP_VERSION,
+    val attestationPlatform: String? = null,
 ) {
     val isCloudEnabled: Boolean
         get() = cloudBaseUrl != null
@@ -26,7 +27,7 @@ data class WordwayEndpointConfig(
         get() = momentsBaseUrl != null
 
     companion object {
-        const val DEFAULT_APP_VERSION = "0.1.0"
+        const val DEFAULT_APP_VERSION = "1.0.0"
         const val CLOUD_API_PREFIX = "/api/cloud/v1"
         const val MOMENTS_API_PREFIX = "/api/moments/v1"
 
@@ -34,11 +35,13 @@ data class WordwayEndpointConfig(
             cloudBaseUrl: String?,
             momentsBaseUrl: String?,
             appVersion: String? = null,
+            attestationPlatform: String? = null,
         ): WordwayEndpointConfig =
             WordwayEndpointConfig(
                 cloudBaseUrl = normalizeCloudBaseUrl(cloudBaseUrl),
                 momentsBaseUrl = normalizeMomentsApiBaseUrl(momentsBaseUrl),
                 appVersion = appVersion?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_APP_VERSION,
+                attestationPlatform = CloudEngine.normalizeAttestationPlatform(attestationPlatform),
             )
 
         /**
@@ -112,6 +115,7 @@ object WordwayBackendWiring {
         deviceIdProvider: () -> String,
         attestationProvider: AppAttestationProvider,
         clock: Clock = systemClock(),
+        localPhotoBytesLoader: (String) -> ByteArray? = { null },
     ): WordwayBackendWiringResult {
         val cloudOrigin = config.cloudBaseUrl
         val cloudEngine =
@@ -121,6 +125,7 @@ object WordwayBackendWiring {
                     deviceIdProvider = deviceIdProvider,
                     appVersion = config.appVersion,
                     attestationProvider = attestationProvider,
+                    attestationPlatform = config.attestationPlatform,
                 )
             } else {
                 null
@@ -140,6 +145,7 @@ object WordwayBackendWiring {
                     baseUrl = momentsApiBase,
                     httpClient = momentsHttpClientFactory(),
                     nowProvider = { clock.utcMs },
+                    localPhotoBytesLoader = localPhotoBytesLoader,
                 )
             } else {
                 InMemoryDemoMomentsTransport(clock = clock)

@@ -50,6 +50,13 @@ interface IosMomentsHttpBridge {
         request: MomentsRawHttpRequest,
         completion: (MomentsRawHttpResponse) -> Unit,
     )
+
+    fun uploadPresignedPhoto(
+        uploadUrl: String,
+        contentType: String,
+        bytes: ByteArray,
+        completion: (MomentsRawHttpResponse) -> Unit,
+    )
 }
 
 /**
@@ -112,6 +119,19 @@ private class BridgedIosMomentsHttpClient(
     override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse =
         suspendCancellableCoroutine { cont ->
             bridge.execute(request) { response ->
+                if (cont.isActive) {
+                    cont.resume(response)
+                }
+            }
+        }
+
+    override suspend fun uploadPresignedPhoto(
+        uploadUrl: String,
+        contentType: String,
+        bytes: ByteArray,
+    ): MomentsRawHttpResponse =
+        suspendCancellableCoroutine { cont ->
+            bridge.uploadPresignedPhoto(uploadUrl, contentType, bytes) { response ->
                 if (cont.isActive) {
                     cont.resume(response)
                 }
@@ -186,6 +206,8 @@ object WordwayIosFactory {
             endpointConfig.copy(
                 cloudBaseUrl = endpointConfig.cloudBaseUrl?.takeIf { cloudBridge != null },
                 momentsBaseUrl = endpointConfig.momentsBaseUrl?.takeIf { momentsBridge != null },
+                attestationPlatform =
+                    endpointConfig.attestationPlatform ?: CloudEngine.ATTESTATION_PLATFORM_IOS,
             )
         val wiring =
             WordwayBackendWiring.build(

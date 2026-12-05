@@ -29,6 +29,32 @@ tags:
   - name: Moderator
     description: Internal Web Moderation endpoints accessed via SSO/VPN by MODERATOR role (F-83, EC-38).
 paths:
+  /auth/email-otp:
+    post:
+      operationId: requestEmailOtp
+      summary: Request a 6-digit Email OTP challenge for Moments Account creation or sign-in (F-71, ADR-0004).
+      description: >-
+        Generates a cryptographically random 6-digit Email OTP challenge with a 10-minute expiration
+        and 5-attempt lockout, dispatches the verification code to the Learner's email address,
+        and returns the opaque challenge identifier. SMS OTP is explicitly excluded in v1.0.
+      tags:
+        - Auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestEmailOtpRequest"
+      responses:
+        "201":
+          description: 6-digit Email OTP challenge issued and dispatched.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailOtpChallengeResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
   /accounts:
     post:
       operationId: createMomentsAccount
@@ -818,6 +844,35 @@ components:
         message:
           type: string
           minLength: 1
+
+    RequestEmailOtpRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - email
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 3
+          maxLength: 320
+          description: Learner email address to receive a 6-digit Email OTP verification code (F-71).
+
+    EmailOtpChallengeResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - challenge_id
+        - expires_at_utc
+      properties:
+        challenge_id:
+          type: string
+          format: uuid
+          description: Opaque challenge identifier paired with the emailed 6-digit OTP code.
+        expires_at_utc:
+          type: string
+          format: date-time
+          description: UTC expiration timestamp of the issued Email OTP challenge.
 
     CreateAccountRequest:
       type: object

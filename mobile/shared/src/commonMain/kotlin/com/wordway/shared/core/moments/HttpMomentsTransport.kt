@@ -14,7 +14,30 @@ data class MomentsRawHttpRequest(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
     val jsonBody: String? = null,
-)
+    val binaryBody: ByteArray? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MomentsRawHttpRequest) return false
+        return method == other.method &&
+            url == other.url &&
+            headers == other.headers &&
+            jsonBody == other.jsonBody &&
+            (
+                (binaryBody == null && other.binaryBody == null) ||
+                    (binaryBody != null && other.binaryBody != null && binaryBody.contentEquals(other.binaryBody))
+            )
+    }
+
+    override fun hashCode(): Int {
+        var result = method.hashCode()
+        result = 31 * result + url.hashCode()
+        result = 31 * result + headers.hashCode()
+        result = 31 * result + (jsonBody?.hashCode() ?: 0)
+        result = 31 * result + (binaryBody?.contentHashCode() ?: 0)
+        return result
+    }
+}
 
 sealed interface MomentsRawHttpResponse {
     data class Http(
@@ -32,6 +55,24 @@ sealed interface MomentsRawHttpResponse {
  */
 interface MomentsRawHttpClient {
     suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse
+
+    /**
+     * Executes an HTTP `PUT` of raw binary square photo bytes to a presigned S3/R2 upload URL
+     * with the signed `Content-Type` header (and no Bearer `Authorization` header).
+     */
+    suspend fun uploadPresignedPhoto(
+        uploadUrl: String,
+        contentType: String,
+        bytes: ByteArray,
+    ): MomentsRawHttpResponse =
+        execute(
+            MomentsRawHttpRequest(
+                method = "PUT",
+                url = uploadUrl,
+                headers = mapOf("Content-Type" to contentType),
+                binaryBody = bytes,
+            ),
+        )
 }
 
 @Serializable
@@ -248,6 +289,7 @@ class HttpMomentsTransport(
     baseUrl: String,
     private val httpClient: MomentsRawHttpClient,
     private val nowProvider: () -> Long = { 0L },
+    private val localPhotoBytesLoader: (String) -> ByteArray? = { null },
 ) : MomentsTransport {
     private val apiBase = baseUrl.trimEnd('/')
     private val json =
@@ -527,6 +569,61 @@ class HttpMomentsTransport(
                     ),
                 )
         }
+    }
+
+    override suspend fun uploadSquarePhoto(
+        ticket: MediaUploadTicket,
+        photo: SquarePhotoPayload,
+    ): MomentsTransportResult<Unit> {
+        val uploadUrl = ticket.uploadUrl.trim()
+        if (!isPresignedHttpUploadUrl(uploadUrl)) {
+            return MomentsTransportResult.Success(Unit)
+        }
+        val resolvedBytes =
+            photo.photoBytes?.takeIf { it.isNotEmpty() }
+                ?: localPhotoBytesLoader(photo.localUri)?.takeIf { it.isNotEmpty() }
+                ?: return MomentsTransportResult.Success(Unit)
+        return uploadSquarePhoto(
+            uploadUrl = uploadUrl,
+            contentType = photo.contentType,
+            bytes = resolvedBytes,
+        )
+    }
+
+    suspend fun uploadSquarePhoto(
+        uploadUrl: String,
+        contentType: String,
+        bytes: ByteArray,
+    ): MomentsTransportResult<Unit> {
+        val normalizedUrl = uploadUrl.trim()
+        if (!isPresignedHttpUploadUrl(normalizedUrl) || bytes.isEmpty()) {
+            return MomentsTransportResult.Success(Unit)
+        }
+        return when (
+            val response =
+                httpClient.uploadPresignedPhoto(
+                    uploadUrl = normalizedUrl,
+                    contentType = contentType,
+                    bytes = bytes,
+                )
+        ) {
+            is MomentsRawHttpResponse.NetworkError ->
+                MomentsTransportResult.Failure(MomentsTransportFailure.NetworkUnavailable)
+            is MomentsRawHttpResponse.Http ->
+                if (response.statusCode in 200..299) {
+                    MomentsTransportResult.Success(Unit)
+                } else {
+                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body))
+                }
+        }
+    }
+
+    private fun isPresignedHttpUploadUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.startsWith("local://") || lower.startsWith("demo://")) {
+            return false
+        }
+        return lower.startsWith("http://") || lower.startsWith("https://")
     }
 
     override suspend fun createMoment(

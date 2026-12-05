@@ -100,6 +100,7 @@ class AndroidMomentPhotoProcessor(
                 sha256 = sha256,
                 exifStripped = true,
                 facePlateBlurApplied = applyPrivacyBlur,
+                photoBytes = bytes,
             )
         } finally {
             mutable.recycle()
