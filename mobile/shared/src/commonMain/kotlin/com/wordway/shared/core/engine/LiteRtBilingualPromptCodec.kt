@@ -54,6 +54,7 @@ object LiteRtBilingualPromptCodec {
     private val FENCE_REGEX =
         Regex("```(?:json)?\\s*([\\s\\S]*?)\\s*```", setOf(RegexOption.IGNORE_CASE))
     private val TRAILING_COMMA_REGEX = Regex(",\\s*([}\\]])")
+    private val MISSING_TEXT_KEY_REGEX = Regex(""""lang"\s*:\s*"([^"]+)"\s*:\s*"""")
 
     fun buildAskPrompt(input: OnDeviceInferenceInput): String {
         val req = input.request
@@ -82,7 +83,10 @@ object LiteRtBilingualPromptCodec {
             """JSON schema: {"segments":[{"seq":0,"lang":"$nativeIso","text":"..."},{"seq":1,"lang":"$targetIso","text":"..."}],"follow_up_suggestion":"...","is_low_confidence":false,"confidence":0.9,"card_candidates":[{"term":"...","canonical_term":"...","part_of_speech":"noun|verb|adjective|adverb|phrase|interjection|preposition|conjunction|pronoun|numeral|other","sense":"...","phonetic":"$phoneticGuide","example":{"target":"...","native":"..."},"topic":"...","difficulty":"A1|A2|B1|B2|C1|C2","confidence":0.9}]}""",
         )
         lines.add(
-            "Rules: ANSWER the learner's question directly in segments (NEVER repeat or translate the learner's question); put the explanation in \"$nativeIso\" first, then the key $targetName word/phrase and a short example in \"$targetIso\" for voice playback; write sense and example.native in $nativeName; write term and example.target in $targetName; extract 0-3 card_candidates; set canonical_term trimmed lowercase; if the photo or question is blurry/unclear set is_low_confidence=true, confidence<0.5, card_candidates=[], and explain politely in $nativeName.",
+            """Example output: {"segments":[{"seq":0,"lang":"$nativeIso","text":"Trong tiếng Anh, cốc sứ có quai gọi là 'mug' (còn 'cup' là cốc nói chung)."},{"seq":1,"lang":"$targetIso","text":"coffee mug — I drink hot tea from a ceramic mug every morning."}],"follow_up_suggestion":"Bạn có muốn học thêm từ về đồ uống không?","is_low_confidence":false,"confidence":0.92,"card_candidates":[{"term":"mug","canonical_term":"mug","part_of_speech":"noun","sense":"cốc sứ có quai","phonetic":"/mʌɡ/","example":{"target":"I drink coffee from a ceramic mug.","native":"Tôi uống cà phê bằng cốc sứ có quai."},"topic":"Đồ dùng","difficulty":"A1","confidence":0.92}]}""",
+        )
+        lines.add(
+            "Rules: ANSWER the learner's question directly with real vocabulary right away (NEVER repeat the question or ask the user to confirm what they meant); put the $nativeName explanation in seq=0 and the key $targetName phrase + short example in seq=1; ALWAYS extract 1-3 card_candidates when the topic or object is identifiable (only set card_candidates=[] and is_low_confidence=true if the photo is completely unreadable); write sense and example.native in $nativeName; write term and example.target in $targetName; set canonical_term trimmed lowercase.",
         )
 
         val scenarioId = req.scenarioId?.trim()?.takeIf { it.isNotEmpty() }
@@ -214,33 +218,44 @@ object LiteRtBilingualPromptCodec {
         }
         extractBalancedObjects(trimmed).forEach { candidates.add(it) }
 
+        var secondaryParsed: JsonObject? = null
         var fallbackParsed: JsonObject? = null
         for (candidate in candidates) {
+            val repaired = repairSmallVlmJsonQuirks(candidate)
             val parsed =
                 tryParseJsonObject(candidate)
-                    ?: TRAILING_COMMA_REGEX
-                        .replace(candidate, "$1")
+                    ?: repaired
                         .takeIf { it != candidate }
                         ?.let(::tryParseJsonObject)
             if (parsed != null) {
-                if (looksLikeAskJsonObject(parsed)) {
+                if (looksLikePrimaryAskEnvelope(parsed)) {
                     return parsed
+                }
+                if (secondaryParsed == null && looksLikeSecondaryAskObject(parsed)) {
+                    secondaryParsed = parsed
                 }
                 if (fallbackParsed == null) {
                     fallbackParsed = parsed
                 }
             }
         }
-        return fallbackParsed
+        return secondaryParsed ?: fallbackParsed
     }
 
-    private fun looksLikeAskJsonObject(obj: JsonObject): Boolean =
+    private fun repairSmallVlmJsonQuirks(candidate: String): String {
+        val withTextKey = MISSING_TEXT_KEY_REGEX.replace(candidate, """"lang":"$1","text":"""")
+        return TRAILING_COMMA_REGEX.replace(withTextKey, "$1")
+    }
+
+    private fun looksLikePrimaryAskEnvelope(obj: JsonObject): Boolean =
         "segments" in obj ||
             "response" in obj ||
             "card_candidates" in obj ||
-            "text" in obj ||
-            "answer" in obj ||
-            "message" in obj
+            "candidates" in obj
+
+    private fun looksLikeSecondaryAskObject(obj: JsonObject): Boolean =
+        ("answer" in obj || "message" in obj) ||
+            ("text" in obj && "seq" !in obj)
 
     private fun extractBalancedObjects(text: String): List<String> {
         val results = mutableListOf<String>()

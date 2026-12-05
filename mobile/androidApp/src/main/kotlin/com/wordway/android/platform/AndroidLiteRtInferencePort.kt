@@ -360,15 +360,14 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
             val decodeTps =
                 snap?.decodeTokensPerSec?.takeIf { it.isFinite() && it > 0.0 }
                     ?: (estimatedTokens / elapsedSec)
-            val runtime = Runtime.getRuntime()
-            val usedHeapMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024L * 1024L)).toInt().coerceAtLeast(1)
+            val usedRamMb = readProcessRssMb()
             return OfflineBenchmarkMetrics(
                 packId = packId,
                 initTimeMs = initMs,
                 ttftMs = ttftMs,
                 prefillTokensPerSec = prefillTps,
                 decodeTokensPerSec = decodeTps,
-                ramUsedMb = usedHeapMb,
+                ramUsedMb = usedRamMb,
                 recordedAtUtcMs = System.currentTimeMillis(),
             )
         } finally {
@@ -730,6 +729,28 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         const val DEFAULT_TOP_P = 0.95
         const val DEFAULT_TEMPERATURE = 0.3
         const val DEFAULT_MAX_NUM_TOKENS = 2048
+
+        private fun readProcessRssMb(): Int {
+            val procRssKb =
+                runCatching {
+                    File("/proc/self/status")
+                        .takeIf { it.isFile && it.canRead() }
+                        ?.useLines { lines ->
+                            lines
+                                .firstOrNull { it.startsWith("VmRSS:") }
+                                ?.substringAfter("VmRSS:")
+                                ?.trim()
+                                ?.substringBefore(' ')
+                                ?.toLongOrNull()
+                        }
+                }.getOrNull()
+            if (procRssKb != null && procRssKb > 0L) {
+                return (procRssKb / 1024L).toInt().coerceAtLeast(1)
+            }
+            val runtime = Runtime.getRuntime()
+            return ((runtime.totalMemory() - runtime.freeMemory()) / (1024L * 1024L)).toInt().coerceAtLeast(1)
+        }
+
         private val DEFAULT_DIAGNOSTIC_LOGGER: (String, Throwable?) -> Unit = { message, err ->
             runCatching {
                 if (err != null) {

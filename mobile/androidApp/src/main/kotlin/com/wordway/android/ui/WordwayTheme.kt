@@ -1955,7 +1955,7 @@ private fun decodeLocalPhotoThumbnail(
     if (raw.isEmpty() || raw.startsWith("demo://")) return null
     val path =
         when {
-            raw.startsWith("file://") -> Uri.parse(raw).path
+            raw.startsWith("file:", ignoreCase = true) -> Uri.parse(raw).path
             else -> raw
         } ?: return null
     val file = File(path)

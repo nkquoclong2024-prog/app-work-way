@@ -277,6 +277,19 @@ final class WordwayStore: ObservableObject {
     func runModelBenchmark(packId: String) async -> OfflineBenchmarkMetrics? {
         if let metrics = await liteRtAdapter.runBenchmark(packId: packId) {
             _ = viewModel.recordOfflineBenchmark(metrics: metrics)
+            let caps = deviceProbe.probe()
+            let updatedCaps = DeviceCapabilities(
+                totalRamMb: caps.totalRamMb,
+                availableMemoryMb: caps.availableMemoryMb,
+                freeStorageMb: caps.freeStorageMb,
+                hasNpuOrNeuralEngine: caps.hasNpuOrNeuralEngine,
+                osVersionSupported: caps.osVersionSupported,
+                benchmarkLatencyMs: KotlinLong(value: metrics.ttftMs)
+            )
+            _ = viewModel.assessDevice(
+                capabilities: updatedCaps,
+                thresholds: DeviceTierThresholds.companion.DEFAULT
+            )
             statusNotice = "Đã đo xong hiệu năng mô hình ngoại tuyến."
             return metrics
         }

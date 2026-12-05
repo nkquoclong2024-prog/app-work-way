@@ -165,7 +165,10 @@ class MainActivity : ComponentActivity() {
         if (vm.uiState.value.activeTrack == null) {
             vm.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
         }
-        vm.assessDevice(probe.probe())
+        val savedBenchmarkTtftMs =
+            vm.uiState.value.learner.lastBenchmark
+                ?.ttftMs
+        vm.assessDevice(probe.probe().copy(benchmarkLatencyMs = savedBenchmarkTtftMs))
 
         setContent {
             WordwayAppShell(
@@ -183,6 +186,7 @@ class MainActivity : ComponentActivity() {
                     runCatching {
                         val metrics = inferencePort.runBenchmark(modelFile = file, packId = packId)
                         vm.recordOfflineBenchmark(metrics)
+                        vm.assessDevice(probe.probe().copy(benchmarkLatencyMs = metrics.ttftMs))
                         metrics
                     }.getOrNull()
                 },

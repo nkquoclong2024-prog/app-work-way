@@ -1331,7 +1331,7 @@ private fun PointAndSpeakBottomDock(
         // Main Point & Speak Action Row: Gallery | Scenario | [MIC HERO] | Silent Shutter | Keyboard
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CameraDockRoundAction(
@@ -1339,16 +1339,19 @@ private fun PointAndSpeakBottomDock(
                 label = "Ảnh",
                 highlighted = false,
                 onClick = onOpenGalleryOrDemo,
+                modifier = Modifier.weight(1f),
             )
             CameraDockRoundAction(
                 glyph = WordwayIconGlyph.SCENARIOS,
                 label = "Tình huống",
                 highlighted = hasActiveScenario,
                 onClick = onOpenScenarios,
+                modifier = Modifier.weight(1f),
             )
 
             // Center Hero: Tap-to-Speak Point & Speak Mic button
             Column(
+                modifier = Modifier.weight(1.35f),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -1391,6 +1394,7 @@ private fun PointAndSpeakBottomDock(
                 label = if (isCapturing) "..." else "Chụp",
                 highlighted = false,
                 onClick = onTapQuickShutter,
+                modifier = Modifier.weight(1f),
             )
 
             // Keyboard Quick Ask
@@ -1399,6 +1403,7 @@ private fun PointAndSpeakBottomDock(
                 label = "Gõ",
                 highlighted = false,
                 onClick = onOpenKeyboard,
+                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -1410,8 +1415,10 @@ private fun CameraDockRoundAction(
     label: String,
     highlighted: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Column(
+        modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {

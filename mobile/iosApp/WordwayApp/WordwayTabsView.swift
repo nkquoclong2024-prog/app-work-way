@@ -1550,6 +1550,31 @@ struct PacksSettingsTabView: View {
     @ObservedObject var store: WordwayStore
     var onBack: () -> Void = {}
     @State private var showCloudConsentDialog: Bool = false
+    @State private var benchmarkingPackId: String? = nil
+    @State private var benchmarkNotice: String? = nil
+
+    private func triggerBenchmark(packId: String) {
+        guard benchmarkingPackId == nil else { return }
+        benchmarkingPackId = packId
+        benchmarkNotice = nil
+        Task {
+            let metrics = await store.runModelBenchmark(packId: packId)
+            benchmarkingPackId = nil
+            if let metrics {
+                let statusVi = metrics.passedLatencyThreshold(
+                    maxAcceptableTtftMs: DeviceTierThresholds.companion.DEFAULT.maxAcceptableBenchmarkLatencyMs
+                ) ? "đạt chuẩn ngoại tuyến" : "nên bật AI đám mây khi cần nhanh"
+                benchmarkNotice = String(
+                    format: "Đo xong: TTFT %lld ms · %.1f tok/s (%@).",
+                    metrics.ttftMs,
+                    metrics.decodeTokensPerSec,
+                    statusVi
+                )
+            } else {
+                benchmarkNotice = "Chưa thể đo Benchmark — đảm bảo mô hình lõi đã tải hoàn chỉnh trên thiết bị."
+            }
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -1580,6 +1605,46 @@ struct PacksSettingsTabView: View {
                                 .monospacedDigit()
                                 .foregroundColor(WordwayColors.inkSecondary)
                         }
+                        if let lastBench = store.uiState.learner.lastBenchmark {
+                            let passed = lastBench.passedLatencyThreshold(
+                                maxAcceptableTtftMs: DeviceTierThresholds.companion.DEFAULT.maxAcceptableBenchmarkLatencyMs
+                            )
+                            WordwayDivider()
+                            HStack {
+                                Text("Kết quả Benchmark thực tế")
+                                    .font(WordwayFonts.titleSmall)
+                                Spacer()
+                                WordwayPillTag(
+                                    text: passed ? "Đạt chuẩn" : "Hơi chậm",
+                                    background: passed ? WordwayColors.actionGreenSoft : WordwayColors.surfaceTonal,
+                                    foreground: passed ? WordwayColors.pamGoodInk : WordwayColors.actionOrangeInk,
+                                    borderColor: nil
+                                )
+                            }
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    WordwayPillTag(text: "TTFT \(lastBench.ttftMs) ms", background: WordwayColors.canvasCream, foreground: WordwayColors.inkPrimary)
+                                    WordwayPillTag(text: String(format: "Decode %.1f tok/s", lastBench.decodeTokensPerSec), background: WordwayColors.canvasCream, foreground: WordwayColors.inkPrimary)
+                                    WordwayPillTag(text: String(format: "Prefill %.1f tok/s", lastBench.prefillTokensPerSec), background: WordwayColors.canvasCream, foreground: WordwayColors.inkPrimary)
+                                    WordwayPillTag(text: "RAM ~\(lastBench.ramUsedMb) MB", background: WordwayColors.canvasCream, foreground: WordwayColors.inkSecondary)
+                                }
+                            }
+                        }
+                        if let notice = benchmarkNotice {
+                            WordwayNoticeBanner(text: notice)
+                        }
+                        if let activeCore = store.viewModel.activeCoreModelPackDescriptor() {
+                            WordwaySecondaryButton(
+                                text: benchmarkingPackId != nil
+                                    ? "Đang đo hiệu năng LiteRT-LM..."
+                                    : "Chạy Benchmark (\(activeCore.displayName))",
+                                icon: .sparkle,
+                                compact: true,
+                                enabled: benchmarkingPackId == nil
+                            ) {
+                                triggerBenchmark(packId: activeCore.id)
+                            }
+                        }
                     }
 
                     WordwayCard(cornerRadius: 20, padding: 16) {
@@ -1608,7 +1673,9 @@ struct PacksSettingsTabView: View {
 
                     ModelPackSettingsSectionView(
                         store: store,
-                        downloader: store.modelPackDownloader
+                        downloader: store.modelPackDownloader,
+                        benchmarkingPackId: benchmarkingPackId,
+                        onRunBenchmark: { packId in triggerBenchmark(packId: packId) }
                     )
                 }
                 .padding(16)
@@ -1643,6 +1710,8 @@ struct PacksSettingsTabView: View {
 private struct ModelPackSettingsSectionView: View {
     @ObservedObject var store: WordwayStore
     @ObservedObject var downloader: IosModelPackDownloader
+    var benchmarkingPackId: String? = nil
+    var onRunBenchmark: (String) -> Void = { _ in }
 
     private func packTierVi(_ tier: ModelPackTier) -> String {
         switch tier {
@@ -1742,6 +1811,15 @@ private struct ModelPackSettingsSectionView: View {
                             .font(WordwayFonts.labelNav)
                             .monospacedDigit()
                             .foregroundColor(WordwayColors.inkSecondary)
+                        if desc.id == ModelPackCatalog.shared.CORE_OFFLINE_E4B_PACK_ID {
+                            Text("Bản chất lượng cao · Khuyến nghị máy nhóm A (RAM ≥ 8 GB)")
+                                .font(WordwayFonts.labelNav)
+                                .foregroundColor(WordwayColors.actionOrangeInk)
+                        } else if desc.id == ModelPackCatalog.shared.CORE_OFFLINE_PACK_ID {
+                            Text("Mặc định nhẹ & nhanh · Hỗ trợ Ảnh + Giọng nói + Văn bản")
+                                .font(WordwayFonts.labelNav)
+                                .foregroundColor(WordwayColors.pamGoodInk)
+                        }
                     }
                     Spacer()
                     WordwayPillTag(
@@ -1816,8 +1894,35 @@ private struct ModelPackSettingsSectionView: View {
                             downloader.removePack(descriptor: desc, viewModel: store.viewModel)
                         }
                     } else if isInstalled {
-                        WordwayGhostButton(text: "Gỡ gói", icon: .trash, isDanger: true) {
-                            downloader.removePack(descriptor: desc, viewModel: store.viewModel)
+                        VStack(alignment: .leading, spacing: 8) {
+                            if desc.tier == ModelPackTier.coreOffline {
+                                HStack(spacing: 8) {
+                                    let activeCoreId = store.viewModel.activeCoreModelPackDescriptor()?.id
+                                    if activeCoreId == desc.id {
+                                        WordwayPillTag(
+                                            text: "Đang dùng",
+                                            icon: .check,
+                                            background: WordwayColors.actionGreenSoft,
+                                            foreground: WordwayColors.pamGoodInk,
+                                            borderColor: WordwayColors.actionGreenPrimary
+                                        )
+                                    } else {
+                                        WordwayPrimaryButton(text: "Kích hoạt", tone: .success, compact: true) {
+                                            store.selectActiveCorePack(packId: desc.id)
+                                        }
+                                    }
+                                    WordwaySecondaryButton(
+                                        text: benchmarkingPackId == desc.id ? "Đang đo..." : "Benchmark",
+                                        compact: true,
+                                        enabled: benchmarkingPackId == nil
+                                    ) {
+                                        onRunBenchmark(desc.id)
+                                    }
+                                }
+                            }
+                            WordwayGhostButton(text: "Gỡ gói", icon: .trash, isDanger: true) {
+                                downloader.removePack(descriptor: desc, viewModel: store.viewModel)
+                            }
                         }
                     } else {
                         let ctaLabel = isFailed

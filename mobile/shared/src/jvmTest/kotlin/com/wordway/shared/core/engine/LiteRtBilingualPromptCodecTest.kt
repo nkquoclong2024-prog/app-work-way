@@ -626,4 +626,42 @@ class LiteRtBilingualPromptCodecTest {
             assertEquals(expectedDifficulty, parsed.cardCandidates.single().difficulty)
         }
     }
+
+    @Test
+    fun buildAskPromptIncludesOneShotExampleAndParserPrefersPrimaryEnvelopeOverInnerSegment() {
+        val req = sampleRequest(askId = "ask-m9-oneshot")
+        val prompt =
+            LiteRtBilingualPromptCodec.buildAskPrompt(
+                OnDeviceInferenceInput(
+                    request = req,
+                    effectivePhotoUri = null,
+                    followUpHistory = emptyList(),
+                ),
+            )
+        assertTrue(prompt.contains("Example output:"))
+        assertTrue(prompt.contains("card_candidates"))
+
+        val withLeadingInnerSegment =
+            """
+            {"seq":0,"lang":"vi","text":"noise"}
+            {"segments":[{"seq":0,"lang":"vi","text":"Cốc cà phê gọi là coffee mug."},{"seq":1,"lang":"en","text":"coffee mug"}],"confidence":0.91,"card_candidates":[{"term":"coffee mug","canonical_term":"coffee mug","part_of_speech":"noun","sense":"cốc cà phê","phonetic":"/ˈkɒfi mʌɡ/","example":{"target":"This is my coffee mug.","native":"Đây là cốc cà phê của tôi."},"topic":"Đồ dùng","difficulty":"A1","confidence":0.91}]}
+            """.trimIndent()
+        val parsed = LiteRtBilingualPromptCodec.parseAskOutput(withLeadingInnerSegment, req)
+        assertFalse(parsed.usedPlainTextFallback)
+        assertEquals(2, parsed.response.segments.size)
+        assertEquals(1, parsed.cardCandidates.size)
+        assertEquals("coffee mug", parsed.cardCandidates.single().canonicalTerm)
+
+        // Exact real Gemma 4 E2B quirk when enableThinking=false: `"lang":"vi":"..."` missing `,"text"`.
+        val realGemma4MissingTextKey =
+            """{"segments":[{"seq":0,"lang":"vi":"Laptop trong tiếng Anh là 'laptop'."},{"seq":1,"lang":"en":"laptop — I use my laptop to study English."}],"follow_up_suggestion":"Bạn có muốn học thêm từ về công nghệ không?","is_low_confidence":false,"confidence":0.98,"card_candidates":[{"term":"laptop","canonical_term":"laptop","part_of_speech":"noun","sense":"máy tính xách tay","phonetic":"/ˈlæptəp/","example":{"target":"I work on my laptop every day.","native":"Tôi làm việc trên máy tính xách tay mỗi ngày."},"topic":"Thiết bị công nghệ","difficulty":"A1","confidence":0.98}]}"""
+        val repaired = LiteRtBilingualPromptCodec.parseAskOutput(realGemma4MissingTextKey, req)
+        assertFalse(repaired.usedPlainTextFallback)
+        assertEquals(2, repaired.response.segments.size)
+        assertEquals(LanguageCode.VI, repaired.response.segments[0].lang)
+        assertEquals(LanguageCode.EN, repaired.response.segments[1].lang)
+        assertEquals(1, repaired.cardCandidates.size)
+        assertEquals("laptop", repaired.cardCandidates.single().canonicalTerm)
+        assertEquals("máy tính xách tay", repaired.cardCandidates.single().sense)
+    }
 }
