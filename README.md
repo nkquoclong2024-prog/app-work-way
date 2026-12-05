@@ -1,0 +1,298 @@
+# Wordway
+
+> Offline-first multimodal language learning for Vietnamese learners — point your camera, speak naturally, learn vocabulary with FSRS-5 spaced repetition, practice calibrated English pronunciation, and share cards privately with close friends.
+
+[![Wordway CI](https://github.com/phantatdung233/Wordway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/phantatdung233/Wordway/actions/workflows/ci.yml)
+[![Stack: KMP + TypeScript + Python](https://img.shields.io/badge/stack-KMP%20%7C%20TypeScript%20%7C%20Python-blue)](./docs/adr/0001-kmp-core-modular-monolith-python-gpu.md)
+[![Architecture: Offline-First](https://img.shields.io/badge/privacy-offline--first-brightgreen)](./docs/adr/0003-stateless-cloud-with-app-attestation.md)
+
+---
+
+## Table of Contents
+
+- [About](#about)
+- [Key Capabilities](#key-capabilities)
+- [Monorepo Structure](#monorepo-structure)
+- [Packages & Modules](#packages--modules)
+- [Prerequisites](#prerequisites)
+- [Quick Start](#quick-start)
+- [Usage Guide](#usage-guide)
+  - [1. Mobile App (Android & iOS)](#1-mobile-app-android--ios)
+  - [2. Local Backend Stack (`pnpm dev:stack`)](#2-local-backend-stack-pnpm-devstack)
+  - [3. Docker Compose Topology](#3-docker-compose-topology)
+- [Testing & Verification](#testing--verification)
+- [Architecture & Documentation](#architecture--documentation)
+- [Contributing](#contributing)
+- [License & Legal Notices](#license--legal-notices)
+
+---
+
+## About
+
+**Wordway** helps Vietnamese (`vi`) learners pick up real-world vocabulary across five target languages — **English (`en`)**, **Japanese (`ja`)**, **Korean (`ko`)**, **Chinese (`zh`)**, and **French (`fr`)** — directly from objects and conversations around them.
+
+Core design principles enforced across the entire codebase:
+
+- **Offline-first & account-optional core (`ADR-0002`)**: Camera asks, vocabulary `Card` collection, FSRS-5 spaced repetition, streaks, and minigames run locally with zero account required.
+- **Stateless opt-in Cloud Mode (`ADR-0003`)**: Devices that opt into Cloud inference authenticate anonymously via platform App Attestation (`Play Integrity` / `App Attest`). Photos and audio stay strictly in RAM (`ephemeral_media_buffer`) and are zeroed immediately after each response.
+- **Privacy-safe social learning (`ADR-0004`)**: Wordway **Moments** is strictly 16+ (Email OTP / Google / Apple; no SMS OTP), limited to a symmetric 20-friend **Circle**, accepts square EXIF-stripped photos only (never sender audio), and has zero comments, follows, DMs, or leaderboards.
+- **On-device Discover personalization (`EPIC-08`)**: Opt-in Discover downloads moderated 50-item batches using **only** `targetLanguage` and `cursor`; ranking by Collection Topics and Track Level happens 100% on-device inside KMP `shared`.
+
+---
+
+## Key Capabilities
+
+| Area | Highlights |
+| :--- | :--- |
+| **Multimodal Ask & Scenarios** | Camera + voice bilingual streaming responses, 12 curated roleplay scenarios (`en/ja/ko/zh/fr`), offline demo bundle, and offline Cloud retry queue (`QueuedAsk`). |
+| **Collection & FSRS-5 Review** | Deduplicated `Card`s, `ManualCard` & `IncompleteCard` support, multi-photo rotation, Trip/Topic filters, FSRS-5 scheduler, and clock-rollback-safe Streak tracking. |
+| **Progress, Minigames & PAM** | Personal milestones, CEFR range estimates, 7 real-photo minigames, offline `WordCheck`, and calibrated English Pronunciation Assessment (Band feedback without penalizing Mastery). |
+| **Direct Moments & Widgets** | 16+ age gate, 20-friend symmetric Circle, immutable snapshots (no Mastery/audio), TTL `24h/7d/30d`, 24h hard media purge on withdrawal/deletion, on-device square crop + privacy blur, Android `AppWidgetProvider` & iOS `WidgetKit`. |
+| **Discover & Internal Moderation** | 100 curated `"Từ Wordway"` official cold-start seeds (20 per language), `DiscoverRanker` on-device ranking, strict `ADMIN` vs `MODERATOR` internal web consoles. |
+
+---
+
+## Monorepo Structure
+
+Wordway uses a single contract-verified monorepo (`ADR-0005`) coordinated by Gradle Wrapper (KMP/Android), pnpm Workspaces (TypeScript server), and Python (`pyproject.toml`):
+
+```text
+.
+├── contracts/                  # Canonical JSON Schemas & OpenAPI 3.1 specs (cloud-v1, moments-v1)
+├── mobile/
+│   ├── shared/                 # KMP core: SQLDelight, FSRS-5, Engines, Moments, DiscoverRanker, ViewModel
+│   ├── androidApp/             # Jetpack Compose UI, photo privacy processor, AppWidgetProvider
+│   └── iosApp/                 # SwiftUI UI (SKIE), WidgetKit provider, PrivacyInfo.xcprivacy
+├── server/
+│   └── packages/
+│       ├── contracts/          # TypeScript Ajv + Scalar OpenAPI validators
+│       ├── cloud/              # Stateless /api/cloud/v1 gateway + App Attestation + quotas
+│       ├── moments/            # /api/moments/v1 service, 16+ gate, Circle, seeds, moderation
+│       └── admin-web/          # Internal SSR ADMIN Cloud Ops & MODERATOR Web Moderation consoles
+├── inference/                  # Stateless Python GPU inference worker (wordway_inference)
+├── docs/                       # ADRs, M0 benchmark kit, release compliance & launch runbooks
+├── scripts/                    # check.sh, dev-stack.sh, domain guardrails & release verifier
+├── compose.yaml                # Full-stack Docker Compose staging topology
+└── PRD-WordWay.md              # Product Requirements Document (v1.0)
+```
+
+---
+
+## Packages & Modules
+
+| Module | Runtime | Path | Responsibility |
+| :--- | :--- | :--- | :--- |
+| **`WordwayShared`** | Kotlin Multiplatform | [`mobile/shared`](./mobile/shared) | Shared domain logic, SQLDelight DB, FSRS-5, `WordwayCore`, `WordwayViewModel`, `DiscoverRanker`, `HttpMomentsTransport` |
+| **`androidApp`** | Android (Compose) | [`mobile/androidApp`](./mobile/androidApp) | Native Android UI, square-photo blur/EXIF strip, `WordwayMomentWidgetProvider` |
+| **`WordwayApp`** | iOS (SwiftUI) | [`mobile/iosApp`](./mobile/iosApp) | Native iOS UI, `WordwayMomentWidget` (`WidgetKit`), `PrivacyInfo.xcprivacy` |
+| **`@wordway/contracts`** | TypeScript | [`server/packages/contracts`](./server/packages/contracts) | Shared JSON Schema & OpenAPI 3.1 contract validation |
+| **`@wordway/cloud`** | Node.js / TS | [`server/packages/cloud`](./server/packages/cloud) | Stateless `/api/cloud/v1` API, App Attestation, daily quotas, SSE ask streaming |
+| **`@wordway/moments`** | Node.js / TS | [`server/packages/moments`](./server/packages/moments) | `/api/moments/v1` API, 16+ gate, 20-friend Circle, Discover seeds, moderation queue |
+| **`@wordway/admin-web`** | Node.js / TS | [`server/packages/admin-web`](./server/packages/admin-web) | Internal `/admin` (`ADMIN`) & `/moderation` (`MODERATOR`) SSR consoles |
+| **`wordway_inference`** | Python 3.11+ | [`inference`](./inference) | Internal stateless GPU/CPU inference worker (`espeak-ng` isolated server-side only) |
+
+---
+
+## Prerequisites
+
+| Tool | Required Version | Used For |
+| :--- | :--- | :--- |
+| **JDK** | 21 | KMP `shared` & Android Gradle builds |
+| **Android SDK** | `compileSdk 36` (`ANDROID_HOME`) | Building/testing `mobile/androidApp` |
+| **Node.js & pnpm** | Node `>= 22`, pnpm `12.x` | TypeScript server packages & OpenAPI checks |
+| **Python** | `>= 3.11` (CI uses 3.12) | `inference/` worker, contract tests & guardrails |
+| **Docker** *(optional)* | Docker Engine + Compose v2 | Full containerized stack (`compose.yaml`) |
+| **Xcode** *(optional, macOS)* | Xcode 16+ | Running the SwiftUI iOS app on Simulator/Device |
+
+---
+
+## Quick Start
+
+### 1. Clone and verify the entire monorepo
+
+```bash
+git clone https://github.com/phantatdung233/Wordway.git
+cd Wordway
+
+# Runs all 4 verification stages: KMP + Android, TypeScript server, Python inference, and guardrails
+./scripts/check.sh
+# or: pnpm check
+```
+
+### 2. Boot the full local backend stack (1 command)
+
+```bash
+pnpm dev:stack
+# or: ./scripts/dev-stack.sh
+```
+
+This launches all 4 local services concurrently with automatic cleanup on `Ctrl+C`:
+- **Inference Worker**: `http://127.0.0.1:8090/healthz`
+- **Cloud API**: `http://127.0.0.1:8081/api/cloud/v1` (`/healthz`, `/readyz`)
+- **Moments API**: `http://127.0.0.1:8082/api/moments/v1` (`/healthz`, `/readyz`)
+- **Admin & Moderation Web**: `http://127.0.0.1:8083/admin` & `/moderation` (`/healthz`)
+
+### 3. Build & install the Android Debug APK
+
+```bash
+(cd mobile && ./gradlew :androidApp:assembleDebug)
+# Output: mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk
+
+# Install to a connected Android device or running AVD emulator:
+adb install -r mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk
+```
+
+---
+
+## Usage Guide
+
+### 1. Mobile App (Android & iOS)
+
+Both Android (`mobile/androidApp`) and iOS (`mobile/iosApp`) expose the same 6 tabs backed by KMP `WordwayViewModel`:
+
+1. **Hỏi đáp (`Ask`)**: Tap any **Offline Demo** prompt (`F-30`) or pick one of the **12 Curated Scenarios** (`F-14`), ask in Vietnamese, listen to bilingual TTS segments, and save generated `CardCandidate`s.
+2. **Thẻ (`Collection`)**: Browse saved cards, filter by `Mastery` / `Trip` / `Incomplete`, create a `ManualCard`, listen to local TTS, or tap **"Gửi bạn"** (`F-73`) to share directly to friends.
+3. **Ôn tập (`Review`)**: Study due cards using the FSRS-5 queue, practice English pronunciation via **WordCheck** or calibrated **PAM** (Band feedback only), and mark recalls to advance your Streak.
+4. **Chơi (`Progress & Play`)**: View learning streaks, CEFR range estimates, personal milestones, weakest topic suggestions, and play real-photo **Minigames** (or try demo cards before saving 4 cards).
+5. **Moments**:
+   - Opt-in 16+ onboarding (`EMAIL_OTP`, `GOOGLE`, or `APPLE`). Under-16 entries lock Moments locally while keeping tabs 1–4 100% functional offline.
+   - Manage your 20-friend symmetric **Circle**, send **DirectMoments** (square EXIF-stripped photo, TTL `24h/7d/30d`, optional privacy blur), save received Moments (prompting to create missing language Tracks automatically), Report/Block senders (anonymizing `source_sender` on saved cards), or opt into **Discover** (disabled by default; ranked locally on device).
+6. **Cài đặt (`Packs & Settings`)**: Inspect `DeviceTier` assessment, manage 3-tier offline model packs, or opt into **Cloud Mode** after explicit privacy consent (`F-34`).
+
+### 2. Local Backend Stack (`pnpm dev:stack`)
+
+Once `pnpm dev:stack` is running (using the default local dev tokens printed on startup):
+
+**Check service health:**
+
+```bash
+curl -s http://127.0.0.1:8090/healthz
+curl -s http://127.0.0.1:8081/healthz
+curl -s http://127.0.0.1:8082/healthz
+curl -s http://127.0.0.1:8083/healthz
+```
+
+**Send a live attested Cloud SSE Ask (Cloud API → Python Inference Worker):**
+
+```bash
+DEVICE_ID="11111111-2222-4333-8444-555555555555"
+ATTEST="ww-attest.$(node -e "const c=require('crypto');console.log(c.createHmac('sha256','dev-attestation-secret-local').update('${DEVICE_ID}').digest('hex'))")"
+
+curl -N -X POST http://127.0.0.1:8081/api/cloud/v1/asks \
+  -H "Content-Type: application/json" \
+  -H "X-Device-Id: ${DEVICE_ID}" \
+  -H "X-App-Version: 1.0.0" \
+  -H "X-App-Attestation: ${ATTEST}" \
+  -H "Idempotency-Key: demo-ask-001" \
+  -d '{
+    "ask_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    "native_language": "vi",
+    "target_language": "en",
+    "level": "A2",
+    "question_text": "Cái cốc này tiếng Anh gọi là gì?"
+  }'
+```
+
+**Create a 16+ Moments account, opt into Discover, and fetch Japanese `"Từ Wordway"` seeds:**
+
+```bash
+ACCESS_TOKEN=$(curl -s -X POST http://127.0.0.1:8082/api/moments/v1/accounts \
+  -H "Content-Type: application/json" \
+  -d '{
+    "auth_provider": "EMAIL_OTP",
+    "provider_token": "an@wordway.app",
+    "display_name": "An",
+    "date_of_birth": "2002-05-15",
+    "age_attested_16_plus": true
+  }' | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));console.log(d.access_token)")
+
+curl -s -X PUT http://127.0.0.1:8082/api/moments/v1/settings/discover \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"discover_enabled": true}'
+
+curl -s "http://127.0.0.1:8082/api/moments/v1/discover?targetLanguage=ja&limit=5" \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}"
+```
+
+**Inspect internal Web Admin (`ADMIN`) and Web Moderation (`MODERATOR`) consoles:**
+
+```bash
+# Cloud Ops console (ADMIN role only; MODERATOR tokens are rejected)
+curl -s -H "Authorization: Bearer dev-admin-sso-token-local" http://127.0.0.1:8083/admin
+
+# Safety Moderation queue (MODERATOR role only; ADMIN tokens are rejected)
+curl -s -H "Authorization: Bearer dev-mod-sso-token-local" http://127.0.0.1:8083/moderation
+```
+
+### 3. Docker Compose Topology
+
+Run the full containerized staging topology (`inference-worker` isolated strictly on the `internal` network per `ADR-0001`):
+
+```bash
+docker compose up --build
+```
+
+Production deployments **must** override `WORDWAY_ATTESTATION_SECRET`, `WORDWAY_ADMIN_SSO_TOKEN`, and `WORDWAY_MODERATOR_SSO_TOKEN` via secret management (the servers fail fast if required tokens are omitted).
+
+---
+
+## Testing & Verification
+
+Run the complete CI verification suite locally before committing:
+
+```bash
+./scripts/check.sh
+```
+
+Or target individual layers:
+
+```bash
+# 1. KMP shared lint, JVM tests, Android compile & unit tests
+(cd mobile && ./gradlew :shared:ktlintCheck :androidApp:ktlintCheck :shared:jvmTest :androidApp:testDebugUnitTest)
+
+# 2. KMP iOS Simulator arm64 compile & Swift syntax check (macOS)
+(cd mobile && ./gradlew :shared:compileKotlinIosSimulatorArm64)
+swiftc -parse mobile/iosApp/WordwayApp/*.swift
+
+# 3. TypeScript lint, strict typecheck & Vitest suites (all server packages)
+pnpm --dir server run check
+
+# 4. Python inference worker lint & pytest
+(cd inference && .venv/bin/ruff check . ../scripts && .venv/bin/pytest -v)
+
+# 5. Cross-stack enum parity, GLOSSARY guardrails & v1.0 release artifact checks
+inference/.venv/bin/python scripts/check-domain-guardrails.py
+inference/.venv/bin/python scripts/verify-release-readiness.py
+```
+
+---
+
+## Architecture & Documentation
+
+- **Product Spec**: [`PRD-WordWay.md`](./PRD-WordWay.md)
+- **Domain Ubiquitous Language**: [`GLOSSARY.md`](./GLOSSARY.md)
+- **Coding Standards**: [`CODING_STANDARDS.md`](./CODING_STANDARDS.md)
+- **Architecture Decision Records**: [`docs/adr/`](./docs/adr/) (`ADR-0001` through `ADR-0005`)
+- **Cross-Stack Contracts**: [`contracts/schemas/`](./contracts/schemas/) & [`contracts/openapi/`](./contracts/openapi/)
+- **Physical Device Benchmark Kit (M0 HITL)**: [`docs/benchmarks/M0_BENCHMARK_PROTOCOL.md`](./docs/benchmarks/M0_BENCHMARK_PROTOCOL.md)
+- **Store Compliance & Launch Runbooks (M6)**:
+  - [`docs/release/google-play-data-safety.md`](./docs/release/google-play-data-safety.md)
+  - [`docs/release/app-store-review-notes.md`](./docs/release/app-store-review-notes.md)
+  - [`docs/release/third-party-licenses.md`](./docs/release/third-party-licenses.md)
+  - [`docs/release/v1.0-launch-runbook.md`](./docs/release/v1.0-launch-runbook.md)
+
+---
+
+## Contributing
+
+1. Review [`CODING_STANDARDS.md`](./CODING_STANDARDS.md) and [`GLOSSARY.md`](./GLOSSARY.md) (mechanical CI guardrails enforce canonical enum alignment across all 5 stacks and Seam 1 encapsulation on `WordwayCore`).
+2. Create a feature branch from `main`.
+3. Ensure `./scripts/check.sh` passes completely with zero warnings or guardrail errors.
+4. Open a Pull Request linking the originating GitHub issue.
+
+---
+
+## License & Legal Notices
+
+This repository is currently private/proprietary to Wordway (`v1.0`). Open-source third-party attributions (including Apache 2.0 reference architecture notes from Google AI Edge Gallery, open-weight ML model review requirements, and strict server-side GPLv3 isolation of `espeak-ng`) are documented in [`docs/release/third-party-licenses.md`](./docs/release/third-party-licenses.md).

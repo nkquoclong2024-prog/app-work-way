@@ -1,427 +1,2598 @@
 import SwiftUI
 import WordwayShared
 
+private enum CardsSubSection: String, CaseIterable, Identifiable {
+    case collection = "Bộ sưu tập"
+    case review = "Ôn tập"
+
+    var id: String { rawValue }
+}
+
+private enum AskInputKind: String, CaseIterable, Identifiable {
+    case voice = "Nói"
+    case photo = "Ảnh"
+    case text = "Gõ"
+
+    var id: String { rawValue }
+}
+
+private enum AskSheetDetent {
+    case hidden
+    case half
+    case expanded
+}
+
+private enum MomentsSection: String, CaseIterable, Identifiable {
+    case circle = "Vòng bạn bè"
+    case discover = "Discover"
+
+    var id: String { rawValue }
+}
+
+private enum ProgressWindow: Int, CaseIterable {
+    case days7 = 7
+    case days15 = 15
+    case days30 = 30
+
+    var labelVi: String { "\(rawValue) ngày" }
+
+    var next: ProgressWindow {
+        switch self {
+        case .days7: return .days15
+        case .days15: return .days30
+        case .days30: return .days7
+        }
+    }
+}
+
 struct WordwayRootView: View {
     @ObservedObject var store: WordwayStore
+    @State private var showSplash: Bool = true
+    @State private var activeTab: WordwayNavTab = .camera
+    @State private var cardsSection: CardsSubSection = .collection
+    @State private var showSettings: Bool = false
+    @State private var isPlayImmersive: Bool = false
+    @State private var isCameraDarkStage: Bool = true
+    @State private var isCameraSheetOpen: Bool = false
+    @State private var isModalSheetPresented: Bool = false
 
     var body: some View {
-        TabView {
-            AskTabView(store: store)
-                .tabItem { Label("Hỏi đáp", systemImage: "camera.viewfinder") }
+        if showSplash {
+            WordwayLoadingScreen(
+                pose: .camera,
+                subtitle: "Học từ từ thế giới quanh bạn",
+                statusText: "Đang khởi động Wordway...",
+                durationSeconds: 0.9,
+                allowTapSkip: true,
+                showViewfinderBrackets: true
+            ) {
+                showSplash = false
+            }
+        } else {
+            let isDarkTop = !showSettings && activeTab == .camera && isCameraDarkStage
 
-            CollectionTabView(store: store)
-                .tabItem { Label("Thẻ", systemImage: "rectangle.stack") }
+            ZStack(alignment: .bottom) {
+                (isDarkTop ? WordwayColors.cameraDark : WordwayColors.sunlitCream).ignoresSafeArea()
+                if showSettings {
+                PacksSettingsTabView(store: store, onBack: { showSettings = false })
+            } else {
+                VStack(spacing: 0) {
+                    if let coreError = store.uiState.lastError {
+                        WordwayNoticeBanner(
+                            text: "\(coreError)",
+                            isError: true,
+                            actionLabel: "Đóng",
+                            onAction: { store.viewModel.dismissError() }
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                    }
 
-            ReviewTabView(store: store)
-                .tabItem { Label("Ôn tập", systemImage: "brain.head.profile") }
+                    Group {
+                        switch activeTab {
+                        case .home:
+                            HomeTabView(
+                                store: store,
+                                onOpenSettings: { showSettings = true },
+                                onOpenReview: {
+                                    cardsSection = .review
+                                    activeTab = .cards
+                                },
+                                onOpenCollection: {
+                                    cardsSection = .collection
+                                    activeTab = .cards
+                                },
+                                onOpenCamera: { activeTab = .camera }
+                            )
+                        case .cards:
+                            VStack(spacing: 0) {
+                                CardsSegmentedHeader(
+                                    selected: $cardsSection,
+                                    dueCount: Int(store.uiState.dueReviewCount)
+                                )
+                                if cardsSection == .collection {
+                                    CollectionTabView(
+                                        store: store,
+                                        onStartReview: { cardsSection = .review },
+                                        onSheetPresentedChanged: { isModalSheetPresented = $0 }
+                                    )
+                                } else {
+                                    ReviewTabView(
+                                        store: store,
+                                        onOpenCamera: { activeTab = .camera },
+                                        onOpenPlay: { activeTab = .play }
+                                    )
+                                }
+                            }
+                        case .camera:
+                            AskTabView(
+                                store: store,
+                                onOpenSettings: { showSettings = true },
+                                onDarkStageChanged: { isCameraDarkStage = $0 },
+                                onResultsSheetOpenChanged: { isCameraSheetOpen = $0 },
+                                onSheetPresentedChanged: { isModalSheetPresented = $0 }
+                            )
+                        case .play:
+                            ProgressPlayTabView(
+                                store: store,
+                                onImmersiveChanged: { isPlayImmersive = $0 }
+                            )
+                        case .moments:
+                            MomentsTabView(
+                                store: store,
+                                onOpenCamera: { activeTab = .camera },
+                                onOpenPlay: { activeTab = .play }
+                            )
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
 
-            ProgressPlayTabView(store: store)
-                .tabItem { Label("Chơi", systemImage: "chart.bar.xaxis") }
-
-            MomentsTabView(store: store)
-                .tabItem { Label("Moments", systemImage: "sparkles.rectangle.stack") }
-
-            PacksSettingsTabView(store: store)
-                .tabItem { Label("Cài đặt", systemImage: "slider.horizontal.3") }
+                if !(activeTab == .play && isPlayImmersive) && !isModalSheetPresented {
+                    let scrimColor = (isDarkTop && !isCameraSheetOpen)
+                        ? WordwayColors.cameraDark.opacity(0.85)
+                        : WordwayColors.canvasCream.opacity(0.96)
+                    VStack(spacing: 0) {
+                        WordwayPillBottomBar(
+                            activeTab: $activeTab,
+                            dueReviewCount: Int(store.uiState.dueReviewCount)
+                        )
+                    }
+                    .background(
+                        LinearGradient(
+                            colors: [.clear, scrimColor],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+                }
+            }
         }
+    }
+}
+
+private struct CardsSegmentedHeader: View {
+    @Binding var selected: CardsSubSection
+    let dueCount: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            WordwayWordmark(fontSize: 24)
+            WordwaySegmentedBar(
+                options: [
+                    CardsSubSection.collection.rawValue,
+                    dueCount > 0 ? "\(CardsSubSection.review.rawValue) (\(dueCount))" : CardsSubSection.review.rawValue
+                ],
+                selectedIndex: selected == .collection ? 0 : 1,
+                onSelectIndex: { idx in
+                    selected = idx == 0 ? .collection : .review
+                }
+            )
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(WordwayColors.canvasCream)
+    }
+}
+
+struct HomeTabView: View {
+    @ObservedObject var store: WordwayStore
+    var onOpenSettings: () -> Void
+    var onOpenReview: () -> Void
+    var onOpenCollection: () -> Void
+    var onOpenCamera: () -> Void
+
+    @State private var window: ProgressWindow = .days7
+
+    var body: some View {
+        let snap = store.viewModel.progressSnapshot()
+        let recentCards = Array(
+            store.viewModel.collection(
+                filter: CollectionFilter(tripId: nil, topicId: nil, mastery: nil, completeness: nil)
+            ).prefix(6)
+        )
+        let savedTotal = Int(snap.savedCardsTotal)
+        let mastered = Int(snap.masteredCardsCount)
+        let learning = Int(snap.learningCardsCount + snap.newCardsCount)
+        let retentionPct = savedTotal > 0 ? min(100, max(0, (mastered * 100) / savedTotal)) : 0
+        let cells = snap.heatmapLast30Days
+        let windowSlice = Array(cells.suffix(window.rawValue))
+        let activeDays = windowSlice.filter { $0.isLearningDay }.count
+        let weeklyCells = Array(cells.suffix(7))
+
+        ZStack {
+            WordwayColors.sunlitCream.ignoresSafeArea()
+            WordwaySceneryBackdrop(showMeadowHills: false, showCornerBlobs: true, showSparkles: true)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            WordwayWordmark(fontSize: 27, showRays: true, showOrangeEmblem: true)
+                            let trackText = store.uiState.activeTrack.map {
+                                "\($0.targetLanguage.isoCode.uppercased()) · Trình độ \($0.level.name)"
+                            } ?? "Chưa chọn ngôn ngữ học"
+                            let aiText = store.uiState.processingMode == ProcessingMode.offline ? "Ngoại tuyến" : "AI đám mây"
+                            Text("Học từ từ thế giới quanh bạn · \(trackText) · \(aiText)")
+                                .font(WordwayFonts.labelNav)
+                                .foregroundColor(WordwayColors.inkSecondary)
+                        }
+                        Spacer()
+                        WordwayIconButton(
+                            glyph: .settings,
+                            size: 46,
+                            cornerRadius: 15,
+                            accessibilityLabelText: "Cài đặt",
+                            action: onOpenSettings
+                        )
+                    }
+
+                    WordwayCard(
+                        cornerRadius: 26,
+                        padding: 18,
+                        background: WordwayColors.heroPeachBg,
+                        borderColor: WordwayColors.borderTonal,
+                        showBottomLip: true,
+                        lipColor: WordwayColors.blobPeach
+                    ) {
+                        HStack {
+                            HStack(spacing: 10) {
+                                WordwayCalendarBadge(size: 34)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Tiến độ học")
+                                        .font(WordwayFonts.titleLarge)
+                                        .foregroundColor(WordwayColors.inkPrimary)
+                                    Text("Chuỗi \(snap.streak.currentCount) ngày · Kỷ lục \(snap.streak.longestCount) ngày")
+                                        .font(WordwayFonts.labelNav)
+                                        .monospacedDigit()
+                                        .foregroundColor(WordwayColors.actionGreenPrimary)
+                                }
+                            }
+                            Spacer()
+                            WordwayTonalChip(text: window.labelVi, selected: true) {
+                                window = window.next
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            HomeStatWell(value: "\(savedTotal)", label: "Từ đã lưu", accent: WordwayColors.inkPrimary)
+                            HomeStatWell(
+                                value: "\(mastered)",
+                                label: "Đã nhớ",
+                                accent: WordwayColors.actionGreenPrimary,
+                                badgeKind: .check
+                            )
+                            HomeStatWell(
+                                value: "\(learning)",
+                                label: "Đang học",
+                                accent: WordwayColors.actionOrangePrimary,
+                                badgeKind: .sprout
+                            )
+                        }
+
+                        HStack(alignment: .center, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Thẻ đã ôn mỗi ngày")
+                                    .font(WordwayFonts.labelChip)
+                                    .foregroundColor(WordwayColors.inkPrimary)
+                                WeeklyBarChartView(cells: weeklyCells)
+                                let goalLine = snap.dailyGoalMet
+                                    ? "Đạt mục tiêu ngày!"
+                                    : "Hôm nay: \(snap.todayRecallsCount)/\(snap.dailyGoal.targetRecallsPerDay) lượt"
+                                Text(goalLine)
+                                    .font(WordwayFonts.labelNav)
+                                    .monospacedDigit()
+                                    .foregroundColor(snap.dailyGoalMet ? WordwayColors.actionGreenPrimary : WordwayColors.actionOrangeInk)
+                            }
+                            .frame(maxWidth: .infinity)
+
+                            Rectangle()
+                                .fill(WordwayColors.borderCrisp)
+                                .frame(width: 1.5, height: 104)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Nhớ sau \(window.labelVi)")
+                                    .font(WordwayFonts.labelNav)
+                                    .foregroundColor(WordwayColors.inkSecondary)
+                                HStack(alignment: .bottom, spacing: 6) {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text("\(retentionPct)%")
+                                            .font(WordwayFonts.headlineLarge)
+                                            .monospacedDigit()
+                                            .foregroundColor(WordwayColors.inkPrimary)
+                                        WordwayProgressBar(
+                                            progress: Double(retentionPct) / 100.0,
+                                            fillColor: WordwayColors.actionGreenPrimary,
+                                            height: 10
+                                        )
+                                        Text("\(activeDays)/\(window.rawValue) ngày")
+                                            .font(WordwayFonts.labelNav)
+                                            .monospacedDigit()
+                                            .foregroundColor(WordwayColors.inkSecondary)
+                                    }
+                                    WordwayMascotView(pose: .book, height: 66, animated: true, showShadow: false)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .padding(12)
+                        .background(WordwayColors.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+                        )
+
+                        if let weak = snap.weakestTopic, weak.dueCards > 0 {
+                            Button(action: onOpenReview) {
+                                HStack {
+                                    Text("Cần ôn lại: \(weak.topicName) · \(weak.dueCards) thẻ")
+                                        .font(WordwayFonts.labelChip)
+                                        .monospacedDigit()
+                                        .foregroundColor(WordwayColors.actionOrangeInk)
+                                    Spacer()
+                                    WordwayIcon(glyph: .forward, tint: WordwayColors.actionOrangeInk, size: 16)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(WordwayColors.surfaceWarmActive)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .stroke(WordwayColors.borderTonal, lineWidth: 1.5)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        let due = Int(store.uiState.dueReviewCount)
+                        WordwayPrimaryButton(
+                            text: due > 0 ? "Ôn ngay · \(due) thẻ" : "Mở phiên ôn tập",
+                            tone: .tangerine,
+                            action: onOpenReview
+                        )
+                    }
+
+                    HStack {
+                        HStack(spacing: 8) {
+                            WordwaySectionStarBadge()
+                            Text("Vừa học gần đây")
+                                .font(WordwayFonts.titleLarge)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                        }
+                        Spacer()
+                        WordwayGhostButton(text: "Xem tất cả", icon: .forward, action: onOpenCollection)
+                    }
+
+                    if recentCards.isEmpty {
+                        WordwayCard(cornerRadius: 24, padding: 20, showBottomLip: true) {
+                            VStack(spacing: 10) {
+                                WordwayMascotView(pose: .camera, height: 108, animated: true, showShadow: true, showSparkles: true)
+                                Text("Chụp vật đầu tiên quanh bạn nhé!").font(WordwayFonts.titleMedium)
+                                Text("Bé Cam sẽ nhận diện đồ vật, giải thích song ngữ và lưu thành thẻ từ vựng kèm ảnh thật.")
+                                    .font(WordwayFonts.bodySmall)
+                                    .foregroundColor(WordwayColors.inkSecondary)
+                                    .multilineTextAlignment(.center)
+                                WordwayPrimaryButton(text: "Mở camera hỏi ngay", icon: .camera, tone: .burntOrange, action: onOpenCamera)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    } else {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                        ForEach(recentCards, id: \.id) { card in
+                            Button(action: onOpenCollection) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    WordwayPhotoVisual(
+                                        photoUri: card.coverPhoto?.uri,
+                                        label: card.term,
+                                        height: 66,
+                                        cornerRadius: 10
+                                    )
+                                    Text(card.term)
+                                        .font(WordwayFonts.titleSmall)
+                                        .foregroundColor(WordwayColors.inkPrimary)
+                                        .lineLimit(1)
+                                    Text(card.sense ?? "Chưa có nghĩa")
+                                        .font(WordwayFonts.labelNav)
+                                        .foregroundColor(WordwayColors.inkSecondary)
+                                        .lineLimit(1)
+                                }
+                                .padding(8)
+                                .background(WordwayColors.surfaceElevated)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+                                )
+                                .background(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(WordwayColors.lipNeutral)
+                                        .offset(y: 3)
+                                )
+                                .padding(.bottom, 3)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                WordwayCard(cornerRadius: 20, padding: 16) {
+                    HStack {
+                        Text("Cột mốc cá nhân").font(WordwayFonts.titleLarge)
+                        Spacer()
+                        WordwayPillTag(text: snap.cefrEstimate.rangeLabel)
+                    }
+                    Text(snap.cefrEstimate.disclaimerVi)
+                        .font(WordwayFonts.bodySmall)
+                        .foregroundColor(WordwayColors.inkSecondary)
+                    ForEach(snap.milestones, id: \.id) { m in
+                        HStack(spacing: 8) {
+                            if m.unlocked {
+                                WordwayIcon(glyph: .check, tint: WordwayColors.pamGoodInk, size: 16)
+                            } else {
+                                Circle()
+                                    .stroke(WordwayColors.borderInteractive, lineWidth: 1.8)
+                                    .frame(width: 14, height: 14)
+                            }
+                            Text(m.titleVi)
+                                .font(WordwayFonts.bodyMedium)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                            Spacer()
+                            Text("\(m.currentValue)/\(m.targetValue)")
+                                .font(WordwayFonts.labelChip)
+                                .monospacedDigit()
+                                .foregroundColor(m.unlocked ? WordwayColors.pamGoodInk : WordwayColors.inkSecondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(m.unlocked ? WordwayColors.actionGreenSoft : WordwayColors.canvasCream)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 116)
+            }
+        }
+    }
+}
+
+private enum StatBadgeKind {
+    case none
+    case check
+    case sprout
+}
+
+private struct HomeStatWell: View {
+    let value: String
+    let label: String
+    let accent: Color
+    var badgeKind: StatBadgeKind = .none
+
+    var body: some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 5) {
+                Text(value)
+                    .font(WordwayFonts.headlineSmall)
+                    .monospacedDigit()
+                    .foregroundColor(accent)
+                switch badgeKind {
+                case .none:
+                    EmptyView()
+                case .check:
+                    Circle()
+                        .fill(WordwayColors.brandGreen)
+                        .frame(width: 20, height: 20)
+                        .overlay(WordwayIcon(glyph: .check, tint: WordwayColors.inkOnDark, size: 12, strokeWidth: 2.6))
+                case .sprout:
+                    WordwaySproutBadge(size: 20)
+                }
+            }
+            Text(label)
+                .font(WordwayFonts.labelNav)
+                .foregroundColor(WordwayColors.inkSecondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .background(WordwayColors.surfaceElevated)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+        )
+    }
+}
+
+private struct WeeklyBarChartView: View {
+    let cells: [HeatmapCell]
+    private let labels = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"]
+
+    var body: some View {
+        let counts: [Int] = {
+            let mapped = cells.map { Int($0.recallsCompleted + $0.cardsSaved) }
+            if mapped.count >= 7 { return Array(mapped.suffix(7)) }
+            return Array(repeating: 0, count: 7 - mapped.count) + mapped
+        }()
+        let maxVal = max(1, counts.max() ?? 1)
+
+        HStack(alignment: .bottom, spacing: 5) {
+            ForEach(0..<7, id: \.self) { idx in
+                let value = counts[idx]
+                let isSunday = idx == 6
+                let ratio = value == 0 ? 0.22 : (0.34 + 0.66 * (Double(value) / Double(maxVal)))
+                let barColor: Color = {
+                    if value > 0 && isSunday { return WordwayColors.brandTangerine }
+                    if value > 0 { return WordwayColors.actionGreenPrimary }
+                    if isSunday { return WordwayColors.blobPeach }
+                    return WordwayColors.borderCrisp
+                }()
+                VStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(barColor)
+                        .frame(width: 12, height: CGFloat(46.0 * ratio))
+                    Text(labels[idx])
+                        .font(WordwayFonts.labelNav)
+                        .foregroundColor(isSunday ? WordwayColors.actionOrangeInk : WordwayColors.inkSecondary)
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .frame(height: 70, alignment: .bottom)
     }
 }
 
 struct AskTabView: View {
     @ObservedObject var store: WordwayStore
-    @State private var questionText: String = "Cái cốc này tiếng Anh gọi là gì?"
+    var onOpenSettings: () -> Void = {}
+    var onDarkStageChanged: (Bool) -> Void = { _ in }
+    var onResultsSheetOpenChanged: (Bool) -> Void = { _ in }
+    var onSheetPresentedChanged: (Bool) -> Void = { _ in }
+
+    @State private var inputKind: AskInputKind = .photo
+    @State private var sheetDetent: AskSheetDetent = .hidden
+    @State private var sheetDragOffset: CGFloat = 0
+    @State private var showScenarioSheet: Bool = false
+    @State private var showDemoPickerSheet: Bool = false
+    @State private var isListeningVoice: Bool = false
+    @State private var flashActive: Bool = false
+    @State private var chatInput: String = ""
+    @State private var attachedChatPhotoUri: String? = nil
+
+    private var isDarkStage: Bool { inputKind == .photo }
+
+    private var matchedDemoFixture: DemoPromptFixture? {
+        guard let uri = store.selectedPhotoUri else { return nil }
+        return OfflineDemoBundle.shared.demoPrompts.first {
+            $0.photoUri.caseInsensitiveCompare(uri.trimmingCharacters(in: .whitespaces)) == .orderedSame
+        }
+    }
+
+    private func friendlyPhotoTitle(_ uri: String?) -> String? {
+        guard let uri, !uri.isEmpty else { return nil }
+        if let demo = OfflineDemoBundle.shared.demoPrompts.first(where: {
+            $0.photoUri.caseInsensitiveCompare(uri) == .orderedSame
+        }) {
+            return demo.title.components(separatedBy: " (").first ?? demo.title
+        }
+        return "Ảnh từ thư viện"
+    }
+
+    private func defaultPhotoQuestion() -> String {
+        if let code = store.activeScenarioCode,
+           let sc = store.viewModel.curatedScenarios().first(where: { $0.code == code }) {
+            return sc.starterQuestionVi
+        }
+        return matchedDemoFixture?.questionText ?? "Vật trong ảnh này tiếng Anh gọi là gì?"
+    }
+
+    private func submitAsk(question: String, origin: AskInputKind) {
+        let cleaned = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = cleaned.isEmpty ? defaultPhotoQuestion() : cleaned
+        isListeningVoice = false
+        if origin != .text {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                sheetDetent = .half
+            }
+        }
+        let photoOverride = origin == .text ? attachedChatPhotoUri : store.selectedPhotoUri
+        let label = origin == .text ? friendlyPhotoTitle(attachedChatPhotoUri) : friendlyPhotoTitle(store.selectedPhotoUri)
+        store.streamAsk(
+            questionText: effective,
+            usePhoto: origin != .voice,
+            photoUriOverride: photoOverride,
+            photoLabel: label,
+            recordChatTurn: origin == .text
+        )
+    }
+
+    private func triggerVoiceCapture() {
+        guard !store.isStreaming else { return }
+        WordwayHaptics.impact(.medium)
+        if isListeningVoice {
+            isListeningVoice = false
+            submitAsk(question: defaultPhotoQuestion(), origin: .voice)
+            return
+        }
+        isListeningVoice = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+            if isListeningVoice && !store.isStreaming {
+                isListeningVoice = false
+                submitAsk(question: defaultPhotoQuestion(), origin: .voice)
+            }
+        }
+    }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section("Tình huống Demo ngoại tuyến (F-30)") {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack {
-                            ForEach(OfflineDemoBundle.shared.demoPrompts, id: \.id) { fixture in
-                                Button(fixture.title) {
-                                    store.endScenario()
-                                    store.selectedPhotoUri = fixture.photoUri
-                                    questionText = fixture.questionText
-                                }
-                                .buttonStyle(.bordered)
+        let hasSheetResult = !store.streamedSegments.isEmpty || !store.candidates.isEmpty || store.isStreaming
+        let summaryTag = store.candidates.first?.term ?? store.lastAskedQuestion.map { String($0.prefix(20)) } ?? "Câu trả lời"
+
+        GeometryReader { geo in
+            ZStack(alignment: .top) {
+                switch inputKind {
+                case .photo:
+                    photoViewfinderStage(hasCollapsedResult: hasSheetResult && sheetDetent == .hidden, summaryTag: summaryTag)
+                case .voice:
+                    voiceAskStage(hasCollapsedResult: hasSheetResult && sheetDetent == .hidden, summaryTag: summaryTag)
+                case .text:
+                    textChatAskStage()
+                }
+
+                fixedTopHeader()
+
+                if inputKind != .text {
+                    draggableResultsSheet(containerHeight: geo.size.height)
+                }
+
+                if showScenarioSheet {
+                    scenariosBottomSheet()
+                }
+
+                if showDemoPickerSheet {
+                    demoPhotosBottomSheet()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(isDarkStage ? WordwayColors.cameraDark : WordwayColors.canvasCream)
+        }
+        .onAppear { onDarkStageChanged(isDarkStage) }
+        .onChange(of: inputKind) { nextKind in
+            onDarkStageChanged(nextKind == .photo)
+            if nextKind == .text { sheetDetent = .hidden }
+            onResultsSheetOpenChanged(nextKind != .text && sheetDetent != .hidden)
+        }
+        .onChange(of: sheetDetent) { nextDetent in
+            onResultsSheetOpenChanged(inputKind != .text && nextDetent != .hidden)
+        }
+        .onChange(of: showScenarioSheet) { _ in
+            onSheetPresentedChanged(showScenarioSheet || showDemoPickerSheet)
+        }
+        .onChange(of: showDemoPickerSheet) { _ in
+            onSheetPresentedChanged(showScenarioSheet || showDemoPickerSheet)
+        }
+    }
+
+    @ViewBuilder
+    private func fixedTopHeader() -> some View {
+        VStack(spacing: 10) {
+            HStack {
+                let isOffline = store.uiState.processingMode == ProcessingMode.offline
+                let label = isOffline && !store.uiState.isOfflineCoreReady
+                    ? "Bản thử ngoại tuyến"
+                    : (isOffline ? "Ngoại tuyến" : "AI đám mây")
+                Button(action: onOpenSettings) {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(isOffline ? WordwayColors.brandGreen : WordwayColors.brandTangerine)
+                            .frame(width: 8, height: 8)
+                        Text(label)
+                            .font(WordwayFonts.labelChip)
+                            .foregroundColor(isDarkStage ? WordwayColors.inkOnDark : WordwayColors.inkPrimary)
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 8)
+                    .background(isDarkStage ? WordwayColors.cameraGlass : WordwayColors.surfaceElevated)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule().stroke(isDarkStage ? WordwayColors.cameraGlassStroke : WordwayColors.borderCrisp, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button(action: onOpenSettings) {
+                    let badge = store.uiState.activeTrack.map { "\($0.targetLanguage.isoCode.uppercased()) · \($0.level.name)" } ?? "EN · A2"
+                    Text(badge)
+                        .font(WordwayFonts.labelChip)
+                        .foregroundColor(isDarkStage ? WordwayColors.inkOnDark : WordwayColors.inkPrimary)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
+                        .background(isDarkStage ? WordwayColors.cameraGlass : WordwayColors.surfaceElevated)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(isDarkStage ? WordwayColors.cameraGlassStroke : WordwayColors.borderCrisp, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 4) {
+                ForEach(AskInputKind.allCases) { kind in
+                    let selected = inputKind == kind
+                    Button {
+                        WordwayHaptics.selection()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                            inputKind = kind
+                        }
+                    } label: {
+                        Text(kind.rawValue)
+                            .font(WordwayFonts.labelChip)
+                            .fontWeight(.bold)
+                            .foregroundColor(
+                                selected
+                                    ? (isDarkStage ? WordwayColors.inkPrimary : WordwayColors.inkOnDark)
+                                    : (isDarkStage ? Color.white.opacity(0.86) : WordwayColors.inkSecondary)
+                            )
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 7)
+                            .background(
+                                selected
+                                    ? (isDarkStage ? WordwayColors.brandTangerine : WordwayColors.actionOrangePrimary)
+                                    : Color.clear
+                            )
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(4)
+            .background(isDarkStage ? WordwayColors.cameraGlass : WordwayColors.surfaceTrack)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule().stroke(isDarkStage ? WordwayColors.cameraGlassStroke : WordwayColors.borderCrisp, lineWidth: 1.5)
+            )
+
+            if let code = store.activeScenarioCode {
+                let title = store.viewModel.curatedScenarios().first(where: { $0.code == code })?.titleVi ?? code
+                Button { store.endScenario() } label: {
+                    HStack(spacing: 7) {
+                        Circle().fill(WordwayColors.brandTangerine).frame(width: 8, height: 8)
+                        Text("Tình huống: \(title) · Thoát")
+                            .font(WordwayFonts.labelChip)
+                            .foregroundColor(isDarkStage ? WordwayColors.inkOnDark : WordwayColors.inkWarmBrown)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(isDarkStage ? WordwayColors.cameraGlass : WordwayColors.heroPeachBg)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule().stroke(isDarkStage ? WordwayColors.brandTangerine : WordwayColors.borderTonal, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+    }
+
+    @ViewBuilder
+    private func photoViewfinderStage(hasCollapsedResult: Bool, summaryTag: String) -> some View {
+        ZStack {
+            RadialGradient(
+                colors: [Color(hex: 0x2B2019), Color(hex: 0x1A1410), WordwayColors.cameraDark],
+                center: UnitPoint(x: 0.5, y: 0.42),
+                startRadius: 20,
+                endRadius: 340
+            )
+            .ignoresSafeArea()
+
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.42), style: StrokeStyle(lineWidth: 2, dash: [24, 18]))
+                .padding(.horizontal, 26)
+                .padding(.top, 126)
+                .padding(.bottom, 274)
+
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color(hex: 0x2C221B).opacity(0.85))
+                        .frame(width: 134, height: 134)
+                        .overlay(Circle().stroke(WordwayColors.brandTangerine.opacity(0.48), lineWidth: 1.5))
+                    WordwayMascotView(pose: .camera, height: 96, animated: true, showShadow: false)
+                }
+
+                let subjectTitle = matchedDemoFixture?.title.components(separatedBy: " (").first ?? "Khung ngắm Wordway"
+                Text(subjectTitle)
+                    .font(WordwayFonts.titleMedium)
+                    .foregroundColor(WordwayColors.inkOnDark)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7)
+                    .background(WordwayColors.cameraGlass)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(WordwayColors.brandTangerine.opacity(0.55), lineWidth: 1))
+
+                Text(store.isStreaming ? "Bé Cam đang nhận diện & soạn giải thích..." : "Ảnh mẫu ngoại tuyến · Nhấn Chụp để hỏi ngay")
+                    .font(WordwayFonts.bodySmall)
+                    .foregroundColor(WordwayColors.inkOnDark.opacity(0.78))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+            }
+            .offset(y: -44)
+
+            VStack(spacing: 14) {
+                Spacer()
+
+                if hasCollapsedResult {
+                    Button {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
+                            sheetDetent = .half
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            WordwayIcon(glyph: .sparkle, tint: WordwayColors.actionOrangePrimary, size: 15)
+                            Text("Xem lại câu trả lời · \(summaryTag)")
+                                .font(WordwayFonts.labelChip)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                                .lineLimit(1)
+                            WordwayIcon(glyph: .chevronUp, tint: WordwayColors.actionOrangePrimary, size: 15)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(WordwayColors.heroPeachBg)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(WordwayColors.brandTangerine, lineWidth: 1.5))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(OfflineDemoBundle.shared.demoPrompts.prefix(4)), id: \.id) { fixture in
+                            let picked = store.selectedPhotoUri == fixture.photoUri
+                            Button {
+                                WordwayHaptics.selection()
+                                store.endScenario()
+                                store.selectedPhotoUri = fixture.photoUri
+                            } label: {
+                                Text(fixture.title.components(separatedBy: " (").first ?? fixture.title)
+                                    .font(WordwayFonts.labelChip)
+                                    .foregroundColor(picked ? WordwayColors.inkPrimary : WordwayColors.inkOnDark)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 7)
+                                    .background(picked ? WordwayColors.brandTangerine : WordwayColors.cameraGlass)
+                                    .clipShape(Capsule())
+                                    .overlay(
+                                        Capsule().stroke(
+                                            picked ? WordwayColors.brandTangerineBorder : WordwayColors.cameraGlassStroke,
+                                            lineWidth: 1
+                                        )
+                                    )
                             }
+                            .buttonStyle(.plain)
                         }
+                        Button {
+                            showDemoPickerSheet = true
+                        } label: {
+                            Text("Ảnh mẫu")
+                                .font(WordwayFonts.labelChip)
+                                .foregroundColor(WordwayColors.brandTangerine)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 7)
+                                .background(WordwayColors.cameraGlass)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
                     }
+                    .padding(.horizontal, 16)
                 }
 
-                Section("Hội thoại tình huống (12 kịch bản — F-14)") {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack {
-                            ForEach(store.viewModel.curatedScenarios(), id: \.code) { scenario in
-                                Button(scenario.titleVi) {
-                                    store.startScenario(scenario)
-                                    questionText = scenario.starterQuestionVi
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }
+                HStack(spacing: 34) {
+                    Button { showDemoPickerSheet = true } label: {
+                        WordwayIcon(glyph: .photo, tint: WordwayColors.inkOnDark, size: 22)
+                            .frame(width: 52, height: 52)
+                            .background(WordwayColors.cameraGlass)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(Color.white.opacity(0.55), lineWidth: 1.5)
+                            )
                     }
-                    if store.activeScenarioCode != nil {
-                        Button("Kết thúc kịch bản hiện tại", role: .destructive) {
-                            store.endScenario()
-                        }
-                    }
-                }
+                    .buttonStyle(.plain)
 
-                if store.uiState.queuedAskCount > 0 {
-                    Section("Hàng đợi Cloud (F-39)") {
-                        HStack {
-                            Text("\(store.uiState.queuedAskCount) lượt chờ gửi lại")
-                            Spacer()
-                            Button("Gửi lại") { store.drainQueuedAsks() }
-                                .buttonStyle(.bordered)
+                    Button {
+                        WordwayHaptics.impact(.medium)
+                        flashActive = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { flashActive = false }
+                        submitAsk(question: defaultPhotoQuestion(), origin: .photo)
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .stroke(store.isStreaming ? WordwayColors.brandTangerine : Color.white, lineWidth: 3.5)
+                                .frame(width: 80, height: 80)
+                            Circle()
+                                .fill(store.isStreaming ? WordwayColors.brandTangerine : Color.white)
+                                .frame(width: 66, height: 66)
+                            Text(store.isStreaming ? "..." : "Chụp")
+                                .font(WordwayFonts.labelButton)
+                                .foregroundColor(WordwayColors.cameraDark)
                         }
                     }
-                }
-
-                Section("Câu hỏi (F-04)") {
-                    TextField("Nhập câu hỏi...", text: $questionText)
-                    Button(store.isStreaming ? "Đang suy luận..." : "Hỏi Wordway") {
-                        store.streamAsk(questionText: questionText)
-                    }
+                    .buttonStyle(.plain)
                     .disabled(store.isStreaming)
-                }
 
-                if let notice = store.statusNotice {
-                    Section { Text(notice).font(.footnote) }
+                    Button {
+                        WordwayHaptics.selection()
+                        showScenarioSheet = true
+                    } label: {
+                        let highlighted = showScenarioSheet || store.activeScenarioCode != nil
+                        WordwayIcon(
+                            glyph: .scenarios,
+                            tint: highlighted ? WordwayColors.inkPrimary : WordwayColors.inkOnDark,
+                            size: 22
+                        )
+                        .frame(width: 52, height: 52)
+                        .background(highlighted ? WordwayColors.brandTangerine : WordwayColors.cameraGlass)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1.5))
+                    }
+                    .buttonStyle(.plain)
                 }
+            }
+            .padding(.bottom, 104)
 
-                if !store.streamedSegments.isEmpty {
-                    Section("Phản hồi song ngữ (F-08)") {
-                        ForEach(store.streamedSegments, id: \.seq) { seg in
-                            Text("[\(seg.lang.isoCode)] \(seg.text)")
-                        }
-                        if let resp = store.completedResponse {
-                            HStack {
-                                Button("Nghe lại") { store.tts.speakResponse(resp, slow: false) }
-                                Button("Đọc chậm") { store.tts.speakResponse(resp, slow: true) }
-                                Button("Dừng") { store.tts.stop() }
+            if flashActive {
+                Color.white.opacity(0.32).ignoresSafeArea()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func voiceAskStage(hasCollapsedResult: Bool, summaryTag: String) -> some View {
+        let quickPrompts = [
+            "Cái cốc này tiếng Anh gọi là gì?",
+            "Đôi đũa này gọi là gì?",
+            "Thực đơn này có những món gì?"
+        ]
+        ZStack {
+            WordwaySceneryBackdrop(showMeadowHills: true)
+
+            VStack(spacing: 16) {
+                Spacer(minLength: 118)
+
+                WordwayMascotView(pose: .mic, height: 104, animated: true, showShadow: true)
+
+                Text(
+                    isListeningVoice
+                        ? "Đang lắng nghe bạn nói..."
+                        : (store.isStreaming ? "Bé Cam đang soạn giải thích..." : "Chạm micro để hỏi bằng giọng nói")
+                )
+                .font(WordwayFonts.headlineSmall)
+                .foregroundColor(WordwayColors.inkPrimary)
+                .multilineTextAlignment(.center)
+
+                Text(
+                    isListeningVoice
+                        ? "Chạm lại lần nữa để gửi ngay câu hỏi"
+                        : "Hỏi tự nhiên bằng tiếng Việt, Wordway trả lời song ngữ tức thì"
+                )
+                .font(WordwayFonts.bodySmall)
+                .foregroundColor(WordwayColors.inkSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+
+                WordwayPulsingOrb(
+                    glyph: .mic,
+                    orbSize: 96,
+                    isPulsing: isListeningVoice || store.isStreaming,
+                    action: triggerVoiceCapture
+                )
+
+                Spacer()
+
+                VStack(spacing: 10) {
+                    if hasCollapsedResult {
+                        Button {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
+                                sheetDetent = .half
                             }
-                            .buttonStyle(.bordered)
+                        } label: {
+                            HStack(spacing: 8) {
+                                WordwayIcon(glyph: .sparkle, tint: WordwayColors.actionOrangePrimary, size: 15)
+                                Text("Xem lại câu trả lời · \(summaryTag)")
+                                    .font(WordwayFonts.labelChip)
+                                    .foregroundColor(WordwayColors.inkPrimary)
+                                WordwayIcon(glyph: .chevronUp, tint: WordwayColors.actionOrangePrimary, size: 15)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(WordwayColors.heroPeachBg)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(WordwayColors.actionOrangePrimary, lineWidth: 1.5))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(quickPrompts, id: \.self) { prompt in
+                                WordwayTonalChip(text: prompt, selected: false) {
+                                    submitAsk(question: prompt, origin: .voice)
+                                }
+                            }
                         }
                     }
+
+                    WordwaySecondaryButton(text: "Chọn hội thoại tình huống (12)", icon: .scenarios, compact: true) {
+                        showScenarioSheet = true
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 104)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func textChatAskStage() -> some View {
+        ZStack {
+            WordwaySceneryBackdrop(showMeadowHills: false)
+
+            VStack(spacing: 0) {
+                Spacer().frame(height: store.activeScenarioCode != nil ? 144 : 108)
+
+                if !store.chatTurns.isEmpty {
+                    HStack {
+                        WordwayPillTag(
+                            text: "Phiên hỏi đáp · \(store.chatTurns.count) lượt",
+                            background: WordwayColors.surfaceElevated,
+                            foreground: WordwayColors.inkSecondary
+                        )
+                        Spacer()
+                        WordwayTonalChip(text: "Làm mới", icon: .refresh, selected: false) {
+                            store.clearChat()
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
                 }
 
-                if !store.candidates.isEmpty {
-                    Section("Thẻ ứng viên (F-21)") {
-                        ForEach(store.candidates, id: \.canonicalTerm) { candidate in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("\(candidate.term) • \(candidate.difficulty.name)")
-                                    .font(.headline)
-                                Text(candidate.phonetic).font(.caption)
-                                Text("Nghĩa: \(candidate.sense)")
-                                Text("VD: \(candidate.example.target)").font(.footnote)
-                                Button("Lưu thẻ") { store.saveCandidate(candidate) }
-                                    .buttonStyle(.borderedProminent)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if store.chatTurns.isEmpty && !store.isStreaming {
+                            WordwayCard(
+                                cornerRadius: 26,
+                                padding: 20,
+                                background: WordwayColors.heroPeachBg,
+                                borderColor: WordwayColors.borderTonal,
+                                showBottomLip: true
+                            ) {
+                                VStack(spacing: 10) {
+                                    WordwayMascotView(pose: .book, height: 88, animated: true, showShadow: true)
+                                    Text("Khung chat học từ song ngữ")
+                                        .font(WordwayFonts.headlineSmall)
+                                        .multilineTextAlignment(.center)
+                                    Text("Gõ câu hỏi tiếng Việt hoặc từ vựng cần tra. Wordway giải thích ngắn gọn và gợi ý thẻ lưu ngay.")
+                                        .font(WordwayFonts.bodySmall)
+                                        .foregroundColor(WordwayColors.inkSecondary)
+                                        .multilineTextAlignment(.center)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 8) {
+                                            ForEach(Array(OfflineDemoBundle.shared.demoPrompts.prefix(3)), id: \.id) { fixture in
+                                                WordwayTonalChip(text: fixture.questionText, selected: false) {
+                                                    submitAsk(question: fixture.questionText, origin: .text)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    WordwaySecondaryButton(text: "Mở hội thoại tình huống (12)", icon: .scenarios, compact: true) {
+                                        showScenarioSheet = true
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
                             }
                         }
+
+                        ForEach(store.chatTurns) { turn in
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Spacer()
+                                    VStack(alignment: .trailing, spacing: 4) {
+                                        if let pLabel = turn.photoLabel {
+                                            Text("Ảnh: \(pLabel)")
+                                                .font(WordwayFonts.labelChip)
+                                                .foregroundColor(WordwayColors.actionOrangePrimary)
+                                        }
+                                        Text(turn.question)
+                                            .font(WordwayFonts.bodyLarge)
+                                            .foregroundColor(WordwayColors.inkPrimary)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .background(WordwayColors.heroPeachBg)
+                                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .stroke(WordwayColors.borderTonal, lineWidth: 1.5)
+                                    )
+                                }
+
+                                if !turn.segments.isEmpty {
+                                    bilingualResponseCard(segments: turn.segments, response: turn.response, origin: .text)
+                                }
+
+                                ForEach(turn.candidates, id: \.canonicalTerm) { candidate in
+                                    candidateCard(candidate: candidate)
+                                }
+                            }
+                        }
+
+                        if store.isStreaming {
+                            WordwayMascotThinkingBanner(
+                                text: "Bé Cam đang soạn giải thích song ngữ...",
+                                pose: .book,
+                                progress: 0.72
+                            )
+                        }
+
+                        if let notice = store.statusNotice {
+                            WordwayNoticeBanner(text: notice)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                }
+
+                // Pinned chat composer (ONLY in Gõ tab!)
+                VStack(alignment: .leading, spacing: 8) {
+                    if store.activeScenarioCode == nil, let attachedLabel = friendlyPhotoTitle(attachedChatPhotoUri) {
+                        HStack(spacing: 6) {
+                            WordwayIcon(glyph: .photo, tint: WordwayColors.actionGreenPrimary, size: 14)
+                            Text("Ảnh đính kèm: \(attachedLabel)")
+                                .font(WordwayFonts.labelChip)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                            Button { attachedChatPhotoUri = nil } label: {
+                                WordwayIcon(glyph: .close, tint: WordwayColors.inkSecondary, size: 11)
+                                    .frame(width: 20, height: 20)
+                                    .background(WordwayColors.surfaceElevated)
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(WordwayColors.heroMintBg)
+                        .clipShape(Capsule())
+                    }
+
+                    HStack(spacing: 8) {
+                        if store.activeScenarioCode == nil {
+                            Button { showDemoPickerSheet = true } label: {
+                                WordwayIcon(
+                                    glyph: .photo,
+                                    tint: attachedChatPhotoUri != nil ? WordwayColors.actionGreenPrimary : WordwayColors.inkSecondary,
+                                    size: 20
+                                )
+                                .frame(width: 42, height: 42)
+                                .background(attachedChatPhotoUri != nil ? WordwayColors.heroMintBg : WordwayColors.canvasCream)
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(WordwayColors.borderCrisp, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        WordwayTextField(label: "", placeholder: "Nhập câu hỏi hoặc từ muốn tra...", text: $chatInput)
+
+                        let canSend = !chatInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.isStreaming
+                        Button {
+                            let text = chatInput
+                            chatInput = ""
+                            submitAsk(question: text, origin: .text)
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(canSend ? WordwayColors.actionOrangeLip : WordwayColors.lipNeutral)
+                                    .frame(width: 46, height: 46)
+                                    .offset(y: 2.5)
+                                Circle()
+                                    .fill(canSend ? WordwayColors.actionOrangePrimary : WordwayColors.surfaceMuted)
+                                    .frame(width: 46, height: 46)
+                                WordwayIcon(
+                                    glyph: .share,
+                                    tint: canSend ? WordwayColors.inkOnDark : WordwayColors.inkTertiary,
+                                    size: 19
+                                )
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canSend)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(WordwayColors.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+                .padding(.bottom, 100)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func draggableResultsSheet(containerHeight: CGFloat) -> some View {
+        let visible = sheetDetent != .hidden
+        let targetHeight: CGFloat = {
+            switch sheetDetent {
+            case .hidden: return 0
+            case .half: return containerHeight * 0.58
+            case .expanded: return containerHeight * 0.88
+            }
+        }()
+
+        ZStack(alignment: .bottom) {
+            if visible {
+                WordwayColors.cameraDark
+                    .opacity(sheetDetent == .expanded ? 0.42 : 0.20)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+                            sheetDetent = .hidden
+                        }
+                    }
+            }
+
+            if visible {
+                let effectiveHeight = max(140, min(containerHeight * 0.92, targetHeight - sheetDragOffset))
+                VStack(spacing: 0) {
+                    VStack(spacing: 10) {
+                        Capsule()
+                            .fill(WordwayColors.borderTonal)
+                            .frame(width: 44, height: 4.5)
+
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(store.isStreaming ? "Bé Cam đang trả lời..." : "Kết quả hỏi đáp")
+                                    .font(WordwayFonts.titleLarge)
+                                    .foregroundColor(WordwayColors.inkPrimary)
+                                if let q = store.lastAskedQuestion {
+                                    Text(q)
+                                        .font(WordwayFonts.bodySmall)
+                                        .foregroundColor(WordwayColors.inkSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Button {
+                                withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+                                    sheetDetent = sheetDetent == .expanded ? .half : .expanded
+                                }
+                            } label: {
+                                Text(sheetDetent == .expanded ? "Vừa" : "Mở rộng")
+                                    .font(WordwayFonts.labelChip)
+                                    .foregroundColor(WordwayColors.inkSecondary)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(WordwayColors.surfaceElevated)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(WordwayColors.borderCrisp, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+                                    sheetDetent = .hidden
+                                }
+                            } label: {
+                                WordwayIcon(glyph: .chevronDown, tint: WordwayColors.inkSecondary, size: 17)
+                                    .frame(width: 34, height: 34)
+                                    .background(WordwayColors.surfaceElevated)
+                                    .clipShape(Circle())
+                                    .overlay(Circle().stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 10)
+                    .padding(.bottom, 12)
+                    .background(WordwayColors.heroPeachBg.opacity(0.72))
+                    .gesture(
+                        DragGesture()
+                            .onChanged { value in sheetDragOffset = value.translation.height }
+                            .onEnded { value in
+                                let dy = value.translation.height
+                                let pred = value.predictedEndTranslation.height
+                                let next: AskSheetDetent = {
+                                    switch sheetDetent {
+                                    case .half:
+                                        if dy > 90 || pred > 180 { return .hidden }
+                                        if dy < -80 || pred < -160 { return .expanded }
+                                        return .half
+                                    case .expanded:
+                                        if dy > 240 || pred > 360 { return .hidden }
+                                        if dy > 80 || pred > 150 { return .half }
+                                        return .expanded
+                                    case .hidden:
+                                        return .hidden
+                                    }
+                                }()
+                                withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+                                    sheetDragOffset = 0
+                                    sheetDetent = next
+                                }
+                            }
+                    )
+
+                    WordwayDivider()
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if store.isStreaming {
+                                WordwayMascotThinkingBanner(
+                                    text: "Bé Cam đang nhận diện & soạn giải thích...",
+                                    pose: inputKind == .voice ? .mic : .camera,
+                                    progress: 0.72
+                                )
+                            }
+
+                            if let notice = store.statusNotice {
+                                WordwayNoticeBanner(text: notice)
+                            }
+
+                            if !store.streamedSegments.isEmpty {
+                                bilingualResponseCard(
+                                    segments: store.streamedSegments,
+                                    response: store.completedResponse,
+                                    origin: inputKind
+                                )
+                            }
+
+                            if !store.candidates.isEmpty {
+                                Text("Thẻ từ vựng gợi ý (\(store.candidates.count))")
+                                    .font(WordwayFonts.titleLarge)
+                                ForEach(store.candidates, id: \.canonicalTerm) { candidate in
+                                    candidateCard(candidate: candidate)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 14)
+                        .padding(.bottom, 122)
+                    }
+                }
+                .frame(height: effectiveHeight)
+                .frame(maxWidth: .infinity)
+                .background(WordwayColors.canvasCream)
+                .clipShape(
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: 30,
+                        bottomLeadingRadius: 0,
+                        bottomTrailingRadius: 0,
+                        topTrailingRadius: 30,
+                        style: .continuous
+                    )
+                )
+                .overlay(
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: 30,
+                        bottomLeadingRadius: 0,
+                        bottomTrailingRadius: 0,
+                        topTrailingRadius: 30,
+                        style: .continuous
+                    )
+                    .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+                )
+                .transition(.move(edge: .bottom))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bilingualResponseCard(
+        segments: [ResponseSegment],
+        response: Response?,
+        origin: AskInputKind
+    ) -> some View {
+        WordwayCard(cornerRadius: 22, padding: 16) {
+            Text("Câu trả lời song ngữ")
+                .font(WordwayFonts.titleMedium)
+                .foregroundColor(WordwayColors.inkSecondary)
+            ForEach(segments, id: \.seq) { seg in
+                let isTarget = seg.lang != LanguageCode.vi
+                HStack(alignment: .top, spacing: 10) {
+                    WordwayPillTag(
+                        text: seg.lang.isoCode.uppercased(),
+                        background: isTarget ? WordwayColors.actionOrangePrimary : WordwayColors.actionGreenSoft,
+                        foreground: isTarget ? WordwayColors.inkOnDark : WordwayColors.pamGoodInk,
+                        borderColor: nil
+                    )
+                    Text(seg.text)
+                        .font(WordwayFonts.bodyLarge)
+                        .lineSpacing(4)
+                        .foregroundColor(WordwayColors.inkPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(12)
+                .background(isTarget ? WordwayColors.surfaceTonal : WordwayColors.canvasCream)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            if let suggestion = response?.followUpSuggestion, !suggestion.isEmpty {
+                Button {
+                    submitAsk(question: suggestion, origin: origin)
+                } label: {
+                    HStack(spacing: 8) {
+                        WordwayIcon(glyph: .sparkle, tint: WordwayColors.actionOrangePrimary, size: 16)
+                        Text("Hỏi tiếp: \(suggestion)")
+                            .font(WordwayFonts.labelChip)
+                            .foregroundColor(WordwayColors.inkWarmBrown)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(WordwayColors.heroPeachBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(WordwayColors.borderTonal, lineWidth: 1.5))
+                }
+                .buttonStyle(.plain)
+            }
+            if let resp = response {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        WordwayTonalChip(text: "Nghe lại", icon: .speaker, selected: true) {
+                            store.tts.speakResponse(resp, slow: false)
+                        }
+                        WordwayTurtleSlowButton(compact: true) {
+                            store.tts.speakResponse(resp, slow: true)
+                        }
+                        WordwayGhostButton(text: "Dừng") { store.tts.stop() }
                     }
                 }
             }
-            .navigationTitle("Wordway (\(store.uiState.processingMode.name))")
+        }
+    }
+
+    @ViewBuilder
+    private func candidateCard(candidate: CardCandidate) -> some View {
+        WordwayCard(cornerRadius: 20, padding: 16, showBottomLip: true) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(candidate.term).font(WordwayFonts.headlineSmall)
+                    Text(candidate.phonetic)
+                        .font(WordwayFonts.bodySmall)
+                        .foregroundColor(WordwayColors.inkTertiary)
+                }
+                Spacer()
+                WordwayPillTag(text: "\(candidate.partOfSpeech.name.lowercased()) · \(candidate.difficulty.name)")
+            }
+            Text(candidate.sense).font(WordwayFonts.titleMedium)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(candidate.example.target).font(WordwayFonts.bodyMedium)
+                Text(candidate.example.native)
+                    .font(WordwayFonts.bodySmall)
+                    .foregroundColor(WordwayColors.inkSecondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(WordwayColors.canvasCream)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(WordwayColors.borderCrisp, lineWidth: 1))
+
+            HStack(spacing: 10) {
+                WordwayPrimaryButton(text: "Lưu thẻ", icon: .check, tone: .success, compact: true) {
+                    store.saveCandidate(candidate)
+                }
+                WordwaySecondaryButton(text: "Nghe từ", icon: .speaker, compact: true) {
+                    let lang = LanguageCode.companion.fromIsoCode(isoCode: candidate.targetLanguage.isoCode)
+                    store.tts.speak(text: candidate.term, language: lang)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func scenariosBottomSheet() -> some View {
+        WordwayBottomSheetOverlay(
+            title: "Hội thoại tình huống",
+            subtitle: "12 kịch bản thực tế không cần ảnh — tập qua Nói hoặc Gõ",
+            badgePose: .mic,
+            headerTint: WordwayColors.heroPeachBg,
+            onDismiss: { showScenarioSheet = false }
+        ) {
+            ForEach(store.viewModel.curatedScenarios(), id: \.code) { scenario in
+                let isCurrent = store.activeScenarioCode == scenario.code
+                Button {
+                    store.startScenario(scenario)
+                    if inputKind == .photo { inputKind = .voice }
+                    showScenarioSheet = false
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(isCurrent ? WordwayColors.actionOrangePrimary : WordwayColors.surfaceElevated)
+                                .frame(width: 40, height: 40)
+                                .overlay(Circle().stroke(WordwayColors.borderTonal, lineWidth: 1))
+                            WordwayIcon(
+                                glyph: isCurrent ? .check : .scenarios,
+                                tint: isCurrent ? WordwayColors.inkOnDark : WordwayColors.actionOrangePrimary,
+                                size: 18
+                            )
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(scenario.titleVi)
+                                .font(WordwayFonts.titleSmall)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                            Text(scenario.objectiveVi)
+                                .font(WordwayFonts.bodySmall)
+                                .foregroundColor(WordwayColors.inkSecondary)
+                                .lineLimit(2)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        WordwayPillTag(text: "\(scenario.maxTurns) lượt", background: WordwayColors.surfaceElevated, foreground: WordwayColors.inkSecondary)
+                    }
+                    .padding(14)
+                    .background(isCurrent ? WordwayColors.heroPeachBg : WordwayColors.canvasCream)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(isCurrent ? WordwayColors.actionOrangePrimary : WordwayColors.borderCrisp, lineWidth: isCurrent ? 2 : 1.5)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        } footerContent: {
+            if store.activeScenarioCode != nil {
+                VStack(spacing: 0) {
+                    WordwayDivider()
+                    WordwaySecondaryButton(text: "Kết thúc tình huống hiện tại", compact: true) {
+                        store.endScenario()
+                        showScenarioSheet = false
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func demoPhotosBottomSheet() -> some View {
+        WordwayBottomSheetOverlay(
+            title: inputKind == .text ? "Đính kèm ảnh hỏi đáp" : "Chọn ảnh thử nhanh",
+            subtitle: "Trải nghiệm nhận diện từ vựng ngoại tuyến tức thì",
+            badgePose: .camera,
+            headerTint: WordwayColors.heroMintBg,
+            onDismiss: { showDemoPickerSheet = false }
+        ) {
+            ForEach(OfflineDemoBundle.shared.demoPrompts, id: \.id) { fixture in
+                let currentUri = inputKind == .text ? attachedChatPhotoUri : store.selectedPhotoUri
+                let isSelected = currentUri == fixture.photoUri
+                Button {
+                    if inputKind == .text {
+                        attachedChatPhotoUri = fixture.photoUri
+                        if chatInput.isEmpty { chatInput = fixture.questionText }
+                    } else {
+                        store.endScenario()
+                        store.selectedPhotoUri = fixture.photoUri
+                    }
+                    showDemoPickerSheet = false
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(isSelected ? WordwayColors.actionGreenPrimary : WordwayColors.surfaceElevated)
+                                .frame(width: 42, height: 42)
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(WordwayColors.borderCrisp, lineWidth: 1))
+                            WordwayIcon(
+                                glyph: isSelected ? .check : .camera,
+                                tint: isSelected ? WordwayColors.inkOnDark : WordwayColors.actionGreenPrimary,
+                                size: 20
+                            )
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(fixture.title.components(separatedBy: " (").first ?? fixture.title)
+                                .font(WordwayFonts.titleSmall)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                            Text(fixture.questionText)
+                                .font(WordwayFonts.bodySmall)
+                                .foregroundColor(WordwayColors.inkSecondary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        WordwayPillTag(
+                            text: "\(fixture.cardCandidates.count) thẻ",
+                            background: WordwayColors.surfaceTonal,
+                            foreground: WordwayColors.actionOrangePrimary
+                        )
+                    }
+                    .padding(14)
+                    .background(isSelected ? WordwayColors.heroMintBg : WordwayColors.canvasCream)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(isSelected ? WordwayColors.actionGreenPrimary : WordwayColors.borderCrisp, lineWidth: isSelected ? 2 : 1.5)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        } footerContent: {
+            EmptyView()
         }
     }
 }
 
 struct CollectionTabView: View {
     @ObservedObject var store: WordwayStore
+    var onStartReview: () -> Void = {}
+    var onSheetPresentedChanged: (Bool) -> Void = { _ in }
+
     @State private var manualTerm: String = ""
     @State private var manualSense: String = ""
+    @State private var manualTopic: String = "Đời sống"
+    @State private var showManualForm: Bool = false
 
     var body: some View {
-        NavigationStack {
-            let cards = store.viewModel.collection(filter: CollectionFilter(tripId: nil, topicId: nil, mastery: nil, completeness: nil))
-            List {
-                Section("Tạo thẻ tay (ManualCard — F-22)") {
-                    TextField("Từ vựng", text: $manualTerm)
-                    TextField("Nghĩa tiếng Việt", text: $manualSense)
-                    Button("Lưu thẻ tay") {
-                        _ = store.viewModel.createManualCard(
-                            input: ManualCardInput(
-                                term: manualTerm,
-                                sense: manualSense,
-                                partOfSpeech: PartOfSpeech.noun,
-                                phonetic: nil,
-                                example: nil,
-                                topicName: "General",
-                                tripId: nil,
-                                difficulty: Difficulty.a2,
-                                photoUri: nil
-                            ),
-                            resolution: DuplicateResolutionPromptOnSenseMismatch.shared
-                        )
-                        manualTerm = ""
-                        manualSense = ""
-                    }
-                }
+        let cards = store.viewModel.collection(
+            filter: CollectionFilter(tripId: nil, topicId: nil, mastery: nil, completeness: nil)
+        )
+        ZStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    WordwayCard(cornerRadius: 20, padding: 16, showBottomLip: true) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(store.uiState.savedCardCount) thẻ trong bộ sưu tập")
+                                    .font(WordwayFonts.titleMedium)
+                                    .monospacedDigit()
+                                Text("Đã nhớ \(store.uiState.masteredCardCount) thẻ")
+                                    .font(WordwayFonts.labelChip)
+                                    .monospacedDigit()
+                                    .foregroundColor(WordwayColors.actionGreenPrimary)
+                            }
+                            Spacer()
+                            if store.uiState.dueReviewCount > 0 {
+                                Button(action: onStartReview) {
+                                    WordwayPillTag(
+                                        text: "Ôn \(store.uiState.dueReviewCount) thẻ",
+                                        icon: .forward,
+                                        background: WordwayColors.actionGreenPrimary,
+                                        foreground: WordwayColors.inkOnDark,
+                                        borderColor: nil
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
 
-                Section("Bộ sưu tập (\(store.uiState.savedCardCount) thẻ)") {
+                        WordwayPrimaryButton(
+                            text: "Tạo thẻ mới",
+                            icon: .plus,
+                            tone: .tangerine,
+                            compact: true
+                        ) {
+                            showManualForm = true
+                        }
+                    }
+
+                if cards.isEmpty {
+                    WordwayCard(
+                        cornerRadius: 24,
+                        padding: 22,
+                        background: WordwayColors.heroPeachBg,
+                        borderColor: WordwayColors.borderTonal,
+                        showBottomLip: true,
+                        lipColor: WordwayColors.blobPeach
+                    ) {
+                        VStack(spacing: 10) {
+                            WordwayMascotView(pose: .cards, height: 104, animated: true, showShadow: true, showSparkles: true)
+                            Text("Chưa có thẻ phù hợp").font(WordwayFonts.titleMedium)
+                            Text("Chụp vật thể bằng nút Camera giữa hoặc tự tạo thẻ mới ở phía trên nhé!")
+                                .font(WordwayFonts.bodyMedium)
+                                .foregroundColor(WordwayColors.inkSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                } else {
                     ForEach(cards, id: \.id) { card in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(card.term) • \(card.mastery.name)").font(.headline)
-                            Text(card.sense ?? "").font(.subheadline)
-                            Text("Nguồn: \(card.origin.name) • Ảnh: \(card.photos.count)")
-                                .font(.caption)
+                        WordwayCard(cornerRadius: 20, padding: 14, showBottomLip: true) {
+                            HStack(spacing: 12) {
+                                WordwayPhotoVisual(
+                                    photoUri: card.coverPhoto?.uri,
+                                    label: "\(card.photos.count) ảnh",
+                                    height: 82,
+                                    cornerRadius: 12
+                                )
+                                .frame(width: 82)
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(card.term)
+                                            .font(WordwayFonts.titleLarge)
+                                            .foregroundColor(WordwayColors.inkPrimary)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        WordwayIconButton(
+                                            glyph: .speaker,
+                                            size: 40,
+                                            cornerRadius: 12,
+                                            faceColor: WordwayColors.surfaceTonal,
+                                            borderColor: WordwayColors.borderTonal,
+                                            lipColor: WordwayColors.borderCrisp,
+                                            tint: WordwayColors.actionOrangeInk
+                                        ) {
+                                            let iso = store.uiState.activeTrack?.targetLanguage.isoCode ?? "en"
+                                            let lang = LanguageCode.companion.fromIsoCode(isoCode: iso)
+                                            store.tts.speak(text: card.term, language: lang)
+                                        }
+                                    }
+                                    if let phonetic = card.phonetic, !phonetic.isEmpty {
+                                        Text(phonetic)
+                                            .font(WordwayFonts.bodySmall)
+                                            .foregroundColor(WordwayColors.inkTertiary)
+                                    }
+                                    Text(card.sense ?? "Chưa có nghĩa")
+                                        .font(WordwayFonts.bodyMedium)
+                                        .foregroundColor(WordwayColors.inkSecondary)
+                                        .lineLimit(2)
+                                }
+                            }
+
+                            WordwayDivider()
+
+                            HStack {
+                                let mastered = card.mastery == Mastery.mastered
+                                WordwayPillTag(
+                                    text: mastered ? "Đã nhớ" : (card.mastery == Mastery.learning ? "Đang học" : "Mới"),
+                                    background: mastered ? WordwayColors.actionGreenSoft : WordwayColors.surfaceTonal,
+                                    foreground: mastered ? WordwayColors.pamGoodInk : WordwayColors.actionOrangeInk,
+                                    borderColor: nil
+                                )
+                                Spacer()
+                                Text("\(card.photos.count) ảnh")
+                                    .font(WordwayFonts.labelNav)
+                                    .monospacedDigit()
+                                    .foregroundColor(WordwayColors.inkTertiary)
+                            }
                         }
                     }
                 }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 116)
             }
-            .navigationTitle("Bộ sưu tập")
+            .background(WordwayColors.canvasCream)
+
+            if showManualForm {
+                WordwayBottomSheetOverlay(
+                    title: "Tự tạo thẻ mới",
+                    subtitle: "Thêm từ vựng vào bộ sưu tập và lịch ôn tập ngay lập tức",
+                    badgePose: .cards,
+                    headerTint: WordwayColors.heroMintBg,
+                    onDismiss: { showManualForm = false }
+                ) {
+                    WordwayTextField(label: "Từ vựng", placeholder: "Ví dụ: Coffee", text: $manualTerm)
+                    WordwayTextField(label: "Nghĩa tiếng Việt", placeholder: "Ví dụ: Cà phê", text: $manualSense)
+                    WordwayTextField(label: "Chủ đề", placeholder: "Đời sống", text: $manualTopic)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(["Đời sống", "Ẩm thực", "Du lịch", "Công việc"], id: \.self) { preset in
+                                WordwayTonalChip(
+                                    text: preset,
+                                    selected: manualTopic.caseInsensitiveCompare(preset) == .orderedSame
+                                ) {
+                                    manualTopic = preset
+                                }
+                            }
+                        }
+                    }
+                } footerContent: {
+                    VStack(spacing: 0) {
+                        WordwayDivider()
+                        HStack(spacing: 10) {
+                            WordwaySecondaryButton(text: "Hủy", compact: true) {
+                                showManualForm = false
+                            }
+                            WordwayPrimaryButton(
+                                text: "Lưu thẻ",
+                                icon: .check,
+                                tone: .success,
+                                enabled: !manualTerm.trimmingCharacters(in: .whitespaces).isEmpty
+                                    && !manualSense.trimmingCharacters(in: .whitespaces).isEmpty,
+                                compact: true
+                            ) {
+                                _ = store.viewModel.createManualCard(
+                                    input: ManualCardInput(
+                                        term: manualTerm.trimmingCharacters(in: .whitespaces),
+                                        sense: manualSense.trimmingCharacters(in: .whitespaces),
+                                        partOfSpeech: PartOfSpeech.noun,
+                                        phonetic: nil,
+                                        example: nil,
+                                        topicName: manualTopic.trimmingCharacters(in: .whitespaces).isEmpty ? nil : manualTopic,
+                                        tripId: nil,
+                                        difficulty: Difficulty.a2,
+                                        photoUri: nil
+                                    ),
+                                    resolution: DuplicateResolutionPromptOnSenseMismatch.shared
+                                )
+                                manualTerm = ""
+                                manualSense = ""
+                                showManualForm = false
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 14)
+                    }
+                }
+            }
+        }
+        .onChange(of: showManualForm) { presented in
+            onSheetPresentedChanged(presented)
         }
     }
 }
 
 struct ReviewTabView: View {
     @ObservedObject var store: WordwayStore
+    var onOpenCamera: () -> Void = {}
+    var onOpenPlay: () -> Void = {}
     @State private var revealed: Bool = false
     @State private var wordCheckInput: String = ""
     @State private var pronunciationMessage: String?
 
     var body: some View {
-        NavigationStack {
-            let queue = store.viewModel.reviewQueue(limit: nil)
-            let capability = store.viewModel.pronunciationCapability()
+        let queue = store.viewModel.reviewQueue(limit: nil)
+        let capability = store.viewModel.pronunciationCapability()
+
+        ScrollView {
             VStack(spacing: 16) {
-                Text("Chuỗi ngày học: \(store.uiState.streakCount) ngày • Đến hạn: \(queue.count)")
-                    .font(.subheadline)
+                WordwayProgressBar(progress: queue.isEmpty ? 1.0 : 0.25, fillColor: WordwayColors.actionGreenPrimary)
+
+                HStack {
+                    WordwayPillTag(text: "Đến hạn: \(queue.count) thẻ")
+                    Spacer()
+                    WordwayPillTag(
+                        text: "Chuỗi \(store.uiState.streakCount) ngày",
+                        icon: .star,
+                        background: WordwayColors.actionGreenSoft,
+                        foreground: WordwayColors.pamGoodInk,
+                        borderColor: nil
+                    )
+                }
 
                 if let card = queue.first {
-                    VStack(spacing: 10) {
-                        Text(card.term).font(.largeTitle.bold())
-                        if revealed {
-                            if let phonetic = card.phonetic, !phonetic.isEmpty {
-                                Text(phonetic).font(.caption)
-                            }
-                            Text("Nghĩa: \(card.sense ?? "")").font(.title3)
+                    WordwayCard(cornerRadius: 28, padding: 20, showBottomLip: true, lipDepth: 5) {
+                        WordwayPhotoVisual(
+                            photoUri: card.coverPhoto?.uri,
+                            label: "Ảnh gợi nhớ ngữ cảnh",
+                            height: 176,
+                            cornerRadius: 16
+                        )
 
-                            if capability == PronunciationCapability.listenAndRepeatOnly {
-                                Text("Chấm điểm phát âm v1.0 chỉ bật cho tiếng Anh — nghe mẫu và nhắc lại.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            } else if capability == PronunciationCapability.wordCheckOnlyOffline {
-                                TextField("WordCheck Offline (F-68)...", text: $wordCheckInput)
-                                    .textFieldStyle(.roundedBorder)
-                                Button("Kiểm tra từ (WordCheck)") {
-                                    let wc = store.viewModel.evaluateWordCheck(
-                                        cardId: card.id,
-                                        spokenTranscript: wordCheckInput
-                                    )
-                                    if let ok = wc as? CoreResultSuccess<WordCheckOutcome>, let value = ok.value {
-                                        pronunciationMessage = value.matched
-                                            ? "WordCheck: Khớp từ '\(card.term)'!"
-                                            : "WordCheck: Chưa khớp từ '\(card.term)'."
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                            } else {
-                                Text("Sẵn sàng chấm phát âm PAM tiếng Anh (F-63 — chỉ hiển thị Mức).")
-                                    .font(.caption)
-                            }
-                            if let msg = pronunciationMessage {
-                                Text(msg).font(.footnote)
-                            }
+                        Text(card.term)
+                            .font(WordwayFonts.headlineLarge)
+                            .foregroundColor(WordwayColors.inkPrimary)
 
-                            HStack(spacing: 12) {
-                                Button("Quên — Ôn lại") {
-                                    _ = store.viewModel.recordRecall(
-                                        cardId: card.id,
-                                        source: RecallSource.review,
-                                        passed: false
-                                    )
-                                    revealed = false
-                                    pronunciationMessage = nil
-                                }
-                                .buttonStyle(.bordered)
-
-                                Button("Nhớ rồi") {
-                                    _ = store.viewModel.recordRecall(
-                                        cardId: card.id,
-                                        source: RecallSource.review,
-                                        passed: true
-                                    )
-                                    revealed = false
-                                    pronunciationMessage = nil
-                                }
-                                .buttonStyle(.borderedProminent)
+                        if !revealed {
+                            WordwayPrimaryButton(text: "Hiện nghĩa và câu ví dụ", tone: .tangerine) {
+                                revealed = true
                             }
                         } else {
-                            Button("Hiện đáp án") { revealed = true }
-                                .buttonStyle(.borderedProminent)
+                            if let phonetic = card.phonetic, !phonetic.isEmpty {
+                                Text(phonetic)
+                                    .font(WordwayFonts.bodyMedium)
+                                    .foregroundColor(WordwayColors.inkTertiary)
+                            }
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(card.sense ?? "").font(WordwayFonts.titleLarge)
+                                if let example = card.example {
+                                    Text(example.target).font(WordwayFonts.bodyLarge)
+                                    Text(example.native)
+                                        .font(WordwayFonts.bodyMedium)
+                                        .foregroundColor(WordwayColors.inkSecondary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .background(WordwayColors.canvasCream)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+                            )
+
+                            if capability == PronunciationCapability.listenAndRepeatOnly {
+                                Text("Chấm phát âm hiện hỗ trợ tiếng Anh — hãy nghe mẫu và nhắc lại nhé.")
+                                    .font(WordwayFonts.bodySmall)
+                                    .foregroundColor(WordwayColors.inkSecondary)
+                            } else if capability == PronunciationCapability.wordCheckOnlyOffline {
+                                VStack(spacing: 10) {
+                                    WordwayTextField(
+                                        label: "Kiểm tra nhận từ ngoại tuyến",
+                                        placeholder: "Gõ từ bạn vừa đọc...",
+                                        text: $wordCheckInput
+                                    )
+                                    WordwaySecondaryButton(text: "Kiểm tra từ", compact: true) {
+                                        let wc = store.viewModel.evaluateWordCheck(
+                                            cardId: card.id,
+                                            spokenTranscript: wordCheckInput
+                                        )
+                                        if let ok = wc as? CoreResultSuccess<WordCheckOutcome>, let value = ok.value {
+                                            pronunciationMessage = value.matched
+                                                ? "Khớp từ '\(card.term)'!"
+                                                : "Chưa khớp '\(card.term)', thử đọc lại nhé."
+                                        }
+                                    }
+                                }
+                            } else {
+                                WordwayNoticeBanner(
+                                    text: "Sẵn sàng chấm phát âm tiếng Anh — hiển thị 3 mức Tốt, Gần đúng hoặc Cần luyện."
+                                )
+                            }
+
+                            if let msg = pronunciationMessage {
+                                WordwayNoticeBanner(text: msg)
+                            }
                         }
                     }
-                    .padding()
+
+                    if revealed {
+                        HStack(spacing: 12) {
+                            WordwaySecondaryButton(
+                                text: "Quên — Ôn lại",
+                                icon: .refresh,
+                                lipColor: WordwayColors.dangerPrimary,
+                                borderColor: WordwayColors.dangerPrimary.opacity(0.65),
+                                inkColor: WordwayColors.dangerInk
+                            ) {
+                                _ = store.viewModel.recordRecall(
+                                    cardId: card.id,
+                                    source: RecallSource.review,
+                                    passed: false
+                                )
+                                revealed = false
+                                pronunciationMessage = nil
+                            }
+
+                            WordwayPrimaryButton(text: "Nhớ rồi", icon: .check, tone: .success) {
+                                _ = store.viewModel.recordRecall(
+                                    cardId: card.id,
+                                    source: RecallSource.review,
+                                    passed: true
+                                )
+                                revealed = false
+                                pronunciationMessage = nil
+                            }
+                        }
+                    }
                 } else {
-                    Text("Hiện không có thẻ đến hạn ôn tập.")
-                        .foregroundStyle(.secondary)
+                    WordwayCard(
+                        cornerRadius: 26,
+                        padding: 24,
+                        background: WordwayColors.heroPeachBg,
+                        borderColor: WordwayColors.borderTonal,
+                        showBottomLip: true,
+                        lipColor: WordwayColors.blobPeach
+                    ) {
+                        VStack(spacing: 10) {
+                            WordwayMascotView(pose: .book, height: 116, animated: true, showShadow: true, showSparkles: true)
+                            Text("Bạn đã ôn xong thẻ hôm nay!").font(WordwayFonts.headlineSmall)
+                            Text("Chụp thêm đồ vật bằng camera hoặc chơi minigame để giữ nhịp học nhé.")
+                                .font(WordwayFonts.bodyMedium)
+                                .foregroundColor(WordwayColors.inkSecondary)
+                                .multilineTextAlignment(.center)
+                            HStack(spacing: 10) {
+                                WordwayPrimaryButton(text: "Mở camera", icon: .camera, tone: .burntOrange, compact: true, action: onOpenCamera)
+                                WordwaySecondaryButton(text: "Chơi game", icon: .gamepad, compact: true, action: onOpenPlay)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
                 }
-                Spacer()
             }
-            .padding()
-            .navigationTitle("Ôn tập FSRS-5")
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 116)
         }
+        .background(WordwayColors.canvasCream)
     }
 }
 
 struct ProgressPlayTabView: View {
     @ObservedObject var store: WordwayStore
+    var onImmersiveChanged: (Bool) -> Void = { _ in }
+    @State private var pendingKind: MinigameKind?
+    @State private var pendingUseDemo: Bool = false
     @State private var activeRound: MinigameRound?
     @State private var questionIndex: Int = 0
+    @State private var comboCount: Int = 0
+    @State private var celebrationNonce: Int = 0
     @State private var roundNotice: String?
+    @State private var showHint: Bool = false
+    @State private var revealedFlipIds: Set<String> = []
+    @State private var showExitConfirm: Bool = false
+
+    private func cleanTitle(_ kind: MinigameKind) -> String {
+        switch kind {
+        case .matchPhotoTerm: return "Ghép ảnh và từ"
+        case .listenAndPick: return "Nghe và chọn ảnh"
+        case .sayTheWord: return "Nói đúng từ"
+        case .memoryFlip: return "Lật thẻ trí nhớ"
+        case .letterScramble: return "Xếp chữ"
+        case .fillInTheBlank: return "Điền vào chỗ trống"
+        case .objectHunt: return "Săn đồ vật quanh bạn"
+        default: return kind.titleVi
+        }
+    }
+
+    private func gamePose(_ kind: MinigameKind) -> WordwayMascotPose {
+        switch kind {
+        case .listenAndPick: return .headphones
+        case .sayTheWord: return .mic
+        case .objectHunt: return .camera
+        case .letterScramble, .fillInTheBlank: return .book
+        default: return .cards
+        }
+    }
+
+    private func gamePalette(_ kind: MinigameKind) -> (bg: Color, border: Color, lip: Color, ink: Color, glyph: WordwayIconGlyph) {
+        switch kind {
+        case .matchPhotoTerm:
+            return (WordwayColors.heroPeachBg, WordwayColors.borderTonal, WordwayColors.blobPeach, WordwayColors.actionOrangePrimary, .photo)
+        case .listenAndPick:
+            return (WordwayColors.actionGreenSoft, WordwayColors.meadowMid.opacity(0.55), WordwayColors.blobSage, WordwayColors.actionGreenPrimary, .speaker)
+        case .sayTheWord:
+            return (WordwayColors.accentBlueSoft, WordwayColors.accentBlueInk.opacity(0.28), Color(hex: 0xD5E5FF), WordwayColors.accentBlueInk, .mic)
+        case .memoryFlip:
+            return (WordwayColors.sunGoldSoft, WordwayColors.sunGold.opacity(0.55), WordwayColors.blobButter, WordwayColors.actionOrangeInk, .library)
+        case .letterScramble:
+            return (WordwayColors.lavenderSoft, WordwayColors.lavenderInk.opacity(0.25), Color(hex: 0xE0D7FF), WordwayColors.lavenderInk, .sparkle)
+        case .fillInTheBlank:
+            return (Color(hex: 0xF1F8E9), WordwayColors.meadowMid.opacity(0.5), WordwayColors.blobSage, WordwayColors.pamGoodInk, .scenarios)
+        case .objectHunt:
+            return (Color(hex: 0xFFF0E8), WordwayColors.borderTonal, WordwayColors.blobPeach, WordwayColors.actionOrangePrimary, .camera)
+        default:
+            return (WordwayColors.heroPeachBg, WordwayColors.borderTonal, WordwayColors.blobPeach, WordwayColors.actionOrangePrimary, .gamepad)
+        }
+    }
+
+    private func speakTerm(_ term: String) {
+        let iso = store.uiState.activeTrack?.targetLanguage.isoCode ?? "en"
+        let lang = LanguageCode.companion.fromIsoCode(isoCode: iso)
+        store.tts.speak(text: term, language: lang)
+    }
+
+    private func submitAnswer(_ q: MinigameQuestion, correct: Bool) {
+        _ = store.viewModel.submitMinigameAnswer(question: q, correct: correct)
+        comboCount = correct ? comboCount + 1 : 0
+        if correct { celebrationNonce += 1 }
+        showHint = false
+        revealedFlipIds = []
+        roundNotice = correct ? "Chính xác!" : "Đáp án đúng: \(q.targetTerm)"
+        questionIndex += 1
+    }
 
     var body: some View {
-        NavigationStack {
-            let snap = store.viewModel.progressSnapshot()
+        if let kindToLoad = pendingKind {
+            WordwayLoadingScreen(
+                pose: gamePose(kindToLoad),
+                subtitle: "Play • Learn • Grow",
+                statusText: "Đang chuẩn bị \(cleanTitle(kindToLoad))...",
+                durationSeconds: 0.86,
+                allowTapSkip: true,
+                showFloatingLetters: kindToLoad == .listenAndPick,
+                showViewfinderBrackets: kindToLoad == .objectHunt
+            ) {
+                activeRound = pendingUseDemo
+                    ? store.viewModel.startDemoMinigameRound(kind: kindToLoad, maxQuestions: 4)
+                    : store.viewModel.startMinigameRound(kind: kindToLoad, maxQuestions: 5)
+                questionIndex = 0
+                comboCount = 0
+                showHint = false
+                revealedFlipIds = []
+                roundNotice = nil
+                pendingKind = nil
+                onImmersiveChanged(true)
+            }
+            .onAppear { onImmersiveChanged(true) }
+        } else if showExitConfirm, activeRound != nil {
+            WordwayExitGameOverlay(
+                onStay: { showExitConfirm = false },
+                onExit: {
+                    showExitConfirm = false
+                    activeRound = nil
+                    comboCount = 0
+                    showHint = false
+                    onImmersiveChanged(false)
+                }
+            )
+        } else {
             let availability = store.viewModel.minigameAvailability(
                 osOfflineAsrAvailable: true,
                 remainingCloudAsks: nil
             )
-            List {
-                Section("Tiến độ học (EPIC-04)") {
-                    Text("Chuỗi: \(snap.streak.currentCount) ngày • Đã lưu: \(snap.savedCardsTotal) • Thuộc: \(snap.masteredCardsCount)")
-                    Text("Ước lượng CEFR (F-50): \(snap.cefrEstimate.rangeLabel)")
-                        .font(.subheadline.bold())
-                    Text(snap.cefrEstimate.disclaimerVi).font(.caption)
-                    if let weak = snap.weakestTopic {
-                        Text("Chủ đề cần ôn nhanh: \(weak.topicName) (\(weak.dueCards) thẻ đến hạn)")
-                            .font(.footnote)
-                    }
-                }
+            let dailyPoints = Int(store.viewModel.minigameDailyPoints())
 
-                Section("Cột mốc cá nhân (F-47)") {
-                    ForEach(snap.milestones, id: \.id) { milestone in
-                        Text("\(milestone.unlocked ? "✓" : "○") \(milestone.titleVi) (\(milestone.currentValue)/\(milestone.targetValue))")
-                            .font(.footnote)
-                    }
-                }
+            ZStack {
+                WordwayColors.sunlitCream.ignoresSafeArea()
+                WordwaySceneryBackdrop(
+                    showMeadowHills: activeRound != nil,
+                    showCornerBlobs: true,
+                    showSparkles: true
+                )
 
-                if let round = activeRound {
-                    Section("Ván đang chơi: \(round.kind.titleVi)") {
-                        if questionIndex < round.questions.count {
-                            let q = round.questions[questionIndex]
-                            Text(q.promptText).font(.headline)
-                            ForEach(q.choices, id: \.cardId) { choice in
-                                Button("\(choice.term) — \(choice.sense)") {
-                                    let ok = choice.cardId == q.targetCardId
-                                    _ = store.viewModel.submitMinigameAnswer(question: q, correct: ok)
-                                    roundNotice = ok ? "Đúng rồi!" : "Đáp án đúng: \(q.targetTerm)"
-                                    questionIndex += 1
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let round = activeRound {
+                            HStack(spacing: 12) {
+                                WordwayIconButton(
+                                    glyph: .back,
+                                    size: 44,
+                                    cornerRadius: 22,
+                                    faceColor: WordwayColors.surfaceTonal,
+                                    borderColor: WordwayColors.borderTonal,
+                                    lipColor: WordwayColors.blobPeach,
+                                    accessibilityLabelText: "Thoát"
+                                ) {
+                                    if questionIndex >= round.questions.count {
+                                        activeRound = nil
+                                        onImmersiveChanged(false)
+                                    } else {
+                                        showExitConfirm = true
+                                    }
+                                }
+                                VStack(spacing: 5) {
+                                    Text(questionIndex < round.questions.count
+                                        ? "\(questionIndex + 1) / \(round.questions.count)"
+                                        : "Hoàn thành!")
+                                        .font(WordwayFonts.titleSmall)
+                                        .monospacedDigit()
+                                        .foregroundColor(WordwayColors.inkWarmBrown)
+                                    WordwayProgressBar(
+                                        progress: Double(questionIndex) / Double(max(1, round.questions.count)),
+                                        fillColor: round.kind == .listenAndPick
+                                            ? WordwayColors.actionGreenPrimary
+                                            : WordwayColors.brandTangerine,
+                                        height: 12
+                                    )
+                                }
+                                WordwayPillTag(
+                                    text: round.isDemoRound ? "Thẻ mẫu" : "\(dailyPoints)",
+                                    icon: .star,
+                                    background: WordwayColors.sunGoldSoft,
+                                    foreground: WordwayColors.inkWarmBrown,
+                                    borderColor: WordwayColors.sunGold
+                                )
+                            }
+
+                            if let notice = roundNotice {
+                                WordwayNoticeBanner(text: notice)
+                            }
+
+                            if questionIndex < round.questions.count {
+                                let q = round.questions[questionIndex]
+
+                                if q.kind == MinigameKind.listenAndPick {
+                                    VStack(spacing: 14) {
+                                        HStack(spacing: 12) {
+                                            Spacer().frame(width: 54)
+                                            WordwayPulsingOrb(glyph: .speaker, orbSize: 86) {
+                                                speakTerm(q.targetTerm)
+                                            }
+                                            WordwayTurtleSlowButton { speakTerm(q.targetTerm) }
+                                        }
+                                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                                            ForEach(q.choices, id: \.cardId) { choice in
+                                                Button {
+                                                    submitAnswer(q, correct: choice.cardId == q.targetCardId)
+                                                } label: {
+                                                    VStack(spacing: 6) {
+                                                        WordwayPhotoVisual(photoUri: choice.photoUri, label: choice.sense, height: 84, cornerRadius: 12)
+                                                        Text(choice.sense).font(WordwayFonts.titleSmall).foregroundColor(WordwayColors.inkPrimary)
+                                                    }
+                                                    .padding(12)
+                                                    .background(WordwayColors.surfaceElevated)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(WordwayColors.borderTonal, lineWidth: 1.5))
+                                                    .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(WordwayColors.blobPeach).offset(y: 4))
+                                                    .padding(.bottom, 4)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                    }
+                                } else if q.kind == MinigameKind.sayTheWord {
+                                    VStack(spacing: 16) {
+                                        WordwayCard(cornerRadius: 26, padding: 18, background: WordwayColors.heroPeachBg, borderColor: WordwayColors.borderTonal, showBottomLip: true, lipColor: WordwayColors.blobPeach) {
+                                            WordwayPhotoVisual(photoUri: q.photoUri, label: q.targetSense, height: 132, cornerRadius: 18)
+                                            VStack(spacing: 4) {
+                                                Text(q.targetTerm).font(WordwayFonts.headlineLarge).foregroundColor(WordwayColors.actionOrangePrimary)
+                                                Text(q.targetSense).font(WordwayFonts.titleSmall).foregroundColor(WordwayColors.inkWarmBrown)
+                                            }
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 14)
+                                            .background(WordwayColors.sunGoldSoft)
+                                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                        }
+                                        HStack(spacing: 8) {
+                                            WordwayPillTag(text: "Tốt", background: WordwayColors.pamGoodSoft, foreground: WordwayColors.pamGoodInk, borderColor: nil)
+                                            WordwayPillTag(text: "Gần đúng", background: WordwayColors.pamCloseSoft, foreground: WordwayColors.pamCloseInk, borderColor: nil)
+                                            WordwayPillTag(text: "Cần luyện", background: WordwayColors.pamRetrySoft, foreground: WordwayColors.pamRetryInk, borderColor: nil)
+                                        }
+                                        HStack(spacing: 18) {
+                                            WordwayTurtleSlowButton(compact: true) { speakTerm(q.targetTerm) }
+                                            WordwayPulsingOrb(glyph: .mic, orbSize: 86) { submitAnswer(q, correct: true) }
+                                            WordwayTonalChip(text: "Bỏ qua", unselectedBg: WordwayColors.sunGoldSoft) {
+                                                comboCount = 0
+                                                questionIndex += 1
+                                            }
+                                        }
+                                    }
+                                } else if q.kind == MinigameKind.objectHunt {
+                                    VStack(spacing: 14) {
+                                        Button { speakTerm(q.targetTerm) } label: {
+                                            HStack(spacing: 10) {
+                                                WordwayIcon(glyph: .speaker, tint: WordwayColors.inkWarmBrown, size: 20)
+                                                Text("Tìm: \(q.targetTerm.uppercased())")
+                                                    .font(WordwayFonts.titleSmall)
+                                                    .foregroundColor(WordwayColors.inkWarmBrown)
+                                            }
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 11)
+                                            .background(WordwayColors.brandTangerine)
+                                            .clipShape(Capsule())
+                                            .overlay(Capsule().stroke(WordwayColors.surfaceElevated, lineWidth: 2))
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        VStack(spacing: 10) {
+                                            WordwayMascotView(pose: .camera, height: 88, animated: true, showShadow: false)
+                                            Text(showHint ? "Gợi ý: \(q.targetSense)" : "Hướng camera vào vật thật khớp với từ trên")
+                                                .font(WordwayFonts.bodySmall)
+                                                .foregroundColor(WordwayColors.inkOnDark)
+                                            HStack {
+                                                WordwayTonalChip(text: "Gợi ý", icon: .hint, unselectedBg: WordwayColors.sunGoldSoft) { showHint.toggle() }
+                                                Spacer()
+                                                WordwayTonalChip(text: "Đổi từ", icon: .refresh, unselectedBg: WordwayColors.sunGoldSoft) { questionIndex += 1 }
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(18)
+                                        .background(WordwayColors.cameraDark)
+                                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+                                        HStack(spacing: 10) {
+                                            WordwayPrimaryButton(text: "Đã tìm thấy", icon: .check, tone: .success, compact: true) { submitAnswer(q, correct: true) }
+                                            WordwaySecondaryButton(text: "Chưa thấy", compact: true) { submitAnswer(q, correct: false) }
+                                        }
+                                    }
+                                } else if !q.choices.isEmpty {
+                                    let isFlip = q.kind == MinigameKind.memoryFlip
+                                    Text(q.promptText).font(WordwayFonts.titleMedium)
+                                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                                        ForEach(Array(q.choices.enumerated()), id: \.element.cardId) { idx, choice in
+                                            let isUp = !isFlip || revealedFlipIds.contains(choice.cardId) || showHint
+                                            if !isUp {
+                                                WordwayOrangeCardBack(winkingVariant: idx) {
+                                                    revealedFlipIds.insert(choice.cardId)
+                                                }
+                                                .frame(height: 128)
+                                            } else {
+                                                Button {
+                                                    submitAnswer(q, correct: choice.cardId == q.targetCardId)
+                                                } label: {
+                                                    VStack(spacing: 6) {
+                                                        Text(choice.term).font(WordwayFonts.titleMedium).foregroundColor(WordwayColors.inkPrimary)
+                                                        Text(choice.sense).font(WordwayFonts.labelChip).foregroundColor(WordwayColors.inkSecondary).lineLimit(1)
+                                                    }
+                                                    .frame(maxWidth: .infinity)
+                                                    .frame(height: 124)
+                                                    .background(WordwayColors.surfaceElevated)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(WordwayColors.borderTonal, lineWidth: 2))
+                                                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(WordwayColors.blobPeach).offset(y: 4))
+                                                    .padding(.bottom, 4)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                    }
+                                    HStack(spacing: 10) {
+                                        Text(comboCount >= 2 ? "Combo x\(comboCount)!" : "Chạm thẻ để ghép cặp đúng")
+                                            .font(WordwayFonts.titleSmall)
+                                            .monospacedDigit()
+                                            .foregroundColor(comboCount >= 2 ? WordwayColors.actionOrangePrimary : WordwayColors.inkSecondary)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 12)
+                                            .background(WordwayColors.heroPeachBg)
+                                            .clipShape(Capsule())
+                                            .overlay(Capsule().stroke(WordwayColors.borderTonal, lineWidth: 1.5))
+                                        WordwayIconButton(
+                                            glyph: .hint,
+                                            size: 48,
+                                            cornerRadius: 24,
+                                            faceColor: showHint ? WordwayColors.sunGold : WordwayColors.sunGoldSoft,
+                                            borderColor: WordwayColors.sunGold,
+                                            lipColor: WordwayColors.brandTangerine,
+                                            tint: WordwayColors.inkWarmBrown,
+                                            accessibilityLabelText: "Gợi ý"
+                                        ) { showHint.toggle() }
+                                    }
+                                } else {
+                                    Text(q.promptText).font(WordwayFonts.titleMedium)
+                                    HStack(spacing: 10) {
+                                        WordwayPrimaryButton(text: "Trả lời đúng", icon: .check, tone: .success, compact: true) { submitAnswer(q, correct: true) }
+                                        WordwaySecondaryButton(text: "Cần ôn thêm", compact: true) { submitAnswer(q, correct: false) }
+                                    }
+                                }
+                            } else {
+                                WordwayCard(cornerRadius: 28, padding: 24, background: WordwayColors.heroPeachBg, borderColor: WordwayColors.borderTonal, showBottomLip: true, lipColor: WordwayColors.blobPeach) {
+                                    VStack(spacing: 12) {
+                                        WordwayMascotView(pose: gamePose(round.kind), height: 148, animated: true, showShadow: true, showSparkles: true)
+                                        Text("Xuất sắc! Hoàn thành \(cleanTitle(round.kind))").font(WordwayFonts.headlineSmall).multilineTextAlignment(.center)
+                                        WordwayPrimaryButton(text: "Quay lại danh sách trò chơi", icon: .check, tone: .success) {
+                                            activeRound = nil
+                                            comboCount = 0
+                                            onImmersiveChanged(false)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity)
                                 }
                             }
                         } else {
-                            Text("Hoàn thành ván chơi!")
-                            Button("Đóng ván") { activeRound = nil }
-                        }
-                        if let notice = roundNotice {
-                            Text(notice).font(.caption)
-                        }
-                    }
-                }
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    WordwayWordmark(fontSize: 26, showRays: true, showOrangeEmblem: true)
+                                    Text("Chơi ngắn 2 phút · Ôn từ bằng ảnh thật")
+                                        .font(WordwayFonts.labelChip)
+                                        .foregroundColor(WordwayColors.inkSecondary)
+                                }
+                                Spacer()
+                                WordwayPillTag(
+                                    text: "\(dailyPoints)/\(MinigameRound.companion.DAILY_POINTS_CAP)",
+                                    icon: .star,
+                                    background: WordwayColors.sunGoldSoft,
+                                    foreground: WordwayColors.inkWarmBrown,
+                                    borderColor: WordwayColors.sunGold
+                                )
+                            }
 
-                Section("Minigames (EPIC-05)") {
-                    ForEach(availability, id: \.kind) { entry in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(entry.titleVi).font(.subheadline.bold())
-                            if entry.isAvailable {
-                                Button("Chơi ngay") {
-                                    activeRound = store.viewModel.startMinigameRound(kind: entry.kind, maxQuestions: 5)
-                                    questionIndex = 0
-                                    roundNotice = nil
-                                }
-                                .buttonStyle(.borderedProminent)
-                            } else {
-                                if let reason = entry.lockMessageVi {
-                                    Text(reason).font(.caption)
-                                }
-                                if entry.canTryWithDemoCards {
-                                    Button("Chơi thử bằng thẻ Demo (EC-29)") {
-                                        activeRound = store.viewModel.startDemoMinigameRound(kind: entry.kind, maxQuestions: 4)
-                                        questionIndex = 0
-                                        roundNotice = nil
+                            WordwayCard(cornerRadius: 24, padding: 16, background: WordwayColors.heroPeachBg, borderColor: WordwayColors.borderTonal, showBottomLip: true, lipColor: WordwayColors.blobPeach) {
+                                HStack(spacing: 12) {
+                                    WordwayMascotView(pose: .cards, height: 74, animated: true, showShadow: false)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("Play • Learn • Grow").font(WordwayFonts.labelChip).foregroundColor(WordwayColors.actionOrangePrimary)
+                                        Text("Trò chơi ôn từ (\(availability.count))").font(WordwayFonts.titleLarge)
+                                        Text("Chọn 1 trò để chơi ngay — chưa đủ thẻ vẫn chơi thử được!")
+                                            .font(WordwayFonts.bodySmall)
+                                            .foregroundColor(WordwayColors.inkSecondary)
                                     }
-                                    .buttonStyle(.bordered)
+                                }
+                            }
+
+                            ForEach(availability, id: \.kind) { entry in
+                                let pal = gamePalette(entry.kind)
+                                WordwayCard(cornerRadius: 22, padding: 16, background: pal.bg, borderColor: pal.border, showBottomLip: true, lipColor: pal.lip) {
+                                    HStack(spacing: 12) {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                .fill(WordwayColors.surfaceElevated)
+                                                .frame(width: 54, height: 54)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                        .stroke(pal.ink.opacity(0.25), lineWidth: 1.5)
+                                                )
+                                            WordwayIcon(glyph: pal.glyph, tint: pal.ink, size: 26, strokeWidth: 2.4)
+                                        }
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(cleanTitle(entry.kind)).font(WordwayFonts.titleMedium)
+                                            if let reason = entry.lockMessageVi, !entry.isAvailable {
+                                                Text(reason)
+                                                    .font(WordwayFonts.bodySmall)
+                                                    .foregroundColor(WordwayColors.actionOrangeInk)
+                                            }
+                                        }
+                                        Spacer()
+                                        WordwayMascotView(pose: gamePose(entry.kind), height: 54, animated: false, showShadow: false)
+                                    }
+                                    if entry.isAvailable {
+                                        WordwayPrimaryButton(text: "Chơi ngay", icon: .gamepad, tone: .tangerine, compact: true) {
+                                            pendingUseDemo = false
+                                            pendingKind = entry.kind
+                                        }
+                                    } else if entry.canTryWithDemoCards {
+                                        WordwayPrimaryButton(text: "Chơi thử bằng thẻ mẫu", icon: .sparkle, tone: .tangerine, compact: true) {
+                                            pendingUseDemo = true
+                                            pendingKind = entry.kind
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, 122)
                 }
+
+                WordwayCelebrationBurst(triggerKey: celebrationNonce)
             }
-            .navigationTitle("Tiến độ & Chơi")
         }
     }
 }
 
 struct PacksSettingsTabView: View {
     @ObservedObject var store: WordwayStore
-    @State private var showCloudConsentAlert: Bool = false
+    var onBack: () -> Void = {}
+    @State private var showCloudConsentDialog: Bool = false
+
+    private func packStatusVi(_ status: ModelPackStatus) -> String {
+        switch status {
+        case .installed: return "Đã cài"
+        case .downloading: return "Đang tải"
+        case .paused: return "Tạm dừng"
+        case .failed: return "Thử lại"
+        case .notDownloaded: return "Chưa tải"
+        default: return "Chưa tải"
+        }
+    }
+
+    private func packTierVi(_ tier: ModelPackTier) -> String {
+        switch tier {
+        case .coreOffline: return "Gói lõi ngoại tuyến"
+        case .targetLanguage: return "Gói ngôn ngữ"
+        case .pronunciationPam: return "Gói chấm phát âm"
+        default: return "Gói học"
+        }
+    }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section("Đánh giá thiết bị (F-32/F-33)") {
-                    Text("Nhóm: \(store.uiState.deviceTier?.name ?? "Chưa đo") • Đề xuất: \(store.uiState.recommendedProcessingMode.name)")
-                    if let assessment = store.uiState.deviceAssessment {
-                        Text("RAM: \(assessment.capabilities.totalRamMb) MB • Jetsam: \(assessment.capabilities.availableMemoryMb) MB")
-                            .font(.caption)
+        ZStack {
+            WordwayColors.sunlitCream.ignoresSafeArea()
+            WordwaySceneryBackdrop(showMeadowHills: false, showCornerBlobs: true, showSparkles: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        WordwayTonalChip(text: "Quay lại", icon: .back, action: onBack)
+                        Spacer()
+                        WordwayWordmark(fontSize: 22, showRays: true)
+                        Spacer()
+                        WordwayPillTag(
+                            text: "Cài đặt",
+                            background: WordwayColors.actionGreenSoft,
+                            foreground: WordwayColors.pamGoodInk,
+                            borderColor: nil
+                        )
                     }
-                }
 
-                Section("Chế độ xử lý (ProcessingMode)") {
-                    Button("Chuyển sang OFFLINE") {
-                        store.viewModel.selectProcessingMode(mode: ProcessingMode.offline)
-                    }
-                    Button("Chuyển sang CLOUD (cần đồng ý F-34)") {
-                        if store.uiState.isCloudConsentActive {
-                            store.viewModel.selectProcessingMode(mode: ProcessingMode.cloud)
-                        } else {
-                            showCloudConsentAlert = true
+                    WordwayCard(cornerRadius: 20, padding: 16) {
+                        let rec = store.uiState.recommendedProcessingMode == ProcessingMode.offline ? "Ngoại tuyến" : "AI đám mây"
+                        Text("Thiết bị nhóm \(store.uiState.deviceTier?.name ?? "Chưa đo") · Đề xuất \(rec)")
+                            .font(WordwayFonts.titleMedium)
+                        if let assessment = store.uiState.deviceAssessment {
+                            Text("RAM \(assessment.capabilities.totalRamMb) MB · Khả dụng \(assessment.capabilities.availableMemoryMb) MB")
+                                .font(WordwayFonts.labelChip)
+                                .monospacedDigit()
+                                .foregroundColor(WordwayColors.inkSecondary)
                         }
                     }
-                }
 
-                Section("Gói mô hình 3 lớp (F-27)") {
+                    WordwayCard(cornerRadius: 20, padding: 16) {
+                        Text("Chế độ xử lý AI").font(WordwayFonts.titleMedium)
+                        HStack(spacing: 8) {
+                            WordwayTonalChip(
+                                text: "Ngoại tuyến (trên máy)",
+                                selected: store.uiState.processingMode == ProcessingMode.offline,
+                                selectedBg: WordwayColors.actionGreenSoft,
+                                selectedInk: WordwayColors.pamGoodInk
+                            ) {
+                                store.viewModel.selectProcessingMode(mode: ProcessingMode.offline)
+                            }
+                            WordwayTonalChip(
+                                text: "AI đám mây",
+                                selected: store.uiState.processingMode == ProcessingMode.cloud
+                            ) {
+                                if store.uiState.isCloudConsentActive {
+                                    store.viewModel.selectProcessingMode(mode: ProcessingMode.cloud)
+                                } else {
+                                    showCloudConsentDialog = true
+                                }
+                            }
+                        }
+                    }
+
+                    Text("Gói học ngoại tuyến").font(WordwayFonts.titleLarge)
+
                     ForEach(store.uiState.modelPackCatalog, id: \.descriptor.id) { entry in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(entry.descriptor.displayName).font(.subheadline.bold())
-                            Text("\(entry.descriptor.tier.name) • \(entry.status.name)")
-                                .font(.caption)
+                        let sizeMb = entry.descriptor.sizeBytes / (1024 * 1024)
+                        let isInstalled = entry.status == ModelPackStatus.installed
+                        WordwayCard(cornerRadius: 20, padding: 16, showBottomLip: true) {
                             HStack {
-                                Button("Tải (Wi-Fi)") {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.descriptor.displayName).font(WordwayFonts.titleSmall)
+                                    Text("\(sizeMb) MB · \(packTierVi(entry.descriptor.tier))")
+                                        .font(WordwayFonts.labelNav)
+                                        .foregroundColor(WordwayColors.inkSecondary)
+                                }
+                                Spacer()
+                                WordwayPillTag(
+                                    text: packStatusVi(entry.status),
+                                    background: isInstalled ? WordwayColors.actionGreenSoft : WordwayColors.surfaceTonal,
+                                    foreground: isInstalled ? WordwayColors.pamGoodInk : WordwayColors.actionOrangeInk,
+                                    borderColor: nil
+                                )
+                            }
+                            HStack(spacing: 10) {
+                                WordwayPrimaryButton(text: "Tải qua Wi-Fi", tone: .tangerine, compact: true) {
                                     _ = store.viewModel.startModelPackDownload(
                                         packId: entry.descriptor.id,
                                         freeStorageBytes: store.freeStorageBytes(),
                                         networkPolicy: NetworkPolicy(isOnWifi: true, allowCellularDownload: false)
                                     )
                                 }
-                                Button("Xác nhận cài") {
+                                WordwaySecondaryButton(text: "Hoàn tất cài", compact: true) {
                                     _ = store.viewModel.completeModelPackDownload(
                                         packId: entry.descriptor.id,
                                         actualChecksumSha256: entry.descriptor.checksumSha256
                                     )
                                 }
                             }
-                            .buttonStyle(.bordered)
                         }
                     }
                 }
+                .padding(16)
             }
-            .navigationTitle("Gói & Cài đặt")
-            .alert("Đồng ý xử lý Cloud (F-34)", isPresented: $showCloudConsentAlert) {
-                Button("Đồng ý & bật Cloud") {
-                    store.viewModel.recordConsent(
-                        type: ConsentType.cloudProcessing,
-                        decision: ConsentDecision.granted,
-                        policyVersion: WordwayCore.companion.DEFAULT_CONSENT_POLICY_VERSION
-                    )
-                    store.viewModel.selectProcessingMode(mode: ProcessingMode.cloud)
-                }
-                Button("Giữ Offline", role: .cancel) {}
-            } message: {
-                Text("Ảnh đã nén và âm thanh câu hỏi được gửi tạm tới máy chủ stateless để trả lời và bị xóa ngay sau phản hồi.")
+
+            if showCloudConsentDialog {
+                WordwayDialogOverlay(
+                    title: "Bật xử lý AI đám mây?",
+                    message: "Ảnh đã nén và câu hỏi được gửi tạm tới máy chủ Wordway để trả lời nhanh hơn, không lưu lại lịch sử ảnh của bạn.",
+                    confirmText: "Đồng ý bật",
+                    confirmTone: .burntOrange,
+                    dismissText: "Giữ ngoại tuyến",
+                    badgeIcon: .sparkle,
+                    headerTint: WordwayColors.heroPeachBg,
+                    highlightNote: "Ảnh xóa ngay sau khi xử lý · Có thể đổi lại bất kỳ lúc nào",
+                    onConfirm: {
+                        store.viewModel.recordConsent(
+                            type: ConsentType.cloudProcessing,
+                            decision: ConsentDecision.granted,
+                            policyVersion: WordwayCore.companion.DEFAULT_CONSENT_POLICY_VERSION
+                        )
+                        store.viewModel.selectProcessingMode(mode: ProcessingMode.cloud)
+                        showCloudConsentDialog = false
+                    },
+                    onDismiss: { showCloudConsentDialog = false }
+                )
             }
         }
     }
@@ -429,6 +2600,9 @@ struct PacksSettingsTabView: View {
 
 struct MomentsTabView: View {
     @ObservedObject var store: WordwayStore
+    var onOpenCamera: () -> Void = {}
+    var onOpenPlay: () -> Void = {}
+    @State private var section: MomentsSection = .circle
     @State private var provider: MomentAuthProvider = .emailOtp
     @State private var displayName: String = "Minh"
     @State private var providerToken: String = "minh@wordway.app"
@@ -442,248 +2616,461 @@ struct MomentsTabView: View {
     @State private var publishToDiscover: Bool = false
 
     var body: some View {
-        NavigationStack {
-            let account = store.uiState.momentsAccount
-            let eligibleCards = store.viewModel.momentEligibleCards(publicOnly: publishToDiscover)
-            List {
-                if let notice = store.statusNotice {
-                    Section { Text(notice).font(.footnote) }
-                }
+        let account = store.uiState.momentsAccount
+        let eligibleCards = store.viewModel.momentEligibleCards(publicOnly: publishToDiscover)
 
-                if account.ageGateLockedUnder16 {
-                    Section("Cổng tuổi 16+ (F-84)") {
-                        Text("Wordway Moments chỉ dành cho người học từ 16 tuổi trở lên.")
-                            .font(.headline)
-                        Text("Toàn bộ Hỏi đáp, Bộ sưu tập, Ôn tập FSRS-5 và Minigames ngoại tuyến vẫn hoạt động đầy đủ không cần tài khoản.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+        ZStack {
+            WordwayColors.sunlitCream.ignoresSafeArea()
+            WordwaySceneryBackdrop(showMeadowHills: false, showCornerBlobs: true, showSparkles: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    WordwayWordmark(fontSize: 26, showRays: true)
+                    Text("Gửi thẻ từ vựng tới bạn thân (tối đa 20 bạn) · Không bình luận · Không nhắn tin")
+                        .font(WordwayFonts.labelChip)
+                        .foregroundColor(WordwayColors.inkSecondary)
+
+                    if let notice = store.statusNotice {
+                        WordwayNoticeBanner(text: notice)
                     }
-                } else if !account.isSignedIn {
-                    Section("Tạo tài khoản Moments tùy chọn (16+, F-71)") {
-                        Picker("Đăng nhập qua", selection: $provider) {
-                            Text("Email OTP").tag(MomentAuthProvider.emailOtp)
-                            Text("Google").tag(MomentAuthProvider.google)
-                            Text("Apple").tag(MomentAuthProvider.apple)
-                        }
-                        TextField("Tên hiển thị", text: $displayName)
-                        TextField("Email OTP / Mã xác thực", text: $providerToken)
-                        TextField("Ngày sinh (YYYY-MM-DD)", text: $dateOfBirth)
-                        Toggle("Tôi xác nhận mình từ đủ 16 tuổi trở lên", isOn: $attested16Plus)
-                        Button("Bật Wordway Moments") {
-                            store.createMomentsAccount(
-                                provider: provider,
-                                providerToken: providerToken,
-                                displayName: displayName,
-                                dateOfBirth: dateOfBirth,
-                                ageAttested16Plus: attested16Plus
-                            )
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                } else {
-                    Section("Nhóm bạn thân đối xứng (Circle \(account.circleCount)/\(account.circleLimit) — F-76)") {
-                        HStack {
-                            Button("Tạo mã mời") { store.createFriendInvite() }
-                            Button("Đồng bộ") { store.refreshMoments() }
-                        }
-                        .buttonStyle(.bordered)
 
-                        if let code = store.latestInviteCode {
-                            Text("Mã mời hiện tại: \(code)").font(.caption)
-                        }
-
-                        HStack {
-                            TextField("Nhập mã mời bạn...", text: $inviteCodeInput)
-                            Button("Kết bạn") {
-                                store.acceptFriendInvite(code: inviteCodeInput)
-                                inviteCodeInput = ""
-                            }
-                            .buttonStyle(.bordered)
-                        }
-
-                        ForEach(store.uiState.circleFriends, id: \.accountId) { friend in
-                            HStack {
-                                Text(friend.displayName)
-                                Spacer()
-                                Button("Hủy bạn", role: .destructive) {
-                                    store.removeCircleFriend(accountId: friend.accountId)
+                    if account.ageGateLockedUnder16 {
+                        WordwayCard(
+                            cornerRadius: 26,
+                            padding: 22,
+                            background: WordwayColors.heroPeachBg,
+                            borderColor: WordwayColors.borderTonal,
+                            showBottomLip: true,
+                            lipColor: WordwayColors.blobPeach
+                        ) {
+                            VStack(spacing: 12) {
+                                WordwayMascotView(pose: .book, height: 116, animated: true, showShadow: true, showSparkles: true)
+                                WordwayPillTag(
+                                    text: "Bảo vệ người học dưới 16 tuổi",
+                                    background: WordwayColors.dangerSoft,
+                                    foreground: WordwayColors.dangerInk,
+                                    borderColor: WordwayColors.dangerInk.opacity(0.25)
+                                )
+                                Text("Moments dành cho người học từ 16 tuổi trở lên")
+                                    .font(WordwayFonts.titleLarge)
+                                    .foregroundColor(WordwayColors.inkPrimary)
+                                    .multilineTextAlignment(.center)
+                                Text("Bạn vẫn dùng đầy đủ Camera Hỏi đáp, Bộ sưu tập, Ôn tập và Minigames ngoại tuyến mà không cần tài khoản.")
+                                    .font(WordwayFonts.bodyMedium)
+                                    .foregroundColor(WordwayColors.inkSecondary)
+                                    .multilineTextAlignment(.center)
+                                HStack(spacing: 10) {
+                                    WordwayPrimaryButton(text: "Mở camera", icon: .camera, tone: .burntOrange, compact: true, action: onOpenCamera)
+                                    WordwayPrimaryButton(text: "Chơi game", icon: .gamepad, tone: .tangerine, compact: true, action: onOpenPlay)
                                 }
                             }
+                            .frame(maxWidth: .infinity)
                         }
-                    }
-
-                    if !store.uiState.pendingMomentSends.isEmpty {
-                        Section("Hàng đợi gửi ngoại tuyến (EC-36)") {
-                            HStack {
-                                Text("\(store.uiState.pendingMomentSends.count) Moment chờ gửi lại")
-                                Spacer()
-                                Button("Thử gửi lại") { store.retryPendingMoments() }
-                                    .buttonStyle(.bordered)
+                    } else if !account.isSignedIn {
+                        WordwayCard(cornerRadius: 24, padding: 20, showBottomLip: true) {
+                            HStack(spacing: 12) {
+                                WordwayMascotView(pose: .cards, height: 70, animated: true, showShadow: false)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Bật Moments tùy chọn (16+)").font(WordwayFonts.titleLarge)
+                                    Text("Gửi thẻ từ vựng lên widget bạn thân và khám phá Discover.")
+                                        .font(WordwayFonts.bodySmall)
+                                        .foregroundColor(WordwayColors.inkSecondary)
+                                }
+                            }
+                            HStack(spacing: 8) {
+                                WordwayTonalChip(text: "Email OTP", selected: provider == .emailOtp) { provider = .emailOtp }
+                                WordwayTonalChip(text: "Google", selected: provider == .google) { provider = .google }
+                                WordwayTonalChip(text: "Apple", selected: provider == .apple) { provider = .apple }
+                            }
+                            WordwayTextField(label: "Tên hiển thị", text: $displayName)
+                            WordwayTextField(label: "Email hoặc mã xác thực", text: $providerToken)
+                            WordwayTextField(label: "Ngày sinh (YYYY-MM-DD)", text: $dateOfBirth)
+                            WordwayCheckboxRow(label: "Tôi xác nhận mình từ đủ 16 tuổi trở lên.", checked: $attested16Plus)
+                            WordwayPrimaryButton(text: "Bật Wordway Moments", tone: .burntOrange) {
+                                store.createMomentsAccount(
+                                    provider: provider,
+                                    providerToken: providerToken,
+                                    displayName: displayName,
+                                    dateOfBirth: dateOfBirth,
+                                    ageAttested16Plus: attested16Plus
+                                )
                             }
                         }
-                    }
+                    } else {
+                        WordwaySegmentedBar(
+                            options: MomentsSection.allCases.map { $0.rawValue },
+                            selectedIndex: section == .circle ? 0 : 1,
+                            onSelectIndex: { idx in section = idx == 0 ? .circle : .discover }
+                        )
 
-                    Section("Gửi Moment (Mặc định: Nhóm bạn thân)") {
-                        Toggle("Đăng công khai lên Discover (F-86)", isOn: $publishToDiscover)
-                        if publishToDiscover {
-                            Text("ManualCard không thể đăng công khai. Bắt buộc làm mờ khuôn mặt/biển số & qua kiểm duyệt tự động (F-91).")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Picker("Chọn thẻ", selection: Binding(
-                            get: { selectedCardId ?? eligibleCards.first?.id ?? "" },
-                            set: { selectedCardId = $0 }
-                        )) {
-                            ForEach(eligibleCards.prefix(8), id: \.id) { card in
-                                Text(card.term).tag(card.id)
-                            }
-                        }
-                        if !publishToDiscover {
-                            Picker("Người nhận (Circle)", selection: Binding(
-                                get: { selectedFriendId ?? store.uiState.circleFriends.first?.accountId ?? "" },
-                                set: { selectedFriendId = $0 }
-                            )) {
+                        if section == .circle {
+                            WordwayCard(cornerRadius: 20, padding: 16, showBottomLip: true) {
+                                HStack {
+                                    Text(account.displayName ?? "Hồ sơ Moments").font(WordwayFonts.titleLarge)
+                                    Spacer()
+                                    WordwayPillTag(
+                                        text: "Vòng bạn \(account.circleCount)/\(account.circleLimit)",
+                                        background: WordwayColors.actionGreenSoft,
+                                        foreground: WordwayColors.pamGoodInk,
+                                        borderColor: nil
+                                    )
+                                }
+                                HStack(spacing: 10) {
+                                    WordwayPrimaryButton(text: "Tạo mã mời", icon: .plus, tone: .tangerine, compact: true) {
+                                        store.createFriendInvite()
+                                    }
+                                    WordwaySecondaryButton(text: "Đồng bộ", icon: .refresh, compact: true) {
+                                        store.refreshMoments()
+                                    }
+                                }
+                                if let code = store.latestInviteCode {
+                                    WordwayNoticeBanner(text: "Mã mời hiện tại: \(code)")
+                                }
+                                HStack(alignment: .bottom, spacing: 8) {
+                                    WordwayTextField(label: "Nhập mã mời bạn", placeholder: "Nhập mã...", text: $inviteCodeInput)
+                                    WordwayPrimaryButton(text: "Kết bạn", tone: .success, compact: true) {
+                                        store.acceptFriendInvite(code: inviteCodeInput)
+                                        inviteCodeInput = ""
+                                    }
+                                    .frame(width: 108)
+                                }
                                 ForEach(store.uiState.circleFriends, id: \.accountId) { friend in
-                                    Text(friend.displayName).tag(friend.accountId)
+                                    HStack {
+                                        Text(friend.displayName).font(WordwayFonts.titleSmall)
+                                        Spacer()
+                                        WordwayGhostButton(text: "Hủy bạn", isDanger: true) {
+                                            store.removeCircleFriend(accountId: friend.accountId)
+                                        }
+                                    }
                                 }
                             }
-                            Picker("Thời hạn hiển thị (TTL)", selection: $selectedTtl) {
-                                Text("24h").tag(DirectMomentTtl.hours24)
-                                Text("7 ngày").tag(DirectMomentTtl.days7)
-                                Text("30 ngày").tag(DirectMomentTtl.days30)
+
+                            if !store.uiState.pendingMomentSends.isEmpty {
+                                WordwayNoticeBanner(
+                                    text: "\(store.uiState.pendingMomentSends.count) khoảnh khắc sẽ tự gửi khi có mạng",
+                                    actionLabel: "Thử lại",
+                                    onAction: { store.retryPendingMoments() }
+                                )
                             }
-                            Toggle("Làm mờ khuôn mặt / biển số (F-81)", isOn: $applyPrivacyBlur)
-                        }
-                        Button(publishToDiscover ? "Đăng công khai lên Discover" : "Gửi bạn ngay") {
-                            if let cId = selectedCardId ?? eligibleCards.first?.id {
+
+                            WordwayCard(cornerRadius: 20, padding: 16) {
+                                Text("Gửi thẻ qua Moments").font(WordwayFonts.titleLarge)
+                                HStack(spacing: 8) {
+                                    WordwayTonalChip(text: "Bạn thân (Widget)", selected: !publishToDiscover) {
+                                        publishToDiscover = false
+                                    }
+                                    WordwayTonalChip(text: "Công khai Discover", selected: publishToDiscover) {
+                                        publishToDiscover = true
+                                        applyPrivacyBlur = true
+                                    }
+                                }
                                 if publishToDiscover {
-                                    store.publishPublicMoment(cardId: cId)
-                                } else if let fId = selectedFriendId ?? store.uiState.circleFriends.first?.accountId {
-                                    store.sendDirectMoment(
-                                        cardId: cId,
-                                        recipientIds: [fId],
-                                        ttl: selectedTtl,
-                                        applyBlur: applyPrivacyBlur
+                                    Text("Chỉ thẻ chụp bằng camera mới đăng lên Discover. Ảnh luôn được làm mờ khuôn mặt và biển số.")
+                                        .font(WordwayFonts.bodySmall)
+                                        .foregroundColor(WordwayColors.inkSecondary)
+                                }
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(eligibleCards.prefix(8), id: \.id) { card in
+                                            let activeId = selectedCardId ?? eligibleCards.first?.id
+                                            WordwayTonalChip(text: card.term, selected: activeId == card.id) {
+                                                selectedCardId = card.id
+                                            }
+                                        }
+                                    }
+                                }
+                                if !publishToDiscover {
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 8) {
+                                            ForEach(store.uiState.circleFriends, id: \.accountId) { friend in
+                                                let activeFriend = selectedFriendId ?? store.uiState.circleFriends.first?.accountId
+                                                WordwayTonalChip(text: friend.displayName, selected: activeFriend == friend.accountId) {
+                                                    selectedFriendId = friend.accountId
+                                                }
+                                            }
+                                        }
+                                    }
+                                    HStack(spacing: 8) {
+                                        WordwayTonalChip(text: "24h", selected: selectedTtl == .hours24) { selectedTtl = .hours24 }
+                                        WordwayTonalChip(text: "7 ngày", selected: selectedTtl == .days7) { selectedTtl = .days7 }
+                                        WordwayTonalChip(text: "30 ngày", selected: selectedTtl == .days30) { selectedTtl = .days30 }
+                                    }
+                                    HStack {
+                                        Text("Làm mờ khuôn mặt & biển số").font(WordwayFonts.bodySmall)
+                                        Spacer()
+                                        WordwayToggle(isOn: $applyPrivacyBlur)
+                                    }
+                                }
+                                WordwayPrimaryButton(
+                                    text: publishToDiscover ? "Đăng lên Discover" : "Gửi bạn ngay",
+                                    icon: .share,
+                                    tone: .success,
+                                    enabled: !eligibleCards.isEmpty && (publishToDiscover || !store.uiState.circleFriends.isEmpty)
+                                ) {
+                                    if let cId = selectedCardId ?? eligibleCards.first?.id {
+                                        if publishToDiscover {
+                                            store.publishPublicMoment(cardId: cId)
+                                        } else if let fId = selectedFriendId ?? store.uiState.circleFriends.first?.accountId {
+                                            store.sendDirectMoment(
+                                                cardId: cId,
+                                                recipientIds: [fId],
+                                                ttl: selectedTtl,
+                                                applyBlur: applyPrivacyBlur
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text("Thẻ đã nhận (\(store.uiState.inboxMoments.count))").font(WordwayFonts.titleLarge)
+
+                            ForEach(store.uiState.inboxMoments, id: \.momentId) { moment in
+                                WordwayCard(cornerRadius: 20, padding: 16, showBottomLip: true) {
+                                    HStack {
+                                        Text(moment.term).font(WordwayFonts.headlineSmall)
+                                        Spacer()
+                                        WordwayPillTag(
+                                            text: "\(moment.senderDisplayName) · \(moment.targetLanguage.isoCode.uppercased())",
+                                            background: WordwayColors.actionGreenSoft,
+                                            foreground: WordwayColors.pamGoodInk,
+                                            borderColor: nil
+                                        )
+                                    }
+                                    Text("\(moment.sense) · \(moment.phonetic)")
+                                        .font(WordwayFonts.bodyMedium)
+                                        .foregroundColor(WordwayColors.inkSecondary)
+                                    HStack(spacing: 10) {
+                                        WordwayPrimaryButton(
+                                            text: moment.savedLocally ? "Đã lưu" : "Lưu về bộ thẻ",
+                                            icon: .check,
+                                            tone: .success,
+                                            compact: true,
+                                            enabled: !moment.savedLocally
+                                        ) {
+                                            store.saveReceivedMoment(momentId: moment.momentId)
+                                        }
+                                        WordwaySecondaryButton(text: "Nghe", icon: .speaker, compact: true) {
+                                            let lang = LanguageCode.companion.fromIsoCode(isoCode: moment.targetLanguage.isoCode)
+                                            store.tts.speak(text: moment.term, language: lang)
+                                        }
+                                        .frame(width: 108)
+                                    }
+                                    HStack {
+                                        WordwayGhostButton(text: "Báo cáo", icon: .flag) {
+                                            store.reportMoment(momentId: moment.momentId)
+                                        }
+                                        if let senderId = moment.senderAccountId {
+                                            WordwayGhostButton(text: "Chặn", isDanger: true) {
+                                                store.blockSender(accountId: senderId, displayName: moment.senderDisplayName)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if !store.sentMoments.isEmpty {
+                                Text("Thẻ đã gửi (\(store.sentMoments.count))").font(WordwayFonts.titleLarge)
+                                ForEach(store.sentMoments, id: \.moment.momentId) { sent in
+                                    WordwayCard(cornerRadius: 18, padding: 14) {
+                                        HStack {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(sent.moment.term).font(WordwayFonts.titleMedium)
+                                                Text("\(sent.saveCount) lượt lưu")
+                                                    .font(WordwayFonts.labelNav)
+                                                    .monospacedDigit()
+                                                    .foregroundColor(WordwayColors.inkSecondary)
+                                            }
+                                            Spacer()
+                                            WordwayGhostButton(text: "Thu hồi", isDanger: true) {
+                                                store.withdrawMoment(momentId: sent.moment.momentId)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Button {
+                                store.deleteMomentsAccount()
+                            } label: {
+                                Text("Xóa hồ sơ Moments")
+                                    .font(WordwayFonts.labelButton)
+                                    .foregroundColor(WordwayColors.dangerInk)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 14)
+                                    .background(WordwayColors.dangerSoft)
+                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            .stroke(WordwayColors.dangerInk.opacity(0.25), lineWidth: 1.5)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            WordwayCard(cornerRadius: 20, padding: 16) {
+                                HStack {
+                                    Text("Discover cộng đồng").font(WordwayFonts.titleLarge)
+                                    Spacer()
+                                    WordwayToggle(
+                                        isOn: Binding(
+                                            get: { account.discoverEnabled },
+                                            set: { store.setDiscoverEnabled($0) }
+                                        )
+                                    )
+                                }
+                                Text("Tắt mặc định. Bộ thẻ luôn ở trên máy bạn — chỉ hỗ trợ Lưu và Báo cáo.")
+                                    .font(WordwayFonts.bodySmall)
+                                    .foregroundColor(WordwayColors.inkSecondary)
+                                if account.discoverEnabled {
+                                    WordwaySecondaryButton(text: "Làm mới Discover", icon: .refresh, compact: true) {
+                                        store.refreshDiscoverFeed()
+                                    }
+                                }
+                            }
+
+                            if account.discoverEnabled {
+                                if let topItem = store.uiState.discoverFeed.first {
+                                    DiscoverCardStackView(
+                                        item: topItem,
+                                        remainingCount: store.uiState.discoverFeed.count,
+                                        onSpeak: {
+                                            let lang = LanguageCode.companion.fromIsoCode(isoCode: topItem.targetLanguage.isoCode)
+                                            store.tts.speak(text: topItem.term, language: lang)
+                                        },
+                                        onSave: { store.saveDiscoverMoment(momentId: topItem.momentId) },
+                                        onNext: { store.markDiscoverSeen(momentId: topItem.momentId) },
+                                        onReport: { store.reportDiscoverMoment(momentId: topItem.momentId) }
+                                    )
+                                } else {
+                                    WordwayNoticeBanner(
+                                        text: store.uiState.discoverExhaustedNoticeVi
+                                            ?? "Chưa có thẻ mới trong Discover — hãy bấm làm mới nhé."
                                     )
                                 }
                             }
                         }
-                        .disabled(eligibleCards.isEmpty || (!publishToDiscover && store.uiState.circleFriends.isEmpty))
-                    }
-
-                    Section("Hộp thư từ bạn thân (\(store.uiState.inboxMoments.count))") {
-                        ForEach(store.uiState.inboxMoments, id: \.momentId) { moment in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("\(moment.term) • \(moment.targetLanguage.isoCode.uppercased())")
-                                    .font(.headline)
-                                Text("Nghĩa: \(moment.sense) • \(moment.phonetic)")
-                                Text("Từ: \(moment.senderDisplayName)").font(.caption)
-                                HStack {
-                                    Button("Nghe TTS") {
-                                        let lang = LanguageCode.companion.fromIsoCode(isoCode: moment.targetLanguage.isoCode)
-                                        store.tts.speak(text: moment.term, language: lang)
-                                    }
-                                    Button(moment.savedLocally ? "Đã lưu" : "Lưu thẻ") {
-                                        store.saveReceivedMoment(momentId: moment.momentId)
-                                    }
-                                    .disabled(moment.savedLocally)
-                                    Button("Báo cáo") { store.reportMoment(momentId: moment.momentId) }
-                                    if let senderId = moment.senderAccountId {
-                                        Button("Chặn", role: .destructive) {
-                                            store.blockSender(accountId: senderId, displayName: moment.senderDisplayName)
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }
-                    }
-
-                    if !store.sentMoments.isEmpty {
-                        Section("Đã gửi (\(store.sentMoments.count))") {
-                            ForEach(store.sentMoments, id: \.moment.momentId) { sent in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("\(sent.moment.term) • Lưu: \(sent.saveCount) • \(sent.moment.moderationStatus.name)")
-                                    Button("Thu hồi Moment", role: .destructive) {
-                                        store.withdrawMoment(momentId: sent.moment.momentId)
-                                    }
-                                    .font(.caption)
-                                }
-                            }
-                        }
-                    }
-
-                    Section("Discover Cộng đồng (EPIC-08 — F-87..F-90)") {
-                        Toggle(
-                            "Bật Discover (tắt mặc định)",
-                            isOn: Binding(
-                                get: { account.discoverEnabled },
-                                set: { store.setDiscoverEnabled($0) }
-                            )
-                        )
-                        Text("Xếp hạng hoàn toàn trên thiết bị — Bộ sưu tập và Trình độ không rời máy (F-89). Chỉ có Lưu & Báo cáo.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if account.discoverEnabled {
-                            Button("Tải & xếp hạng Discover") { store.refreshDiscoverFeed() }
-                                .buttonStyle(.bordered)
-                            if store.uiState.discoverFeed.isEmpty, let emptyNotice = store.uiState.discoverExhaustedNoticeVi {
-                                Text(emptyNotice)
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                ForEach(store.uiState.discoverFeed, id: \.momentId) { item in
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        let badge = item.isOfficialSeed ? "Từ Wordway" : item.senderDisplayName
-                                        Text("\(item.term) • \(item.difficulty.name) • \(badge)")
-                                            .font(.headline)
-                                        Text("Nghĩa: \(item.sense) • \(item.phonetic)")
-                                        Text("Chủ đề: \(item.topic) • Lượt lưu: \(item.saveCount)")
-                                            .font(.caption)
-                                        HStack {
-                                            Button("Nghe TTS") {
-                                                let lang = LanguageCode.companion.fromIsoCode(isoCode: item.targetLanguage.isoCode)
-                                                store.tts.speak(text: item.term, language: lang)
-                                            }
-                                            Button("Lưu thẻ") { store.saveDiscoverMoment(momentId: item.momentId) }
-                                            Button("Bỏ qua") { store.markDiscoverSeen(momentId: item.momentId) }
-                                            Button("Báo cáo", role: .destructive) {
-                                                store.reportDiscoverMoment(momentId: item.momentId)
-                                            }
-                                        }
-                                        .buttonStyle(.bordered)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Section("Quản lý tài khoản (F-85)") {
-                        Button("Xóa tài khoản Moments (xóa ảnh trong 24h)", role: .destructive) {
-                            store.deleteMomentsAccount()
-                        }
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 116)
             }
-            .navigationTitle("Moments")
-            .alert(
-                "Tạo Lộ trình mới? (AC-07.3)",
-                isPresented: Binding(
-                    get: { store.missingTrackMomentId != nil },
-                    set: { if !$0 { store.missingTrackMomentId = nil } }
+            .background(WordwayColors.canvasCream)
+
+            if let missingId = store.missingTrackMomentId {
+                WordwayDialogOverlay(
+                    title: "Thêm ngôn ngữ \(store.missingTrackLanguage?.isoCode.uppercased() ?? "")?",
+                    message: "Thẻ này thuộc ngôn ngữ \(store.missingTrackLanguage?.isoCode.uppercased() ?? "") mà bạn chưa bật học. Wordway sẽ tạo bộ thẻ riêng và lưu thẻ ngay.",
+                    confirmText: "Thêm & lưu",
+                    confirmTone: .success,
+                    dismissText: "Để sau",
+                    badgePose: .book,
+                    headerTint: WordwayColors.heroMintBg,
+                    onConfirm: { store.saveReceivedMoment(momentId: missingId, createMissingTrack: true) },
+                    onDismiss: { store.missingTrackMomentId = nil }
                 )
-            ) {
-                Button("Tạo & Lưu") {
-                    if let mId = store.missingTrackMomentId {
-                        store.saveReceivedMoment(momentId: mId, createMissingTrack: true)
-                    }
-                }
-                Button("Để sau", role: .cancel) {
-                    store.missingTrackMomentId = nil
-                }
-            } message: {
-                Text("Thẻ từ Moment này thuộc ngôn ngữ \(store.missingTrackLanguage?.isoCode.uppercased() ?? "") mà bạn chưa tạo Lộ trình.")
             }
+        }
+    }
+}
+
+private struct DiscoverCardStackView: View {
+    let item: DiscoverMoment
+    let remainingCount: Int
+    let onSpeak: () -> Void
+    let onSave: () -> Void
+    let onNext: () -> Void
+    let onReport: () -> Void
+
+    var body: some View {
+        let sourceBadge = item.isOfficialSeed ? "Từ Wordway" : item.senderDisplayName
+        VStack(spacing: 14) {
+            ZStack(alignment: .top) {
+                if remainingCount >= 3 {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .fill(WordwayColors.stackPeekBack)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                                .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+                        )
+                        .frame(height: 340)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 22)
+                }
+                if remainingCount >= 2 {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .fill(WordwayColors.stackPeekMid)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                                .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+                        )
+                        .frame(height: 340)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 11)
+                }
+
+                ZStack {
+                    WordwayPhotoVisual(
+                        photoUri: item.photoUrl,
+                        label: item.topic,
+                        height: 340,
+                        cornerRadius: 28,
+                        background: WordwayColors.surfaceTonal,
+                        withBottomScrim: true
+                    )
+
+                    VStack {
+                        HStack {
+                            Text("\(sourceBadge) · \(item.topic)")
+                                .font(WordwayFonts.labelChip)
+                                .foregroundColor(WordwayColors.inkOnDark)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(WordwayColors.cameraGlass)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            Spacer()
+                            Text("\(item.difficulty.name) · Còn \(remainingCount)")
+                                .font(WordwayFonts.labelChip)
+                                .monospacedDigit()
+                                .foregroundColor(WordwayColors.inkOnDark)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(WordwayColors.cameraGlass)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        Spacer()
+                        HStack(alignment: .bottom) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.term)
+                                    .font(WordwayFonts.headlineLarge)
+                                    .foregroundColor(WordwayColors.inkOnDark)
+                                Text("\(item.sense) · \(item.phonetic)")
+                                    .font(WordwayFonts.bodyMedium)
+                                    .foregroundColor(WordwayColors.inkOnDark.opacity(0.9))
+                            }
+                            Spacer()
+                            Button(action: onSpeak) {
+                                WordwayIcon(glyph: .speaker, tint: WordwayColors.inkOnDark, size: 20)
+                                    .frame(width: 44, height: 44)
+                                    .background(WordwayColors.cameraGlass)
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(16)
+                }
+                .frame(height: 340)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .stroke(WordwayColors.borderCrisp, lineWidth: 2)
+                )
+            }
+
+            HStack(spacing: 10) {
+                WordwayPrimaryButton(text: "Lưu về bộ thẻ", icon: .check, tone: .success, action: onSave)
+                WordwaySecondaryButton(text: "Thẻ tiếp", icon: .forward, action: onNext)
+                    .frame(width: 132)
+            }
+            WordwayGhostButton(text: "Báo cáo nội dung không phù hợp", icon: .flag, isDanger: true, action: onReport)
         }
     }
 }

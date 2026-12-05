@@ -1,4 +1,6 @@
 import type { Server } from "node:http";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createHttpWorkerBackend } from "./inference.js";
 import { createHmacAttestationVerifier, createStaticAdminBearerVerifier } from "./security.js";
 import { createCloudHttpServer } from "./server.js";
@@ -56,7 +58,11 @@ export function startCloudServerFromEnv(env: NodeJS.ProcessEnv = process.env): S
   return server;
 }
 
-if (import.meta.url === `file://${process.argv[1] ?? ""}`) {
+const isDirectRun =
+  typeof process.argv[1] === "string" &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isDirectRun) {
   const cfg = parseCloudEnv(process.env);
   const server = startCloudServerFromEnv(process.env);
   const shutdown = (): void => {

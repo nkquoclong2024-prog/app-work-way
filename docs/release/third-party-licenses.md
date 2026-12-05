@@ -12,6 +12,7 @@ Before signing production Google Play / App Store builds for **Wordway v1.0**, L
 | **Node.js, Ajv, Scalar OpenAPI Parser, Vitest** | `server/` | MIT | Standard MIT notices (runtime dependencies only in production container). |
 | **Pydantic, jsonschema** | `inference/` | MIT | Standard MIT notices. |
 | **OpenPronounce (PAM reference)** | `inference/` Cloud PAM baseline | MIT | Retain MIT license text. |
+| **Nunito & Be Vietnam Pro typefaces** | `mobile/androidApp/src/main/res/font/`, `mobile/iosApp/WordwayApp/Fonts/` | SIL OFL 1.1 | Bundled static TTFs with full Vietnamese diacritics; retain SIL Open Font License 1.1 notice in app credits. |
 | **`espeak-ng` (phonemizer for Cloud PAM)** | `inference/` GPU worker **ONLY** | **GPLv3** | **HARD ARCHITECTURAL RULE**: NEVER link or bundle `espeak-ng` inside Android APK or iOS IPA! Keep strictly isolated inside server-side `inference/` container (no client distribution; communicate only over internal HTTP). |
 
 ## 2. Open-Weight ML Models & Datasets (Legal Sign-Off Required Before Packaging)

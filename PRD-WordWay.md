@@ -227,17 +227,17 @@ Nhóm ưu tiên hàng đầu là Linh và Minh: người học tự chủ, dùng
 7. **Ôn tập & theo dõi tiến độ**: Ôn lại bằng thẻ có ảnh thật của chính mình hoặc chơi ván minigame 1–3 phút; mọi Lượt nhớ cập nhật chung lịch ôn và trang Tiến độ.
 
 #### Kiến trúc Thông tin & Bản đồ Màn hình (Information Architecture)
-Phong cách tối giản, thân thiện, thao tác một tay, ưu tiên cử chỉ và âm thanh hơn văn bản. Thương hiệu và tài sản hình ảnh hoàn toàn độc lập với Google.
+Phong cách tối giản, ấm áp (bảng màu kem–cam–xanh lá, chữ thương hiệu `WORDWAY`), thao tác một tay với thanh điều hướng đáy dạng viên thuốc **5 nút** (`Trang chủ · Thẻ · Camera [lớn ở giữa, mặc định] · Chơi · Moments`), ưu tiên cử chỉ và âm thanh hơn văn bản. Thương hiệu và tài sản hình ảnh hoàn toàn độc lập với Google.
 
 | Màn hình / Tab | Vai trò & Thành phần giao diện chính |
 | :--- | :--- |
-| **Thiết lập lần đầu (Onboarding)** | Chọn cặp ngôn ngữ & Trình độ → đánh giá thiết bị → chọn Offline (tải gói qua Wi-Fi + lối vào Bản demo) hoặc Cloud (màn đồng ý `F-34`). |
-| **Tab 1: Camera (Mặc định)** | Khung camera toàn màn hình, nút micro lớn ở giữa dưới, lối tắt chọn ảnh thư viện / bàn phím / Hội thoại tình huống / Cài đặt; biểu tượng nhỏ báo chế độ `Offline` hoặc `Cloud` (`F-37`) và chỉ báo hàng đợi khi mất mạng ở Cloud; Lớp phản hồi trượt lên từ đáy; Thẻ ứng viên nổi có thể vuốt mở rộng. |
-| **Tab 2: Bộ sưu tập (`Collection`)** | Lưới thẻ có Ảnh thật; lọc theo Chuyến đi, Chủ đề, Mức thuộc, Thẻ chưa đầy đủ; nút tạo Thẻ tạo tay và nút bắt đầu phiên **Ôn tập** (một thẻ mỗi lần, hiện ảnh trước, người học nói hoặc chọn nghĩa rồi nghe đáp án). |
-| **Tab 3: Chơi (`Minigames`)** | Danh sách minigame dạng thẻ lớn; ẩn trò không đủ dữ liệu kèm lối chơi thử bằng thẻ mẫu; màn kết quả nêu rõ những từ vừa thuộc hơn. |
-| **Tab 4: Tiến độ (`Progress`)** | Đầu trang gồm vòng tròn mục tiêu ngày, Chuỗi ngày học (`Streak`), bản đồ nhiệt theo tuần và huy hiệu mới nhất; phía dưới là biểu đồ ngày/tuần/tháng và phân bố Chủ đề/Chuyến đi yếu. |
-| **Tab 5: Moments** *(chỉ hiện khi đã bật)* | Hai phân mục: **Vòng bạn bè** (lưới lịch sử Moment gửi/nhận, quản lý Vòng, nút "Lưu về học" trên thẻ nhận được) và **Discover** *(chỉ hiện khi người học tự bật Discover)* hiển thị danh sách Moment công khai chỉ có hai nút Lưu và Báo cáo. |
-| **Cài đặt & Quản lý gói mô hình** | Chuyển Track/Trình độ, chuyển Chế độ xử lý, quản lý gói mô hình (`F-27`), bật/tắt tự lưu, giọng đọc, Tiết kiệm pin, Rảnh tay, bật/tắt từng loại minigame, bật/tắt Moments & Discover, quản lý đồng ý & xóa Tài khoản. |
+| **Thiết lập lần đầu (Onboarding)** | Chọn cặp ngôn ngữ & Trình độ → đánh giá thiết bị → chọn Offline (tải gói qua Wi-Fi + lối vào Bản demo) hoặc Cloud (màn đồng ý `F-34`). Không yêu cầu đăng nhập. |
+| **Tab 1: Trang chủ (`Home` & Tiến độ)** | Đầu trang gồm thương hiệu `WORDWAY` và nút **Cài đặt ⚙️** ở góc trên phải; thẻ anh hùng **Tiến độ học** (chọn `7 / 15 / 30 ngày`, `Từ đã lưu / Đã nhớ / Đang học`, biểu đồ cột `T2–CN`, tỷ lệ nhớ, `Streak`, mục tiêu ngày và lối mở nhanh phiên Ôn tập hôm nay); phía dưới là lưới **Vừa học gần đây**, chủ đề yếu và cột mốc cá nhân. |
+| **Tab 2: Thẻ (`Collection` & `Review`)** | Thanh chuyển nhanh giữa **Bộ sưu tập** (danh sách/lưới thẻ cam có Ảnh thật, lọc Chuyến đi, Chủ đề, Mức thuộc, Thẻ chưa đầy đủ, nút tạo `ManualCard`) và **Ôn tập** (thẻ cam lớn từng thẻ một, hiện ảnh trước, lật xem nghĩa/ví dụ, nghe TTS, nút **"Đọc thử"** chấm 3 `Band` PAM kèm tô màu âm vị sai, chấm Quên/Nhớ). |
+| **Tab 3 (Giữa, Mặc định): Camera (`Ask`)** | Khung camera trực quan với góc ngắm, huy hiệu `Offline` hoặc `Cloud` (`F-37`), chỉ báo hàng đợi `QueuedAsk`, lối mở nhanh **Hội thoại tình huống (`Scenario`)** và mẫu **Demo ngoại tuyến (`F-30`)**; cụm điều khiển dưới gồm lối chọn ảnh thư viện, nút chụp/hỏi lớn ở giữa và thanh chọn kiểu nhập **`Nói | Ảnh | Gõ`** (không gọi là "chế độ"); lớp Phản hồi song ngữ và Thẻ ứng viên nổi phía trên. |
+| **Tab 4: Chơi (`Minigames`)** | Trung tâm **Play & Learn** với danh sách minigame trực quan (Ghép thẻ, Nghe và chọn ảnh, Nói đúng từ dùng 3 `Band` PAM/WordCheck, Săn đồ vật qua Camera, Xếp chữ, Điền chỗ trống); ẩn trò không đủ dữ liệu kèm lối chơi thử bằng thẻ mẫu (`EC-29`); điểm thưởng ngày có giới hạn, không bảng xếp hạng. |
+| **Tab 5: Moments** | Khi chưa bật: màn giới thiệu giá trị Moments + cổng xác nhận đủ **16 tuổi** (`F-84`) và đăng nhập tùy chọn (Email OTP / Google / Apple). Khi đã bật gồm hai phân mục: **Vòng bạn bè (`Circle`)** (mã mời đối xứng tối đa 20 bạn, gửi/nhận `DirectMoment` lên widget, quản lý thẻ gửi/nhận) và **Discover** *(tắt mặc định, người học tự bật)* dạng chồng thẻ lật xếp hạng cục bộ trên thiết bị, chỉ có nút **Lưu** và **Báo cáo**. |
+| **Cài đặt & Quản lý gói mô hình** *(mở từ góc trên phải Trang chủ)* | Chuyển `Track`/`Level`, chuyển `ProcessingMode` (`OFFLINE`/`CLOUD` + đồng ý `F-34`), quản lý gói mô hình 3 lớp (`F-27`), bật/tắt tự lưu, giọng đọc, `BatterySaver`, `HandsFree`, bật/tắt từng loại minigame, quản lý đồng ý & xóa Tài khoản Moments (`F-85`). |
 
 ### 6.2. Quy ước Ưu tiên & Mã Truy vết
 - **Ưu tiên thống nhất cho `Wordway v1.0`**:

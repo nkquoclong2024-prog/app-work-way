@@ -1,4 +1,6 @@
 import type { Server } from "node:http";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { buildCloudServiceFromEnv } from "@wordway/cloud";
 import { buildMomentsServiceFromEnv } from "@wordway/moments";
 import { createAdminWebServer } from "./index.js";
@@ -28,7 +30,11 @@ export function startAdminWebServerFromEnv(env: NodeJS.ProcessEnv = process.env)
   return server;
 }
 
-if (import.meta.url === `file://${process.argv[1] ?? ""}`) {
+const isDirectRun =
+  typeof process.argv[1] === "string" &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isDirectRun) {
   const cfg = parseAdminWebEnv(process.env);
   const server = startAdminWebServerFromEnv(process.env);
   const shutdown = (): void => {

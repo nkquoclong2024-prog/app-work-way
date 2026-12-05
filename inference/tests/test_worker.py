@@ -32,3 +32,27 @@ def test_worker_rejects_persisting_learner_media_per_adr_0001() -> None:
 def test_worker_rejects_blank_queue_name() -> None:
     with pytest.raises(ValueError, match="queue_name"):
         WorkerConfig(queue_name="   ")
+
+
+def test_worker_cli_entrypoint_imports_and_serves_healthz() -> None:
+    import json
+    import threading
+    import urllib.request
+
+    import wordway_inference.__main__ as cli_main
+    from wordway_inference.pipeline import StatelessInferenceWorker, create_internal_worker_server
+
+    assert callable(cli_main.main)
+    server = create_internal_worker_server(StatelessInferenceWorker(), host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz") as resp:
+            assert resp.status == 200
+            payload = json.loads(resp.read().decode("utf-8"))
+            assert payload["status"] == "ok"
+            assert payload["persists_learner_media"] is False
+    finally:
+        server.shutdown()
+        server.server_close()

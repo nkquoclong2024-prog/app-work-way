@@ -298,11 +298,12 @@ def create_internal_worker_server(
             self.wfile.write(encoded)
 
         def do_GET(self) -> None:  # noqa: N802
-            if self.path == "/internal/v1/health":
+            if self.path in ("/internal/v1/health", "/healthz", "/readyz"):
                 readiness = evaluate_worker_readiness(worker.config)
                 self._write_json(
                     HTTPStatus.OK,
                     {
+                        "status": "ok" if self.path == "/healthz" else "ready",
                         "ready": readiness.ready,
                         "queue_name": readiness.queue_name,
                         "compute_runtime": readiness.compute_runtime,

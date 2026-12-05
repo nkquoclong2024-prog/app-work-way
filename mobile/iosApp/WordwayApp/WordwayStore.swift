@@ -2,6 +2,15 @@ import Foundation
 import SwiftUI
 import WordwayShared
 
+struct AskChatTurnItem: Identifiable {
+    let id: Int
+    let question: String
+    let photoLabel: String?
+    let segments: [ResponseSegment]
+    let response: Response?
+    let candidates: [CardCandidate]
+}
+
 /// Thin SwiftUI state bridge subscribing to KMP `WordwayViewModel.uiState` via SKIE (ADR-0001).
 @MainActor
 final class WordwayStore: ObservableObject {
@@ -17,8 +26,11 @@ final class WordwayStore: ObservableObject {
     @Published var streamedSegments: [ResponseSegment] = []
     @Published var completedResponse: Response?
     @Published var candidates: [CardCandidate] = []
+    @Published var chatTurns: [AskChatTurnItem] = []
+    @Published var lastAskedQuestion: String?
     @Published var statusNotice: String?
     @Published var isStreaming: Bool = false
+    private var nextChatTurnId: Int = 1
     @Published var latestInviteCode: String?
     @Published var sentMoments: [SentMomentItem] = []
     @Published var missingTrackMomentId: String?
@@ -62,7 +74,7 @@ final class WordwayStore: ObservableObject {
         if let ok = res as? CoreResultSuccess<ScenarioSession> {
             activeScenarioCode = scenario.code
             activeScenarioSessionId = ok.value?.id
-            statusNotice = "Đã mở kịch bản '\(scenario.titleVi)' (không cần ảnh)."
+            statusNotice = "Đã mở tình huống '\(scenario.titleVi)'."
         }
     }
 
@@ -80,45 +92,91 @@ final class WordwayStore: ObservableObject {
         }
     }
 
-    func streamAsk(questionText: String) {
+    func clearChat() {
+        chatTurns = []
+        streamedSegments = []
+        completedResponse = nil
+        candidates = []
+        lastAskedQuestion = nil
+        statusNotice = nil
+    }
+
+    func streamAsk(
+        questionText: String,
+        usePhoto: Bool = true,
+        photoUriOverride: String? = nil,
+        photoLabel: String? = nil,
+        recordChatTurn: Bool = false
+    ) {
+        let cleaned = questionText.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             isStreaming = true
             streamedSegments = []
             completedResponse = nil
             candidates = []
+            lastAskedQuestion = cleaned
             statusNotice = nil
             tts.missingVoiceWarnings = []
 
+            let resolvedPhoto = (activeScenarioSessionId == nil && usePhoto) ? (photoUriOverride ?? selectedPhotoUri) : nil
             let flow = viewModel.streamAsk(
-                questionText: questionText,
+                questionText: cleaned,
                 audioUri: nil,
-                photoUri: activeScenarioSessionId == nil ? selectedPhotoUri : nil,
+                photoUri: resolvedPhoto,
                 scenarioId: activeScenarioSessionId,
                 trackId: nil,
                 processingMode: uiState.processingMode,
                 isOffline: false
             )
 
+            var finalSegments: [ResponseSegment] = []
+            var finalResponse: Response? = nil
+            var finalCandidates: [CardCandidate] = []
+
             for await event in flow {
                 switch onEnum(of: event) {
                 case .segment(let segEvent):
-                    streamedSegments.append(segEvent.segment)
+                    finalSegments.append(segEvent.segment)
+                    streamedSegments = finalSegments
                     if tts.autoPlay {
                         tts.speak(text: segEvent.segment.text, language: segEvent.segment.lang)
                     }
                 case .responseCompleted(let respEvent):
+                    finalResponse = respEvent.response
                     completedResponse = respEvent.response
                 case .cardCandidatesReady(let candEvent):
+                    finalCandidates = candEvent.candidates
                     candidates = candEvent.candidates
                 case .completed(let doneEvent):
-                    completedResponse = doneEvent.outcome.response
-                    candidates = doneEvent.outcome.cardCandidates
+                    finalResponse = doneEvent.outcome.response
+                    finalCandidates = doneEvent.outcome.cardCandidates
+                    if finalSegments.isEmpty {
+                        finalSegments = doneEvent.outcome.response.segments
+                        streamedSegments = finalSegments
+                    }
+                    completedResponse = finalResponse
+                    candidates = finalCandidates
                 case .queued:
-                    statusNotice = "Đang ngoại tuyến ở Chế độ Cloud — đã xếp vào hàng đợi."
+                    statusNotice = "Đang ngoại tuyến — câu hỏi sẽ tự gửi khi có mạng."
                 case .failed(let failEvent):
                     statusNotice = "Không thể xử lý lượt hỏi: \(failEvent.error)"
                 }
             }
+
+            if recordChatTurn {
+                chatTurns.append(
+                    AskChatTurnItem(
+                        id: nextChatTurnId,
+                        question: cleaned,
+                        photoLabel: resolvedPhoto != nil ? photoLabel : nil,
+                        segments: finalSegments,
+                        response: finalResponse,
+                        candidates: finalCandidates
+                    )
+                )
+                nextChatTurnId += 1
+            }
+
             isStreaming = false
         }
     }
@@ -249,7 +307,7 @@ final class WordwayStore: ObservableObject {
                 isOffline: false
             )
             if res is CoreResultSuccess<SendMomentOutcome> {
-                statusNotice = "Đã gửi DirectMoment (ảnh vuông, không gửi Mastery/audio)."
+                statusNotice = "Đã gửi thẻ tới bạn thân."
                 refreshMoments()
             }
         }
@@ -318,7 +376,7 @@ final class WordwayStore: ObservableObject {
         Task {
             _ = try? await viewModel.deleteMomentsAccount()
             sentMoments = []
-            statusNotice = "Đã xóa tài khoản Moments (xóa ảnh trong 24h). Thẻ học ngoại tuyến vẫn còn nguyên."
+            statusNotice = "Đã xóa hồ sơ Moments. Thẻ học ngoại tuyến của bạn vẫn giữ nguyên."
         }
     }
 
@@ -359,15 +417,15 @@ final class WordwayStore: ObservableObject {
             let res = try? await viewModel.publishPublicMoment(cardId: cardId, photo: photo)
             if let ok = res as? CoreResultSuccess<CachedMoment>, let moment = ok.value {
                 if moment.moderationStatus == MomentModerationStatus.approved {
-                    statusNotice = "Đã đăng PublicMoment lên Discover (90 ngày không lưu tự rút)."
+                    statusNotice = "Đã đăng thẻ lên Discover."
                 } else if moment.moderationStatus == MomentModerationStatus.pending {
-                    statusNotice = "PublicMoment đang chờ kiểm duyệt tự động (AC-08.3)."
+                    statusNotice = "Thẻ đang chờ kiểm duyệt tự động."
                 } else {
-                    statusNotice = "Không được duyệt: \(moment.rejectionReason ?? "")"
+                    statusNotice = "Chưa được duyệt: \(moment.rejectionReason ?? "")"
                 }
                 refreshMoments()
             } else {
-                statusNotice = "Không thể đăng công khai (ManualCard không hỗ trợ Discover — F-86)."
+                statusNotice = "Thẻ tự tạo chỉ lưu riêng tư, chưa hỗ trợ đăng lên Discover."
             }
         }
     }

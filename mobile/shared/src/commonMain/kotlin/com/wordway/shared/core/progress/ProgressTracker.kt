@@ -276,7 +276,7 @@ internal class ProgressTracker(
         return CefrEstimate(
             rangeLabel = range,
             masteredCount = masteredCount,
-            disclaimerVi = "Ước lượng tham khảo dựa trên số thẻ đã thuộc (F-50), không phải kết quả thi CEFR.",
+            disclaimerVi = "Ước lượng tham khảo dựa trên số thẻ đã thuộc, không phải kết quả thi CEFR.",
         )
     }
 }

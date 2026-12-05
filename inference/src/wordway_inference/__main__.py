@@ -6,16 +6,20 @@ import os
 import signal
 import sys
 
-from .pipeline import StatelessInferenceWorker, create_worker_http_server
+from .pipeline import StatelessInferenceWorker, create_internal_worker_server
+from .worker import WorkerConfig
 
 
 def main() -> None:
     host = os.environ.get("WORDWAY_INFERENCE_HOST", "0.0.0.0")
     port = int(os.environ.get("WORDWAY_INFERENCE_PORT", "8090"))
-    model_version = os.environ.get("WORDWAY_MODEL_VERSION", "gemma4-cloud-v1")
+    queue_name = os.environ.get("WORDWAY_INFERENCE_QUEUE", "wordway-cloud-infer")
+    require_gpu = os.environ.get("WORDWAY_REQUIRE_GPU", "false").lower() == "true"
 
-    worker = StatelessInferenceWorker(model_version=model_version)
-    server = create_worker_http_server(worker, host=host, port=port)
+    worker = StatelessInferenceWorker(
+        config=WorkerConfig(queue_name=queue_name, require_gpu=require_gpu),
+    )
+    server = create_internal_worker_server(worker, host=host, port=port)
 
     def _shutdown(_signum: int, _frame: object) -> None:
         server.shutdown()
@@ -24,7 +28,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _shutdown)
 
     sys.stdout.write(
-        f"wordway-inference listening on http://{host}:{port} (model={model_version})\n"
+        f"wordway-inference listening on http://{host}:{port} (queue={queue_name})\n"
     )
     sys.stdout.flush()
     try:

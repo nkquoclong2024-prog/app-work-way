@@ -19,13 +19,13 @@ enum class MinigameKind(
     val titleVi: String,
     val minRequiredCards: Int,
 ) {
-    MATCH_PHOTO_TERM("Ghép ảnh và từ (F-52)", 4),
-    LISTEN_AND_PICK("Nghe và chọn (F-53)", 4),
-    SAY_THE_WORD("Nói đúng từ (F-54)", 1),
-    MEMORY_FLIP("Lật thẻ trí nhớ (F-55)", 4),
-    LETTER_SCRAMBLE("Xếp chữ (F-56)", 1),
-    FILL_IN_THE_BLANK("Điền vào chỗ trống (F-57)", 1),
-    OBJECT_HUNT("Săn đồ vật (F-58)", 1),
+    MATCH_PHOTO_TERM("Ghép ảnh và từ", 4),
+    LISTEN_AND_PICK("Nghe và chọn ảnh", 4),
+    SAY_THE_WORD("Nói đúng từ", 1),
+    MEMORY_FLIP("Lật thẻ trí nhớ", 4),
+    LETTER_SCRAMBLE("Xếp chữ", 1),
+    FILL_IN_THE_BLANK("Điền vào chỗ trống", 1),
+    OBJECT_HUNT("Săn đồ vật", 1),
 }
 
 @Serializable
@@ -156,8 +156,8 @@ internal class MinigameEngine(
                     isAvailable = false,
                     lockReason = MinigameLockReason.OFFLINE_ASR_UNAVAILABLE,
                     lockMessageVi =
-                        "Ngôn ngữ '${targetLanguage.isoCode}' chưa có ASR offline trên máy; " +
-                            "bật ASR hệ thống hoặc đổi ProcessingMode sang CLOUD (F-54).",
+                        "Ngôn ngữ '${targetLanguage.isoCode}' chưa hỗ trợ nhận giọng nói ngoại tuyến; " +
+                            "hãy bật nhận giọng nói hệ thống hoặc chuyển sang AI đám mây trong Cài đặt.",
                 )
             }
 
@@ -171,7 +171,7 @@ internal class MinigameEngine(
                     titleVi = kind.titleVi,
                     isAvailable = false,
                     lockReason = MinigameLockReason.CLOUD_QUOTA_EXCEEDED,
-                    lockMessageVi = "Đã hết lượt Cloud Ask trong ngày cho Săn đồ vật (F-58).",
+                    lockMessageVi = "Đã hết lượt AI đám mây trong ngày cho Săn đồ vật.",
                     remainingCloudAsks = 0,
                 )
             }
@@ -184,7 +184,7 @@ internal class MinigameEngine(
                     lockReason = MinigameLockReason.NOT_ENOUGH_COMPLETE_CARDS,
                     lockMessageVi =
                         "Cần ít nhất ${kind.minRequiredCards} thẻ đầy đủ (hiện có $completeCount). " +
-                            "Bạn có thể chơi thử bằng bộ thẻ Demo (EC-29).",
+                            "Bạn có thể chơi thử bằng bộ thẻ mẫu.",
                     canTryWithDemoCards = true,
                     remainingCloudAsks = if (kind == MinigameKind.OBJECT_HUNT) remainingCloudAsks else null,
                 )

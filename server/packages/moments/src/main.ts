@@ -1,4 +1,6 @@
 import type { Server } from "node:http";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createStaticModeratorBearerVerifier } from "./security.js";
 import { createMomentsHttpServer } from "./server.js";
 import { MomentsService } from "./service.js";
@@ -48,7 +50,11 @@ export function startMomentsServerFromEnv(env: NodeJS.ProcessEnv = process.env):
   return server;
 }
 
-if (import.meta.url === `file://${process.argv[1] ?? ""}`) {
+const isDirectRun =
+  typeof process.argv[1] === "string" &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isDirectRun) {
   const cfg = parseMomentsEnv(process.env);
   const server = startMomentsServerFromEnv(process.env);
   const shutdown = (): void => {
