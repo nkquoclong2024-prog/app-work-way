@@ -22,21 +22,37 @@ function headerValue(req: IncomingMessage, name: string): string | undefined {
   return typeof raw === "string" ? raw : undefined;
 }
 
+function extractClientIp(req: IncomingMessage): string | undefined {
+  const forwarded = headerValue(req, "x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  const remote = req.socket.remoteAddress?.trim();
+  return remote || undefined;
+}
+
 function extractDeviceHeaders(req: IncomingMessage): Partial<DeviceHeaders> {
   const result: {
     deviceId?: string;
     appVersion?: string;
     attestation?: string;
+    attestationPlatform?: string;
     idempotencyKey?: string;
+    clientIp?: string;
   } = {};
   const deviceId = headerValue(req, "x-device-id");
   const appVersion = headerValue(req, "x-app-version");
   const attestation = headerValue(req, "x-app-attestation");
+  const attestationPlatform = headerValue(req, "x-attestation-platform");
   const idempotencyKey = headerValue(req, "idempotency-key");
+  const clientIp = extractClientIp(req);
   if (deviceId !== undefined) result.deviceId = deviceId;
   if (appVersion !== undefined) result.appVersion = appVersion;
   if (attestation !== undefined) result.attestation = attestation;
+  if (attestationPlatform !== undefined) result.attestationPlatform = attestationPlatform;
   if (idempotencyKey !== undefined) result.idempotencyKey = idempotencyKey;
+  if (clientIp !== undefined) result.clientIp = clientIp;
   return result;
 }
 
@@ -58,10 +74,21 @@ async function readRawBody(req: IncomingMessage, hardCapBytes: number): Promise<
 
 function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
   const payload = JSON.stringify(body);
-  res.writeHead(statusCode, {
+  const headers: Record<string, string> = {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
-  });
+  };
+  if (
+    statusCode === 429 &&
+    typeof body === "object" &&
+    body !== null &&
+    "retry_after_seconds" in body &&
+    typeof (body as { retry_after_seconds?: unknown }).retry_after_seconds === "number" &&
+    (body as { retry_after_seconds: number }).retry_after_seconds > 0
+  ) {
+    headers["retry-after"] = String((body as { retry_after_seconds: number }).retry_after_seconds);
+  }
+  res.writeHead(statusCode, headers);
   res.end(payload);
 }
 
@@ -120,7 +147,7 @@ async function handleRequest(
   const method = (req.method ?? "GET").toUpperCase();
   const url = new URL(req.url ?? "/", "http://localhost");
   const pathname = url.pathname;
-  const maxBytes = service.getCurrentRuntimeConfig().config.max_request_bytes;
+  const maxBytes = (await service.loadRuntimeConfig()).config.max_request_bytes;
 
   if (method === "GET" && (pathname === "/healthz" || pathname === "/readyz")) {
     sendJson(res, 200, {
@@ -228,7 +255,7 @@ async function handleRequest(
       sendJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON body." } satisfies CloudErrorResponse);
       return;
     }
-    const result = service.updateAdminRuntimeConfig(
+    const result = await service.updateAdminRuntimeConfig(
       headerValue(req, "authorization"),
       headerValue(req, "idempotency-key"),
       body,
@@ -256,7 +283,7 @@ async function handleRequest(
     if (modelVersion !== undefined) query.modelVersion = modelVersion;
     if (endpoint !== undefined) query.endpoint = endpoint;
 
-    const result = service.getAdminMetrics(headerValue(req, "authorization"), query);
+    const result = await service.getAdminMetrics(headerValue(req, "authorization"), query);
     sendJson(res, result.statusCode, result.body);
     return;
   }

@@ -1,15 +1,32 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  createPublicKey,
+  timingSafeEqual,
+  verify as verifySignature,
+  type JsonWebKey,
+} from "node:crypto";
 
 export interface AttestationVerificationResult {
   readonly valid: boolean;
   readonly reason?: string;
 }
 
+export interface AttestationVerificationContext {
+  readonly platform?: string;
+  readonly appVersion?: string;
+  readonly clientIp?: string;
+}
+
 /**
  * Verifies Android Play Integrity / iOS App Attest tokens bound to X-Device-Id (ADR-0003).
  */
 export interface AppAttestationVerifier {
-  verify(deviceId: string, token: string): Promise<AttestationVerificationResult> | AttestationVerificationResult;
+  verify(
+    deviceId: string,
+    token: string,
+    context?: AttestationVerificationContext,
+  ): Promise<AttestationVerificationResult> | AttestationVerificationResult;
 }
 
 export interface AdminPrincipal {
@@ -18,7 +35,7 @@ export interface AdminPrincipal {
 }
 
 export interface AdminAuthVerifier {
-  verify(authorizationHeader: string | undefined): AdminPrincipal | null;
+  verify(authorizationHeader: string | undefined): Promise<AdminPrincipal | null> | AdminPrincipal | null;
 }
 
 const UUID_REGEX =
@@ -94,4 +111,820 @@ export function createStaticAdminBearerVerifier(
       return tokens[rawToken] ?? null;
     },
   };
+}
+
+function constantTimeHexEqual(aHex: string, bHex: string): boolean {
+  const a = Buffer.from(aHex.trim().toLowerCase(), "utf8");
+  const b = Buffer.from(bHex.trim().toLowerCase(), "utf8");
+  return a.length > 0 && a.length === b.length && timingSafeEqual(a, b);
+}
+
+function isPlayIntegrityNonceBoundToDevice(nonce: string, deviceId: string): boolean {
+  const trimmed = nonce.trim();
+  if (!trimmed) return false;
+  const normalizedDeviceId = deviceId.trim().toLowerCase();
+  if (trimmed.toLowerCase() === normalizedDeviceId) {
+    return true;
+  }
+
+  const sha256Hex = createHash("sha256").update(normalizedDeviceId, "utf8").digest("hex");
+  const sha256B64Url = createHash("sha256").update(normalizedDeviceId, "utf8").digest("base64url");
+  if (trimmed.toLowerCase() === sha256Hex || trimmed === sha256B64Url) {
+    return true;
+  }
+
+  try {
+    const decoded = Buffer.from(trimmed, "base64url").toString("utf8").trim();
+    const decodedLower = decoded.toLowerCase();
+    if (decodedLower === normalizedDeviceId || decodedLower.startsWith(`${normalizedDeviceId}:`)) {
+      return true;
+    }
+    if (decoded.startsWith("{") && decoded.endsWith("}")) {
+      const parsed = JSON.parse(decoded) as Record<string, unknown>;
+      const bound = parsed["device_id"] ?? parsed["deviceId"];
+      if (typeof bound === "string" && bound.trim().toLowerCase() === normalizedDeviceId) {
+        return true;
+      }
+    }
+  } catch {
+    // Non-base64url or non-JSON nonce falls through to rejection.
+  }
+
+  return false;
+}
+
+export interface PlayIntegrityVerifierOptions {
+  readonly packageName: string;
+  readonly accessToken?: string;
+  readonly getAccessToken?: () => Promise<string> | string;
+  readonly allowedDeviceVerdicts?: readonly string[];
+  readonly allowedCertificateSha256Digests?: readonly string[];
+  readonly maxTokenAgeMs?: number;
+  readonly apiBaseUrl?: string;
+  readonly fetchImpl?: typeof fetch;
+  readonly clock?: () => Date;
+  readonly nonceMatcher?: (nonce: string, deviceId: string) => boolean;
+}
+
+interface PlayIntegrityDecodeResponse {
+  readonly tokenPayloadExternal?: {
+    readonly requestDetails?: {
+      readonly requestPackageName?: string;
+      readonly nonce?: string;
+      readonly timestampMillis?: string | number;
+    };
+    readonly appIntegrity?: {
+      readonly appRecognitionVerdict?: string;
+      readonly packageName?: string;
+      readonly certificateSha256Digest?: readonly string[];
+    };
+    readonly deviceIntegrity?: {
+      readonly deviceRecognitionVerdict?: readonly string[];
+    };
+  };
+}
+
+const DEFAULT_PLAY_DEVICE_VERDICTS: readonly string[] = [
+  "MEETS_DEVICE_INTEGRITY",
+  "MEETS_STRONG_INTEGRITY",
+];
+
+/**
+ * Verifies Android Google Play Integrity tokens via Google's decodeIntegrityToken API,
+ * validating packageName, PLAY_RECOGNIZED app verdict, device integrity verdict, token freshness,
+ * optional signing certificate digests, and nonce binding to X-Device-Id (ADR-0003).
+ */
+export class PlayIntegrityAttestationVerifier implements AppAttestationVerifier {
+  private readonly packageName: string;
+  private readonly getAccessToken: () => Promise<string> | string;
+  private readonly allowedDeviceVerdicts: ReadonlySet<string>;
+  private readonly allowedCertDigests: ReadonlySet<string>;
+  private readonly maxTokenAgeMs: number;
+  private readonly apiBaseUrl: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly clock: () => Date;
+  private readonly nonceMatcher: (nonce: string, deviceId: string) => boolean;
+
+  constructor(options: PlayIntegrityVerifierOptions) {
+    this.packageName = options.packageName.trim();
+    if (!this.packageName) {
+      throw new Error("PlayIntegrityAttestationVerifier requires a non-empty packageName.");
+    }
+    const tokenFn =
+      options.getAccessToken ??
+      (options.accessToken !== undefined ? () => options.accessToken ?? "" : null);
+    if (!tokenFn) {
+      throw new Error("PlayIntegrityAttestationVerifier requires accessToken or getAccessToken.");
+    }
+    this.getAccessToken = tokenFn;
+    this.allowedDeviceVerdicts = new Set(
+      options.allowedDeviceVerdicts ?? DEFAULT_PLAY_DEVICE_VERDICTS,
+    );
+    this.allowedCertDigests = new Set(options.allowedCertificateSha256Digests ?? []);
+    this.maxTokenAgeMs = options.maxTokenAgeMs ?? 5 * 60 * 1000;
+    this.apiBaseUrl = (options.apiBaseUrl ?? "https://playintegrity.googleapis.com").replace(
+      /\/+$/,
+      "",
+    );
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.clock = options.clock ?? (() => new Date());
+    this.nonceMatcher = options.nonceMatcher ?? isPlayIntegrityNonceBoundToDevice;
+  }
+
+  async verify(deviceId: string, token: string): Promise<AttestationVerificationResult> {
+    const trimmedToken = token.trim();
+    if (!trimmedToken || trimmedToken.startsWith("ww-attest.")) {
+      return { valid: false, reason: "Invalid Play Integrity token format." };
+    }
+
+    const accessToken = (await this.getAccessToken()).trim();
+    if (!accessToken) {
+      return { valid: false, reason: "Play Integrity verifier missing Google API access token." };
+    }
+
+    let response: Response;
+    try {
+      const endpoint = `${this.apiBaseUrl}/v1/${encodeURIComponent(this.packageName)}:decodeIntegrityToken`;
+      response = await this.fetchImpl(endpoint, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ integrity_token: trimmedToken }),
+      });
+    } catch {
+      return { valid: false, reason: "Play Integrity API request failed." };
+    }
+
+    if (!response.ok) {
+      return {
+        valid: false,
+        reason: `Play Integrity API returned HTTP ${response.status}.`,
+      };
+    }
+
+    let decoded: PlayIntegrityDecodeResponse;
+    try {
+      decoded = (await response.json()) as PlayIntegrityDecodeResponse;
+    } catch {
+      return { valid: false, reason: "Play Integrity API returned malformed JSON." };
+    }
+
+    const payload = decoded.tokenPayloadExternal;
+    const reqDetails = payload?.requestDetails;
+    const appIntegrity = payload?.appIntegrity;
+    const deviceIntegrity = payload?.deviceIntegrity;
+    if (!reqDetails || !appIntegrity || !deviceIntegrity) {
+      return { valid: false, reason: "Play Integrity payload missing required integrity blocks." };
+    }
+
+    if (
+      reqDetails.requestPackageName !== this.packageName ||
+      appIntegrity.packageName !== this.packageName
+    ) {
+      return { valid: false, reason: "Play Integrity packageName mismatch." };
+    }
+
+    if (appIntegrity.appRecognitionVerdict !== "PLAY_RECOGNIZED") {
+      return {
+        valid: false,
+        reason: `Play Integrity appRecognitionVerdict rejected (${appIntegrity.appRecognitionVerdict ?? "missing"}).`,
+      };
+    }
+
+    if (this.allowedCertDigests.size > 0) {
+      const certs = appIntegrity.certificateSha256Digest ?? [];
+      if (!certs.some((digest) => this.allowedCertDigests.has(digest))) {
+        return { valid: false, reason: "Play Integrity signing certificate digest mismatch." };
+      }
+    }
+
+    const deviceVerdicts = deviceIntegrity.deviceRecognitionVerdict ?? [];
+    if (!deviceVerdicts.some((verdict) => this.allowedDeviceVerdicts.has(verdict))) {
+      return {
+        valid: false,
+        reason: "Play Integrity deviceRecognitionVerdict failed integrity policy.",
+      };
+    }
+
+    if (reqDetails.timestampMillis !== undefined) {
+      const issuedMs = Number(reqDetails.timestampMillis);
+      const nowMs = this.clock().getTime();
+      if (!Number.isFinite(issuedMs) || nowMs - issuedMs > this.maxTokenAgeMs || issuedMs - nowMs > 60_000) {
+        return { valid: false, reason: "Play Integrity token timestamp expired or out of bounds." };
+      }
+    }
+
+    if (!reqDetails.nonce || !this.nonceMatcher(reqDetails.nonce, deviceId)) {
+      return { valid: false, reason: "Play Integrity nonce is not bound to X-Device-Id." };
+    }
+
+    return { valid: true };
+  }
+}
+
+export interface AppAttestVerifiedPayload {
+  readonly valid: boolean;
+  readonly keyId?: string;
+  readonly appIdHashHex?: string;
+  readonly teamId?: string;
+  readonly bundleId?: string;
+  readonly boundDeviceId?: string;
+  readonly counter?: number;
+  readonly environment?: "production" | "development";
+  readonly reason?: string;
+}
+
+export interface AppAttestAssertionDecoder {
+  verifyPayload(input: {
+    readonly deviceId: string;
+    readonly token: string;
+    readonly expectedTeamId: string;
+    readonly expectedBundleId: string;
+    readonly expectedAppIdHashHex: string;
+  }): Promise<AppAttestVerifiedPayload> | AppAttestVerifiedPayload;
+}
+
+export interface AppAttestVerifierOptions {
+  readonly teamId: string;
+  readonly bundleId: string;
+  readonly requireProductionEnvironment?: boolean;
+  readonly assertionDecoder?: AppAttestAssertionDecoder;
+}
+
+interface BuiltInAppAttestEnvelope {
+  readonly key_id?: unknown;
+  readonly device_id?: unknown;
+  readonly authenticator_data?: unknown;
+  readonly client_data?: unknown;
+  readonly signature?: unknown;
+  readonly public_key_jwk?: unknown;
+  readonly public_key_pem?: unknown;
+  readonly environment?: unknown;
+}
+
+function verifyBuiltInEs256AppAttestPayload(token: string): AppAttestVerifiedPayload {
+  let envelope: BuiltInAppAttestEnvelope;
+  try {
+    const raw = Buffer.from(token, "base64url").toString("utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed !== "object" || parsed === null) {
+      return { valid: false, reason: "App Attest envelope is not a JSON object." };
+    }
+    envelope = parsed as BuiltInAppAttestEnvelope;
+  } catch {
+    return { valid: false, reason: "Malformed App Attest payload encoding." };
+  }
+
+  const keyId = typeof envelope.key_id === "string" ? envelope.key_id.trim() : "";
+  const envelopeDeviceId = typeof envelope.device_id === "string" ? envelope.device_id.trim() : "";
+  const authDataB64 =
+    typeof envelope.authenticator_data === "string" ? envelope.authenticator_data.trim() : "";
+  const clientDataB64 =
+    typeof envelope.client_data === "string" ? envelope.client_data.trim() : "";
+  const signatureB64 = typeof envelope.signature === "string" ? envelope.signature.trim() : "";
+  const environment =
+    envelope.environment === "development"
+      ? "development"
+      : envelope.environment === "production" || envelope.environment === undefined
+        ? "production"
+        : null;
+
+  if (!keyId || !envelopeDeviceId || !authDataB64 || !clientDataB64 || !signatureB64 || !environment) {
+    return { valid: false, reason: "App Attest envelope missing required assertion fields." };
+  }
+
+  const authData = Buffer.from(authDataB64, "base64url");
+  if (authData.byteLength < 37) {
+    return { valid: false, reason: "App Attest authenticator_data must be at least 37 bytes." };
+  }
+  const appIdHashHex = authData.subarray(0, 32).toString("hex");
+  const counter = authData.readUInt32BE(33);
+
+  const clientDataBuf = Buffer.from(clientDataB64, "base64url");
+  let clientBoundDeviceId = envelopeDeviceId;
+  try {
+    const clientJson = JSON.parse(clientDataBuf.toString("utf8")) as Record<string, unknown>;
+    const clientDev = clientJson["device_id"] ?? clientJson["deviceId"];
+    if (typeof clientDev === "string" && clientDev.trim()) {
+      if (clientDev.trim().toLowerCase() !== envelopeDeviceId.toLowerCase()) {
+        return { valid: false, reason: "App Attest client_data device_id mismatch." };
+      }
+      clientBoundDeviceId = clientDev.trim();
+    }
+  } catch {
+    // Allow non-JSON opaque client_data only when UTF-8 equals device_id.
+    if (clientDataBuf.toString("utf8").trim().toLowerCase() !== envelopeDeviceId.toLowerCase()) {
+      return { valid: false, reason: "App Attest client_data is not bound to device_id." };
+    }
+  }
+
+  const sigBuf = Buffer.from(signatureB64, "base64url");
+  const clientDataHash = createHash("sha256").update(clientDataBuf).digest();
+  const signedPayload = Buffer.concat([authData, clientDataHash]);
+
+  try {
+    const publicKey =
+      typeof envelope.public_key_pem === "string" && envelope.public_key_pem.trim()
+        ? createPublicKey(envelope.public_key_pem)
+        : typeof envelope.public_key_jwk === "object" && envelope.public_key_jwk !== null
+          ? createPublicKey({
+              key: envelope.public_key_jwk as JsonWebKey,
+              format: "jwk",
+            })
+          : null;
+    if (!publicKey) {
+      return { valid: false, reason: "App Attest assertion missing verification public key." };
+    }
+    const ok = verifySignature(
+      "sha256",
+      signedPayload,
+      { key: publicKey, dsaEncoding: "ieee-p1363" },
+      sigBuf,
+    );
+    if (!ok) {
+      return { valid: false, reason: "App Attest ES256 assertion signature invalid." };
+    }
+  } catch {
+    return { valid: false, reason: "App Attest public key or signature verification failed." };
+  }
+
+  return {
+    valid: true,
+    keyId,
+    appIdHashHex,
+    boundDeviceId: clientBoundDeviceId,
+    counter,
+    environment,
+  };
+}
+
+/**
+ * Verifies Apple App Attest attestation/assertion payloads bound to X-Device-Id,
+ * enforcing App ID hash (sha256(teamId.bundleId)), production AAGUID environment,
+ * one-to-one keyId-to-device binding, and strictly increasing assertion counters (ADR-0003).
+ */
+export class AppAttestVerifier implements AppAttestationVerifier {
+  private readonly teamId: string;
+  private readonly bundleId: string;
+  private readonly expectedAppIdHashHex: string;
+  private readonly requireProductionEnvironment: boolean;
+  private readonly assertionDecoder: AppAttestAssertionDecoder | null;
+  private readonly keyBindings = new Map<string, { readonly deviceId: string; lastCounter: number }>();
+
+  constructor(options: AppAttestVerifierOptions) {
+    this.teamId = options.teamId.trim();
+    this.bundleId = options.bundleId.trim();
+    if (!this.teamId || !this.bundleId) {
+      throw new Error("AppAttestVerifier requires non-empty teamId and bundleId.");
+    }
+    this.expectedAppIdHashHex = createHash("sha256")
+      .update(`${this.teamId}.${this.bundleId}`, "utf8")
+      .digest("hex");
+    this.requireProductionEnvironment = options.requireProductionEnvironment ?? true;
+    this.assertionDecoder = options.assertionDecoder ?? null;
+  }
+
+  async verify(deviceId: string, token: string): Promise<AttestationVerificationResult> {
+    const trimmedToken = token.trim();
+    if (!trimmedToken || trimmedToken.startsWith("ww-attest.")) {
+      return { valid: false, reason: "Invalid Apple App Attest token format." };
+    }
+
+    const decoded = this.assertionDecoder
+      ? await this.assertionDecoder.verifyPayload({
+          deviceId,
+          token: trimmedToken,
+          expectedTeamId: this.teamId,
+          expectedBundleId: this.bundleId,
+          expectedAppIdHashHex: this.expectedAppIdHashHex,
+        })
+      : verifyBuiltInEs256AppAttestPayload(trimmedToken);
+
+    if (!decoded.valid) {
+      return { valid: false, reason: decoded.reason ?? "App Attest verification failed." };
+    }
+
+    if (this.requireProductionEnvironment && decoded.environment === "development") {
+      return { valid: false, reason: "Development App Attest environment rejected in production." };
+    }
+
+    const hasAppIdHash = typeof decoded.appIdHashHex === "string" && decoded.appIdHashHex.length > 0;
+    const hasTeamAndBundle =
+      typeof decoded.teamId === "string" &&
+      decoded.teamId.length > 0 &&
+      typeof decoded.bundleId === "string" &&
+      decoded.bundleId.length > 0;
+
+    if (!hasAppIdHash && !hasTeamAndBundle) {
+      return { valid: false, reason: "App Attest payload missing App ID / team+bundle binding." };
+    }
+    if (
+      hasAppIdHash &&
+      !constantTimeHexEqual(decoded.appIdHashHex ?? "", this.expectedAppIdHashHex)
+    ) {
+      return { valid: false, reason: "App Attest App ID hash mismatch (teamId.bundleId)." };
+    }
+    if (decoded.teamId !== undefined && decoded.teamId !== this.teamId) {
+      return { valid: false, reason: "App Attest teamId mismatch." };
+    }
+    if (decoded.bundleId !== undefined && decoded.bundleId !== this.bundleId) {
+      return { valid: false, reason: "App Attest bundleId mismatch." };
+    }
+
+    const normalizedDeviceId = deviceId.trim().toLowerCase();
+    if (!decoded.boundDeviceId || decoded.boundDeviceId.trim().toLowerCase() !== normalizedDeviceId) {
+      return { valid: false, reason: "App Attest assertion is not bound to X-Device-Id." };
+    }
+
+    const keyId = decoded.keyId?.trim() ?? "";
+    if (!keyId) {
+      return { valid: false, reason: "App Attest payload missing keyId." };
+    }
+
+    const existing = this.keyBindings.get(keyId);
+    if (existing && existing.deviceId !== normalizedDeviceId) {
+      return { valid: false, reason: "App Attest keyId is already bound to a different device." };
+    }
+    if (decoded.counter !== undefined) {
+      if (!Number.isInteger(decoded.counter) || decoded.counter < 0) {
+        return { valid: false, reason: "App Attest counter is invalid." };
+      }
+      if (existing && decoded.counter <= existing.lastCounter) {
+        return { valid: false, reason: "App Attest assertion counter replay detected." };
+      }
+      this.keyBindings.set(keyId, {
+        deviceId: normalizedDeviceId,
+        lastCounter: decoded.counter,
+      });
+    } else if (!existing) {
+      this.keyBindings.set(keyId, {
+        deviceId: normalizedDeviceId,
+        lastCounter: 0,
+      });
+    }
+
+    return { valid: true };
+  }
+}
+
+export interface CompositeProductionAttestationOptions {
+  readonly androidVerifier: AppAttestationVerifier;
+  readonly iosVerifier: AppAttestationVerifier;
+  readonly nodeEnv?: string;
+}
+
+/**
+ * Production App Attestation router dispatching X-Attestation-Platform (`android` | `ios`)
+ * to Google Play Integrity or Apple App Attest while unconditionally rejecting dev HMAC tokens.
+ */
+export class CompositeProductionAttestationVerifier implements AppAttestationVerifier {
+  private readonly androidVerifier: AppAttestationVerifier;
+  private readonly iosVerifier: AppAttestationVerifier;
+  private readonly nodeEnv: string;
+
+  constructor(options: CompositeProductionAttestationOptions) {
+    this.androidVerifier = options.androidVerifier;
+    this.iosVerifier = options.iosVerifier;
+    this.nodeEnv = (options.nodeEnv ?? process.env["NODE_ENV"] ?? "production").trim().toLowerCase();
+  }
+
+  async verify(
+    deviceId: string,
+    token: string,
+    context?: AttestationVerificationContext,
+  ): Promise<AttestationVerificationResult> {
+    const trimmed = token.trim();
+    if (trimmed.startsWith("ww-attest.")) {
+      return {
+        valid: false,
+        reason:
+          this.nodeEnv === "production"
+            ? "Dev HMAC ww-attest.* tokens are unconditionally rejected when NODE_ENV=production."
+            : "Dev HMAC ww-attest.* tokens are rejected by production attestation verifier.",
+      };
+    }
+
+    const platform = context?.platform?.trim().toLowerCase();
+    if (platform === "android") {
+      return this.androidVerifier.verify(deviceId, trimmed, context);
+    }
+    if (platform === "ios") {
+      return this.iosVerifier.verify(deviceId, trimmed, context);
+    }
+    return {
+      valid: false,
+      reason: "Missing or unsupported X-Attestation-Platform header (expected 'android' or 'ios').",
+    };
+  }
+}
+
+export interface JsonWebKeySet {
+  readonly keys: readonly Record<string, unknown>[];
+}
+
+export interface OidcJwksAdminAuthOptions {
+  readonly issuer: string;
+  readonly audience: string | readonly string[];
+  readonly jwksUri?: string;
+  readonly staticJwks?: JsonWebKeySet;
+  readonly roleClaim?: string;
+  readonly adminRoles?: readonly string[];
+  readonly moderatorRoles?: readonly string[];
+  readonly clockSkewSeconds?: number;
+  readonly jwksCacheTtlMs?: number;
+  readonly fetchImpl?: typeof fetch;
+  readonly clock?: () => Date;
+}
+
+const DEFAULT_ADMIN_ROLES: readonly string[] = ["admin", "wordway-admin"];
+const DEFAULT_MODERATOR_ROLES: readonly string[] = ["moderator", "wordway-moderator"];
+
+function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
+  try {
+    const raw = Buffer.from(segment, "base64url").toString("utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractStringValues(raw: unknown): string[] {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (Array.isArray(raw)) {
+    const out: string[] = [];
+    for (const item of raw) {
+      if (typeof item === "string" && item.trim()) {
+        out.push(item.trim());
+      }
+    }
+    return out;
+  }
+  return [];
+}
+
+function isJwkCompatible(jwk: Record<string, unknown>, alg: "RS256" | "ES256", kid?: string): boolean {
+  if (kid !== undefined && jwk["kid"] !== kid) {
+    return false;
+  }
+  if (jwk["use"] !== undefined && jwk["use"] !== "sig") {
+    return false;
+  }
+  if (jwk["alg"] !== undefined && jwk["alg"] !== alg) {
+    return false;
+  }
+  if (alg === "RS256") {
+    return jwk["kty"] === "RSA";
+  }
+  return jwk["kty"] === "EC" && jwk["crv"] === "P-256";
+}
+
+/**
+ * Verifies OIDC/SSO Bearer JWTs (RS256 / ES256) against a remote JWKS endpoint or static JWKS,
+ * validating iss, aud, exp, nbf, signature via Node crypto.createPublicKey(JWK), and mapping
+ * role/roles/groups claims to canonical ADMIN or MODERATOR principals (F-42, PRD §5.4).
+ */
+export class OidcJwksAdminAuthVerifier implements AdminAuthVerifier {
+  private readonly issuer: string;
+  private readonly audiences: ReadonlySet<string>;
+  private readonly jwksUri: string | null;
+  private readonly staticJwks: JsonWebKeySet | null;
+  private readonly roleClaim: string | null;
+  private readonly adminRoles: ReadonlySet<string>;
+  private readonly moderatorRoles: ReadonlySet<string>;
+  private readonly clockSkewSeconds: number;
+  private readonly jwksCacheTtlMs: number;
+  private readonly fetchImpl: typeof fetch;
+  private readonly clock: () => Date;
+
+  private cachedKeys: readonly Record<string, unknown>[] | null = null;
+  private cacheExpiresAtMs = 0;
+
+  constructor(options: OidcJwksAdminAuthOptions) {
+    this.issuer = options.issuer.trim();
+    if (!this.issuer) {
+      throw new Error("OidcJwksAdminAuthVerifier requires a non-empty issuer.");
+    }
+    const audList = (
+      Array.isArray(options.audience) ? options.audience : [options.audience]
+    )
+      .map((a) => a.trim())
+      .filter((a) => a.length > 0);
+    if (audList.length === 0) {
+      throw new Error("OidcJwksAdminAuthVerifier requires at least one audience.");
+    }
+    this.audiences = new Set(audList);
+    this.jwksUri = options.jwksUri?.trim() || null;
+    this.staticJwks = options.staticJwks ?? null;
+    if (!this.jwksUri && !this.staticJwks) {
+      throw new Error("OidcJwksAdminAuthVerifier requires either jwksUri or staticJwks.");
+    }
+    this.roleClaim = options.roleClaim?.trim() || null;
+    this.adminRoles = new Set(
+      (options.adminRoles ?? DEFAULT_ADMIN_ROLES).map((r) => r.trim().toLowerCase()),
+    );
+    this.moderatorRoles = new Set(
+      (options.moderatorRoles ?? DEFAULT_MODERATOR_ROLES).map((r) => r.trim().toLowerCase()),
+    );
+    this.clockSkewSeconds = options.clockSkewSeconds ?? 30;
+    this.jwksCacheTtlMs = options.jwksCacheTtlMs ?? 5 * 60 * 1000;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.clock = options.clock ?? (() => new Date());
+  }
+
+  private async loadJwks(forceRefresh: boolean): Promise<readonly Record<string, unknown>[]> {
+    if (this.staticJwks) {
+      return this.staticJwks.keys;
+    }
+    const nowMs = this.clock().getTime();
+    if (!forceRefresh && this.cachedKeys && nowMs < this.cacheExpiresAtMs) {
+      return this.cachedKeys;
+    }
+    if (!this.jwksUri) {
+      return [];
+    }
+    try {
+      const res = await this.fetchImpl(this.jwksUri, {
+        method: "GET",
+        headers: { accept: "application/json" },
+      });
+      if (!res.ok) {
+        return this.cachedKeys ?? [];
+      }
+      const parsed = (await res.json()) as { keys?: unknown };
+      if (!Array.isArray(parsed.keys)) {
+        return this.cachedKeys ?? [];
+      }
+      const validKeys = parsed.keys.filter(
+        (k): k is Record<string, unknown> =>
+          typeof k === "object" && k !== null && !Array.isArray(k),
+      );
+      this.cachedKeys = validKeys;
+      this.cacheExpiresAtMs = nowMs + this.jwksCacheTtlMs;
+      return validKeys;
+    } catch {
+      return this.cachedKeys ?? [];
+    }
+  }
+
+  private verifyWithKeys(
+    keys: readonly Record<string, unknown>[],
+    alg: "RS256" | "ES256",
+    kid: string | undefined,
+    signingInput: Buffer,
+    signatureBuf: Buffer,
+  ): boolean {
+    if (alg === "ES256" && signatureBuf.byteLength !== 64) {
+      return false;
+    }
+    for (const jwk of keys) {
+      if (!isJwkCompatible(jwk, alg, kid)) {
+        continue;
+      }
+      try {
+        const publicKey = createPublicKey({
+          key: jwk as JsonWebKey,
+          format: "jwk",
+        });
+        const ok =
+          alg === "ES256"
+            ? verifySignature(
+                "sha256",
+                signingInput,
+                { key: publicKey, dsaEncoding: "ieee-p1363" },
+                signatureBuf,
+              )
+            : verifySignature("sha256", signingInput, publicKey, signatureBuf);
+        if (ok) {
+          return true;
+        }
+      } catch {
+        // Try next candidate key.
+      }
+    }
+    return false;
+  }
+
+  private resolveRole(payload: Record<string, unknown>): "ADMIN" | "MODERATOR" | null {
+    const rawValues = this.roleClaim
+      ? extractStringValues(payload[this.roleClaim])
+      : [
+          ...extractStringValues(payload["role"]),
+          ...extractStringValues(payload["roles"]),
+          ...extractStringValues(payload["groups"]),
+        ];
+
+    const normalized = rawValues.map((v) => v.toLowerCase());
+    const hasAdmin = normalized.some((v) => this.adminRoles.has(v));
+    const hasModerator = normalized.some((v) => this.moderatorRoles.has(v));
+    if (hasAdmin && hasModerator) {
+      // Enforce strict separation of duties between ADMIN and MODERATOR (PRD §5.4).
+      return null;
+    }
+    if (hasAdmin) return "ADMIN";
+    if (hasModerator) return "MODERATOR";
+    return null;
+  }
+
+  async verify(authorizationHeader: string | undefined): Promise<AdminPrincipal | null> {
+    if (!authorizationHeader) {
+      return null;
+    }
+    const prefix = "Bearer ";
+    if (!authorizationHeader.startsWith(prefix)) {
+      return null;
+    }
+    const jwt = authorizationHeader.slice(prefix.length).trim();
+    const parts = jwt.split(".");
+    if (parts.length !== 3) {
+      return null;
+    }
+    const [headerB64, payloadB64, sigB64] = parts;
+    if (!headerB64 || !payloadB64 || !sigB64) {
+      return null;
+    }
+
+    const header = decodeBase64UrlJson(headerB64);
+    const payload = decodeBase64UrlJson(payloadB64);
+    if (!header || !payload) {
+      return null;
+    }
+
+    const alg = header["alg"];
+    if (alg !== "RS256" && alg !== "ES256") {
+      return null;
+    }
+    const kid = typeof header["kid"] === "string" && header["kid"].trim() ? header["kid"].trim() : undefined;
+
+    // Validate iss, aud, exp, nbf strictly.
+    if (payload["iss"] !== this.issuer) {
+      return null;
+    }
+
+    const tokenAudiences = extractStringValues(payload["aud"]);
+    if (!tokenAudiences.some((aud) => this.audiences.has(aud))) {
+      return null;
+    }
+
+    const exp = payload["exp"];
+    if (typeof exp !== "number" || !Number.isFinite(exp)) {
+      return null;
+    }
+    const nowSec = Math.floor(this.clock().getTime() / 1000);
+    if (nowSec > exp + this.clockSkewSeconds) {
+      return null;
+    }
+
+    const nbf = payload["nbf"];
+    if (nbf !== undefined) {
+      if (typeof nbf !== "number" || !Number.isFinite(nbf)) {
+        return null;
+      }
+      if (nowSec + this.clockSkewSeconds < nbf) {
+        return null;
+      }
+    }
+
+    const subjectRaw =
+      typeof payload["email"] === "string" && payload["email"].trim()
+        ? payload["email"].trim()
+        : typeof payload["sub"] === "string" && payload["sub"].trim()
+          ? payload["sub"].trim()
+          : "";
+    if (!subjectRaw) {
+      return null;
+    }
+
+    const role = this.resolveRole(payload);
+    if (!role) {
+      return null;
+    }
+
+    const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, "utf8");
+    const signatureBuf = Buffer.from(sigB64, "base64url");
+
+    let keys = await this.loadJwks(false);
+    let verified = this.verifyWithKeys(keys, alg, kid, signingInput, signatureBuf);
+    if (!verified && this.jwksUri && !this.staticJwks) {
+      // Handle OIDC signing key rotation cleanly with one forced JWKS refresh.
+      keys = await this.loadJwks(true);
+      verified = this.verifyWithKeys(keys, alg, kid, signingInput, signatureBuf);
+    }
+
+    if (!verified) {
+      return null;
+    }
+
+    return {
+      subject: subjectRaw,
+      role,
+    };
+  }
 }
