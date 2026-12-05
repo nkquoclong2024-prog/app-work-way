@@ -207,11 +207,26 @@ def check_glossary_bans(errors: list[str]) -> None:
     ]
     allowed_exts = {".kt", ".sq", ".ts", ".py", ".yaml", ".yml", ".json"}
     banned_literals = [
-        (re.compile(r"\b(?:LanguagePair|languagePair|language_pair)\b"), "Use Track languages (GLOSSARY avoids LanguagePair)"),
-        (re.compile(r"\b(?:UserProfile|AccountProfile|user_profile)\b"), "Use Account / AccountSummary (GLOSSARY avoids UserProfile)"),
-        (re.compile(r"\b(?:Flashcard|VocabularyItem)\b"), "Use Card (GLOSSARY avoids Flashcard/VocabularyItem)"),
-        (re.compile(r"\b(?:is_user_edited|isUserEdited)\b"), "Use is_learner_edited / isLearnerEdited (GLOSSARY avoids User)"),
-        (re.compile(r"\bWORD_CHECK_(?:PASS|FAIL)\b"), "WordCheck never produces a Band (GLOSSARY.md)"),
+        (
+            re.compile(r"\b(?:LanguagePair|languagePair|language_pair)\b"),
+            "Use Track languages (GLOSSARY avoids LanguagePair)",
+        ),
+        (
+            re.compile(r"\b(?:UserProfile|AccountProfile|user_profile)\b"),
+            "Use Account / AccountSummary (GLOSSARY avoids UserProfile)",
+        ),
+        (
+            re.compile(r"\b(?:Flashcard|VocabularyItem)\b"),
+            "Use Card (GLOSSARY avoids Flashcard/VocabularyItem)",
+        ),
+        (
+            re.compile(r"\b(?:is_user_edited|isUserEdited)\b"),
+            "Use is_learner_edited / isLearnerEdited (GLOSSARY avoids User)",
+        ),
+        (
+            re.compile(r"\bWORD_CHECK_(?:PASS|FAIL)\b"),
+            "WordCheck never produces a Band (GLOSSARY.md)",
+        ),
     ]
     # Only ProcessingMode may use "*Mode" / "*_mode" in domain/contract/inference identifiers
     non_processing_camel_mode = re.compile(r"\b([A-Z][A-Za-z0-9]*Mode)\b")
@@ -232,16 +247,20 @@ def check_glossary_bans(errors: list[str]) -> None:
             for lineno, line in enumerate(lines, start=1):
                 for pat, reason in banned_literals:
                     if pat.search(line):
-                        errors.append(f"[glossary-ban] {rel}:{lineno}: {reason} -> `{line.strip()}`")
+                        errors.append(
+                            f"[glossary-ban] {rel}:{lineno}: {reason} -> `{line.strip()}`"
+                        )
                 for m in non_processing_camel_mode.finditer(line):
                     if m.group(1) not in allowed_camel_modes:
                         errors.append(
-                            f"[glossary-ban] {rel}:{lineno}: `{m.group(1)}` violates ProcessingMode-only 'mode' rule"
+                            f"[glossary-ban] {rel}:{lineno}: `{m.group(1)}` "
+                            "violates ProcessingMode-only 'mode' rule"
                         )
                 for m in non_processing_snake_mode.finditer(line):
                     if m.group(1) not in allowed_snake_modes:
                         errors.append(
-                            f"[glossary-ban] {rel}:{lineno}: `{m.group(1)}` violates ProcessingMode-only 'mode' rule"
+                            f"[glossary-ban] {rel}:{lineno}: `{m.group(1)}` "
+                            "violates ProcessingMode-only 'mode' rule"
                         )
 
 
@@ -270,20 +289,21 @@ def check_seam1_no_internal_core_test_calls(errors: list[str]) -> None:
             continue
         for kt_file in sorted(test_dir.rglob("*Test.kt")):
             rel = kt_file.relative_to(ROOT)
-            for lineno, line in enumerate(kt_file.read_text(encoding="utf-8").splitlines(), start=1):
+            file_lines = kt_file.read_text(encoding="utf-8").splitlines()
+            for lineno, line in enumerate(file_lines, start=1):
                 if fun_pat:
                     m = fun_pat.search(line)
                     if m:
                         errors.append(
-                            f"[seam1-boundary] {rel}:{lineno}: test calls internal WordwayCore.{m.group(1)}(); "
-                            "drive Seam 1 tests strictly through public APIs"
+                            f"[seam1-boundary] {rel}:{lineno}: test calls internal "
+                            f"WordwayCore.{m.group(1)}(); drive Seam 1 tests through public APIs"
                         )
                 if prop_pat:
                     m = prop_pat.search(line)
                     if m:
                         errors.append(
-                            f"[seam1-boundary] {rel}:{lineno}: test accesses internal WordwayCore.{m.group(1)}; "
-                            "drive Seam 1 tests strictly through public APIs"
+                            f"[seam1-boundary] {rel}:{lineno}: test accesses internal "
+                            f"WordwayCore.{m.group(1)}; drive Seam 1 tests through public APIs"
                         )
 
 

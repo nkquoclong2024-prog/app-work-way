@@ -1,0 +1,270 @@
+import SwiftUI
+import WordwayShared
+
+struct WordwayRootView: View {
+    @ObservedObject var store: WordwayStore
+
+    var body: some View {
+        TabView {
+            AskTabView(store: store)
+                .tabItem { Label("Hỏi đáp", systemImage: "camera.viewfinder") }
+
+            CollectionTabView(store: store)
+                .tabItem { Label("Thẻ", systemImage: "rectangle.stack") }
+
+            ReviewTabView(store: store)
+                .tabItem { Label("Ôn tập", systemImage: "brain.head.profile") }
+
+            PacksSettingsTabView(store: store)
+                .tabItem { Label("Gói & Cài đặt", systemImage: "slider.horizontal.3") }
+        }
+    }
+}
+
+struct AskTabView: View {
+    @ObservedObject var store: WordwayStore
+    @State private var questionText: String = "Cái cốc này tiếng Anh gọi là gì?"
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Tình huống Demo ngoại tuyến (F-30)") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack {
+                            ForEach(OfflineDemoBundle.shared.demoPrompts, id: \.id) { fixture in
+                                Button(fixture.title) {
+                                    store.selectedPhotoUri = fixture.photoUri
+                                    questionText = fixture.questionText
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                }
+
+                Section("Câu hỏi (F-04)") {
+                    TextField("Nhập câu hỏi...", text: $questionText)
+                    Button(store.isStreaming ? "Đang suy luận..." : "Hỏi Wordway") {
+                        store.streamAsk(questionText: questionText)
+                    }
+                    .disabled(store.isStreaming)
+                }
+
+                if let notice = store.statusNotice {
+                    Section { Text(notice).font(.footnote) }
+                }
+
+                if !store.streamedSegments.isEmpty {
+                    Section("Phản hồi song ngữ (F-08)") {
+                        ForEach(store.streamedSegments, id: \.seq) { seg in
+                            Text("[\(seg.lang.isoCode)] \(seg.text)")
+                        }
+                        if let resp = store.completedResponse {
+                            HStack {
+                                Button("Nghe lại") { store.tts.speakResponse(resp, slow: false) }
+                                Button("Đọc chậm") { store.tts.speakResponse(resp, slow: true) }
+                                Button("Dừng") { store.tts.stop() }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+
+                if !store.candidates.isEmpty {
+                    Section("Thẻ ứng viên (F-21)") {
+                        ForEach(store.candidates, id: \.canonicalTerm) { candidate in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("\(candidate.term) • \(candidate.difficulty.name)")
+                                    .font(.headline)
+                                Text(candidate.phonetic).font(.caption)
+                                Text("Nghĩa: \(candidate.sense)")
+                                Text("VD: \(candidate.example.target)").font(.footnote)
+                                Button("Lưu thẻ") { store.saveCandidate(candidate) }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Wordway (\(store.uiState.processingMode.name))")
+        }
+    }
+}
+
+struct CollectionTabView: View {
+    @ObservedObject var store: WordwayStore
+    @State private var manualTerm: String = ""
+    @State private var manualSense: String = ""
+
+    var body: some View {
+        NavigationStack {
+            let cards = store.viewModel.collection(filter: CollectionFilter(tripId: nil, topicId: nil, mastery: nil, completeness: nil))
+            List {
+                Section("Tạo thẻ tay (ManualCard — F-22)") {
+                    TextField("Từ vựng", text: $manualTerm)
+                    TextField("Nghĩa tiếng Việt", text: $manualSense)
+                    Button("Lưu thẻ tay") {
+                        _ = store.viewModel.createManualCard(
+                            input: ManualCardInput(
+                                term: manualTerm,
+                                sense: manualSense,
+                                partOfSpeech: PartOfSpeech.noun,
+                                phonetic: nil,
+                                example: nil,
+                                topicName: "General",
+                                tripId: nil,
+                                difficulty: Difficulty.a2,
+                                photoUri: nil
+                            ),
+                            resolution: DuplicateResolutionPromptOnSenseMismatch.shared
+                        )
+                        manualTerm = ""
+                        manualSense = ""
+                    }
+                }
+
+                Section("Bộ sưu tập (\(store.uiState.savedCardCount) thẻ)") {
+                    ForEach(cards, id: \.id) { card in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(card.term) • \(card.mastery.name)").font(.headline)
+                            Text(card.sense ?? "").font(.subheadline)
+                            Text("Nguồn: \(card.origin.name) • Ảnh: \(card.photos.count)")
+                                .font(.caption)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Bộ sưu tập")
+        }
+    }
+}
+
+struct ReviewTabView: View {
+    @ObservedObject var store: WordwayStore
+    @State private var revealed: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            let queue = store.viewModel.reviewQueue(limit: nil)
+            VStack(spacing: 16) {
+                Text("Chuỗi ngày học: \(store.uiState.streakCount) ngày • Đến hạn: \(queue.count)")
+                    .font(.subheadline)
+
+                if let card = queue.first {
+                    VStack(spacing: 10) {
+                        Text(card.term).font(.largeTitle.bold())
+                        if revealed {
+                            if let phonetic = card.phonetic, !phonetic.isEmpty {
+                                Text(phonetic).font(.caption)
+                            }
+                            Text("Nghĩa: \(card.sense ?? "")").font(.title3)
+                            HStack(spacing: 12) {
+                                Button("Quên — Ôn lại") {
+                                    _ = store.viewModel.recordRecall(
+                                        cardId: card.id,
+                                        source: RecallSource.review,
+                                        passed: false
+                                    )
+                                    revealed = false
+                                }
+                                .buttonStyle(.bordered)
+
+                                Button("Nhớ rồi") {
+                                    _ = store.viewModel.recordRecall(
+                                        cardId: card.id,
+                                        source: RecallSource.review,
+                                        passed: true
+                                    )
+                                    revealed = false
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                        } else {
+                            Button("Hiện đáp án") { revealed = true }
+                                .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .padding()
+                } else {
+                    Text("Hiện không có thẻ đến hạn ôn tập.")
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("Ôn tập FSRS-5")
+        }
+    }
+}
+
+struct PacksSettingsTabView: View {
+    @ObservedObject var store: WordwayStore
+    @State private var showCloudConsentAlert: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Đánh giá thiết bị (F-32/F-33)") {
+                    Text("Nhóm: \(store.uiState.deviceTier?.name ?? "Chưa đo") • Đề xuất: \(store.uiState.recommendedProcessingMode.name)")
+                    if let assessment = store.uiState.deviceAssessment {
+                        Text("RAM: \(assessment.capabilities.totalRamMb) MB • Jetsam: \(assessment.capabilities.availableMemoryMb) MB")
+                            .font(.caption)
+                    }
+                }
+
+                Section("Chế độ xử lý (ProcessingMode)") {
+                    Button("Chuyển sang OFFLINE") {
+                        store.viewModel.selectProcessingMode(mode: ProcessingMode.offline)
+                    }
+                    Button("Chuyển sang CLOUD (cần đồng ý F-34)") {
+                        if store.uiState.isCloudConsentActive {
+                            store.viewModel.selectProcessingMode(mode: ProcessingMode.cloud)
+                        } else {
+                            showCloudConsentAlert = true
+                        }
+                    }
+                }
+
+                Section("Gói mô hình 3 lớp (F-27)") {
+                    ForEach(store.uiState.modelPackCatalog, id: \.descriptor.id) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(entry.descriptor.displayName).font(.subheadline.bold())
+                            Text("\(entry.descriptor.tier.name) • \(entry.status.name)")
+                                .font(.caption)
+                            HStack {
+                                Button("Tải (Wi-Fi)") {
+                                    _ = store.viewModel.startModelPackDownload(
+                                        packId: entry.descriptor.id,
+                                        freeStorageBytes: store.freeStorageBytes(),
+                                        networkPolicy: NetworkPolicy(isOnWifi: true, allowCellularDownload: false)
+                                    )
+                                }
+                                Button("Xác nhận cài") {
+                                    _ = store.viewModel.completeModelPackDownload(
+                                        packId: entry.descriptor.id,
+                                        actualChecksumSha256: entry.descriptor.checksumSha256
+                                    )
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Gói & Cài đặt")
+            .alert("Đồng ý xử lý Cloud (F-34)", isPresented: $showCloudConsentAlert) {
+                Button("Đồng ý & bật Cloud") {
+                    store.viewModel.recordConsent(
+                        type: ConsentType.cloudProcessing,
+                        decision: ConsentDecision.granted,
+                        policyVersion: WordwayCore.companion.DEFAULT_CONSENT_POLICY_VERSION
+                    )
+                    store.viewModel.selectProcessingMode(mode: ProcessingMode.cloud)
+                }
+                Button("Giữ Offline", role: .cancel) {}
+            } message: {
+                Text("Ảnh đã nén và âm thanh câu hỏi được gửi tạm tới máy chủ stateless để trả lời và bị xóa ngay sau phản hồi.")
+            }
+        }
+    }
+}

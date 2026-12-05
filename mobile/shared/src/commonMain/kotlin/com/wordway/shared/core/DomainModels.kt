@@ -3,6 +3,8 @@ package com.wordway.shared.core
 import com.wordway.shared.core.cards.Trip
 import com.wordway.shared.core.engine.EngineFailure
 import com.wordway.shared.core.engine.QueuedAsk
+import com.wordway.shared.core.packs.DeviceAssessment
+import com.wordway.shared.core.packs.ModelPackEntry
 import com.wordway.shared.core.streak.StreakState
 import kotlinx.serialization.Serializable
 
@@ -125,6 +127,24 @@ sealed interface CoreError {
         val reason: String,
     ) : CoreError
 
+    data class ModelPackNotFound(
+        val packId: String,
+    ) : CoreError
+
+    data class WifiRequiredForModelPack(
+        val packId: String,
+    ) : CoreError
+
+    data class InsufficientStorageForModelPack(
+        val packId: String,
+        val requiredBytes: Long,
+        val availableBytes: Long,
+    ) : CoreError
+
+    data class ModelPackChecksumMismatch(
+        val packId: String,
+    ) : CoreError
+
     data object NoActiveTrack : CoreError
 
     data object EngineNotConfigured : CoreError
@@ -227,7 +247,9 @@ data class WordwayUiState(
     val activeTrack: Track?,
     val activeConsents: Set<ConsentType>,
     val recommendedProcessingMode: ProcessingMode,
+    val deviceAssessment: DeviceAssessment? = null,
     val modelPacks: List<ModelPack> = emptyList(),
+    val modelPackCatalog: List<ModelPackEntry> = emptyList(),
     val queuedAsks: List<QueuedAsk> = emptyList(),
     val lastError: CoreError? = null,
     val activeTrip: Trip? = null,
@@ -236,6 +258,12 @@ data class WordwayUiState(
     val dueReviewCount: Int = 0,
     val streak: StreakState = StreakState(),
 ) {
+    val isOfflineCoreReady: Boolean
+        get() =
+            modelPacks.any {
+                it.tier == ModelPackTier.CORE_OFFLINE && it.status == ModelPackStatus.INSTALLED
+            }
+
     val isCloudConsentActive: Boolean
         get() = ConsentType.CLOUD_PROCESSING in activeConsents
 

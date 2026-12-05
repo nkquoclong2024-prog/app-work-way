@@ -1,6 +1,7 @@
 package com.wordway.shared.core
 
 import com.wordway.shared.core.engine.Engine
+import com.wordway.shared.core.engine.LocalEngine
 import com.wordway.shared.db.createNativeSqlDriver
 
 object WordwayIosFactory {
@@ -19,5 +20,11 @@ object WordwayIosFactory {
     ): WordwayViewModel =
         WordwayViewModel(
             core = createCore(databaseName = databaseName, engine = engine),
+        )
+
+    fun createOfflineDemoViewModel(databaseName: String = "wordway.db"): WordwayViewModel =
+        createViewModel(
+            databaseName = databaseName,
+            engine = LocalEngine.demo(),
         )
 }

@@ -31,6 +31,13 @@ import com.wordway.shared.core.engine.QueuedAsk
 import com.wordway.shared.core.engine.ScenarioSession
 import com.wordway.shared.core.engine.ScenarioSessionStatus
 import com.wordway.shared.core.engine.StoredResponse
+import com.wordway.shared.core.packs.DeviceAssessment
+import com.wordway.shared.core.packs.DeviceCapabilities
+import com.wordway.shared.core.packs.DeviceTierClassifier
+import com.wordway.shared.core.packs.DeviceTierThresholds
+import com.wordway.shared.core.packs.ModelPackEntry
+import com.wordway.shared.core.packs.ModelPackManager
+import com.wordway.shared.core.packs.NetworkPolicy
 import com.wordway.shared.core.review.PronunciationAttemptOutcome
 import com.wordway.shared.core.review.PronunciationAttemptRecord
 import com.wordway.shared.core.review.RecallOutcome
@@ -76,6 +83,8 @@ class WordwayCore(
     private val cardManager: CardManager
     private val reviewScheduler: ReviewScheduler
     private val askCoordinator: AskEngineCoordinator
+    private val modelPackManager: ModelPackManager
+    private var latestDeviceAssessment: DeviceAssessment? = null
     private val stateListeners = mutableListOf<(WordwayUiState) -> Unit>()
     private val _state: MutableStateFlow<WordwayUiState>
     val state: StateFlow<WordwayUiState>
@@ -129,6 +138,14 @@ class WordwayCore(
                         is CoreResult.Failure -> null
                     }
                 },
+                refreshState = { refreshState() },
+            )
+        modelPackManager =
+            ModelPackManager(
+                database = database,
+                learnerId = learnerId,
+                clock = clock,
+                currentPacks = { loadPersistedModelPacks(learnerId) },
                 refreshState = { refreshState() },
             )
         _state = MutableStateFlow(loadUiState())
@@ -379,6 +396,63 @@ class WordwayCore(
     }
 
     fun modelPacks(): List<ModelPack> = _state.value.modelPacks
+
+    fun assessDevice(
+        capabilities: DeviceCapabilities,
+        thresholds: DeviceTierThresholds = DeviceTierThresholds.DEFAULT,
+    ): DeviceAssessment {
+        val assessment = DeviceTierClassifier.assess(capabilities = capabilities, thresholds = thresholds)
+        latestDeviceAssessment = assessment
+        recordDeviceTier(
+            tier = assessment.tier,
+            offlineBenchmarkPassed = assessment.offlineBenchmarkPassed,
+        )
+        return assessment
+    }
+
+    fun modelPackCatalog(): List<ModelPackEntry> = modelPackManager.catalog()
+
+    fun startModelPackDownload(
+        packId: String,
+        freeStorageBytes: Long,
+        networkPolicy: NetworkPolicy = NetworkPolicy(isOnWifi = true),
+    ): CoreResult<ModelPack> =
+        modelPackManager.startDownload(
+            packId = packId,
+            freeStorageBytes = freeStorageBytes,
+            networkPolicy = networkPolicy,
+        )
+
+    fun updateModelPackProgress(
+        packId: String,
+        downloadedBytes: Long,
+    ): CoreResult<ModelPack> =
+        modelPackManager.updateDownloadProgress(
+            packId = packId,
+            downloadedBytes = downloadedBytes,
+        )
+
+    fun pauseModelPackDownload(packId: String): CoreResult<ModelPack> = modelPackManager.pauseDownload(packId)
+
+    fun completeModelPackDownload(
+        packId: String,
+        actualChecksumSha256: String,
+    ): CoreResult<ModelPack> =
+        modelPackManager.completeDownload(
+            packId = packId,
+            actualChecksumSha256 = actualChecksumSha256,
+        )
+
+    fun failModelPackDownload(packId: String): CoreResult<ModelPack> = modelPackManager.failDownload(packId)
+
+    fun removeModelPack(packId: String): CoreResult<Unit> = modelPackManager.removePack(packId)
+
+    fun isOfflineCoreReady(): Boolean = modelPackManager.isOfflineCoreReady()
+
+    fun isTargetLanguagePackReady(targetLanguage: TargetLanguage): Boolean =
+        modelPackManager.isTargetLanguagePackReady(targetLanguage)
+
+    fun isPronunciationPamReady(): Boolean = modelPackManager.isPronunciationPamReady()
 
     fun upsertModelPack(
         id: String,
@@ -907,11 +981,8 @@ class WordwayCore(
                         .executeAsOneOrNull()
                         ?.decision == ConsentDecision.GRANTED.name
                 }.toSet()
-        val modelPacks =
-            database.modelPacksQueries
-                .selectModelPacksByLearner(learner.id)
-                .executeAsList()
-                .map { it.toDomain() }
+        val modelPacks = loadPersistedModelPacks(learner.id)
+        val modelPackCatalog = modelPackManager.catalog()
         val queuedAsks = askCoordinator.loadActiveQueuedAsks()
 
         val activeTrackId = activeTrack?.id
@@ -927,7 +998,9 @@ class WordwayCore(
             activeTrack = activeTrack,
             activeConsents = activeConsents,
             recommendedProcessingMode = learner.recommendedProcessingMode,
+            deviceAssessment = latestDeviceAssessment,
             modelPacks = modelPacks,
+            modelPackCatalog = modelPackCatalog,
             queuedAsks = queuedAsks,
             activeTrip = activeTrip,
             savedCardCount = savedCardCount,
@@ -936,6 +1009,12 @@ class WordwayCore(
             streak = streak,
         )
     }
+
+    private fun loadPersistedModelPacks(targetLearnerId: String): List<ModelPack> =
+        database.modelPacksQueries
+            .selectModelPacksByLearner(targetLearnerId)
+            .executeAsList()
+            .map { it.toDomain() }
 
     private fun resolveTrackForEngine(trackId: String?): CoreResult<Track> {
         if (trackId == null) {

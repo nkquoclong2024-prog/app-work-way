@@ -24,6 +24,11 @@ import com.wordway.shared.core.engine.AskSubmissionOutcome
 import com.wordway.shared.core.engine.DrainQueuedAsksResult
 import com.wordway.shared.core.engine.PronunciationAssessmentContract
 import com.wordway.shared.core.engine.ScenarioSession
+import com.wordway.shared.core.packs.DeviceAssessment
+import com.wordway.shared.core.packs.DeviceCapabilities
+import com.wordway.shared.core.packs.DeviceTierThresholds
+import com.wordway.shared.core.packs.ModelPackEntry
+import com.wordway.shared.core.packs.NetworkPolicy
 import com.wordway.shared.core.review.PronunciationAttemptOutcome
 import com.wordway.shared.core.review.PronunciationAttemptRecord
 import com.wordway.shared.core.review.RecallOutcome
@@ -91,6 +96,59 @@ class WordwayViewModel(
     ) {
         core.recordDeviceTier(tier = tier, offlineBenchmarkPassed = offlineBenchmarkPassed)
     }
+
+    fun assessDevice(
+        capabilities: DeviceCapabilities,
+        thresholds: DeviceTierThresholds = DeviceTierThresholds.DEFAULT,
+    ): DeviceAssessment = core.assessDevice(capabilities = capabilities, thresholds = thresholds)
+
+    fun modelPackCatalog(): List<ModelPackEntry> = core.modelPackCatalog()
+
+    fun startModelPackDownload(
+        packId: String,
+        freeStorageBytes: Long,
+        networkPolicy: NetworkPolicy = NetworkPolicy(isOnWifi = true),
+    ): CoreResult<ModelPack> =
+        core
+            .startModelPackDownload(
+                packId = packId,
+                freeStorageBytes = freeStorageBytes,
+                networkPolicy = networkPolicy,
+            ).also { result -> applyResult(result) }
+
+    fun updateModelPackProgress(
+        packId: String,
+        downloadedBytes: Long,
+    ): CoreResult<ModelPack> =
+        core
+            .updateModelPackProgress(packId = packId, downloadedBytes = downloadedBytes)
+            .also { result -> applyResult(result) }
+
+    fun pauseModelPackDownload(packId: String): CoreResult<ModelPack> =
+        core.pauseModelPackDownload(packId).also { result -> applyResult(result) }
+
+    fun completeModelPackDownload(
+        packId: String,
+        actualChecksumSha256: String,
+    ): CoreResult<ModelPack> =
+        core
+            .completeModelPackDownload(
+                packId = packId,
+                actualChecksumSha256 = actualChecksumSha256,
+            ).also { result -> applyResult(result) }
+
+    fun failModelPackDownload(packId: String): CoreResult<ModelPack> =
+        core.failModelPackDownload(packId).also { result -> applyResult(result) }
+
+    fun removeModelPack(packId: String): CoreResult<Unit> =
+        core.removeModelPack(packId).also { result -> applyResult(result) }
+
+    fun isOfflineCoreReady(): Boolean = core.isOfflineCoreReady()
+
+    fun isTargetLanguagePackReady(targetLanguage: TargetLanguage): Boolean =
+        core.isTargetLanguagePackReady(targetLanguage)
+
+    fun isPronunciationPamReady(): Boolean = core.isPronunciationPamReady()
 
     fun selectProcessingMode(mode: ProcessingMode) {
         applyResult(core.setProcessingMode(mode))

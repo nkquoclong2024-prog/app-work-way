@@ -15,7 +15,7 @@ fi
 
 GRADLE_TASKS=(":shared:ktlintCheck" ":androidApp:ktlintCheck" ":shared:jvmTest")
 if [[ -n "${ANDROID_HOME:-}" || -n "${ANDROID_SDK_ROOT:-}" ]]; then
-  GRADLE_TASKS+=(":androidApp:compileDebugKotlin")
+  GRADLE_TASKS+=(":androidApp:compileDebugKotlin" ":androidApp:testDebugUnitTest")
 fi
 
 GRADLE_FLAGS=("--warning-mode=summary")
@@ -46,7 +46,7 @@ if [[ ! -x "$VENV_DIR/bin/pytest" || ! -x "$VENV_DIR/bin/ruff" || ! -f "$STAMP_F
   printf '%s' "$PYPROJECT_HASH" > "$STAMP_FILE"
 fi
 
-(cd "$ROOT_DIR/inference" && "$VENV_DIR/bin/ruff" check . && "$VENV_DIR/bin/pytest" -v)
+(cd "$ROOT_DIR/inference" && "$VENV_DIR/bin/ruff" check . "$ROOT_DIR/scripts" && "$VENV_DIR/bin/pytest" -v)
 
 echo "==> [4/4] Cross-stack enum parity, GLOSSARY bans, and Seam 1 guardrails"
 "$VENV_DIR/bin/python" "$ROOT_DIR/scripts/check-domain-guardrails.py"

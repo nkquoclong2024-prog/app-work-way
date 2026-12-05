@@ -1,23 +1,100 @@
 package com.wordway.android
 
-import android.app.Activity
 import android.os.Bundle
+import android.os.StatFs
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.mutableStateOf
+import com.wordway.android.platform.AndroidDeviceCapabilityProbe
+import com.wordway.android.platform.AndroidPhotoCompressor
+import com.wordway.android.platform.AndroidTextToSpeechAdapter
+import com.wordway.android.ui.WordwayAppShell
+import com.wordway.shared.core.Level
+import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.createAndroidWordwayCore
+import com.wordway.shared.core.engine.DemoOnDeviceInferencePort
+import com.wordway.shared.core.engine.LocalEngine
+import com.wordway.shared.core.speech.TtsOrchestrator
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     private var viewModel: WordwayViewModel? = null
+    private var ttsAdapter: AndroidTextToSpeechAdapter? = null
+    private var localEngine: LocalEngine? = null
+    private val selectedPhotoUriState = mutableStateOf<String?>("demo://photos/cup.jpg")
+
+    private lateinit var photoCompressor: AndroidPhotoCompressor
+
+    private val pickPhotoLauncher =
+        registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            if (uri != null) {
+                val batterySaver =
+                    viewModel
+                        ?.uiState
+                        ?.value
+                        ?.learner
+                        ?.batterySaver == true
+                val compressedUri = photoCompressor.compressAndStripExif(uri, batterySaver = batterySaver)
+                if (compressedUri != null) {
+                    selectedPhotoUriState.value = compressedUri
+                }
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Minimal shell verifying linkage against KMP :shared WordwayCore + WordwayViewModel.
-        val core = createAndroidWordwayCore(applicationContext)
-        viewModel = WordwayViewModel(core)
+
+        photoCompressor = AndroidPhotoCompressor(applicationContext)
+        val probe = AndroidDeviceCapabilityProbe(applicationContext)
+        val adapter = AndroidTextToSpeechAdapter(applicationContext)
+        ttsAdapter = adapter
+        val ttsOrchestrator = TtsOrchestrator(port = adapter)
+
+        var readyCheck: () -> Boolean = { false }
+        val engine =
+            LocalEngine(
+                inferencePort = DemoOnDeviceInferencePort(),
+                isCorePackReady = { readyCheck() },
+                allowDemoFallback = true,
+            )
+        localEngine = engine
+
+        val core = createAndroidWordwayCore(context = applicationContext, engine = engine)
+        readyCheck = { core.isOfflineCoreReady() }
+
+        val vm = WordwayViewModel(core)
+        viewModel = vm
+
+        if (vm.uiState.value.activeTrack == null) {
+            vm.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
+        }
+        vm.assessDevice(probe.probe())
+
+        setContent {
+            WordwayAppShell(
+                viewModel = vm,
+                ttsOrchestrator = ttsOrchestrator,
+                selectedPhotoUri = selectedPhotoUriState.value,
+                onSelectPhotoUri = { selectedPhotoUriState.value = it },
+                onPickGalleryPhoto = {
+                    pickPhotoLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+                onResetFollowUp = { engine.resetFollowUpSession() },
+                freeStorageBytesProvider = { StatFs(filesDir.absolutePath).availableBytes },
+            )
+        }
     }
 
     override fun onDestroy() {
+        ttsAdapter?.shutdown()
+        ttsAdapter = null
         viewModel?.close()
         viewModel = null
+        localEngine = null
         super.onDestroy()
     }
 }

@@ -1,0 +1,57 @@
+{
+  "template": true,
+  "run_date": "2026-12-05",
+  "model_stack": "Gemma-LiteRT-INT4 + Whisper-Tiny-VI + Platform-TTS",
+  "devices": [
+    {
+      "device_name": "Redmi Note 13 (Android 6GB — template)",
+      "os": "ANDROID",
+      "os_major_version": 34,
+      "total_ram_mb": 6144,
+      "peak_ram_mb": 2650,
+      "ios_jetsam_limit_mb": null,
+      "jetsam_oom_killed": false,
+      "ttfa_ms_samples": [2100, 2250, 2400, 2550, 2900, 3100, 3400, 3600, 3900, 4200],
+      "vi_asr_wer_quiet": 0.08,
+      "vi_asr_wer_noisy": 0.16,
+      "target_asr_status": {
+        "en": "PASS",
+        "ja": "FALLBACK_OS",
+        "ko": "FALLBACK_OS",
+        "zh": "FALLBACK_OS",
+        "fr": "FALLBACK_OS"
+      },
+      "soak_10m_battery_drop_pct": 6.5,
+      "soak_10m_thermal_throttled": false,
+      "tier_c_inline_tts_ok": true,
+      "cross_platform_drift_pass_rate": 0.93,
+      "pam_pearson_r": null,
+      "pam_false_error_rate": null
+    },
+    {
+      "device_name": "iPhone 14 (iOS 6GB — template)",
+      "os": "IOS",
+      "os_major_version": 18,
+      "total_ram_mb": 6144,
+      "peak_ram_mb": 2350,
+      "ios_jetsam_limit_mb": 2600,
+      "jetsam_oom_killed": false,
+      "ttfa_ms_samples": [1800, 1900, 2050, 2100, 2200, 2350, 2500, 2650, 2800, 3050],
+      "vi_asr_wer_quiet": 0.07,
+      "vi_asr_wer_noisy": 0.15,
+      "target_asr_status": {
+        "en": "PASS",
+        "ja": "FALLBACK_OS",
+        "ko": "FALLBACK_OS",
+        "zh": "FALLBACK_OS",
+        "fr": "FALLBACK_OS"
+      },
+      "soak_10m_battery_drop_pct": 5.2,
+      "soak_10m_thermal_throttled": false,
+      "tier_c_inline_tts_ok": true,
+      "cross_platform_drift_pass_rate": 0.95,
+      "pam_pearson_r": 0.64,
+      "pam_false_error_rate": 0.08
+    }
+  ]
+}
