@@ -18,6 +18,10 @@ _Avoid_: Course, LanguagePair, Profile
 The Learner's self-selected proficiency (`A1`–`C1`) within a Track, used to tailor explanation difficulty and Discover ranking.
 _Avoid_: Grade, Rank
 
+**Persona (Phong cách gia sư)**:
+The Learner-scoped conversational personality for the AI tutor (Buddy, Coach, or Traveler) that shapes the tone of every Response across all Tracks without changing Track Level or Scenario goals.
+_Avoid_: TutorMode, Character, VoiceStyle
+
 **Ask (Lượt hỏi)**:
 A single spoken or typed question submitted by a Learner—typically accompanied by a photo—to receive a bilingual Response. Each turn in a Scenario is also an Ask.
 _Avoid_: Query, Prompt, Request

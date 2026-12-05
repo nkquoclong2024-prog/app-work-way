@@ -10,5 +10,7 @@ We standardize `LocalEngine` on LiteRT / MediaPipe across both Android and iOS, 
 ## Consequences
 
 - Wordway manages its own 3-tier model pack distribution (core pack, on-demand per-target-language speech packs, optional PAM pack) with resumable chunked downloads and checksum verification on both platforms.
+- Learners may install multiple Core Model variants (default `Gemma-4-E2B-it` for mid-range devices, optional `Gemma-4-E4B-it` recommended for `DeviceTier A` devices with >= 8 GB RAM), with strictly one Core Model active at a time.
+- Model management exposes a real on-device Benchmark (measuring `TTFT`, decode `tok/s`, and RAM via LiteRT-LM telemetry) whose latency feeds back into `DeviceTier` recommendations without overriding the Learner's chosen `ProcessingMode`.
 - Android and iOS run the same model family on the same primary runtime, reducing cross-platform response drift and simplifying parallel development from `M0`.
 - `DeviceTier` thresholds must still be calibrated separately for Android (RAM/NPU) and iOS (per-process Jetsam memory limits / Apple Neural Engine) during `M0`.
