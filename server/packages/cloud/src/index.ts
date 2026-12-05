@@ -2,6 +2,12 @@ export * from "./inference.js";
 export * from "./security.js";
 export * from "./server.js";
 export * from "./service.js";
+export {
+  buildCloudServiceFromEnv,
+  parseCloudEnv,
+  startCloudServerFromEnv,
+  type CloudEnvConfig,
+} from "./main.js";
 export type * from "./types.js";
 
 export interface CloudModuleManifest {

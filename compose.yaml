@@ -1,0 +1,71 @@
+services:
+  inference-worker:
+    build:
+      context: .
+      dockerfile: inference/Dockerfile
+    environment:
+      WORDWAY_INFERENCE_HOST: "0.0.0.0"
+      WORDWAY_INFERENCE_PORT: "8090"
+      WORDWAY_MODEL_VERSION: "gemma4-cloud-v1"
+    networks:
+      - internal
+    restart: unless-stopped
+
+  cloud-api:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    environment:
+      WORDWAY_MODULE: "cloud"
+      PORT: "8081"
+      WORDWAY_ATTESTATION_SECRET: "${WORDWAY_ATTESTATION_SECRET:-dev-attestation-secret-change-in-prod}"
+      WORDWAY_ADMIN_SSO_TOKEN: "${WORDWAY_ADMIN_SSO_TOKEN:-dev-admin-sso-token-change-in-prod}"
+      WORDWAY_INFERENCE_URL: "http://inference-worker:8090"
+    ports:
+      - "8081:8081"
+    depends_on:
+      inference-worker:
+        condition: service_healthy
+    networks:
+      - internal
+      - public
+    restart: unless-stopped
+
+  moments-api:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    environment:
+      WORDWAY_MODULE: "moments"
+      PORT: "8082"
+      WORDWAY_MODERATOR_SSO_TOKEN: "${WORDWAY_MODERATOR_SSO_TOKEN:-dev-mod-sso-token-change-in-prod}"
+      WORDWAY_PUBLIC_BASE_URL: "${WORDWAY_PUBLIC_BASE_URL:-https://cdn.wordway.app}"
+      WORDWAY_INCLUDE_OFFICIAL_SEEDS: "true"
+    ports:
+      - "8082:8082"
+    networks:
+      - internal
+      - public
+    restart: unless-stopped
+
+  admin-web:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    environment:
+      WORDWAY_MODULE: "admin-web"
+      PORT: "8083"
+      WORDWAY_ATTESTATION_SECRET: "${WORDWAY_ATTESTATION_SECRET:-dev-attestation-secret-change-in-prod}"
+      WORDWAY_ADMIN_SSO_TOKEN: "${WORDWAY_ADMIN_SSO_TOKEN:-dev-admin-sso-token-change-in-prod}"
+      WORDWAY_MODERATOR_SSO_TOKEN: "${WORDWAY_MODERATOR_SSO_TOKEN:-dev-mod-sso-token-change-in-prod}"
+    ports:
+      - "127.0.0.1:8083:8083"
+    networks:
+      - internal
+    restart: unless-stopped
+
+networks:
+  internal:
+    internal: true
+  public:
+    driver: bridge

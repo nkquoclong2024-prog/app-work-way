@@ -26,3 +26,9 @@ export * from "./moderation.js";
 export * from "./seeds.js";
 export * from "./service.js";
 export * from "./server.js";
+export {
+  buildMomentsServiceFromEnv,
+  parseMomentsEnv,
+  startMomentsServerFromEnv,
+  type MomentsEnvConfig,
+} from "./main.js";

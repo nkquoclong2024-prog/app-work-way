@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Verify Wordway v1.0 release artifacts (PrivacyInfo.xcprivacy, Docker, compose, docs)."""
+
+from __future__ import annotations
+
+import plistlib
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+REQUIRED_RELEASE_DOCS = (
+    "docs/release/google-play-data-safety.md",
+    "docs/release/app-store-review-notes.md",
+    "docs/release/third-party-licenses.md",
+    "docs/release/v1.0-launch-runbook.md",
+)
+
+REQUIRED_CONTAINERS = (
+    "server/Dockerfile",
+    "inference/Dockerfile",
+    "compose.yaml",
+)
+
+
+def verify_privacy_manifest(repo_root: Path = REPO_ROOT) -> list[str]:
+    errors: list[str] = []
+    plist_path = repo_root / "mobile/iosApp/WordwayApp/PrivacyInfo.xcprivacy"
+    if not plist_path.is_file():
+        return [f"Missing iOS privacy manifest: {plist_path}"]
+
+    try:
+        data: dict[str, Any] = plistlib.loads(plist_path.read_bytes())
+    except Exception as exc:
+        return [f"Malformed PrivacyInfo.xcprivacy plist XML: {exc}"]
+
+    if data.get("NSPrivacyTracking") is not False:
+        errors.append("PrivacyInfo.xcprivacy must set NSPrivacyTracking = false")
+    if data.get("NSPrivacyTrackingDomains") != []:
+        errors.append("PrivacyInfo.xcprivacy must declare empty NSPrivacyTrackingDomains")
+
+    apis = data.get("NSPrivacyAccessedAPITypes")
+    if not isinstance(apis, list) or len(apis) < 3:
+        errors.append("PrivacyInfo.xcprivacy must declare required-reason API categories")
+    else:
+        categories = {entry.get("NSPrivacyAccessedAPIType") for entry in apis}
+        for expected in (
+            "NSPrivacyAccessedAPICategoryUserDefaults",
+            "NSPrivacyAccessedAPICategoryFileTimestamp",
+            "NSPrivacyAccessedAPICategoryDiskSpace",
+        ):
+            if expected not in categories:
+                errors.append(f"PrivacyInfo.xcprivacy missing API category: {expected}")
+
+    collected = data.get("NSPrivacyCollectedDataTypes")
+    if not isinstance(collected, list) or len(collected) == 0:
+        errors.append("PrivacyInfo.xcprivacy must declare NSPrivacyCollectedDataTypes")
+    else:
+        for item in collected:
+            if item.get("NSPrivacyCollectedDataTypeTracking") is not False:
+                errors.append("PrivacyInfo.xcprivacy must never mark collected data as tracking")
+
+    return errors
+
+
+def verify_deployables(repo_root: Path = REPO_ROOT) -> list[str]:
+    errors: list[str] = []
+    for rel in REQUIRED_CONTAINERS:
+        path = repo_root / rel
+        if not path.is_file() or path.stat().st_size == 0:
+            errors.append(f"Missing or empty container artifact: {rel}")
+
+    compose_path = repo_root / "compose.yaml"
+    if compose_path.is_file():
+        parsed = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+        services = parsed.get("services") if isinstance(parsed, dict) else None
+        if not isinstance(services, dict):
+            errors.append("compose.yaml must declare top-level services mapping")
+        else:
+            for svc in ("inference-worker", "cloud-api", "moments-api", "admin-web"):
+                if svc not in services:
+                    errors.append(f"compose.yaml missing service: {svc}")
+            worker = services.get("inference-worker", {})
+            if isinstance(worker, dict):
+                if "ports" in worker:
+                    errors.append("inference-worker must NOT publish public host ports (ADR-0001)")
+                nets = worker.get("networks", [])
+                if "public" in nets:
+                    errors.append("inference-worker must stay on internal network only (ADR-0001)")
+
+    return errors
+
+
+def verify_release_docs(repo_root: Path = REPO_ROOT) -> list[str]:
+    errors: list[str] = []
+    for rel in REQUIRED_RELEASE_DOCS:
+        path = repo_root / rel
+        if not path.is_file() or len(path.read_text(encoding="utf-8").strip()) < 200:
+            errors.append(f"Missing or incomplete release doc: {rel}")
+
+    licenses_path = repo_root / "docs/release/third-party-licenses.md"
+    if licenses_path.is_file():
+        text = licenses_path.read_text(encoding="utf-8")
+        if "espeak-ng" not in text or "GPLv3" not in text:
+            errors.append("third-party-licenses.md must document espeak-ng GPLv3 server isolation")
+        if "Apache 2.0" not in text:
+            errors.append("third-party-licenses.md must include Apache 2.0 attribution")
+
+    return errors
+
+
+def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
+    return [
+        *verify_privacy_manifest(repo_root),
+        *verify_deployables(repo_root),
+        *verify_release_docs(repo_root),
+    ]
+
+
+def main() -> int:
+    errors = verify_all(REPO_ROOT)
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+    print(
+        "Release readiness checks passed: PrivacyInfo.xcprivacy valid, "
+        "compose.yaml & Dockerfiles verified, store/license/runbook docs intact."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -122,6 +122,16 @@ async function handleRequest(
   const pathname = url.pathname;
   const maxBytes = service.getCurrentRuntimeConfig().config.max_request_bytes;
 
+  if (method === "GET" && (pathname === "/healthz" || pathname === "/readyz")) {
+    sendJson(res, 200, {
+      status: pathname === "/healthz" ? "ok" : "ready",
+      service: "wordway-cloud",
+      stateless: true,
+      api_prefix: API_PREFIX,
+    });
+    return;
+  }
+
   if (method === "GET" && pathname === `${API_PREFIX}/config`) {
     const result = await service.getCloudConfig(extractDeviceHeaders(req));
     sendJson(res, result.statusCode, result.body);

@@ -241,6 +241,15 @@ export function createAdminWebServer(
       const auth = headerValue(req, "authorization");
       const today = new Date().toISOString().slice(0, 10);
 
+      if (method === "GET" && (url.pathname === "/healthz" || url.pathname === "/readyz")) {
+        writeJson(res, 200, {
+          status: url.pathname === "/healthz" ? "ok" : "ready",
+          service: "wordway-admin-web",
+          moderation_enabled: Boolean(momentsService),
+        });
+        return;
+      }
+
       if (method === "GET" && url.pathname === "/admin") {
         const fromDate = url.searchParams.get("from_date") ?? "2000-01-01";
         const toDate = url.searchParams.get("to_date") ?? today;

@@ -48,7 +48,8 @@ fi
 
 (cd "$ROOT_DIR/inference" && "$VENV_DIR/bin/ruff" check . "$ROOT_DIR/scripts" && "$VENV_DIR/bin/pytest" -v)
 
-echo "==> [4/4] Cross-stack enum parity, GLOSSARY bans, and Seam 1 guardrails"
+echo "==> [4/4] Cross-stack enum parity, GLOSSARY bans, Seam 1 guardrails, and release readiness"
 "$VENV_DIR/bin/python" "$ROOT_DIR/scripts/check-domain-guardrails.py"
+"$VENV_DIR/bin/python" "$ROOT_DIR/scripts/verify-release-readiness.py"
 
 echo "==> All Wordway monorepo checks passed."

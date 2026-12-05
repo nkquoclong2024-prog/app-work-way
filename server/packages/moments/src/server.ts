@@ -74,6 +74,21 @@ export function createMomentsHttpServer(service: MomentsService): Server {
       const url = new URL(req.url ?? "/", "http://localhost");
       const auth = headerValue(req, "authorization");
 
+      if (method === "GET" && (url.pathname === "/healthz" || url.pathname === "/readyz")) {
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        });
+        res.end(
+          JSON.stringify({
+            status: url.pathname === "/healthz" ? "ok" : "ready",
+            service: "wordway-moments",
+            api_prefix: API_PREFIX,
+          }),
+        );
+        return;
+      }
+
       if (!url.pathname.startsWith(API_PREFIX)) {
         sendResult(res, {
           statusCode: 404,
