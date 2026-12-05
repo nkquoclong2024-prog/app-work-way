@@ -23,6 +23,11 @@ REQUIRED_CONTAINERS = (
     "server/Dockerfile",
     "inference/Dockerfile",
     "compose.yaml",
+    ".env.example",
+    "server/migrations/001_moments_init.sql",
+    "mobile/androidApp/proguard-rules.pro",
+    "mobile/iosApp/project.yml",
+    "scripts/setup-production-wizard.sh",
 )
 
 

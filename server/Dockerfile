@@ -6,6 +6,7 @@ WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@12.14.0 --activate
 
 COPY server/package.json server/pnpm-lock.yaml server/pnpm-workspace.yaml ./server/
+COPY server/migrations ./server/migrations
 COPY server/packages ./server/packages
 COPY contracts ./contracts
 
