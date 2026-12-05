@@ -39,6 +39,7 @@ import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.packs.DeviceLimitation
+import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -52,6 +53,7 @@ fun PacksAndSettingsScreen(
     ttsOrchestrator: TtsOrchestrator,
     modelPackDownloader: AndroidModelPackDownloader,
     freeStorageBytesProvider: () -> Long,
+    onRunModelBenchmark: suspend (packId: String) -> OfflineBenchmarkMetrics? = { null },
     onNavigateBack: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()

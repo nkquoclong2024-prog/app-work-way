@@ -25,6 +25,9 @@ enum WordwayIconGlyph {
     case scenarios
     case chevronDown
     case chevronUp
+    case edit
+    case keyboard
+    case heart
 }
 
 struct WordwayIcon: View {
@@ -306,6 +309,54 @@ struct WordwayIcon: View {
                 p.addLine(to: CGPoint(x: w * 0.5, y: h * 0.34))
                 p.addLine(to: CGPoint(x: w * 0.78, y: h * 0.62))
                 ctx.stroke(p, with: .color(tint), style: style)
+
+            case .edit:
+                var p = Path()
+                p.move(to: CGPoint(x: w * 0.20, y: h * 0.80))
+                p.addLine(to: CGPoint(x: w * 0.34, y: h * 0.76))
+                p.addLine(to: CGPoint(x: w * 0.78, y: h * 0.32))
+                p.addLine(to: CGPoint(x: w * 0.68, y: h * 0.22))
+                p.addLine(to: CGPoint(x: w * 0.24, y: h * 0.66))
+                p.closeSubpath()
+                ctx.stroke(p, with: .color(tint), style: style)
+
+            case .keyboard:
+                let rect = CGRect(x: w * 0.12, y: h * 0.24, width: w * 0.76, height: h * 0.52)
+                ctx.stroke(Path(roundedRect: rect, cornerRadius: w * 0.12), with: .color(tint), style: style)
+                var bar = Path()
+                bar.move(to: CGPoint(x: w * 0.30, y: h * 0.60))
+                bar.addLine(to: CGPoint(x: w * 0.70, y: h * 0.60))
+                ctx.stroke(bar, with: .color(tint), style: style)
+
+            case .heart:
+                var heart = Path()
+                heart.move(to: CGPoint(x: w * 0.50, y: h * 0.82))
+                heart.addCurve(
+                    to: CGPoint(x: w * 0.34, y: h * 0.22),
+                    control1: CGPoint(x: w * 0.14, y: h * 0.56),
+                    control2: CGPoint(x: w * 0.12, y: h * 0.24)
+                )
+                heart.addCurve(
+                    to: CGPoint(x: w * 0.50, y: h * 0.34),
+                    control1: CGPoint(x: w * 0.44, y: h * 0.21),
+                    control2: CGPoint(x: w * 0.50, y: h * 0.30)
+                )
+                heart.addCurve(
+                    to: CGPoint(x: w * 0.66, y: h * 0.22),
+                    control1: CGPoint(x: w * 0.50, y: h * 0.30),
+                    control2: CGPoint(x: w * 0.56, y: h * 0.21)
+                )
+                heart.addCurve(
+                    to: CGPoint(x: w * 0.50, y: h * 0.82),
+                    control1: CGPoint(x: w * 0.88, y: h * 0.24),
+                    control2: CGPoint(x: w * 0.86, y: h * 0.56)
+                )
+                heart.closeSubpath()
+                if filled {
+                    ctx.fill(heart, with: .color(tint))
+                } else {
+                    ctx.stroke(heart, with: .color(tint), style: style)
+                }
             }
         }
         .frame(width: size, height: size)

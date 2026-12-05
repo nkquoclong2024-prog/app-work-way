@@ -42,6 +42,9 @@ enum class WordwayIconGlyph {
     SCENARIOS,
     CHEVRON_DOWN,
     CHEVRON_UP,
+    EDIT,
+    KEYBOARD,
+    HEART,
 }
 
 @Composable
@@ -376,6 +379,60 @@ fun WordwayIcon(
                         lineTo(w * 0.78f, h * 0.62f)
                     }
                 drawPath(p, color = tint, style = stroke)
+            }
+            WordwayIconGlyph.EDIT -> {
+                val p =
+                    Path().apply {
+                        moveTo(w * 0.20f, h * 0.80f)
+                        lineTo(w * 0.34f, h * 0.76f)
+                        lineTo(w * 0.78f, h * 0.32f)
+                        lineTo(w * 0.68f, h * 0.22f)
+                        lineTo(w * 0.24f, h * 0.66f)
+                        close()
+                    }
+                drawPath(p, color = tint, style = stroke)
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.58f, h * 0.32f),
+                    end = Offset(w * 0.68f, h * 0.42f),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round,
+                )
+            }
+            WordwayIconGlyph.KEYBOARD -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.12f, h * 0.24f),
+                    size = Size(w * 0.76f, h * 0.52f),
+                    cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+                    style = stroke,
+                )
+                for (col in listOf(0.26f, 0.42f, 0.58f, 0.74f)) {
+                    drawCircle(color = tint, radius = sw * 0.55f, center = Offset(w * col, h * 0.42f))
+                }
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.30f, h * 0.60f),
+                    end = Offset(w * 0.70f, h * 0.60f),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round,
+                )
+            }
+            WordwayIconGlyph.HEART -> {
+                val heart =
+                    Path().apply {
+                        moveTo(w * 0.50f, h * 0.82f)
+                        cubicTo(w * 0.14f, h * 0.56f, w * 0.12f, h * 0.24f, w * 0.34f, h * 0.22f)
+                        cubicTo(w * 0.44f, h * 0.21f, w * 0.50f, h * 0.30f, w * 0.50f, h * 0.34f)
+                        cubicTo(w * 0.50f, h * 0.30f, w * 0.56f, h * 0.21f, w * 0.66f, h * 0.22f)
+                        cubicTo(w * 0.88f, h * 0.24f, w * 0.86f, h * 0.56f, w * 0.50f, h * 0.82f)
+                        close()
+                    }
+                if (filled) {
+                    drawPath(heart, color = tint)
+                } else {
+                    drawPath(heart, color = tint, style = stroke)
+                }
             }
         }
     }

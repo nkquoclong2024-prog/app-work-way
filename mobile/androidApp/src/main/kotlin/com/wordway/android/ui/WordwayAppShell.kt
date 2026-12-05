@@ -30,9 +30,12 @@ import androidx.core.view.WindowCompat
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidModelPackDownloader
+import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
+import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.widget.WordwayMomentWidgetStore
 import com.wordway.shared.core.WordwayViewModel
+import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +63,8 @@ fun WordwayAppShell(
     ttsOrchestrator: TtsOrchestrator,
     cameraController: AndroidCameraController,
     audioRecorder: AndroidAudioRecorder,
+    speechRecognizer: AndroidSpeechRecognizerAdapter,
+    photoCompressor: AndroidPhotoCompressor,
     privacyBlurProcessor: AndroidPrivacyBlurProcessor,
     modelPackDownloader: AndroidModelPackDownloader,
     selectedPhotoUri: String?,
@@ -67,6 +72,7 @@ fun WordwayAppShell(
     onPickGalleryPhoto: () -> Unit,
     onResetFollowUp: () -> Unit,
     freeStorageBytesProvider: () -> Long,
+    onRunModelBenchmark: suspend (packId: String) -> OfflineBenchmarkMetrics? = { null },
     runtimeFallbackNoticeFlow: StateFlow<String?> = MutableStateFlow(null),
     onDismissRuntimeFallbackNotice: () -> Unit = {},
 ) {
@@ -144,6 +150,7 @@ fun WordwayAppShell(
                                 ttsOrchestrator = ttsOrchestrator,
                                 modelPackDownloader = modelPackDownloader,
                                 freeStorageBytesProvider = freeStorageBytesProvider,
+                                onRunModelBenchmark = onRunModelBenchmark,
                                 onNavigateBack = { showSettings = false },
                             )
                         } else {
@@ -202,6 +209,8 @@ fun WordwayAppShell(
                                         ttsOrchestrator = ttsOrchestrator,
                                         cameraController = cameraController,
                                         audioRecorder = audioRecorder,
+                                        speechRecognizer = speechRecognizer,
+                                        photoCompressor = photoCompressor,
                                         selectedPhotoUri = selectedPhotoUri,
                                         onSelectPhotoUri = onSelectPhotoUri,
                                         onPickGalleryPhoto = onPickGalleryPhoto,

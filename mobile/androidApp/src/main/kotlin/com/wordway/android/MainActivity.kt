@@ -19,6 +19,7 @@ import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPlayIntegrityProvider
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
+import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.platform.AndroidTextToSpeechAdapter
 import com.wordway.android.platform.GoogleAiEdgeLiteRtAdapter
 import com.wordway.android.platform.GooglePlayIntegritySdkBridge
@@ -41,6 +42,7 @@ class MainActivity : ComponentActivity() {
     private var cloudEngine: CloudEngine? = null
     private var cameraController: AndroidCameraController? = null
     private var audioRecorder: AndroidAudioRecorder? = null
+    private var speechRecognizer: AndroidSpeechRecognizerAdapter? = null
     private var modelPackDownloader: AndroidModelPackDownloader? = null
     private val selectedPhotoUriState = mutableStateOf<String?>("demo://photos/cup.jpg")
 
@@ -79,6 +81,8 @@ class MainActivity : ComponentActivity() {
         cameraController = camera
         val recorder = AndroidAudioRecorder(applicationContext)
         audioRecorder = recorder
+        val speechAdapter = AndroidSpeechRecognizerAdapter(applicationContext)
+        speechRecognizer = speechAdapter
         val privacyBlurProcessor = AndroidPrivacyBlurProcessor(applicationContext)
         val probe = AndroidDeviceCapabilityProbe(applicationContext)
         val adapter = AndroidTextToSpeechAdapter(applicationContext)
@@ -103,7 +107,10 @@ class MainActivity : ComponentActivity() {
         val inferencePort =
             AndroidLiteRtInferencePort(
                 modelFileProvider = {
-                    ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)?.let { descriptor ->
+                    val activeDescriptor =
+                        viewModel?.activeCoreModelPackDescriptor()
+                            ?: ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
+                    activeDescriptor?.let { descriptor ->
                         downloader.installedModelFile(descriptor)
                     }
                 },
@@ -166,8 +173,19 @@ class MainActivity : ComponentActivity() {
                 ttsOrchestrator = ttsOrchestrator,
                 cameraController = camera,
                 audioRecorder = recorder,
+                speechRecognizer = speechAdapter,
+                photoCompressor = photoCompressor,
                 privacyBlurProcessor = privacyBlurProcessor,
                 modelPackDownloader = downloader,
+                onRunModelBenchmark = { packId ->
+                    val descriptor = ModelPackCatalog.descriptorFor(packId) ?: return@WordwayAppShell null
+                    val file = downloader.installedModelFile(descriptor) ?: return@WordwayAppShell null
+                    runCatching {
+                        val metrics = inferencePort.runBenchmark(modelFile = file, packId = packId)
+                        vm.recordOfflineBenchmark(metrics)
+                        metrics
+                    }.getOrNull()
+                },
                 runtimeFallbackNoticeFlow = inferencePort.runtimeFallbackNotice,
                 onDismissRuntimeFallbackNotice = { inferencePort.dismissRuntimeFallbackNotice() },
                 selectedPhotoUri = selectedPhotoUriState.value,
@@ -195,6 +213,8 @@ class MainActivity : ComponentActivity() {
         cameraController = null
         audioRecorder?.cancelAndRelease()
         audioRecorder = null
+        speechRecognizer?.shutdown()
+        speechRecognizer = null
         ttsAdapter?.shutdown()
         ttsAdapter = null
         viewModel?.close()

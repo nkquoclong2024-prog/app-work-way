@@ -23,6 +23,7 @@ final class WordwayStore: ObservableObject {
     let tts = IosTextToSpeechAdapter()
     let cameraController = IosCameraController()
     let audioRecorder = IosAudioRecorderAdapter()
+    let speechRecognizer = IosSpeechRecognizerAdapter()
     let modelPackDownloader: IosModelPackDownloader
     private let deviceProbe = IosDeviceCapabilityProbe()
     private var stateTask: Task<Void, Never>?
@@ -64,7 +65,15 @@ final class WordwayStore: ObservableObject {
             attestationPlatform: resolvedConfig.attestationPlatform ?? attestation.attestationPlatform
         )
         let downloader = IosModelPackDownloader(mirrorBaseUrl: resolvedConfig.modelPackBaseUrl)
-        let inferenceAdapter = IosLiteRtInferenceAdapter(modelPackDownloader: downloader)
+        var resolvedViewModelRef: WordwayViewModel? = nil
+        let inferenceAdapter = IosLiteRtInferenceAdapter(
+            modelFileProvider: {
+                let descriptor = resolvedViewModelRef?.activeCoreModelPackDescriptor()
+                    ?? ModelPackCatalog.shared.descriptorFor(packId: ModelPackCatalog.shared.CORE_OFFLINE_PACK_ID)
+                guard let descriptor else { return nil }
+                return downloader.installedModelFile(descriptor: descriptor)
+            }
+        )
         let handle = WordwayIosFactory.shared.createConfiguredBackend(
             databaseName: databaseName,
             endpointConfig: resolvedConfig,
@@ -75,6 +84,7 @@ final class WordwayStore: ObservableObject {
             onDeviceInferenceBridge: inferenceAdapter,
             onDeviceInferencePort: nil
         )
+        resolvedViewModelRef = handle.viewModel
         self.endpointConfig = handle.endpointConfig
         self.backendHandle = handle
         self.httpTransport = transport
@@ -235,10 +245,10 @@ final class WordwayStore: ObservableObject {
         }
     }
 
-    func saveCandidate(_ candidate: CardCandidate) {
+    func saveCandidate(_ candidate: CardCandidate, photoUriOverride: String? = nil) {
         let result = viewModel.saveCardCandidate(
             candidate: candidate,
-            photoUri: selectedPhotoUri,
+            photoUri: photoUriOverride ?? selectedPhotoUri,
             tripId: nil,
             origin: CardOrigin.ai,
             sourceSender: nil,
@@ -247,6 +257,39 @@ final class WordwayStore: ObservableObject {
         if result is CoreResultSuccess<SaveCardOutcome> {
             statusNotice = "Đã lưu thẻ '\(candidate.term)'."
         }
+    }
+
+    // MARK: - M9 XR Language Teacher Alignment (Persona, E2B/E4B, Benchmark, Arcade)
+
+    func setPersona(_ persona: Persona) {
+        viewModel.setPersona(persona: persona)
+    }
+
+    func selectActiveCorePack(packId: String) {
+        let res = viewModel.selectActiveCorePack(packId: packId)
+        if res is CoreResultSuccess<Learner> {
+            statusNotice = "Đã chuyển mô hình lõi đang hoạt động."
+        } else if let fail = res as? CoreResultFailure {
+            statusNotice = "Chưa thể chuyển mô hình: \(fail.error)"
+        }
+    }
+
+    func runModelBenchmark(packId: String) async -> OfflineBenchmarkMetrics? {
+        if let metrics = await liteRtAdapter.runBenchmark(packId: packId) {
+            _ = viewModel.recordOfflineBenchmark(metrics: metrics)
+            statusNotice = "Đã đo xong hiệu năng mô hình ngoại tuyến."
+            return metrics
+        }
+        statusNotice = "Cần chạy trên thiết bị thật đã cài gói mô hình để đo Benchmark."
+        return nil
+    }
+
+    func startArcadeBlitzRound(maxQuestions: Int32 = 16) -> MinigameRound {
+        viewModel.startArcadeBlitzRound(maxQuestions: maxQuestions)
+    }
+
+    func recordArcadeBlitzScore(_ score: Int32) {
+        _ = viewModel.recordArcadeBlitzScore(score: score)
     }
 
     func freeStorageBytes() -> Int64 {

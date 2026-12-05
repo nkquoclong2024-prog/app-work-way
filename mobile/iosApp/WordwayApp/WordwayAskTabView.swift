@@ -1,0 +1,1154 @@
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+import WordwayShared
+
+/// Unified Point & Speak camera stage (M9-T4):
+/// - Replaces the 3 split tabs (Nói | Ảnh | Gõ) with ONE unified live viewfinder.
+/// - Top bar: Online/Offline pill + 1-tap Persona pill (`Bạn thân` / `Giáo viên` / `Du lịch`) + Track badge.
+/// - Controls: Tap-to-Speak Mic (live on-device ASR via `IosSpeechRecognizerAdapter` + automatic
+///   `IosAudioRecorderAdapter` audio-bytes fallback), Silent Quick Shutter, Keyboard sheet,
+///   Gallery/Demo picker, and 12 Scenarios sheet.
+/// - Result overlay: Floating inline-highlighted bilingual response bubble + compact `Vocab found`
+///   card with circular cropped object Photo + pencil crop editor (`WordwayPhotoCropSheet`) +
+///   multi-candidate chip switcher + `Hỏi tiếp` / `Gõ` / `Hỏi vật khác`.
+struct AskTabView: View {
+    @ObservedObject var store: WordwayStore
+    @ObservedObject var cameraController: IosCameraController
+    @ObservedObject var audioRecorder: IosAudioRecorderAdapter
+    @ObservedObject var speechRecognizer: IosSpeechRecognizerAdapter
+    var onOpenSettings: () -> Void = {}
+    var onDarkStageChanged: (Bool) -> Void = { _ in }
+    var onResultsSheetOpenChanged: (Bool) -> Void = { _ in }
+    var onSheetPresentedChanged: (Bool) -> Void = { _ in }
+
+    @State private var useLiveViewfinder: Bool = true
+    @State private var showResultOverlay: Bool = false
+    @State private var selectedCandidateIndex: Int = 0
+    @State private var activeSourcePhotoUri: String? = nil
+    @State private var activeCroppedPhotoUri: String? = nil
+    @State private var isRecordingAudioFallback: Bool = false
+    @State private var flashActive: Bool = false
+    @State private var showKeyboardSheet: Bool = false
+    @State private var showScenarioSheet: Bool = false
+    @State private var showDemoPickerSheet: Bool = false
+    @State private var showCropSheet: Bool = false
+    @State private var keyboardDraft: String = ""
+
+    private var isListeningAny: Bool {
+        speechRecognizer.isListening || isRecordingAudioFallback
+    }
+
+    private var activeVoiceLevel: Float {
+        speechRecognizer.isListening ? speechRecognizer.normalizedRmsLevel : audioRecorder.normalizedLevel
+    }
+
+    private var matchedDemoFixture: DemoPromptFixture? {
+        guard let uri = store.selectedPhotoUri else { return nil }
+        return OfflineDemoBundle.shared.demoPrompts.first {
+            $0.photoUri.caseInsensitiveCompare(uri.trimmingCharacters(in: .whitespaces)) == .orderedSame
+        }
+    }
+
+    private func personaLabel(_ persona: Persona) -> String {
+        switch persona {
+        case .buddy: return "Bạn thân"
+        case .coach: return "Giáo viên"
+        case .traveler: return "Du lịch"
+        default: return "Bạn thân"
+        }
+    }
+
+    private func nextPersona(_ persona: Persona) -> Persona {
+        switch persona {
+        case .buddy: return .coach
+        case .coach: return .traveler
+        case .traveler: return .buddy
+        default: return .buddy
+        }
+    }
+
+    private func defaultPointAndSpeakQuestion() -> String {
+        if let code = store.activeScenarioCode,
+           let sc = store.viewModel.curatedScenarios().first(where: { $0.code == code }) {
+            return sc.starterQuestionVi
+        }
+        return matchedDemoFixture?.questionText ?? "Vật trong ảnh này tiếng Anh gọi là gì?"
+    }
+
+    private func autoCropObjectPhoto(from rawPhotoUri: String?) -> String? {
+        guard let rawPhotoUri, !rawPhotoUri.isEmpty else { return nil }
+        #if canImport(UIKit)
+        guard !rawPhotoUri.hasPrefix("demo://") else { return rawPhotoUri }
+        let sourceUrl: URL? = {
+            if let url = URL(string: rawPhotoUri), url.isFileURL { return url }
+            if FileManager.default.fileExists(atPath: rawPhotoUri) { return URL(fileURLWithPath: rawPhotoUri) }
+            return nil
+        }()
+        if let url = sourceUrl,
+           let cropped = IosPhotoCompressor.cropSquareObjectPhoto(
+               sourceUrl: url,
+               centerX: 0.5,
+               centerY: 0.5,
+               zoom: 1.45,
+               batterySaver: store.uiState.learner.batterySaver
+           ) {
+            return cropped.absoluteString
+        }
+        #endif
+        return rawPhotoUri
+    }
+
+    private func submitPointAndSpeakAsk(
+        question: String,
+        capturedPhotoUri: String? = nil,
+        audioUri: String? = nil,
+        keepCurrentFrame: Bool = false
+    ) {
+        let cleaned = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveQuestion: String = {
+            if !cleaned.isEmpty { return cleaned }
+            if audioUri != nil { return "" }
+            return defaultPointAndSpeakQuestion()
+        }()
+
+        let rawUri = capturedPhotoUri ?? (keepCurrentFrame ? activeSourcePhotoUri : store.selectedPhotoUri)
+        if !keepCurrentFrame || activeSourcePhotoUri == nil {
+            activeSourcePhotoUri = rawUri
+            activeCroppedPhotoUri = autoCropObjectPhoto(from: rawUri)
+        }
+        if let rawUri {
+            store.selectedPhotoUri = rawUri
+        }
+        selectedCandidateIndex = 0
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+            showResultOverlay = true
+        }
+        store.streamAsk(
+            questionText: effectiveQuestion,
+            usePhoto: store.activeScenarioSessionId == nil,
+            photoUriOverride: rawUri,
+            photoLabel: nil,
+            audioUri: audioUri,
+            recordChatTurn: false
+        )
+    }
+
+    private func captureFrameIfLive(completion: @escaping (String?) -> Void) {
+        let showLive = !showResultOverlay && cameraController.availability == .liveReady && useLiveViewfinder
+        guard showLive else {
+            completion(store.selectedPhotoUri)
+            return
+        }
+        flashActive = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { flashActive = false }
+        Task {
+            let uri = await cameraController.capturePhoto(batterySaver: store.uiState.learner.batterySaver)
+            completion(uri ?? store.selectedPhotoUri)
+        }
+    }
+
+    private func triggerSilentShutter() {
+        guard !store.isStreaming && !cameraController.isCapturing else { return }
+        WordwayHaptics.impact(.medium)
+        captureFrameIfLive { capturedUri in
+            submitPointAndSpeakAsk(
+                question: defaultPointAndSpeakQuestion(),
+                capturedPhotoUri: capturedUri,
+                audioUri: nil,
+                keepCurrentFrame: false
+            )
+        }
+    }
+
+    private func triggerTapToSpeak(isFollowUp: Bool) {
+        guard !store.isStreaming else { return }
+        WordwayHaptics.impact(.medium)
+
+        if speechRecognizer.isListening {
+            speechRecognizer.stopListening()
+            return
+        }
+
+        if isRecordingAudioFallback {
+            isRecordingAudioFallback = false
+            let rec = audioRecorder.stopRecording()
+            finishVoiceTurn(
+                transcript: nil,
+                audioUri: rec.audioUri,
+                isFollowUp: isFollowUp
+            )
+            return
+        }
+
+        // Capture frame before/during dictation if pointing at a new object
+        let beginVoiceCapture: (String?) -> Void = { frameUri in
+            let startedAsr = speechRecognizer.startListening(localeIdentifier: "vi-VN") { result in
+                if let transcript = result.transcript, !transcript.isEmpty {
+                    submitPointAndSpeakAsk(
+                        question: transcript,
+                        capturedPhotoUri: frameUri,
+                        audioUri: nil,
+                        keepCurrentFrame: isFollowUp
+                    )
+                } else if result.shouldFallbackToAudioCapture {
+                    startAudioFallbackCapture(frameUri: frameUri, isFollowUp: isFollowUp)
+                } else {
+                    submitPointAndSpeakAsk(
+                        question: defaultPointAndSpeakQuestion(),
+                        capturedPhotoUri: frameUri,
+                        audioUri: nil,
+                        keepCurrentFrame: isFollowUp
+                    )
+                }
+            }
+            if !startedAsr {
+                startAudioFallbackCapture(frameUri: frameUri, isFollowUp: isFollowUp)
+            }
+        }
+
+        if isFollowUp {
+            beginVoiceCapture(activeSourcePhotoUri)
+        } else {
+            captureFrameIfLive(completion: beginVoiceCapture)
+        }
+    }
+
+    private func startAudioFallbackCapture(frameUri: String?, isFollowUp: Bool) {
+        let startedMic = audioRecorder.startRecording()
+        isRecordingAudioFallback = true
+        let waitSec = startedMic ? 3.2 : 0.85
+        DispatchQueue.main.asyncAfter(deadline: .now() + waitSec) {
+            if isRecordingAudioFallback && !store.isStreaming {
+                isRecordingAudioFallback = false
+                let rec = startedMic ? audioRecorder.stopRecording() : nil
+                finishVoiceTurn(
+                    transcript: nil,
+                    audioUri: rec?.audioUri,
+                    isFollowUp: isFollowUp,
+                    frameUriOverride: frameUri
+                )
+            }
+        }
+    }
+
+    private func finishVoiceTurn(
+        transcript: String?,
+        audioUri: String?,
+        isFollowUp: Bool,
+        frameUriOverride: String? = nil
+    ) {
+        let q = (transcript?.isEmpty == false) ? transcript! : (audioUri != nil ? "" : defaultPointAndSpeakQuestion())
+        submitPointAndSpeakAsk(
+            question: q,
+            capturedPhotoUri: frameUriOverride ?? activeSourcePhotoUri,
+            audioUri: audioUri,
+            keepCurrentFrame: isFollowUp
+        )
+    }
+
+    private func resetToLiveCamera() {
+        WordwayHaptics.selection()
+        speechRecognizer.cancel()
+        audioRecorder.cancelAndRelease()
+        isRecordingAudioFallback = false
+        store.clearChat()
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+            showResultOverlay = false
+        }
+        activeSourcePhotoUri = nil
+        activeCroppedPhotoUri = nil
+        selectedCandidateIndex = 0
+        if useLiveViewfinder && cameraController.availability == .liveReady {
+            cameraController.startSession()
+        }
+    }
+
+    #if canImport(UIKit)
+    private func loadLocalImage(_ uriString: String?) -> UIImage? {
+        guard let uriString, !uriString.isEmpty, !uriString.hasPrefix("demo://") else { return nil }
+        if let url = URL(string: uriString), url.isFileURL {
+            return UIImage(contentsOfFile: url.path)
+        }
+        if FileManager.default.fileExists(atPath: uriString) {
+            return UIImage(contentsOfFile: uriString)
+        }
+        return nil
+    }
+    #endif
+
+    var body: some View {
+        let showLive = !showResultOverlay && cameraController.availability == .liveReady && useLiveViewfinder
+        let anyModal = showKeyboardSheet || showScenarioSheet || showDemoPickerSheet || showCropSheet
+
+        ZStack(alignment: .top) {
+            // 1. Live viewfinder or frozen frame background
+            cameraBackdrop(showLive: showLive)
+
+            // 2. Viewfinder reticle when pointing
+            if !showResultOverlay {
+                viewfinderReticle(showLive: showLive)
+            }
+
+            // 3. Top bar: Offline/Cloud + 1-tap Persona + Track badge
+            topOverlayBar()
+
+            // 4. Main bottom area: either Live Point & Speak dock OR Floating Result Overlay
+            if showResultOverlay {
+                resultOverlayLayer()
+            } else {
+                pointAndSpeakControlDock(showLive: showLive)
+            }
+
+            // 5. Capture flash
+            if flashActive {
+                Color.white.opacity(0.32).ignoresSafeArea()
+            }
+
+            // 6. Sheets
+            if showKeyboardSheet {
+                keyboardAskSheet()
+            }
+            if showScenarioSheet {
+                scenariosBottomSheet()
+            }
+            if showDemoPickerSheet {
+                demoPhotosBottomSheet()
+            }
+            if showCropSheet, let srcUri = activeSourcePhotoUri ?? store.selectedPhotoUri {
+                WordwayPhotoCropSheet(
+                    sourcePhotoUri: srcUri,
+                    batterySaver: store.uiState.learner.batterySaver,
+                    onApplyCroppedUri: { cropped in
+                        activeCroppedPhotoUri = cropped
+                        showCropSheet = false
+                    },
+                    onDismiss: { showCropSheet = false }
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(WordwayColors.cameraDark)
+        .onAppear {
+            onDarkStageChanged(true)
+            cameraController.refreshAvailability()
+            audioRecorder.refreshAvailability()
+            speechRecognizer.refreshAvailability()
+            if useLiveViewfinder {
+                cameraController.startSession()
+            }
+        }
+        .onDisappear {
+            cameraController.stopSession()
+            speechRecognizer.cancel()
+            audioRecorder.cancelAndRelease()
+        }
+        .onChange(of: showResultOverlay) { next in
+            onResultsSheetOpenChanged(next)
+        }
+        .onChange(of: anyModal) { next in
+            onSheetPresentedChanged(next)
+        }
+    }
+
+    @ViewBuilder
+    private func cameraBackdrop(showLive: Bool) -> some View {
+        if showLive {
+            #if canImport(UIKit)
+            IosLiveCameraPreview(controller: cameraController)
+                .ignoresSafeArea()
+            #else
+            WordwayColors.cameraDark.ignoresSafeArea()
+            #endif
+        } else {
+            #if canImport(UIKit)
+            if let img = loadLocalImage(activeSourcePhotoUri ?? store.selectedPhotoUri) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .ignoresSafeArea()
+            } else {
+                RadialGradient(
+                    colors: [Color(hex: 0x2B2019), Color(hex: 0x1A1410), WordwayColors.cameraDark],
+                    center: UnitPoint(x: 0.5, y: 0.42),
+                    startRadius: 20,
+                    endRadius: 340
+                )
+                .ignoresSafeArea()
+            }
+            #else
+            RadialGradient(
+                colors: [Color(hex: 0x2B2019), Color(hex: 0x1A1410), WordwayColors.cameraDark],
+                center: UnitPoint(x: 0.5, y: 0.42),
+                startRadius: 20,
+                endRadius: 340
+            )
+            .ignoresSafeArea()
+            #endif
+        }
+
+        // Top & bottom contrast scrims
+        VStack(spacing: 0) {
+            LinearGradient(
+                colors: [WordwayColors.cameraDark.opacity(0.76), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 150)
+            Spacer()
+            LinearGradient(
+                colors: [.clear, WordwayColors.cameraDark.opacity(showResultOverlay ? 0.92 : 0.86)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: showResultOverlay ? 420 : 300)
+        }
+        .ignoresSafeArea()
+    }
+
+    @ViewBuilder
+    private func topOverlayBar() -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                let isOffline = store.uiState.processingMode == ProcessingMode.offline
+                let modeLabel = isOffline && !store.uiState.isOfflineCoreReady
+                    ? "Bản thử"
+                    : (isOffline ? "Ngoại tuyến" : "Đám mây")
+                Button(action: onOpenSettings) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(isOffline ? WordwayColors.brandGreen : WordwayColors.brandTangerine)
+                            .frame(width: 8, height: 8)
+                        Text(modeLabel)
+                            .font(WordwayFonts.labelChip)
+                            .foregroundColor(WordwayColors.inkOnDark)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(WordwayColors.cameraGlass)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
+                // 1-tap Persona switcher pill
+                let currentPersona = store.uiState.learner.persona
+                Button {
+                    WordwayHaptics.selection()
+                    store.setPersona(nextPersona(currentPersona))
+                } label: {
+                    HStack(spacing: 5) {
+                        WordwayIcon(glyph: .sparkle, tint: WordwayColors.brandTangerine, size: 13)
+                        Text(personaLabel(currentPersona))
+                            .font(WordwayFonts.labelChip)
+                            .foregroundColor(WordwayColors.inkOnDark)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(WordwayColors.cameraGlass)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(WordwayColors.brandTangerine.opacity(0.6), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button(action: onOpenSettings) {
+                    let badge = store.uiState.activeTrack.map {
+                        "\($0.targetLanguage.isoCode.uppercased()) · \($0.level.name)"
+                    } ?? "EN · A2"
+                    Text(badge)
+                        .font(WordwayFonts.labelChip)
+                        .foregroundColor(WordwayColors.inkOnDark)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(WordwayColors.cameraGlass)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let code = store.activeScenarioCode {
+                let title = store.viewModel.curatedScenarios().first(where: { $0.code == code })?.titleVi ?? code
+                Button { store.endScenario() } label: {
+                    HStack(spacing: 7) {
+                        Circle().fill(WordwayColors.brandTangerine).frame(width: 8, height: 8)
+                        Text("Tình huống: \(title) · Thoát")
+                            .font(WordwayFonts.labelChip)
+                            .foregroundColor(WordwayColors.inkOnDark)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(WordwayColors.cameraGlass)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(WordwayColors.brandTangerine, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+    }
+
+    @ViewBuilder
+    private func viewfinderReticle(showLive: Bool) -> some View {
+        VStack {
+            Spacer()
+            ZStack {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.50), style: StrokeStyle(lineWidth: 2, dash: [22, 16]))
+                    .frame(width: 248, height: 248)
+
+                if !showLive {
+                    VStack(spacing: 10) {
+                        WordwayMascotView(pose: .camera, height: 84, animated: true, showShadow: false)
+                        Text(matchedDemoFixture?.title.components(separatedBy: " (").first ?? "Đưa vật vào khung")
+                            .font(WordwayFonts.titleSmall)
+                            .foregroundColor(WordwayColors.inkOnDark)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(WordwayColors.cameraGlass)
+                            .clipShape(Capsule())
+                        if cameraController.availability == .permissionRequired ||
+                            cameraController.availability == .permissionDenied {
+                            Button {
+                                cameraController.requestPermission()
+                            } label: {
+                                Text("Bật camera thật")
+                                    .font(WordwayFonts.labelChip)
+                                    .foregroundColor(WordwayColors.inkPrimary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(WordwayColors.brandTangerine)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            Spacer()
+            Spacer()
+        }
+    }
+
+    @ViewBuilder
+    private func pointAndSpeakControlDock(showLive: Bool) -> some View {
+        VStack(spacing: 12) {
+            Spacer()
+
+            // Live ASR waveform / transcript pill while listening
+            if isListeningAny {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(WordwayColors.actionGreenPrimary)
+                        .frame(width: 10, height: 10)
+                        .scaleEffect(1.0 + CGFloat(activeVoiceLevel) * 0.6)
+                        .animation(.easeOut(duration: 0.08), value: activeVoiceLevel)
+                    Text(
+                        speechRecognizer.partialTranscript.isEmpty
+                            ? "Đang lắng nghe... hãy hỏi về vật trước mặt"
+                            : speechRecognizer.partialTranscript
+                    )
+                    .font(WordwayFonts.bodyMedium)
+                    .foregroundColor(WordwayColors.inkOnDark)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(WordwayColors.cameraGlass)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(WordwayColors.actionGreenPrimary, lineWidth: 1.5))
+                .padding(.horizontal, 18)
+            } else {
+                Text("Hướng vào vật thể rồi chạm Micro để hỏi, hoặc chụp nhanh")
+                    .font(WordwayFonts.labelNav)
+                    .foregroundColor(WordwayColors.inkOnDark.opacity(0.84))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(WordwayColors.cameraGlass)
+                    .clipShape(Capsule())
+            }
+
+            // Quick demo photo strip when camera not live
+            if !showLive {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if cameraController.availability == .liveReady {
+                            Button {
+                                useLiveViewfinder = true
+                                cameraController.startSession()
+                            } label: {
+                                Text("Camera thật")
+                                    .font(WordwayFonts.labelChip)
+                                    .foregroundColor(WordwayColors.inkPrimary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(WordwayColors.brandTangerine)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        ForEach(Array(OfflineDemoBundle.shared.demoPrompts.prefix(4)), id: \.id) { fixture in
+                            let picked = store.selectedPhotoUri == fixture.photoUri
+                            Button {
+                                WordwayHaptics.selection()
+                                store.endScenario()
+                                useLiveViewfinder = false
+                                store.selectedPhotoUri = fixture.photoUri
+                            } label: {
+                                Text(fixture.title.components(separatedBy: " (").first ?? fixture.title)
+                                    .font(WordwayFonts.labelChip)
+                                    .foregroundColor(picked ? WordwayColors.inkPrimary : WordwayColors.inkOnDark)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(picked ? WordwayColors.brandTangerine : WordwayColors.cameraGlass)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+
+            // Main unified Point & Speak control dock
+            HStack(spacing: 16) {
+                dockSecondaryButton(glyph: .keyboard, label: "Gõ") {
+                    showKeyboardSheet = true
+                }
+
+                dockSecondaryButton(glyph: .photo, label: "Ảnh") {
+                    showDemoPickerSheet = true
+                }
+
+                // Hero Tap-to-Speak Mic button
+                VStack(spacing: 4) {
+                    Button { triggerTapToSpeak(isFollowUp: false) } label: {
+                        ZStack {
+                            Circle()
+                                .fill(isListeningAny ? WordwayColors.actionGreenPrimary : WordwayColors.actionOrangePrimary)
+                                .frame(width: 74, height: 74)
+                                .overlay(Circle().stroke(Color.white, lineWidth: 3))
+                            WordwayIcon(glyph: .mic, tint: WordwayColors.inkOnDark, size: 30)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    Text(isListeningAny ? "Đang nghe" : "Chạm nói")
+                        .font(WordwayFonts.labelNav)
+                        .foregroundColor(WordwayColors.inkOnDark)
+                }
+
+                dockSecondaryButton(glyph: .camera, label: "Chụp") {
+                    triggerSilentShutter()
+                }
+
+                dockSecondaryButton(
+                    glyph: .scenarios,
+                    label: "Tình huống",
+                    highlighted: store.activeScenarioCode != nil
+                ) {
+                    showScenarioSheet = true
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+        .padding(.bottom, 102)
+    }
+
+    @ViewBuilder
+    private func dockSecondaryButton(
+        glyph: WordwayIconGlyph,
+        label: String,
+        highlighted: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        VStack(spacing: 4) {
+            Button(action: action) {
+                WordwayIcon(
+                    glyph: glyph,
+                    tint: highlighted ? WordwayColors.inkPrimary : WordwayColors.inkOnDark,
+                    size: 20
+                )
+                .frame(width: 48, height: 48)
+                .background(highlighted ? WordwayColors.brandTangerine : WordwayColors.cameraGlass)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1.5))
+            }
+            .buttonStyle(.plain)
+            Text(label)
+                .font(WordwayFonts.labelNav)
+                .foregroundColor(WordwayColors.inkOnDark.opacity(0.88))
+        }
+    }
+
+    // MARK: - Result Overlay (Floating Inline Bilingual Bubble + Compact Vocab Found Card)
+
+    @ViewBuilder
+    private func resultOverlayLayer() -> some View {
+        let candidates = store.candidates
+        let safeIndex = candidates.isEmpty ? 0 : min(selectedCandidateIndex, candidates.count - 1)
+        let activeCandidate = candidates.isEmpty ? nil : candidates[safeIndex]
+
+        VStack(spacing: 12) {
+            Spacer().frame(height: 68)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let q = store.lastAskedQuestion, !q.isEmpty {
+                        HStack {
+                            Spacer()
+                            Text(q)
+                                .font(WordwayFonts.bodySmall)
+                                .foregroundColor(WordwayColors.inkOnDark)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(WordwayColors.cameraGlass)
+                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(WordwayColors.cameraGlassStroke, lineWidth: 1))
+                        }
+                    }
+
+                    if store.isStreaming && store.streamedSegments.isEmpty {
+                        WordwayMascotThinkingBanner(
+                            text: "Bé Cam đang nhìn ảnh & soạn giải thích song ngữ...",
+                            pose: .camera,
+                            progress: 0.72
+                        )
+                    }
+
+                    if let notice = store.statusNotice {
+                        WordwayNoticeBanner(text: notice)
+                    }
+
+                    if !store.streamedSegments.isEmpty {
+                        inlineBilingualBubble(
+                            segments: store.streamedSegments,
+                            response: store.completedResponse
+                        )
+                    }
+
+                    if let candidate = activeCandidate {
+                        vocabFoundCompactCard(
+                            candidate: candidate,
+                            allCandidates: candidates,
+                            selectedIndex: safeIndex
+                        )
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
+
+            // Follow-up bar pinned above bottom nav bar
+            HStack(spacing: 10) {
+                Button { triggerTapToSpeak(isFollowUp: true) } label: {
+                    HStack(spacing: 6) {
+                        WordwayIcon(glyph: .mic, tint: WordwayColors.inkOnDark, size: 16)
+                        Text(isListeningAny ? "Đang nghe..." : "Hỏi tiếp")
+                            .font(WordwayFonts.labelButton)
+                            .foregroundColor(WordwayColors.inkOnDark)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(isListeningAny ? WordwayColors.actionGreenPrimary : WordwayColors.actionOrangePrimary)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button { showKeyboardSheet = true } label: {
+                    WordwayIcon(glyph: .keyboard, tint: WordwayColors.inkOnDark, size: 18)
+                        .frame(width: 44, height: 44)
+                        .background(WordwayColors.cameraGlass)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1.5))
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button(action: resetToLiveCamera) {
+                    HStack(spacing: 6) {
+                        WordwayIcon(glyph: .camera, tint: WordwayColors.inkPrimary, size: 15)
+                        Text("Hỏi vật khác")
+                            .font(WordwayFonts.labelChip)
+                            .foregroundColor(WordwayColors.inkPrimary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(WordwayColors.heroPeachBg)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(WordwayColors.brandTangerine, lineWidth: 1.5))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 100)
+        }
+    }
+
+    @ViewBuilder
+    private func inlineBilingualBubble(
+        segments: [ResponseSegment],
+        response: Response?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Inline bilingual flowing text highlighting target language phrases
+            segments.reduce(Text("")) { acc, seg in
+                let isTarget = seg.lang != LanguageCode.vi
+                let prefix = acc == Text("") ? Text("") : Text(" ")
+                let styled = isTarget
+                    ? Text(seg.text).font(WordwayFonts.titleMedium).foregroundColor(WordwayColors.brandTangerine)
+                    : Text(seg.text).font(WordwayFonts.bodyLarge).foregroundColor(WordwayColors.inkOnDark)
+                return acc + prefix + styled
+            }
+            .lineSpacing(4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let resp = response {
+                HStack(spacing: 8) {
+                    Button { store.tts.speakResponse(resp, slow: false) } label: {
+                        HStack(spacing: 5) {
+                            WordwayIcon(glyph: .speaker, tint: WordwayColors.inkPrimary, size: 14)
+                            Text("Nghe")
+                                .font(WordwayFonts.labelChip)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(WordwayColors.brandTangerine)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button { store.tts.speakResponse(resp, slow: true) } label: {
+                        Text("Nghe chậm")
+                            .font(WordwayFonts.labelChip)
+                            .foregroundColor(WordwayColors.inkOnDark)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    if let followUp = resp.followUpSuggestion, !followUp.isEmpty {
+                        Button {
+                            submitPointAndSpeakAsk(question: followUp, keepCurrentFrame: true)
+                        } label: {
+                            Text("Gợi ý hỏi tiếp →")
+                                .font(WordwayFonts.labelNav)
+                                .foregroundColor(WordwayColors.brandTangerine)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(Color(hex: 0x1E1915).opacity(0.88))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(WordwayColors.cameraGlassStroke, lineWidth: 1.5)
+        )
+    }
+
+    @ViewBuilder
+    private func vocabFoundCompactCard(
+        candidate: CardCandidate,
+        allCandidates: [CardCandidate],
+        selectedIndex: Int
+    ) -> some View {
+        let displayPhotoUri = activeCroppedPhotoUri ?? activeSourcePhotoUri ?? store.selectedPhotoUri
+
+        WordwayCard(cornerRadius: 24, padding: 16, showBottomLip: true) {
+            HStack {
+                WordwayPillTag(
+                    text: "Từ vựng phát hiện",
+                    icon: .sparkle,
+                    background: WordwayColors.heroPeachBg,
+                    foreground: WordwayColors.actionOrangeInk
+                )
+                Spacer()
+                WordwayPillTag(text: "\(candidate.partOfSpeech.name.lowercased()) · \(candidate.difficulty.name)")
+            }
+
+            if allCandidates.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(allCandidates.enumerated()), id: \.offset) { idx, item in
+                            WordwayTonalChip(text: item.term, selected: idx == selectedIndex) {
+                                selectedCandidateIndex = idx
+                            }
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 14) {
+                // Circular cropped object photo + pencil edit button
+                ZStack(alignment: .bottomTrailing) {
+                    circularObjectThumbnail(photoUri: displayPhotoUri, label: candidate.term)
+
+                    Button {
+                        WordwayHaptics.selection()
+                        showCropSheet = true
+                    } label: {
+                        WordwayIcon(glyph: .edit, tint: WordwayColors.inkOnDark, size: 13)
+                            .frame(width: 28, height: 28)
+                            .background(WordwayColors.actionOrangePrimary)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(WordwayColors.surfaceElevated, lineWidth: 2))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(candidate.term)
+                        .font(WordwayFonts.headlineSmall)
+                        .foregroundColor(WordwayColors.inkPrimary)
+                    if !candidate.phonetic.isEmpty {
+                        Text(candidate.phonetic)
+                            .font(WordwayFonts.bodySmall)
+                            .foregroundColor(WordwayColors.inkTertiary)
+                    }
+                    Text(candidate.sense)
+                        .font(WordwayFonts.titleSmall)
+                        .foregroundColor(WordwayColors.actionOrangeInk)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    let lang = LanguageCode.companion.fromIsoCode(isoCode: candidate.targetLanguage.isoCode)
+                    store.tts.speak(text: candidate.term, language: lang)
+                } label: {
+                    WordwayIcon(glyph: .speaker, tint: WordwayColors.actionOrangePrimary, size: 18)
+                        .frame(width: 40, height: 40)
+                        .background(WordwayColors.heroPeachBg)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(WordwayColors.borderTonal, lineWidth: 1.5))
+                }
+                .buttonStyle(.plain)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(candidate.example.target)
+                    .font(WordwayFonts.bodyMedium)
+                    .foregroundColor(WordwayColors.inkPrimary)
+                Text(candidate.example.native)
+                    .font(WordwayFonts.bodySmall)
+                    .foregroundColor(WordwayColors.inkSecondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(WordwayColors.canvasCream)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(WordwayColors.borderCrisp, lineWidth: 1))
+
+            WordwayPrimaryButton(text: "Lưu vào Bộ thẻ", icon: .check, tone: .success, compact: true) {
+                store.saveCandidate(candidate, photoUriOverride: displayPhotoUri)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func circularObjectThumbnail(photoUri: String?, label: String) -> some View {
+        #if canImport(UIKit)
+        if let img = loadLocalImage(photoUri) {
+            Image(uiImage: img)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 74, height: 74)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(WordwayColors.brandTangerine, lineWidth: 2.5))
+        } else {
+            WordwayPhotoVisual(photoUri: photoUri, label: label, height: 74, cornerRadius: 37)
+                .frame(width: 74, height: 74)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(WordwayColors.brandTangerine, lineWidth: 2.5))
+        }
+        #else
+        WordwayPhotoVisual(photoUri: photoUri, label: label, height: 74, cornerRadius: 37)
+            .frame(width: 74, height: 74)
+            .clipShape(Circle())
+            .overlay(Circle().stroke(WordwayColors.brandTangerine, lineWidth: 2.5))
+        #endif
+    }
+
+    // MARK: - Auxiliary Sheets (Keyboard, Scenarios, Demo Photos)
+
+    @ViewBuilder
+    private func keyboardAskSheet() -> some View {
+        WordwayBottomSheetOverlay(
+            title: "Nhập câu hỏi nhanh",
+            subtitle: "Gõ câu hỏi tiếng Việt hoặc từ vựng gắn với khung hình hiện tại",
+            badgePose: .book,
+            headerTint: WordwayColors.heroPeachBg,
+            onDismiss: { showKeyboardSheet = false }
+        ) {
+            WordwayTextField(
+                label: "Câu hỏi của bạn",
+                placeholder: "Ví dụ: Vật này tiếng Anh nói sao cho tự nhiên?",
+                text: $keyboardDraft
+            )
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(OfflineDemoBundle.shared.demoPrompts.prefix(3)), id: \.id) { fixture in
+                        WordwayTonalChip(text: fixture.questionText, selected: false) {
+                            keyboardDraft = fixture.questionText
+                        }
+                    }
+                }
+            }
+            WordwayPrimaryButton(
+                text: "Gửi câu hỏi",
+                icon: .sparkle,
+                tone: .burntOrange,
+                enabled: !keyboardDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ) {
+                let q = keyboardDraft
+                keyboardDraft = ""
+                showKeyboardSheet = false
+                submitPointAndSpeakAsk(question: q, keepCurrentFrame: showResultOverlay)
+            }
+        } footerContent: {
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func scenariosBottomSheet() -> some View {
+        WordwayBottomSheetOverlay(
+            title: "Hội thoại tình huống",
+            subtitle: "12 kịch bản thực tế không cần ảnh — luyện nói cùng Wordway",
+            badgePose: .mic,
+            headerTint: WordwayColors.heroPeachBg,
+            onDismiss: { showScenarioSheet = false }
+        ) {
+            ForEach(store.viewModel.curatedScenarios(), id: \.code) { scenario in
+                let isCurrent = store.activeScenarioCode == scenario.code
+                Button {
+                    store.startScenario(scenario)
+                    showScenarioSheet = false
+                    submitPointAndSpeakAsk(question: scenario.starterQuestionVi, keepCurrentFrame: false)
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(isCurrent ? WordwayColors.actionOrangePrimary : WordwayColors.surfaceElevated)
+                                .frame(width: 40, height: 40)
+                                .overlay(Circle().stroke(WordwayColors.borderTonal, lineWidth: 1))
+                            WordwayIcon(
+                                glyph: isCurrent ? .check : .scenarios,
+                                tint: isCurrent ? WordwayColors.inkOnDark : WordwayColors.actionOrangePrimary,
+                                size: 18
+                            )
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(scenario.titleVi)
+                                .font(WordwayFonts.titleSmall)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                            Text(scenario.objectiveVi)
+                                .font(WordwayFonts.bodySmall)
+                                .foregroundColor(WordwayColors.inkSecondary)
+                                .lineLimit(2)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        WordwayPillTag(
+                            text: "\(scenario.maxTurns) lượt",
+                            background: WordwayColors.surfaceElevated,
+                            foreground: WordwayColors.inkSecondary
+                        )
+                    }
+                    .padding(14)
+                    .background(isCurrent ? WordwayColors.heroPeachBg : WordwayColors.canvasCream)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(isCurrent ? WordwayColors.actionOrangePrimary : WordwayColors.borderCrisp, lineWidth: isCurrent ? 2 : 1.5)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        } footerContent: {
+            if store.activeScenarioCode != nil {
+                VStack(spacing: 0) {
+                    WordwayDivider()
+                    WordwaySecondaryButton(text: "Kết thúc tình huống hiện tại", compact: true) {
+                        store.endScenario()
+                        showScenarioSheet = false
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func demoPhotosBottomSheet() -> some View {
+        WordwayBottomSheetOverlay(
+            title: "Chọn ảnh thử nhanh",
+            subtitle: "Trải nghiệm Point & Speak ngoại tuyến tức thì",
+            badgePose: .camera,
+            headerTint: WordwayColors.heroMintBg,
+            onDismiss: { showDemoPickerSheet = false }
+        ) {
+            ForEach(OfflineDemoBundle.shared.demoPrompts, id: \.id) { fixture in
+                let isSelected = store.selectedPhotoUri == fixture.photoUri
+                Button {
+                    store.endScenario()
+                    useLiveViewfinder = false
+                    store.selectedPhotoUri = fixture.photoUri
+                    showDemoPickerSheet = false
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(isSelected ? WordwayColors.actionGreenPrimary : WordwayColors.surfaceElevated)
+                                .frame(width: 42, height: 42)
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(WordwayColors.borderCrisp, lineWidth: 1))
+                            WordwayIcon(
+                                glyph: isSelected ? .check : .camera,
+                                tint: isSelected ? WordwayColors.inkOnDark : WordwayColors.actionGreenPrimary,
+                                size: 20
+                            )
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(fixture.title.components(separatedBy: " (").first ?? fixture.title)
+                                .font(WordwayFonts.titleSmall)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                            Text(fixture.questionText)
+                                .font(WordwayFonts.bodySmall)
+                                .foregroundColor(WordwayColors.inkSecondary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        WordwayPillTag(
+                            text: "\(fixture.cardCandidates.count) thẻ",
+                            background: WordwayColors.surfaceTonal,
+                            foreground: WordwayColors.actionOrangePrimary
+                        )
+                    }
+                    .padding(14)
+                    .background(isSelected ? WordwayColors.heroMintBg : WordwayColors.canvasCream)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(isSelected ? WordwayColors.actionGreenPrimary : WordwayColors.borderCrisp, lineWidth: isSelected ? 2 : 1.5)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        } footerContent: {
+            EmptyView()
+        }
+    }
+}
