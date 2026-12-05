@@ -34,6 +34,8 @@ import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.widget.WordwayMomentWidgetStore
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.speech.TtsOrchestrator
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 enum class WordwayNavTab(
     val shortLabel: String,
@@ -65,8 +67,11 @@ fun WordwayAppShell(
     onPickGalleryPhoto: () -> Unit,
     onResetFollowUp: () -> Unit,
     freeStorageBytesProvider: () -> Long,
+    runtimeFallbackNoticeFlow: StateFlow<String?> = MutableStateFlow(null),
+    onDismissRuntimeFallbackNotice: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val runtimeFallbackNotice by runtimeFallbackNoticeFlow.collectAsState()
     val context = LocalContext.current
 
     // Camera is the default launch screen for < 5s visual Ask, preceded by an instant-skip 0.9s brand Splash.
@@ -201,6 +206,8 @@ fun WordwayAppShell(
                                         onSelectPhotoUri = onSelectPhotoUri,
                                         onPickGalleryPhoto = onPickGalleryPhoto,
                                         onResetFollowUp = onResetFollowUp,
+                                        runtimeFallbackNotice = runtimeFallbackNotice,
+                                        onDismissRuntimeFallbackNotice = onDismissRuntimeFallbackNotice,
                                         onOpenSettings = { showSettings = true },
                                         onDarkStageChanged = { isCameraDarkStage = it },
                                         onResultsSheetOpenChanged = { isCameraSheetOpen = it },

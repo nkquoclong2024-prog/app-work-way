@@ -168,6 +168,8 @@ class MainActivity : ComponentActivity() {
                 audioRecorder = recorder,
                 privacyBlurProcessor = privacyBlurProcessor,
                 modelPackDownloader = downloader,
+                runtimeFallbackNoticeFlow = inferencePort.runtimeFallbackNotice,
+                onDismissRuntimeFallbackNotice = { inferencePort.dismissRuntimeFallbackNotice() },
                 selectedPhotoUri = selectedPhotoUriState.value,
                 onSelectPhotoUri = { selectedPhotoUriState.value = it },
                 onPickGalleryPhoto = {

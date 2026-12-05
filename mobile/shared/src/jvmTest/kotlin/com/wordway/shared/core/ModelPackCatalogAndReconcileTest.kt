@@ -1,6 +1,7 @@
 package com.wordway.shared.core
 
 import com.wordway.shared.core.packs.ModelPackCatalog
+import com.wordway.shared.core.packs.ModelPackDownloadSnapshot
 import com.wordway.shared.db.createInMemorySqlDriver
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -306,5 +307,138 @@ class ModelPackCatalogAndReconcileTest {
 
             vm.close()
         }
+    }
+
+    @Test
+    fun reconcileResetsPausedAndFailedPacksToNotDownloadedWhenPartFileIsDeleted() {
+        val driver = createInMemorySqlDriver()
+        driver.use {
+            val clock = FakeClock(utcMs = 1_796_650_000_000L, tzOffsetMinutes = 420)
+            val core = WordwayCore(driver = it, clock = clock)
+            val vm = WordwayViewModel(core)
+
+            val jaDesc =
+                requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.targetLanguagePackId(TargetLanguage.JA)))
+            val koDesc =
+                requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.targetLanguagePackId(TargetLanguage.KO)))
+            val frDesc =
+                requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.targetLanguagePackId(TargetLanguage.FR)))
+            val zhDesc =
+                requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.targetLanguagePackId(TargetLanguage.ZH)))
+            val bigFreeSpace = 10L * 1024L * 1024L * 1024L
+
+            // PAUSED pack whose .part file was deleted externally -> must reset to NOT_DOWNLOADED (0 bytes).
+            vm.startModelPackDownload(jaDesc.id, bigFreeSpace).getOrThrow()
+            vm.updateModelPackProgress(jaDesc.id, 30_000_000L).getOrThrow()
+            vm.pauseModelPackDownload(jaDesc.id).getOrThrow()
+
+            // PAUSED pack whose .part file still exists with updated disk size -> stays PAUSED at disk size.
+            vm.startModelPackDownload(koDesc.id, bigFreeSpace).getOrThrow()
+            vm.updateModelPackProgress(koDesc.id, 15_000_000L).getOrThrow()
+            vm.pauseModelPackDownload(koDesc.id).getOrThrow()
+
+            // FAILED pack whose .part file was deleted externally -> must reset to NOT_DOWNLOADED (0 bytes) and clear error.
+            vm.startModelPackDownload(frDesc.id, bigFreeSpace).getOrThrow()
+            vm.updateModelPackProgress(frDesc.id, 25_000_000L).getOrThrow()
+            vm.failModelPackDownload(frDesc.id, "Network timeout").getOrThrow()
+
+            // FAILED pack whose .part file still exists -> stays FAILED with clamped disk bytes and error preserved.
+            vm.startModelPackDownload(zhDesc.id, bigFreeSpace).getOrThrow()
+            vm.updateModelPackProgress(zhDesc.id, 18_000_000L).getOrThrow()
+            vm.failModelPackDownload(zhDesc.id, "HTTP 502").getOrThrow()
+
+            vm.reconcileModelPackStorage(
+                installedPackIdsOnDisk = emptySet(),
+                partialBytesByPackId =
+                    mapOf(
+                        koDesc.id to 20_000_000L,
+                        zhDesc.id to 19_000_000L,
+                    ),
+            )
+
+            val byId =
+                vm.uiState.value.modelPackCatalog
+                    .associateBy { entry -> entry.descriptor.id }
+
+            val jaEntry = requireNotNull(byId[jaDesc.id])
+            assertEquals(ModelPackStatus.NOT_DOWNLOADED, jaEntry.status)
+            assertEquals(0L, jaEntry.downloadedBytes)
+            assertNull(jaEntry.lastErrorReason)
+
+            val koEntry = requireNotNull(byId[koDesc.id])
+            assertEquals(ModelPackStatus.PAUSED, koEntry.status)
+            assertEquals(20_000_000L, koEntry.downloadedBytes)
+
+            val frEntry = requireNotNull(byId[frDesc.id])
+            assertEquals(ModelPackStatus.NOT_DOWNLOADED, frEntry.status)
+            assertEquals(0L, frEntry.downloadedBytes)
+            assertNull(frEntry.lastErrorReason)
+
+            val zhEntry = requireNotNull(byId[zhDesc.id])
+            assertEquals(ModelPackStatus.FAILED, zhEntry.status)
+            assertEquals(19_000_000L, zhEntry.downloadedBytes)
+            assertEquals("HTTP 502", zhEntry.lastErrorReason)
+
+            // Verify persistence across cold reload.
+            vm.close()
+            val reloadedCore = WordwayCore(driver = it, clock = clock)
+            val persistedById = reloadedCore.modelPacks().associateBy { pack -> pack.id }
+            assertEquals(ModelPackStatus.NOT_DOWNLOADED, persistedById[jaDesc.id]?.status)
+            assertEquals(0L, persistedById[jaDesc.id]?.downloadedBytes)
+            assertEquals(ModelPackStatus.NOT_DOWNLOADED, persistedById[frDesc.id]?.status)
+            assertEquals(0L, persistedById[frDesc.id]?.downloadedBytes)
+        }
+    }
+
+    @Test
+    fun modelPackDownloadSnapshotComputesClampedProgressFractionAndPercent() {
+        val zeroTotal =
+            ModelPackDownloadSnapshot(
+                packId = "core-offline-v1",
+                downloadedBytes = 100L,
+                totalBytes = 0L,
+            )
+        assertEquals(0f, zeroTotal.progressFraction)
+        assertEquals(0, zeroTotal.percent)
+
+        val negativeDownloaded =
+            ModelPackDownloadSnapshot(
+                packId = "core-offline-v1",
+                downloadedBytes = -50L,
+                totalBytes = 1_000L,
+            )
+        assertEquals(0f, negativeDownloaded.progressFraction)
+        assertEquals(0, negativeDownloaded.percent)
+
+        val halfWay =
+            ModelPackDownloadSnapshot(
+                packId = "core-offline-v1",
+                downloadedBytes = 500L,
+                totalBytes = 1_000L,
+                bytesPerSecond = 250_000L,
+                isVerifying = false,
+                errorMessage = null,
+            )
+        assertEquals(0.5f, halfWay.progressFraction)
+        assertEquals(50, halfWay.percent)
+
+        val twoThirds =
+            ModelPackDownloadSnapshot(
+                packId = "lang-ja-v1",
+                downloadedBytes = 2L,
+                totalBytes = 3L,
+            )
+        assertEquals(67, twoThirds.percent)
+
+        val overflowed =
+            ModelPackDownloadSnapshot(
+                packId = "lang-en-v1",
+                downloadedBytes = 2_000L,
+                totalBytes = 1_000L,
+                isVerifying = true,
+            )
+        assertEquals(1f, overflowed.progressFraction)
+        assertEquals(100, overflowed.percent)
+        assertTrue(overflowed.isVerifying)
     }
 }

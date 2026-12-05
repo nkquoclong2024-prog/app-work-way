@@ -11,16 +11,23 @@ import com.wordway.shared.core.engine.EngineAskRequest
 import com.wordway.shared.core.engine.EngineFailure
 import com.wordway.shared.core.engine.LocalEngine
 import com.wordway.shared.core.engine.OnDeviceInferenceInput
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -409,5 +416,247 @@ class AndroidLiteRtInferencePortTest {
             assertEquals(1, fakeAdapter.generateCallCount.get())
             assertEquals("gemma-4-e2b-litert-lm", afterResp.response.modelVersion)
             assertEquals(ProcessingMode.OFFLINE, afterResp.response.processingMode)
+        }
+
+    @Test
+    fun concurrentCloseWhileInferenceInFlightDoesNotBlockOrCrash() =
+        runBlocking<Unit> {
+            val modelFile = createTempModelFile()
+            val started = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<String>()
+            val fakeAdapter =
+                FakeLiteRtRuntimeAdapter(
+                    onGenerate = { _, _, _, _ ->
+                        started.complete(Unit)
+                        gate.await()
+                    },
+                )
+            val port =
+                AndroidLiteRtInferencePort(
+                    modelFileProvider = { modelFile },
+                    runtimeAdapter = fakeAdapter,
+                    fallbackPort = DemoOnDeviceInferencePort(),
+                )
+
+            val collected = async { port.streamInference(sampleInput(askId = "ask-close-inflight")).toList() }
+            started.await()
+
+            val startNs = System.nanoTime()
+            port.close()
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            assertTrue(elapsedMs < 250L, "port.close() must return non-blocking (took ${elapsedMs}ms)")
+
+            val events = collected.await()
+            assertEquals(1, fakeAdapter.closeCallCount.get())
+            assertEquals(1, events.size)
+            val failed = assertIs<EngineAskEvent.Failed>(events.single())
+            assertIs<EngineFailure.Cancelled>(failed.failure)
+        }
+
+    @Test
+    fun googleAiEdgeAdapterCloseIsNonBlockingDuringSlowInitializeAndDefersEngineCloseUntilInFlightDrains() =
+        runBlocking<Unit> {
+            val modelFile = createTempModelFile()
+
+            // Case 1: close() called while engine.initialize() is blocked -> must NOT block caller thread!
+            val initEntered = CountDownLatch(1)
+            val releaseInit = CountDownLatch(1)
+            val slowEngineClosed = CountDownLatch(1)
+            val slowAdapter =
+                GoogleAiEdgeLiteRtAdapter(
+                    closeDispatcher = Dispatchers.IO,
+                    engineInitializer = { _, _ ->
+                        initEntered.countDown()
+                        releaseInit.await(5, TimeUnit.SECONDS)
+                        object : LiteRtNativeEngine {
+                            override fun isInitialized(): Boolean = true
+
+                            override fun createConversation(): LiteRtNativeConversation =
+                                error("Must not create conversation on closed adapter")
+
+                            override fun close() {
+                                slowEngineClosed.countDown()
+                            }
+                        }
+                    },
+                )
+
+            val initJob =
+                async(Dispatchers.IO) {
+                    runCatching {
+                        slowAdapter.generate(
+                            modelFile = modelFile,
+                            prompt = "hello",
+                            photoBytes = null,
+                            askId = "ask-slow-init",
+                        )
+                    }
+                }
+            assertTrue(initEntered.await(5, TimeUnit.SECONDS), "Initializer should start")
+
+            val closeStartNs = System.nanoTime()
+            slowAdapter.close()
+            val closeElapsedMs = (System.nanoTime() - closeStartNs) / 1_000_000L
+            assertTrue(
+                closeElapsedMs < 200L,
+                "GoogleAiEdgeLiteRtAdapter.close() must NOT block on engine.initialize() (took ${closeElapsedMs}ms)",
+            )
+
+            releaseInit.countDown()
+            val initResult = initJob.await()
+            assertTrue(initResult.isFailure, "Closed adapter must reject post-init generation")
+            assertTrue(
+                slowEngineClosed.await(5, TimeUnit.SECONDS),
+                "Initialized native engine must still be closed once slow init returns",
+            )
+
+            // Case 2: close() called while sendMessageAsync() is in-flight -> engine.close() MUST wait
+            // until conversation completes & conversation.close() finishes (no native use-after-free!).
+            val lifecycleOrder = CopyOnWriteArrayList<String>()
+            val sendStarted = CountDownLatch(1)
+            val cancelCalled = CountDownLatch(1)
+            val engineClosed = CountDownLatch(1)
+            val engineClosedFlag = AtomicBoolean(false)
+            val onErrorHolder = arrayOfNulls<(Throwable) -> Unit>(1)
+
+            val fakeNativeEngine =
+                object : LiteRtNativeEngine {
+                    override fun isInitialized(): Boolean = !engineClosedFlag.get()
+
+                    override fun createConversation(): LiteRtNativeConversation =
+                        object : LiteRtNativeConversation {
+                            override fun sendMessageAsync(
+                                prompt: String,
+                                photoBytes: ByteArray?,
+                                onChunk: (String) -> Unit,
+                                onDone: () -> Unit,
+                                onError: (Throwable) -> Unit,
+                            ) {
+                                onErrorHolder[0] = onError
+                                lifecycleOrder.add("sendStarted")
+                                sendStarted.countDown()
+                            }
+
+                            override fun cancelProcess() {
+                                lifecycleOrder.add("cancelProcess")
+                                cancelCalled.countDown()
+                            }
+
+                            override fun close() {
+                                assertFalse(
+                                    engineClosedFlag.get(),
+                                    "Engine must NOT be closed before conversation.close() finishes",
+                                )
+                                lifecycleOrder.add("conversationClose")
+                            }
+                        }
+
+                    override fun close() {
+                        engineClosedFlag.set(true)
+                        lifecycleOrder.add("engineClose")
+                        engineClosed.countDown()
+                    }
+                }
+
+            val inFlightAdapter =
+                GoogleAiEdgeLiteRtAdapter(
+                    closeDispatcher = Dispatchers.IO,
+                    engineInitializer = { _, _ -> fakeNativeEngine },
+                )
+
+            val genJob =
+                async(Dispatchers.IO) {
+                    runCatching {
+                        inFlightAdapter.generate(
+                            modelFile = modelFile,
+                            prompt = "hello",
+                            photoBytes = null,
+                            askId = "ask-inflight-drain",
+                        )
+                    }
+                }
+            assertTrue(sendStarted.await(5, TimeUnit.SECONDS))
+
+            val t0 = System.nanoTime()
+            inFlightAdapter.close()
+            val closeMs = (System.nanoTime() - t0) / 1_000_000L
+            assertTrue(closeMs < 200L, "close() during in-flight generation must be non-blocking")
+            assertTrue(cancelCalled.await(5, TimeUnit.SECONDS), "close() must cancel active conversation")
+            assertFalse(
+                engineClosedFlag.get(),
+                "engine.close() MUST NOT run while in-flight conversation is still active",
+            )
+
+            // Now native callback delivers cancellation error -> conversation closes, THEN engine closes.
+            onErrorHolder[0]?.invoke(CancellationException("Native generation cancelled"))
+            genJob.await()
+            assertTrue(
+                engineClosed.await(5, TimeUnit.SECONDS),
+                "engine.close() must fire once inFlightCount drains to 0",
+            )
+            val convCloseIdx = lifecycleOrder.indexOf("conversationClose")
+            val engineCloseIdx = lifecycleOrder.indexOf("engineClose")
+            assertTrue(convCloseIdx >= 0 && engineCloseIdx > convCloseIdx, "Order was $lifecycleOrder")
+        }
+
+    @Test
+    fun emitsRuntimeFallbackNoticeOnOomAndInitFailureAndClearsOnDismissOrMissingPack() =
+        runBlocking<Unit> {
+            val modelFile = createTempModelFile()
+
+            // Missing model pack falls back to demo WITHOUT emitting a runtime-error fallback notice.
+            val missingPackPort =
+                AndroidLiteRtInferencePort(
+                    modelFileProvider = { null },
+                    runtimeAdapter = FakeLiteRtRuntimeAdapter(),
+                    fallbackPort = DemoOnDeviceInferencePort(),
+                )
+            assertNull(missingPackPort.runtimeFallbackNotice.value)
+            missingPackPort.streamInference(sampleInput(askId = "ask-no-pack")).toList()
+            assertNull(missingPackPort.runtimeFallbackNotice.value)
+
+            // Installed pack hitting OOM emits concise Vietnamese RAM fallback notice.
+            val oomPort =
+                AndroidLiteRtInferencePort(
+                    modelFileProvider = { modelFile },
+                    runtimeAdapter =
+                        FakeLiteRtRuntimeAdapter(
+                            onGenerate = { _, _, _, _ -> throw OutOfMemoryError("Not enough RAM") },
+                        ),
+                    fallbackPort = DemoOnDeviceInferencePort(),
+                    onRuntimeFallback = {},
+                )
+            oomPort.streamInference(sampleInput(askId = "ask-oom-notice")).toList()
+            assertEquals(AndroidLiteRtInferencePort.OOM_FALLBACK_NOTICE_VI, oomPort.runtimeFallbackNotice.value)
+            assertTrue(
+                oomPort.runtimeFallbackNotice.value
+                    .orEmpty()
+                    .contains("RAM"),
+            )
+            assertTrue(
+                oomPort.runtimeFallbackNotice.value
+                    .orEmpty()
+                    .contains("Gemma 4"),
+            )
+
+            oomPort.dismissRuntimeFallbackNotice()
+            assertNull(oomPort.runtimeFallbackNotice.value)
+
+            // Installed pack hitting generic init failure emits concise Vietnamese fallback notice.
+            val initErrPort =
+                AndroidLiteRtInferencePort(
+                    modelFileProvider = { modelFile },
+                    runtimeAdapter =
+                        FakeLiteRtRuntimeAdapter(
+                            onGenerate = { _, _, _, _ -> throw IllegalStateException("Delegate init failed") },
+                        ),
+                    fallbackPort = DemoOnDeviceInferencePort(),
+                    onRuntimeFallback = {},
+                )
+            initErrPort.streamInference(sampleInput(askId = "ask-init-notice")).toList()
+            assertEquals(
+                AndroidLiteRtInferencePort.RUNTIME_UNAVAILABLE_FALLBACK_NOTICE_VI,
+                initErrPort.runtimeFallbackNotice.value,
+            )
         }
 }

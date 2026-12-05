@@ -29,7 +29,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.AndroidModelPackDownloader
-import com.wordway.android.platform.TransferPhase
 import com.wordway.shared.contracts.ModelPackTier
 import com.wordway.shared.core.ConsentDecision
 import com.wordway.shared.core.ConsentType
@@ -237,7 +236,7 @@ fun PacksAndSettingsScreen(
                 val desc = entry.descriptor
                 val sizeMb = desc.sizeBytes / (1024L * 1024L)
                 val metrics = transferMetricsByPackId[desc.id]
-                val isVerifying = metrics?.phase == TransferPhase.VERIFYING
+                val isVerifying = metrics?.isVerifying == true
                 val totalBytes = metrics?.totalBytes?.takeIf { it > 0L } ?: desc.sizeBytes
                 val downloadedBytes =
                     when {

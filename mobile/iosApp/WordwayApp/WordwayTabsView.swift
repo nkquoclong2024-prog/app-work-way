@@ -2953,7 +2953,7 @@ private struct ModelPackSettingsSectionView: View {
             let desc = entry.descriptor
             let sizeMb = desc.sizeBytes / (1024 * 1024)
             let metrics = downloader.metricsByPackId[desc.id]
-            let isVerifying = metrics?.phase == .verifying
+            let isVerifying = metrics?.isVerifying ?? false
             let isInstalled = entry.status == ModelPackStatus.installed
             let isDownloading = entry.status == ModelPackStatus.downloading || isVerifying
             let isPaused = entry.status == ModelPackStatus.paused

@@ -10,6 +10,8 @@ import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayEndpointConfig
 import com.wordway.shared.db.WordwayDatabase
 import kotlinx.serialization.Serializable
+import kotlin.concurrent.Volatile
+import kotlin.math.roundToInt
 
 @Serializable
 data class ModelPackDescriptor(
@@ -69,6 +71,33 @@ data class NetworkPolicy(
     val isOnWifi: Boolean,
     val allowCellularDownload: Boolean = false,
 )
+
+/**
+ * Canonical cross-platform telemetry snapshot for an active or recently failed ModelPack transfer,
+ * shared between Android (`AndroidModelPackDownloader`) and iOS (`IosModelPackDownloader`).
+ */
+@Serializable
+data class ModelPackDownloadSnapshot(
+    val packId: String,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val bytesPerSecond: Long = 0L,
+    val isVerifying: Boolean = false,
+    val errorMessage: String? = null,
+) {
+    val progressFraction: Float
+        get() =
+            if (totalBytes <= 0L) {
+                0f
+            } else {
+                (downloadedBytes.toDouble() / totalBytes.toDouble())
+                    .toFloat()
+                    .coerceIn(0f, 1f)
+            }
+
+    val percent: Int
+        get() = (progressFraction * 100f).roundToInt().coerceIn(0, 100)
+}
 
 /**
  * Canonical 3-tier offline ModelPack catalog per PRD F-27 and ADR-0002.
@@ -210,15 +239,17 @@ class ModelPackManager(
     private val currentPacks: () -> List<ModelPack>,
     private val refreshState: () -> Unit,
 ) {
-    private val failureReasonsByPackId = mutableMapOf<String, String>()
+    @Volatile
+    private var failureReasonsByPackId: Map<String, String> = emptyMap()
 
     fun catalog(): List<ModelPackEntry> {
         val persistedById = currentPacks().associateBy { it.id }
+        val reasonsSnapshot = failureReasonsByPackId
         return ModelPackCatalog.entries.map { descriptor ->
             val state = persistedById[descriptor.id]
             val errorReason =
                 if (state?.status == ModelPackStatus.FAILED) {
-                    failureReasonsByPackId[descriptor.id]
+                    reasonsSnapshot[descriptor.id]
                 } else {
                     null
                 }
@@ -270,7 +301,7 @@ class ModelPackManager(
             )
         }
 
-        failureReasonsByPackId.remove(packId)
+        clearFailureReason(packId)
         val pack =
             persistPack(
                 descriptor = descriptor,
@@ -296,7 +327,7 @@ class ModelPackManager(
             )
         }
 
-        failureReasonsByPackId.remove(packId)
+        clearFailureReason(packId)
         val pack =
             persistPack(
                 descriptor = descriptor,
@@ -318,7 +349,7 @@ class ModelPackManager(
             return CoreResult.Success(existing)
         }
 
-        failureReasonsByPackId.remove(packId)
+        clearFailureReason(packId)
         val pack =
             persistPack(
                 descriptor = descriptor,
@@ -338,7 +369,7 @@ class ModelPackManager(
 
         val matches = actualChecksumSha256.trim().equals(descriptor.checksumSha256, ignoreCase = true)
         if (!matches) {
-            failureReasonsByPackId[packId] = "Checksum SHA-256 không khớp"
+            setFailureReason(packId, "Checksum SHA-256 không khớp")
             persistPack(
                 descriptor = descriptor,
                 downloadedBytes = 0L,
@@ -347,7 +378,7 @@ class ModelPackManager(
             return CoreResult.Failure(CoreError.ModelPackChecksumMismatch(packId))
         }
 
-        failureReasonsByPackId.remove(packId)
+        clearFailureReason(packId)
         val pack =
             persistPack(
                 descriptor = descriptor,
@@ -369,9 +400,9 @@ class ModelPackManager(
         val existing = currentPacks().firstOrNull { it.id == packId }
         val normalizedReason = reason.trim()
         if (normalizedReason.isNotEmpty()) {
-            failureReasonsByPackId[packId] = normalizedReason
+            setFailureReason(packId, normalizedReason)
         } else {
-            failureReasonsByPackId.remove(packId)
+            clearFailureReason(packId)
         }
         val pack =
             persistPack(
@@ -387,73 +418,83 @@ class ModelPackManager(
         partialBytesByPackId: Map<String, Long> = emptyMap(),
     ) {
         val persisted = currentPacks()
+        if (persisted.isEmpty()) return
         var changed = false
-        for (pack in persisted) {
-            val descriptor = ModelPackCatalog.descriptorFor(pack.id)
-            val sizeBytes = descriptor?.sizeBytes ?: pack.sizeBytes
-            val checksum = descriptor?.checksumSha256 ?: pack.checksumSha256
-            val version = descriptor?.version ?: pack.version
-            val tier = descriptor?.tier ?: pack.tier
-            val targetLang = descriptor?.targetLanguage ?: pack.targetLanguage
+        database.transaction {
+            for (pack in persisted) {
+                val descriptor = ModelPackCatalog.descriptorFor(pack.id)
+                val sizeBytes = descriptor?.sizeBytes ?: pack.sizeBytes
+                val checksum = descriptor?.checksumSha256 ?: pack.checksumSha256
+                val version = descriptor?.version ?: pack.version
+                val tier = descriptor?.tier ?: pack.tier
+                val targetLang = descriptor?.targetLanguage ?: pack.targetLanguage
 
-            when (pack.status) {
-                ModelPackStatus.INSTALLED -> {
-                    if (pack.id !in installedPackIdsOnDisk) {
-                        failureReasonsByPackId.remove(pack.id)
-                        database.modelPacksQueries.upsertModelPack(
-                            id = pack.id,
-                            learner_id = learnerId,
-                            tier = tier.name,
-                            target_language = targetLang?.isoCode,
-                            version = version,
-                            size_bytes = sizeBytes,
-                            downloaded_bytes = 0L,
-                            checksum_sha256 = checksum,
-                            status = ModelPackStatus.NOT_DOWNLOADED.name,
-                            updated_at_utc_ms = clock.utcMs,
-                        )
-                        changed = true
-                    }
-                }
-                ModelPackStatus.DOWNLOADING -> {
-                    val partialBytes = (partialBytesByPackId[pack.id] ?: 0L).coerceIn(0L, sizeBytes)
-                    failureReasonsByPackId.remove(pack.id)
-                    database.modelPacksQueries.upsertModelPack(
-                        id = pack.id,
-                        learner_id = learnerId,
-                        tier = tier.name,
-                        target_language = targetLang?.isoCode,
-                        version = version,
-                        size_bytes = sizeBytes,
-                        downloaded_bytes = partialBytes,
-                        checksum_sha256 = checksum,
-                        status = ModelPackStatus.PAUSED.name,
-                        updated_at_utc_ms = clock.utcMs,
-                    )
-                    changed = true
-                }
-                ModelPackStatus.PAUSED -> {
-                    val diskBytes = partialBytesByPackId[pack.id]
-                    if (diskBytes != null) {
-                        val clamped = diskBytes.coerceIn(0L, sizeBytes)
-                        if (clamped != pack.downloadedBytes || sizeBytes != pack.sizeBytes) {
-                            database.modelPacksQueries.upsertModelPack(
+                when (pack.status) {
+                    ModelPackStatus.INSTALLED -> {
+                        if (pack.id !in installedPackIdsOnDisk) {
+                            clearFailureReason(pack.id)
+                            upsertPackRow(
                                 id = pack.id,
-                                learner_id = learnerId,
-                                tier = tier.name,
-                                target_language = targetLang?.isoCode,
+                                tier = tier,
+                                targetLanguage = targetLang,
                                 version = version,
-                                size_bytes = sizeBytes,
-                                downloaded_bytes = clamped,
-                                checksum_sha256 = checksum,
-                                status = ModelPackStatus.PAUSED.name,
-                                updated_at_utc_ms = clock.utcMs,
+                                sizeBytes = sizeBytes,
+                                downloadedBytes = 0L,
+                                checksumSha256 = checksum,
+                                status = ModelPackStatus.NOT_DOWNLOADED,
                             )
                             changed = true
                         }
                     }
+                    ModelPackStatus.DOWNLOADING -> {
+                        val partialBytes = (partialBytesByPackId[pack.id] ?: 0L).coerceIn(0L, sizeBytes)
+                        clearFailureReason(pack.id)
+                        upsertPackRow(
+                            id = pack.id,
+                            tier = tier,
+                            targetLanguage = targetLang,
+                            version = version,
+                            sizeBytes = sizeBytes,
+                            downloadedBytes = partialBytes,
+                            checksumSha256 = checksum,
+                            status = ModelPackStatus.PAUSED,
+                        )
+                        changed = true
+                    }
+                    ModelPackStatus.PAUSED, ModelPackStatus.FAILED -> {
+                        val diskBytes = partialBytesByPackId[pack.id]
+                        if (diskBytes == null) {
+                            clearFailureReason(pack.id)
+                            upsertPackRow(
+                                id = pack.id,
+                                tier = tier,
+                                targetLanguage = targetLang,
+                                version = version,
+                                sizeBytes = sizeBytes,
+                                downloadedBytes = 0L,
+                                checksumSha256 = checksum,
+                                status = ModelPackStatus.NOT_DOWNLOADED,
+                            )
+                            changed = true
+                        } else {
+                            val clamped = diskBytes.coerceIn(0L, sizeBytes)
+                            if (clamped != pack.downloadedBytes || sizeBytes != pack.sizeBytes) {
+                                upsertPackRow(
+                                    id = pack.id,
+                                    tier = tier,
+                                    targetLanguage = targetLang,
+                                    version = version,
+                                    sizeBytes = sizeBytes,
+                                    downloadedBytes = clamped,
+                                    checksumSha256 = checksum,
+                                    status = pack.status,
+                                )
+                                changed = true
+                            }
+                        }
+                    }
+                    ModelPackStatus.NOT_DOWNLOADED -> Unit
                 }
-                ModelPackStatus.NOT_DOWNLOADED, ModelPackStatus.FAILED -> Unit
             }
         }
         if (changed) {
@@ -467,7 +508,7 @@ class ModelPackManager(
         ) {
             return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
         }
-        failureReasonsByPackId.remove(packId)
+        clearFailureReason(packId)
         database.modelPacksQueries.deleteModelPackById(id = packId, learner_id = learnerId)
         refreshState()
         return CoreResult.Success(Unit)
@@ -490,22 +531,57 @@ class ModelPackManager(
     fun isPronunciationPamReady(): Boolean =
         currentPacks().any { it.tier == ModelPackTier.PRONUNCIATION_PAM && it.status == ModelPackStatus.INSTALLED }
 
+    private fun setFailureReason(
+        packId: String,
+        reason: String,
+    ) {
+        failureReasonsByPackId = failureReasonsByPackId + (packId to reason)
+    }
+
+    private fun clearFailureReason(packId: String) {
+        if (packId in failureReasonsByPackId) {
+            failureReasonsByPackId = failureReasonsByPackId - packId
+        }
+    }
+
+    private fun upsertPackRow(
+        id: String,
+        tier: ModelPackTier,
+        targetLanguage: TargetLanguage?,
+        version: String,
+        sizeBytes: Long,
+        downloadedBytes: Long,
+        checksumSha256: String,
+        status: ModelPackStatus,
+    ) {
+        database.modelPacksQueries.upsertModelPack(
+            id = id,
+            learner_id = learnerId,
+            tier = tier.name,
+            target_language = targetLanguage?.isoCode,
+            version = version,
+            size_bytes = sizeBytes,
+            downloaded_bytes = downloadedBytes,
+            checksum_sha256 = checksumSha256,
+            status = status.name,
+            updated_at_utc_ms = clock.utcMs,
+        )
+    }
+
     private fun persistPack(
         descriptor: ModelPackDescriptor,
         downloadedBytes: Long,
         status: ModelPackStatus,
     ): ModelPack {
-        database.modelPacksQueries.upsertModelPack(
+        upsertPackRow(
             id = descriptor.id,
-            learner_id = learnerId,
-            tier = descriptor.tier.name,
-            target_language = descriptor.targetLanguage?.isoCode,
+            tier = descriptor.tier,
+            targetLanguage = descriptor.targetLanguage,
             version = descriptor.version,
-            size_bytes = descriptor.sizeBytes,
-            downloaded_bytes = downloadedBytes,
-            checksum_sha256 = descriptor.checksumSha256,
-            status = status.name,
-            updated_at_utc_ms = clock.utcMs,
+            sizeBytes = descriptor.sizeBytes,
+            downloadedBytes = downloadedBytes,
+            checksumSha256 = descriptor.checksumSha256,
+            status = status,
         )
         refreshState()
         return requireNotNull(currentPacks().firstOrNull { it.id == descriptor.id })

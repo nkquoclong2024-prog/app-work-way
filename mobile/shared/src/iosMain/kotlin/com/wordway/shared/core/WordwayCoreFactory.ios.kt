@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.resume
 
 /**
@@ -182,6 +183,11 @@ private sealed interface BridgedInferenceSignal {
     data object FallbackToDemo : BridgedInferenceSignal
 }
 
+private class BridgeCompletionFlag {
+    @Volatile
+    var completed: Boolean = false
+}
+
 private class BridgedIosOnDeviceInferencePort(
     private val bridge: IosOnDeviceInferenceBridge,
     private val fallbackPort: OnDeviceInferencePort = DemoOnDeviceInferencePort(),
@@ -189,17 +195,27 @@ private class BridgedIosOnDeviceInferencePort(
     override fun streamInference(input: OnDeviceInferenceInput): Flow<EngineAskEvent> =
         flow {
             var shouldFallback = false
+            val askId = input.request.askId
             callbackFlow {
+                val completionFlag = BridgeCompletionFlag()
                 bridge.streamInference(
                     input = input,
                     onEvent = { event -> trySend(BridgedInferenceSignal.Event(event)) },
                     onFallbackToDemo = {
+                        completionFlag.completed = true
                         trySend(BridgedInferenceSignal.FallbackToDemo)
                         close()
                     },
-                    onComplete = { close() },
+                    onComplete = {
+                        completionFlag.completed = true
+                        close()
+                    },
                 )
-                awaitClose { }
+                awaitClose {
+                    if (!completionFlag.completed) {
+                        bridge.cancel(askId = askId)
+                    }
+                }
             }.collect { signal ->
                 when (signal) {
                     is BridgedInferenceSignal.Event -> emit(signal.event)
