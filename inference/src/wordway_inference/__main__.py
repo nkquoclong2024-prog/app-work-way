@@ -1,40 +1,42 @@
-"""CLI entrypoint for the stateless Wordway GPU inference worker (ADR-0001)."""
+"""CLI entrypoint launching the stateless Wordway ASGI inference worker via Uvicorn."""
 
 from __future__ import annotations
 
 import os
-import signal
 import sys
 
-from .pipeline import StatelessInferenceWorker, create_internal_worker_server
-from .worker import WorkerConfig
+import uvicorn
+
+from .backends import WorkerStartupError
+from .pipeline import create_inference_app, create_worker_from_env
 
 
 def main() -> None:
     host = os.environ.get("WORDWAY_INFERENCE_HOST", "0.0.0.0")
     port = int(os.environ.get("WORDWAY_INFERENCE_PORT", "8090"))
-    queue_name = os.environ.get("WORDWAY_INFERENCE_QUEUE", "wordway-cloud-infer")
-    require_gpu = os.environ.get("WORDWAY_REQUIRE_GPU", "false").lower() == "true"
 
-    worker = StatelessInferenceWorker(
-        config=WorkerConfig(queue_name=queue_name, require_gpu=require_gpu),
-    )
-    server = create_internal_worker_server(worker, host=host, port=port)
+    try:
+        worker = create_worker_from_env(os.environ)
+    except (WorkerStartupError, ValueError) as exc:
+        sys.stderr.write(f"FATAL wordway-inference startup rejected: {exc}\n")
+        sys.stderr.flush()
+        raise SystemExit(1) from exc
 
-    def _shutdown(_signum: int, _frame: object) -> None:
-        server.shutdown()
-
-    signal.signal(signal.SIGINT, _shutdown)
-    signal.signal(signal.SIGTERM, _shutdown)
-
+    app = create_inference_app(worker)
     sys.stdout.write(
-        f"wordway-inference listening on http://{host}:{port} (queue={queue_name})\n"
+        f"wordway-inference ASGI listening on http://{host}:{port} "
+        f"(queue={worker.config.queue_name}, backend={worker.backend.backend_kind}, "
+        f"model={worker.backend.model_version})\n"
     )
     sys.stdout.flush()
-    try:
-        server.serve_forever()
-    finally:
-        server.server_close()
+
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        access_log=False,
+        server_header=False,
+    )
 
 
 if __name__ == "__main__":

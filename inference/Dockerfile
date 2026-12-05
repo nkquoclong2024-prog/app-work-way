@@ -1,4 +1,4 @@
-# Stateless Python GPU Inference Worker container (ADR-0001).
+# Stateless Python ASGI Inference Worker container (ADR-0001, ADR-0006).
 # Zero learner media is persisted to disk; all media buffers are zeroed after each request.
 FROM python:3.12-slim AS runtime
 

@@ -9,12 +9,16 @@ class WorkerConfig:
     queue_name: str
     require_gpu: bool = False
     persist_learner_media: bool = False
+    is_production: bool = False
+    backend_kind: str = "fixture"
 
     def __post_init__(self) -> None:
         if not self.queue_name.strip():
             raise ValueError("queue_name must be a non-empty string")
         if self.persist_learner_media:
             raise ValueError("Wordway inference workers must never persist learner media to disk")
+        if self.is_production and self.backend_kind.strip().lower() == "fixture":
+            raise ValueError("fixture inference backend is forbidden when production is active")
 
 
 @dataclass(frozen=True)
