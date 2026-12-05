@@ -163,6 +163,50 @@ enum IosPhotoCompressor {
             height: max(1, (size.height * scale).rounded())
         )
     }
+
+    /// Crops a clean 1:1 EXIF-stripped object photo centered around `(centerX, centerY, zoom)`.
+    static func cropSquareObjectPhoto(
+        sourceUrl: URL,
+        centerX: CGFloat = 0.5,
+        centerY: CGFloat = 0.5,
+        zoom: CGFloat = 1.45,
+        batterySaver: Bool = false
+    ) -> URL? {
+        guard let image = UIImage(contentsOfFile: sourceUrl.path) else { return nil }
+        let clampedZoom = max(1.0, min(4.0, zoom))
+        let shortEdge = min(image.size.width, image.size.height)
+        let cropSide = max(1, shortEdge / clampedZoom)
+        let cx = max(0, min(1, centerX)) * image.size.width
+        let cy = max(0, min(1, centerY)) * image.size.height
+        let originX = max(0, min(image.size.width - cropSide, cx - cropSide / 2.0))
+        let originY = max(0, min(image.size.height - cropSide, cy - cropSide / 2.0))
+        let outputSide = min(batterySaver ? batterySaverLongEdgePx : 960, cropSide)
+        let scale = outputSide / cropSide
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: outputSide, height: outputSide), format: format)
+        let cropped = renderer.image { _ in
+            image.draw(
+                in: CGRect(
+                    x: -originX * scale,
+                    y: -originY * scale,
+                    width: image.size.width * scale,
+                    height: image.size.height * scale
+                )
+            )
+        }
+        guard let data = cropped.jpegData(compressionQuality: 0.88) else { return nil }
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("photos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let destination = dir.appendingPathComponent("card-obj-\(UUID().uuidString).jpg")
+        do {
+            try data.write(to: destination, options: .atomic)
+            return destination
+        } catch {
+            return nil
+        }
+    }
 }
 #endif
 
