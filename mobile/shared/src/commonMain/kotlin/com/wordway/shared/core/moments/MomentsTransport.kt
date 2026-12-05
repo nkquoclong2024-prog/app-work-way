@@ -204,6 +204,19 @@ interface MomentsTransport {
         cursor: String? = null,
         limit: Int = 50,
     ): MomentsTransportResult<DiscoverBatchPage>
+
+    /**
+     * Rehydrates a persisted local demo session across app restarts.
+     * Remote HTTP transports keep the default no-op implementation.
+     */
+    fun restoreLocalSession(
+        accountId: String,
+        displayName: String,
+        authProvider: MomentAuthProvider,
+        accessToken: String,
+        discoverEnabled: Boolean,
+        friends: List<CircleFriend>,
+    ) = Unit
 }
 
 /**
@@ -214,7 +227,7 @@ interface MomentsTransport {
 class InMemoryDemoMomentsTransport(
     private val clock: Clock = systemClock(),
     private val idGenerator: IdGenerator = RandomUuidGenerator,
-    includeOfficialSeeds: Boolean = true,
+    private val includeOfficialSeeds: Boolean = true,
 ) : MomentsTransport {
     var simulateOffline: Boolean = false
     var forcePendingPublicModeration: Boolean = false
@@ -555,6 +568,54 @@ class InMemoryDemoMomentsTransport(
         )
     }
 
+    override fun restoreLocalSession(
+        accountId: String,
+        displayName: String,
+        authProvider: MomentAuthProvider,
+        accessToken: String,
+        discoverEnabled: Boolean,
+        friends: List<CircleFriend>,
+    ) {
+        val normalizedId = accountId.trim()
+        val normalizedToken = accessToken.trim()
+        if (normalizedId.isEmpty() || normalizedToken.isEmpty()) return
+
+        val existing = accounts[normalizedId]
+        if (existing == null) {
+            val providerKey = "${authProvider.name}:restored-$normalizedId"
+            accounts[normalizedId] =
+                AccountRec(
+                    accountId = normalizedId,
+                    providerKey = providerKey,
+                    provider = authProvider,
+                    displayName = displayName.trim().ifEmpty { "Hồ sơ Moments" },
+                    discoverEnabled = discoverEnabled,
+                )
+            accountsByProvider[providerKey] = normalizedId
+        } else {
+            existing.discoverEnabled = discoverEnabled
+        }
+        sessions[normalizedToken] = normalizedId
+
+        for (friend in friends) {
+            if (!accounts.containsKey(friend.accountId)) {
+                accounts[friend.accountId] =
+                    AccountRec(
+                        accountId = friend.accountId,
+                        providerKey = "restored-friend:${friend.accountId}",
+                        provider = MomentAuthProvider.EMAIL_OTP,
+                        displayName = friend.displayName,
+                    )
+            }
+            friendSet(normalizedId).add(friend.accountId)
+            friendSet(friend.accountId).add(normalizedId)
+            friendshipMeta.putIfAbsent(
+                pairKey(normalizedId, friend.accountId),
+                friend.friendshipId to friend.createdAtUtcMs,
+            )
+        }
+    }
+
     override suspend fun acceptFriendInvite(
         accessToken: String,
         inviteCode: String,
@@ -564,8 +625,60 @@ class InMemoryDemoMomentsTransport(
                 is MomentsTransportResult.Success -> res.value
                 is MomentsTransportResult.Failure -> return res
             }
+        val trimmedCode = inviteCode.trim()
+        if (includeOfficialSeeds && trimmedCode.equals(DEMO_FRIEND_INVITE_CODE, ignoreCase = true)) {
+            if (isBlockedEitherWay(DEMO_FRIEND_ACCOUNT_ID, acc.accountId)) {
+                return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.ApiError(403, "FORBIDDEN", "Blocked relationship"),
+                )
+            }
+            if (!friendSet(acc.accountId).contains(DEMO_FRIEND_ACCOUNT_ID) &&
+                friendSet(acc.accountId).size >= MomentsAccountState.CIRCLE_LIMIT
+            ) {
+                return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.CircleLimitReached("Circle limit of 20 reached"),
+                )
+            }
+            if (!accounts.containsKey(DEMO_FRIEND_ACCOUNT_ID)) {
+                accounts[DEMO_FRIEND_ACCOUNT_ID] =
+                    AccountRec(
+                        accountId = DEMO_FRIEND_ACCOUNT_ID,
+                        providerKey = "demo:$DEMO_FRIEND_ACCOUNT_ID",
+                        provider = MomentAuthProvider.EMAIL_OTP,
+                        displayName = DEMO_FRIEND_DISPLAY_NAME,
+                    )
+            }
+            val (friendshipId, createdAt) = connectAccounts(DEMO_FRIEND_ACCOUNT_ID, acc.accountId)
+            val alreadySeededForUser =
+                moments.values.any { rec ->
+                    rec.moment.senderAccountId == DEMO_FRIEND_ACCOUNT_ID &&
+                        acc.accountId in rec.recipientAccountIds
+                }
+            if (!alreadySeededForUser) {
+                seedFriendMoment(
+                    senderAccountId = DEMO_FRIEND_ACCOUNT_ID,
+                    senderDisplayName = DEMO_FRIEND_DISPLAY_NAME,
+                    recipientAccountId = acc.accountId,
+                    term = "matcha latte",
+                    sense = "trà xanh sữa đá",
+                    phonetic = "/ˈmætʃ.ə ˈlɑː.teɪ/",
+                    topic = "cafe",
+                    difficulty = Difficulty.A1,
+                    targetLanguage = TargetLanguage.EN,
+                    ensureFriends = false,
+                )
+            }
+            return MomentsTransportResult.Success(
+                CircleFriend(
+                    friendshipId = friendshipId,
+                    accountId = DEMO_FRIEND_ACCOUNT_ID,
+                    displayName = DEMO_FRIEND_DISPLAY_NAME,
+                    createdAtUtcMs = createdAt,
+                ),
+            )
+        }
         val invite =
-            invites[inviteCode.trim()]
+            invites[trimmedCode]
                 ?: return MomentsTransportResult.Failure(
                     MomentsTransportFailure.ApiError(404, "NOT_FOUND", "Invite not found"),
                 )
@@ -1013,5 +1126,11 @@ class InMemoryDemoMomentsTransport(
                 hasMore = hasMore,
             ),
         )
+    }
+
+    companion object {
+        const val DEMO_FRIEND_INVITE_CODE = "WW-DEMO-LAN"
+        private const val DEMO_FRIEND_ACCOUNT_ID = "demo-friend-lan"
+        private const val DEMO_FRIEND_DISPLAY_NAME = "Lan (Wordway)"
     }
 }

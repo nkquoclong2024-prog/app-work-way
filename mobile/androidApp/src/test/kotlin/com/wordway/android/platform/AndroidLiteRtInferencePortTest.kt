@@ -659,4 +659,183 @@ class AndroidLiteRtInferencePortTest {
                 initErrPort.runtimeFallbackNotice.value,
             )
         }
+
+    @Test
+    fun transcodesWebpPhotosToJpegBeforePassingToLiteRtAndDropsCorruptNonImageBytes() =
+        runBlocking<Unit> {
+            val modelFile = createTempModelFile()
+            val webpPhotoFile = File(modelFile.parentFile, "captured-mug.webp")
+            // Valid RIFF....WEBP header (rejected by LiteRT-LM native stb_image unless transcoded)
+            val webpBytes =
+                byteArrayOf(
+                    'R'.code.toByte(),
+                    'I'.code.toByte(),
+                    'F'.code.toByte(),
+                    'F'.code.toByte(),
+                    0x10,
+                    0x00,
+                    0x00,
+                    0x00,
+                    'W'.code.toByte(),
+                    'E'.code.toByte(),
+                    'B'.code.toByte(),
+                    'P'.code.toByte(),
+                    'V'.code.toByte(),
+                    'P'.code.toByte(),
+                    '8'.code.toByte(),
+                    ' '.code.toByte(),
+                )
+            webpPhotoFile.writeBytes(webpBytes)
+            webpPhotoFile.deleteOnExit()
+
+            val transcodedJpeg =
+                byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00, 0x10, 0x4A, 0x46)
+            val encoderInputs = mutableListOf<ByteArray>()
+            val minimalJson =
+                """
+                {
+                  "segments": [{"seq": 0, "lang": "vi", "text": "Đây là chiếc cốc."}],
+                  "is_low_confidence": false,
+                  "confidence": 0.91,
+                  "card_candidates": []
+                }
+                """.trimIndent()
+            val fakeAdapter = FakeLiteRtRuntimeAdapter(onGenerate = { _, _, _, _ -> minimalJson })
+            val port =
+                AndroidLiteRtInferencePort(
+                    modelFileProvider = { modelFile },
+                    runtimeAdapter = fakeAdapter,
+                    fallbackPort = DemoOnDeviceInferencePort(),
+                    photoNormalizer = { raw ->
+                        encoderInputs.add(raw)
+                        if (raw.contentEquals(webpBytes)) transcodedJpeg else null
+                    },
+                )
+
+            port
+                .streamInference(
+                    sampleInput(
+                        askId = "ask-webp-transcode",
+                        effectivePhotoUri = webpPhotoFile.toURI().toString(),
+                    ),
+                ).toList()
+
+            assertEquals(1, encoderInputs.size, "WebP bytes must be passed through photoNormalizer")
+            assertContentEquals(transcodedJpeg, fakeAdapter.lastPhotoBytes)
+
+            // Unrecognized/corrupt bytes that cannot be transcoded must drop to null rather than crashing stb_image
+            val corruptFile = File(modelFile.parentFile, "corrupt.bin")
+            corruptFile.writeBytes(byteArrayOf(0x01, 0x02, 0x03, 0x04))
+            corruptFile.deleteOnExit()
+
+            port
+                .streamInference(
+                    sampleInput(
+                        askId = "ask-corrupt-photo",
+                        effectivePhotoUri = corruptFile.toURI().toString(),
+                    ),
+                ).toList()
+            assertNull(fakeAdapter.lastPhotoBytes)
+        }
+
+    @Test
+    fun adapterRemainsReusableAfterPerRequestInferenceFailureAndOnlyPermanentlyClosesOnPortClose() =
+        runBlocking<Unit> {
+            val modelFile = createTempModelFile()
+            val initCalls = AtomicInteger(0)
+            val engineCloses = AtomicInteger(0)
+            val sendCalls = AtomicInteger(0)
+
+            val successJson =
+                """
+                {
+                  "segments": [
+                    {"seq": 0, "lang": "vi", "text": "Đây là cuốn sách."},
+                    {"seq": 1, "lang": "en", "text": "This is a book."}
+                  ],
+                  "is_low_confidence": false,
+                  "confidence": 0.94,
+                  "card_candidates": []
+                }
+                """.trimIndent()
+
+            val realAdapter =
+                GoogleAiEdgeLiteRtAdapter(
+                    closeDispatcher = Dispatchers.IO,
+                    engineInitializer = { _, _ ->
+                        initCalls.incrementAndGet()
+                        val engineClosed = AtomicBoolean(false)
+                        object : LiteRtNativeEngine {
+                            override fun isInitialized(): Boolean = !engineClosed.get()
+
+                            override fun createConversation(): LiteRtNativeConversation =
+                                object : LiteRtNativeConversation {
+                                    override fun sendMessageAsync(
+                                        prompt: String,
+                                        photoBytes: ByteArray?,
+                                        onChunk: (String) -> Unit,
+                                        onDone: () -> Unit,
+                                        onError: (Throwable) -> Unit,
+                                    ) {
+                                        if (sendCalls.incrementAndGet() == 1) {
+                                            onError(
+                                                IllegalArgumentException(
+                                                    "INVALID_ARGUMENT: Failed to decode image. Reason: unknown image type",
+                                                ),
+                                            )
+                                        } else {
+                                            onChunk(successJson)
+                                            onDone()
+                                        }
+                                    }
+
+                                    override fun cancelProcess() = Unit
+
+                                    override fun close() = Unit
+                                }
+
+                            override fun close() {
+                                if (engineClosed.compareAndSet(false, true)) {
+                                    engineCloses.incrementAndGet()
+                                }
+                            }
+                        }
+                    },
+                )
+
+            val port =
+                AndroidLiteRtInferencePort(
+                    modelFileProvider = { modelFile },
+                    runtimeAdapter = realAdapter,
+                    fallbackPort = DemoOnDeviceInferencePort(),
+                    onRuntimeFallback = {},
+                )
+
+            // Ask 1 fails inside LiteRT native conversation -> falls back to demo safely
+            val firstEvents = port.streamInference(sampleInput(askId = "ask-fail-once")).toList()
+            val firstCompleted =
+                assertIs<EngineAskEvent.ResponseCompleted>(
+                    firstEvents.first { it is EngineAskEvent.ResponseCompleted },
+                )
+            assertTrue(firstCompleted.response.modelVersion != AndroidLiteRtInferencePort.DEFAULT_MODEL_VERSION)
+            assertNotNull(port.runtimeFallbackNotice.value)
+
+            // Ask 2 MUST still run Gemma 4 LiteRT-LM (must NOT fail with "LiteRT adapter is closed"!)
+            val secondEvents = port.streamInference(sampleInput(askId = "ask-recover")).toList()
+            val secondCompleted =
+                assertIs<EngineAskEvent.ResponseCompleted>(
+                    secondEvents.first { it is EngineAskEvent.ResponseCompleted },
+                )
+            assertEquals(AndroidLiteRtInferencePort.DEFAULT_MODEL_VERSION, secondCompleted.response.modelVersion)
+            assertNull(port.runtimeFallbackNotice.value)
+            assertEquals(2, sendCalls.get())
+
+            // Explicit port.close() (MainActivity.onDestroy) permanently shuts down the adapter
+            port.close()
+            assertTrue(
+                runCatching {
+                    realAdapter.generate(modelFile, "after-close", null, "ask-after-close")
+                }.isFailure,
+            )
+        }
 }

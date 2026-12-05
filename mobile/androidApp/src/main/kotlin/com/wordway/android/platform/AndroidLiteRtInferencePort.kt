@@ -1,5 +1,7 @@
 package com.wordway.android.platform
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
@@ -34,6 +36,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -55,6 +58,12 @@ interface LiteRtRuntimeAdapter : AutoCloseable {
     ): String
 
     fun cancel(askId: String)
+
+    /**
+     * Evicts any cached native engine state after a runtime failure while keeping the adapter
+     * open for subsequent Asks. Defaults to [close] for simple test doubles.
+     */
+    fun reset() = close()
 
     override fun close()
 }
@@ -289,6 +298,33 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         if (conversation != null) {
             closeScope.launch {
                 runCatching { conversation.cancelProcess() }
+            }
+        }
+    }
+
+    override fun reset() {
+        val conversationsToCancel: List<LiteRtNativeConversation>
+        val engineToCloseImmediately: LiteRtNativeEngine?
+        synchronized(stateLock) {
+            conversationsToCancel = activeConversations.values.toList()
+            val slot = currentSlot
+            currentSlot = null
+            if (slot != null) {
+                slot.pendingClose = true
+                engineToCloseImmediately = if (slot.inFlightCount == 0) slot.engine else null
+            } else {
+                engineToCloseImmediately = null
+            }
+        }
+
+        if (conversationsToCancel.isNotEmpty() || engineToCloseImmediately != null) {
+            closeScope.launch {
+                conversationsToCancel.forEach { conversation ->
+                    runCatching { conversation.cancelProcess() }
+                }
+                if (engineToCloseImmediately != null) {
+                    runCatching { engineToCloseImmediately.close() }
+                }
             }
         }
     }
@@ -602,6 +638,7 @@ class AndroidLiteRtInferencePort(
     private val runtimeAdapter: LiteRtRuntimeAdapter,
     private val fallbackPort: OnDeviceInferencePort = DemoOnDeviceInferencePort(),
     private val photoBytesLoader: (String) -> ByteArray? = AndroidHttpTransport::readLocalUriBytes,
+    private val photoNormalizer: (ByteArray) -> ByteArray? = ::transcodeNonNativeImageToJpeg,
     private val modelVersion: String = DEFAULT_MODEL_VERSION,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onRuntimeFallback: (Throwable) -> Unit = { err ->
@@ -685,7 +722,7 @@ class AndroidLiteRtInferencePort(
                             return@flow
                         }
                         _runtimeFallbackNotice.value = describeRuntimeFallbackNoticeVi(err)
-                        runCatching { runtimeAdapter.close() }
+                        runCatching { runtimeAdapter.reset() }
                         onRuntimeFallback(err)
                         emitAll(fallbackPort.streamInference(input))
                         return@flow
@@ -748,13 +785,23 @@ class AndroidLiteRtInferencePort(
         if (!input.request.scenarioId.isNullOrBlank()) return null
         val uri = input.effectivePhotoUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         if (uri.startsWith("demo://", ignoreCase = true)) return null
-        return runCatching { photoBytesLoader(uri) }
+        val raw =
+            runCatching { photoBytesLoader(uri) }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?: return null
+        if (isSupportedLiteRtImageBytes(raw)) {
+            return raw
+        }
+        return runCatching { photoNormalizer(raw) }
             .getOrNull()
-            ?.takeIf { it.isNotEmpty() }
+            ?.takeIf { it.isNotEmpty() && isSupportedLiteRtImageBytes(it) }
     }
 
     companion object {
         private const val TAG = "WordwayLiteRtPort"
+        private const val LITERT_VISION_MAX_LONG_EDGE_PX = 768
+        private const val LITERT_VISION_JPEG_QUALITY = 88
         const val DEFAULT_MODEL_VERSION = LiteRtBilingualPromptCodec.DEFAULT_MODEL_VERSION
         const val OOM_FALLBACK_NOTICE_VI =
             "RAM thiết bị chưa đủ cho Gemma 4 — đang dùng bản mẫu ngoại tuyến"
@@ -766,5 +813,79 @@ class AndroidLiteRtInferencePort(
                 is OutOfMemoryError -> OOM_FALLBACK_NOTICE_VI
                 else -> RUNTIME_UNAVAILABLE_FALLBACK_NOTICE_VI
             }
+
+        /**
+         * LiteRT-LM's native `stb_image_preprocessor` decodes JPEG, PNG, and BMP only (NOT WebP/HEIF).
+         */
+        internal fun isSupportedLiteRtImageBytes(bytes: ByteArray): Boolean {
+            if (bytes.size >= 3 &&
+                bytes[0] == 0xFF.toByte() &&
+                bytes[1] == 0xD8.toByte() &&
+                bytes[2] == 0xFF.toByte()
+            ) {
+                return true
+            }
+            if (bytes.size >= 8 &&
+                bytes[0] == 0x89.toByte() &&
+                bytes[1] == 0x50.toByte() &&
+                bytes[2] == 0x4E.toByte() &&
+                bytes[3] == 0x47.toByte() &&
+                bytes[4] == 0x0D.toByte() &&
+                bytes[5] == 0x0A.toByte() &&
+                bytes[6] == 0x1A.toByte() &&
+                bytes[7] == 0x0A.toByte()
+            ) {
+                return true
+            }
+            if (bytes.size >= 2 &&
+                bytes[0] == 0x42.toByte() &&
+                bytes[1] == 0x4D.toByte()
+            ) {
+                return true
+            }
+            return false
+        }
+
+        internal fun transcodeNonNativeImageToJpeg(rawBytes: ByteArray): ByteArray? {
+            if (rawBytes.isEmpty()) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            val decodeOpts =
+                BitmapFactory.Options().apply {
+                    inSampleSize =
+                        AndroidPhotoCompressor.computeInSampleSize(
+                            width = bounds.outWidth,
+                            height = bounds.outHeight,
+                            maxLongEdgePx = LITERT_VISION_MAX_LONG_EDGE_PX,
+                        )
+                }
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
+            val target =
+                AndroidPhotoCompressor.computeTargetDimensions(
+                    width = decoded.width,
+                    height = decoded.height,
+                    maxLongEdgePx = LITERT_VISION_MAX_LONG_EDGE_PX,
+                )
+            val scaled =
+                if (target.width != decoded.width || target.height != decoded.height) {
+                    Bitmap.createScaledBitmap(decoded, target.width, target.height, true).also {
+                        if (it != decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+            return try {
+                val out = ByteArrayOutputStream()
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, LITERT_VISION_JPEG_QUALITY, out)) {
+                    null
+                } else {
+                    out.toByteArray().takeIf { it.isNotEmpty() }
+                }
+            } finally {
+                scaled.recycle()
+            }
+        }
     }
 }

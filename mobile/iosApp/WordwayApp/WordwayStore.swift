@@ -304,6 +304,8 @@ final class WordwayStore: ObservableObject {
             if let ok = res as? CoreResultSuccess<FriendInvite>, let invite = ok.value {
                 latestInviteCode = invite.inviteCode
                 statusNotice = "Mã mời Circle: \(invite.inviteCode)"
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = "Không thể tạo mã mời: \(fail.error)"
             }
         }
     }
@@ -312,7 +314,10 @@ final class WordwayStore: ObservableObject {
         Task {
             let res = try? await viewModel.acceptFriendInvite(inviteCode: code)
             if let ok = res as? CoreResultSuccess<CircleFriend>, let friend = ok.value {
+                _ = try? await viewModel.refreshMomentsInbox()
                 statusNotice = "Đã kết bạn 2 chiều với \(friend.displayName)."
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = "Không thể kết bạn: \(fail.error)"
             }
         }
     }
@@ -458,6 +463,8 @@ final class WordwayStore: ObservableObject {
             if let ok = res as? CoreResultSuccess<KotlinBoolean>, ok.value?.boolValue == true {
                 _ = try? await viewModel.refreshDiscoverFeed(cursor: nil, limit: 50)
                 statusNotice = "Đã bật Discover và xếp hạng cục bộ trên thiết bị."
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = "Chưa thể thay đổi Discover: \(fail.error)"
             } else if !enabled {
                 statusNotice = "Đã tắt Discover."
             }

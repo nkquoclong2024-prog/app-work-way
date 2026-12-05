@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
+import com.wordway.shared.core.CoreError
 import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.TargetLanguage
@@ -94,6 +97,28 @@ fun MomentsScreen(
         remember(uiState.savedCardCount, uiState.activeTrack?.id, shareVisibility) {
             viewModel.momentEligibleCards(publicOnly = shareVisibility == MomentVisibility.PUBLIC)
         }
+
+    LaunchedEffect(eligibleCards, preselectedCardId) {
+        val preferred = preselectedCardId?.takeIf { id -> eligibleCards.any { it.id == id } }
+        when {
+            preferred != null -> selectedCardId = preferred
+            selectedCardId == null || eligibleCards.none { it.id == selectedCardId } ->
+                selectedCardId = eligibleCards.firstOrNull()?.id
+        }
+    }
+
+    LaunchedEffect(account.isSignedIn) {
+        if (account.isSignedIn) {
+            viewModel.refreshMomentsInbox()
+            val sent = viewModel.listSentMoments()
+            if (sent is CoreResult.Success) {
+                sentMoments = sent.value
+            }
+            if (account.discoverEnabled && uiState.discoverFeed.isEmpty()) {
+                viewModel.refreshDiscoverFeed()
+            }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
         WordwaySceneryBackdrop(
@@ -252,9 +277,22 @@ fun MomentsScreen(
                             label = "Tôi xác nhận mình từ đủ 16 tuổi trở lên.",
                             onCheckedChange = { attested16Plus = it },
                         )
+                        val canActivateMoments =
+                            attested16Plus &&
+                                displayName.isNotBlank() &&
+                                providerToken.isNotBlank() &&
+                                dateOfBirth.isNotBlank()
+                        if (!attested16Plus) {
+                            WordwayText(
+                                text = "Hãy đánh dấu ô xác nhận đủ 16 tuổi ở trên để bật Moments.",
+                                style = WordwayDesign.typography.bodySmall,
+                                color = WordwayColors.InkSecondary,
+                            )
+                        }
                         WordwayPrimaryButton(
                             text = "Bật Wordway Moments",
                             tone = WordwayButtonTone.BURNT_ORANGE,
+                            enabled = canActivateMoments,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 scope.launch {
@@ -271,7 +309,7 @@ fun MomentsScreen(
                                         is CoreResult.Success ->
                                             statusBanner = "Đã mở Moments cho ${res.value.displayName}."
                                         is CoreResult.Failure ->
-                                            statusBanner = "Chưa thể bật Moments: ${res.error}"
+                                            statusBanner = formatMomentsErrorVi(res.error)
                                     }
                                 }
                             },
@@ -317,10 +355,13 @@ fun MomentsScreen(
                                     modifier = Modifier.weight(1f),
                                     onClick = {
                                         scope.launch {
-                                            val res = viewModel.createFriendInvite()
-                                            if (res is CoreResult.Success) {
-                                                latestInviteCode = res.value.inviteCode
-                                                statusBanner = "Mã mời bạn thân: ${res.value.inviteCode}"
+                                            when (val res = viewModel.createFriendInvite()) {
+                                                is CoreResult.Success -> {
+                                                    latestInviteCode = res.value.inviteCode
+                                                    statusBanner = "Mã mời bạn thân: ${res.value.inviteCode}"
+                                                }
+                                                is CoreResult.Failure ->
+                                                    statusBanner = formatMomentsErrorVi(res.error)
                                             }
                                         }
                                     },
@@ -332,12 +373,16 @@ fun MomentsScreen(
                                     modifier = Modifier.weight(0.85f),
                                     onClick = {
                                         scope.launch {
-                                            viewModel.refreshMomentsInbox()
+                                            val inboxRes = viewModel.refreshMomentsInbox()
                                             val sent = viewModel.listSentMoments()
                                             if (sent is CoreResult.Success) {
                                                 sentMoments = sent.value
                                             }
-                                            statusBanner = "Đã đồng bộ hộp thư và widget Moments."
+                                            statusBanner =
+                                                when (inboxRes) {
+                                                    is CoreResult.Success -> "Đã đồng bộ hộp thư và widget Moments."
+                                                    is CoreResult.Failure -> formatMomentsErrorVi(inboxRes.error)
+                                                }
                                         }
                                     },
                                 )
@@ -353,22 +398,38 @@ fun MomentsScreen(
                                     value = inviteCodeInput,
                                     onValueChange = { inviteCodeInput = it },
                                     label = "Nhập mã mời bạn",
-                                    placeholder = "Nhập mã...",
+                                    placeholder = "Nhập mã (hoặc WW-DEMO-LAN)...",
                                     modifier = Modifier.weight(1f),
                                 )
                                 WordwayPrimaryButton(
                                     text = "Kết bạn",
                                     tone = WordwayButtonTone.SUCCESS,
                                     compact = true,
+                                    enabled = inviteCodeInput.isNotBlank(),
+                                    modifier = Modifier.width(112.dp),
                                     onClick = {
                                         scope.launch {
-                                            val res = viewModel.acceptFriendInvite(inviteCodeInput)
-                                            if (res is CoreResult.Success) {
-                                                inviteCodeInput = ""
-                                                statusBanner = "Đã kết bạn 2 chiều với ${res.value.displayName}."
+                                            when (val res = viewModel.acceptFriendInvite(inviteCodeInput)) {
+                                                is CoreResult.Success -> {
+                                                    inviteCodeInput = ""
+                                                    selectedFriendIds = selectedFriendIds + res.value.accountId
+                                                    viewModel.refreshMomentsInbox()
+                                                    statusBanner = "Đã kết bạn 2 chiều với ${res.value.displayName}."
+                                                }
+                                                is CoreResult.Failure ->
+                                                    statusBanner = formatMomentsErrorVi(res.error)
                                             }
                                         }
                                     },
+                                )
+                            }
+                            if (uiState.circleFriends.isEmpty()) {
+                                WordwayText(
+                                    text =
+                                        "Mẹo thử nhanh: nhập mã WW-DEMO-LAN rồi bấm Kết bạn " +
+                                            "để trải nghiệm vòng bạn bè và thẻ nhận được.",
+                                    style = WordwayDesign.typography.bodySmall,
+                                    color = WordwayColors.InkSecondary,
                                 )
                             }
                             uiState.circleFriends.forEach { friend ->
@@ -383,8 +444,15 @@ fun MomentsScreen(
                                         isDanger = true,
                                         onClick = {
                                             scope.launch {
-                                                viewModel.removeCircleFriend(friend.accountId)
-                                                statusBanner = "Đã hủy kết bạn 2 chiều với ${friend.displayName}."
+                                                when (val res = viewModel.removeCircleFriend(friend.accountId)) {
+                                                    is CoreResult.Success -> {
+                                                        selectedFriendIds = selectedFriendIds - friend.accountId
+                                                        statusBanner =
+                                                            "Đã hủy kết bạn 2 chiều với ${friend.displayName}."
+                                                    }
+                                                    is CoreResult.Failure ->
+                                                        statusBanner = formatMomentsErrorVi(res.error)
+                                                }
                                             }
                                         },
                                     )
@@ -440,23 +508,46 @@ fun MomentsScreen(
                                     color = WordwayColors.InkSecondary,
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                eligibleCards.take(8).forEach { card ->
-                                    WordwayTonalChip(
-                                        text = card.term,
-                                        selected = selectedCardId == card.id,
-                                        onClick = {
-                                            selectedCardId = card.id
-                                            onConsumePreselectedCard()
+                            if (eligibleCards.isEmpty()) {
+                                WordwayText(
+                                    text =
+                                        if (shareVisibility == MomentVisibility.PUBLIC) {
+                                            "Chưa có thẻ chụp từ Camera để đăng Discover — " +
+                                                "hãy chụp và lưu một thẻ ở tab Camera trước nhé."
+                                        } else {
+                                            "Chưa có thẻ hoàn chỉnh để gửi — " +
+                                                "hãy chụp ảnh hoặc tạo thẻ ở tab Camera/Thẻ trước nhé."
                                         },
-                                    )
+                                    style = WordwayDesign.typography.bodySmall,
+                                    color = WordwayColors.InkSecondary,
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    eligibleCards.take(8).forEach { card ->
+                                        WordwayTonalChip(
+                                            text = card.term,
+                                            selected = selectedCardId == card.id,
+                                            onClick = {
+                                                selectedCardId = card.id
+                                                onConsumePreselectedCard()
+                                            },
+                                        )
+                                    }
                                 }
                             }
                             if (shareVisibility == MomentVisibility.DIRECT) {
-                                if (uiState.circleFriends.isNotEmpty()) {
+                                if (uiState.circleFriends.isEmpty()) {
+                                    WordwayText(
+                                        text =
+                                            "Cần ít nhất 1 bạn trong Vòng bạn bè để gửi trực tiếp " +
+                                                "(hoặc chuyển sang Công khai Discover).",
+                                        style = WordwayDesign.typography.bodySmall,
+                                        color = WordwayColors.InkSecondary,
+                                    )
+                                } else {
                                     Row(
                                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -689,6 +780,7 @@ fun MomentsScreen(
                                         text = "Nghe",
                                         icon = WordwayIconGlyph.SPEAKER,
                                         compact = true,
+                                        modifier = Modifier.width(108.dp),
                                         onClick = {
                                             val lang = LanguageCode.fromIsoCode(moment.targetLanguage.isoCode)
                                             scope.launch { ttsOrchestrator.speakWordByWord(moment.term, lang) }
@@ -788,11 +880,15 @@ fun MomentsScreen(
                                         RoundedCornerShape(16.dp),
                                     ).clickable {
                                         scope.launch {
-                                            val res = viewModel.deleteMomentsAccount()
-                                            if (res is CoreResult.Success) {
-                                                sentMoments = emptyList()
-                                                statusBanner =
-                                                    "Đã xóa hồ sơ Moments. Thẻ học ngoại tuyến của bạn vẫn giữ nguyên."
+                                            when (val res = viewModel.deleteMomentsAccount()) {
+                                                is CoreResult.Success -> {
+                                                    sentMoments = emptyList()
+                                                    selectedFriendIds = emptySet()
+                                                    statusBanner =
+                                                        "Đã xóa hồ sơ Moments. Thẻ học ngoại tuyến của bạn vẫn giữ nguyên."
+                                                }
+                                                is CoreResult.Failure ->
+                                                    statusBanner = formatMomentsErrorVi(res.error)
                                             }
                                         }
                                     }.padding(vertical = 14.dp),
@@ -821,9 +917,23 @@ fun MomentsScreen(
                                     checked = account.discoverEnabled,
                                     onCheckedChange = { enabled ->
                                         scope.launch {
-                                            val res = viewModel.setDiscoverEnabled(enabled)
-                                            if (res is CoreResult.Success && res.value) {
-                                                viewModel.refreshDiscoverFeed()
+                                            when (val res = viewModel.setDiscoverEnabled(enabled)) {
+                                                is CoreResult.Success -> {
+                                                    if (res.value) {
+                                                        val feedRes = viewModel.refreshDiscoverFeed()
+                                                        statusBanner =
+                                                            when (feedRes) {
+                                                                is CoreResult.Success ->
+                                                                    "Đã bật Discover và tải ${feedRes.value.items.size} thẻ mới."
+                                                                is CoreResult.Failure ->
+                                                                    formatMomentsErrorVi(feedRes.error)
+                                                            }
+                                                    } else {
+                                                        statusBanner = "Đã tắt Discover."
+                                                    }
+                                                }
+                                                is CoreResult.Failure ->
+                                                    statusBanner = formatMomentsErrorVi(res.error)
                                             }
                                         }
                                     },
@@ -842,8 +952,13 @@ fun MomentsScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
                                         scope.launch {
-                                            viewModel.refreshDiscoverFeed()
-                                            statusBanner = "Đã làm mới danh sách Discover."
+                                            statusBanner =
+                                                when (val feedRes = viewModel.refreshDiscoverFeed()) {
+                                                    is CoreResult.Success ->
+                                                        "Đã làm mới Discover (${feedRes.value.items.size} thẻ)."
+                                                    is CoreResult.Failure ->
+                                                        formatMomentsErrorVi(feedRes.error)
+                                                }
                                         }
                                     },
                                 )
@@ -1107,3 +1222,31 @@ private fun DiscoverCardStack(
         )
     }
 }
+
+private fun formatMomentsErrorVi(error: CoreError): String =
+    when (error) {
+        CoreError.MomentsAgeGateLocked ->
+            "Moments chỉ dành cho người học từ 16 tuổi trở lên."
+        CoreError.MomentsAccountRequired ->
+            "Vui lòng bật hồ sơ Moments trước khi sử dụng."
+        CoreError.MomentsTransportNotConfigured ->
+            "Chưa cấu hình máy chủ Moments."
+        CoreError.DiscoverNotEnabled ->
+            "Hãy bật Discover trước khi tải danh sách thẻ."
+        is CoreError.InvalidMomentInput -> error.reason
+        is CoreError.MomentsRequestFailed ->
+            if (error.code == "NOT_FOUND") {
+                "Mã mời không hợp lệ hoặc đã hết hạn."
+            } else {
+                "Không thể thực hiện (${error.code}): ${error.reason}"
+            }
+        is CoreError.CircleLimitReached ->
+            "Vòng bạn bè đã đạt tối đa ${error.limit} bạn."
+        is CoreError.ManualCardNotEligibleForDiscover ->
+            "Chỉ thẻ chụp bằng camera mới có thể đăng lên Discover."
+        is CoreError.IncompleteCardNotEligible ->
+            "Thẻ chưa đủ nghĩa nên chưa thể gửi qua Moments."
+        is CoreError.MomentsAccountSuspended ->
+            "Tài khoản Moments đang tạm khóa: ${error.reason}"
+        else -> "Chưa thể thực hiện: $error"
+    }

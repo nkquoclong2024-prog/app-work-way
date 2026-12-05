@@ -80,7 +80,7 @@ object LiteRtBilingualPromptCodec {
             """JSON schema: {"segments":[{"seq":0,"lang":"$nativeIso","text":"..."},{"seq":1,"lang":"$targetIso","text":"..."}],"follow_up_suggestion":"...","is_low_confidence":false,"confidence":0.9,"card_candidates":[{"term":"...","canonical_term":"...","part_of_speech":"noun|verb|adjective|adverb|phrase|interjection|preposition|conjunction|pronoun|numeral|other","sense":"...","phonetic":"$phoneticGuide","example":{"target":"...","native":"..."},"topic":"...","difficulty":"A1|A2|B1|B2|C1|C2","confidence":0.9}]}""",
         )
         lines.add(
-            "Rules: alternate segments cleanly between \"$nativeIso\" and \"$targetIso\" for voice playback; write sense and example.native in $nativeName; write term and example.target in $targetName; extract 0-3 card_candidates; set canonical_term trimmed lowercase; if the photo or question is blurry/unclear set is_low_confidence=true, confidence<0.5, card_candidates=[], and explain politely in $nativeName.",
+            "Rules: ANSWER the learner's question directly in segments (NEVER repeat or translate the learner's question); put the explanation in \"$nativeIso\" first, then the key $targetName word/phrase and a short example in \"$targetIso\" for voice playback; write sense and example.native in $nativeName; write term and example.target in $targetName; extract 0-3 card_candidates; set canonical_term trimmed lowercase; if the photo or question is blurry/unclear set is_low_confidence=true, confidence<0.5, card_candidates=[], and explain politely in $nativeName.",
         )
 
         val scenarioId = req.scenarioId?.trim()?.takeIf { it.isNotEmpty() }

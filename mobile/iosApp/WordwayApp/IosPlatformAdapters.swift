@@ -2254,13 +2254,55 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
               !rawUri.lowercased().hasPrefix("demo://") else {
             return nil
         }
+        let rawData: Data?
         if let url = URL(string: rawUri), url.isFileURL {
-            return try? Data(contentsOf: url)
+            rawData = try? Data(contentsOf: url)
+        } else if FileManager.default.fileExists(atPath: rawUri) {
+            rawData = try? Data(contentsOf: URL(fileURLWithPath: rawUri))
+        } else {
+            rawData = nil
         }
-        if FileManager.default.fileExists(atPath: rawUri) {
-            return try? Data(contentsOf: URL(fileURLWithPath: rawUri))
+        guard let data = rawData, !data.isEmpty else {
+            return nil
         }
+        return normalizeImageDataForLiteRt(data)
+    }
+
+    private static func isSupportedLiteRtImageData(_ data: Data) -> Bool {
+        let bytes = [UInt8](data.prefix(8))
+        if bytes.count >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            return true
+        }
+        if bytes.count >= 8 &&
+            bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
+            bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A {
+            return true
+        }
+        if bytes.count >= 2 && bytes[0] == 0x42 && bytes[1] == 0x4D {
+            return true
+        }
+        return false
+    }
+
+    private static func normalizeImageDataForLiteRt(_ data: Data) -> Data? {
+        if isSupportedLiteRtImageData(data) {
+            return data
+        }
+        #if canImport(UIKit)
+        guard let image = UIImage(data: data) else {
+            return nil
+        }
+        let targetSize = IosPhotoCompressor.computeTargetSize(size: image.size, maxLongEdge: 768)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        return resized.jpegData(compressionQuality: 0.88)
+        #else
         return nil
+        #endif
     }
 
     private func consumePreCancellation(_ askId: String) -> Bool {

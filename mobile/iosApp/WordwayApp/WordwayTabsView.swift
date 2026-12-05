@@ -3193,7 +3193,21 @@ struct MomentsTabView: View {
                             WordwayTextField(label: "Email hoặc mã xác thực", text: $providerToken)
                             WordwayTextField(label: "Ngày sinh (YYYY-MM-DD)", text: $dateOfBirth)
                             WordwayCheckboxRow(label: "Tôi xác nhận mình từ đủ 16 tuổi trở lên.", checked: $attested16Plus)
-                            WordwayPrimaryButton(text: "Bật Wordway Moments", tone: .burntOrange) {
+                            let canActivateMoments =
+                                attested16Plus &&
+                                !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                !providerToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                !dateOfBirth.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            if !attested16Plus {
+                                Text("Hãy đánh dấu ô xác nhận đủ 16 tuổi ở trên để bật Moments.")
+                                    .font(WordwayFonts.bodySmall)
+                                    .foregroundColor(WordwayColors.inkSecondary)
+                            }
+                            WordwayPrimaryButton(
+                                text: "Bật Wordway Moments",
+                                tone: .burntOrange,
+                                enabled: canActivateMoments
+                            ) {
                                 store.createMomentsAccount(
                                     provider: provider,
                                     providerToken: providerToken,

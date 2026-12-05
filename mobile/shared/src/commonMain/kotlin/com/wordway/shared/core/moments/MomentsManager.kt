@@ -44,6 +44,30 @@ internal class MomentsManager(
     private var cachedDiscoverFeed: List<DiscoverMoment> = emptyList()
     private var latestDiscoverExhaustedNoticeVi: String? = null
 
+    init {
+        rehydrateLocalDemoSessionIfPresent()
+    }
+
+    private fun rehydrateLocalDemoSessionIfPresent() {
+        val net = transport ?: return
+        val row = database.momentsQueries.selectMomentsAccount(learnerId).executeAsOneOrNull() ?: return
+        if (row.age_gate_blocked != 0L) return
+        val accountId = row.account_id?.takeIf { it.isNotBlank() } ?: return
+        val accessToken = row.access_token?.takeIf { it.isNotBlank() } ?: return
+        val provider =
+            row.auth_provider
+                ?.let { raw -> runCatching { MomentAuthProvider.valueOf(raw) }.getOrNull() }
+                ?: MomentAuthProvider.EMAIL_OTP
+        net.restoreLocalSession(
+            accountId = accountId,
+            displayName = row.display_name?.takeIf { it.isNotBlank() } ?: "Hồ sơ Moments",
+            authProvider = provider,
+            accessToken = accessToken,
+            discoverEnabled = row.discover_enabled != 0L,
+            friends = circleFriends(),
+        )
+    }
+
     fun currentDiscoverFeed(): List<DiscoverMoment> = cachedDiscoverFeed
 
     fun currentDiscoverExhaustedNoticeVi(): String? = latestDiscoverExhaustedNoticeVi
@@ -144,12 +168,17 @@ internal class MomentsManager(
         val ageYears =
             MomentsAgeCalculator.completedAgeYearsUtc(dateOfBirth, clock.utcMs)
                 ?: return CoreResult.Failure(
-                    CoreError.InvalidMomentInput("dateOfBirth must be a valid past YYYY-MM-DD date"),
+                    CoreError.InvalidMomentInput("Ngày sinh cần theo định dạng YYYY-MM-DD (ví dụ 2003-05-15)."),
                 )
-        if (ageYears < MomentsAccountState.MINIMUM_AGE_YEARS || !ageAttested16Plus) {
+        if (ageYears < MomentsAccountState.MINIMUM_AGE_YEARS) {
             lockDeviceUnder16()
             refreshState()
             return CoreResult.Failure(CoreError.MomentsAgeGateLocked)
+        }
+        if (!ageAttested16Plus) {
+            return CoreResult.Failure(
+                CoreError.InvalidMomentInput("Vui lòng đánh dấu xác nhận bạn từ đủ 16 tuổi trở lên."),
+            )
         }
         val net =
             when (val t = requireTransport()) {
@@ -216,33 +245,44 @@ internal class MomentsManager(
                 is CoreResult.Failure -> return tok
             }
         return when (val res = net.deleteAccount(token)) {
-            is MomentsTransportResult.Failure -> CoreResult.Failure(mapTransportFailure(res.failure))
-            is MomentsTransportResult.Success -> {
-                database.transaction {
-                    database.momentsQueries.upsertMomentsAccount(
-                        learner_id = learnerId,
-                        account_id = null,
-                        display_name = null,
-                        auth_provider = null,
-                        access_token = null,
-                        refresh_token = null,
-                        expires_at_utc_ms = null,
-                        discover_enabled = 0L,
-                        age_gate_blocked = 0L,
-                        age_gate_blocked_at_utc_ms = null,
-                        updated_at_utc_ms = clock.utcMs,
-                    )
-                    database.momentsQueries.deleteAllCircleFriends()
-                    database.momentsQueries.deleteAllCachedMoments()
-                    database.momentsQueries.deleteAllPendingMoments()
-                    database.momentsQueries.deleteAllSeenMomentIds()
+            is MomentsTransportResult.Failure -> {
+                if (res.failure is MomentsTransportFailure.ApiError && res.failure.statusCode == 401) {
+                    clearLocalMomentsAccountState()
+                    CoreResult.Success(0)
+                } else {
+                    CoreResult.Failure(mapTransportFailure(res.failure))
                 }
-                cachedDiscoverFeed = emptyList()
-                latestDiscoverExhaustedNoticeVi = null
-                refreshState()
+            }
+            is MomentsTransportResult.Success -> {
+                clearLocalMomentsAccountState()
                 CoreResult.Success(res.value)
             }
         }
+    }
+
+    private fun clearLocalMomentsAccountState() {
+        database.transaction {
+            database.momentsQueries.upsertMomentsAccount(
+                learner_id = learnerId,
+                account_id = null,
+                display_name = null,
+                auth_provider = null,
+                access_token = null,
+                refresh_token = null,
+                expires_at_utc_ms = null,
+                discover_enabled = 0L,
+                age_gate_blocked = 0L,
+                age_gate_blocked_at_utc_ms = null,
+                updated_at_utc_ms = clock.utcMs,
+            )
+            database.momentsQueries.deleteAllCircleFriends()
+            database.momentsQueries.deleteAllCachedMoments()
+            database.momentsQueries.deleteAllPendingMoments()
+            database.momentsQueries.deleteAllSeenMomentIds()
+        }
+        cachedDiscoverFeed = emptyList()
+        latestDiscoverExhaustedNoticeVi = null
+        refreshState()
     }
 
     suspend fun createFriendInvite(): CoreResult<FriendInvite> {

@@ -110,6 +110,88 @@ class WordwayM4MomentsCircleSafetyTest {
         }
 
     @Test
+    fun `missing 16-plus checkbox on adult DOB returns validation error without permanently locking device`() =
+        runTest {
+            val clock = FakeClock(utcMs = dec5th2026UtcMs)
+            val transport = InMemoryDemoMomentsTransport(clock = clock)
+            val core = WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = transport)
+
+            // Adult DOB (2003-05-15, age 23) who forgot to tick the 16+ checkbox must NOT be device-locked
+            val missingCheckbox =
+                core.createMomentsAccount(
+                    provider = MomentAuthProvider.EMAIL_OTP,
+                    providerToken = "minh@wordway.app",
+                    displayName = "Minh",
+                    dateOfBirth = "2003-05-15",
+                    ageAttested16Plus = false,
+                )
+            val failure = assertIs<CoreResult.Failure>(missingCheckbox)
+            assertIs<CoreError.InvalidMomentInput>(failure.error)
+            assertFalse(core.momentsAccount().ageGateLockedUnder16)
+            assertFalse(core.momentsAccount().isSignedIn)
+
+            // Immediately ticking the checkbox and submitting succeeds cleanly
+            val created =
+                core
+                    .createMomentsAccount(
+                        provider = MomentAuthProvider.EMAIL_OTP,
+                        providerToken = "minh@wordway.app",
+                        displayName = "Minh",
+                        dateOfBirth = "2003-05-15",
+                        ageAttested16Plus = true,
+                    ).getOrThrow()
+            assertTrue(created.isSignedIn)
+            assertFalse(created.ageGateLockedUnder16)
+        }
+
+    @Test
+    fun `demo Moments transport rehydrates session across restart and supports demo invite`() =
+        runTest {
+            val clock = FakeClock(utcMs = dec5th2026UtcMs)
+            val sharedDriver = createInMemorySqlDriver()
+
+            // Session 1: create Moments account, connect demo friend, enable Discover
+            val transport1 = InMemoryDemoMomentsTransport(clock = clock)
+            val core1 = WordwayCore(driver = sharedDriver, clock = clock, momentsTransport = transport1)
+            core1.createTrack(TargetLanguage.EN, Level.A2).getOrThrow()
+            val acc1 =
+                core1
+                    .createMomentsAccount(
+                        provider = MomentAuthProvider.EMAIL_OTP,
+                        providerToken = "minh@wordway.app",
+                        displayName = "Minh",
+                        dateOfBirth = "2003-05-15",
+                        ageAttested16Plus = true,
+                    ).getOrThrow()
+            assertTrue(acc1.isSignedIn)
+
+            // Accept built-in local demo invite so solo beta testers can exercise Circle + Widget
+            val demoFriend = core1.acceptFriendInvite(InMemoryDemoMomentsTransport.DEMO_FRIEND_INVITE_CODE).getOrThrow()
+            assertTrue(demoFriend.displayName.isNotBlank())
+            val inbox1 = core1.refreshMomentsInbox().getOrThrow()
+            assertTrue(inbox1.isNotEmpty(), "Demo friend should deliver at least one sample Moment")
+            core1.setDiscoverEnabled(true).getOrThrow()
+
+            // Session 2 (simulated app restart): fresh InMemoryDemoMomentsTransport + same SQLite DB
+            val transport2 = InMemoryDemoMomentsTransport(clock = clock)
+            val core2 = WordwayCore(driver = sharedDriver, clock = clock, momentsTransport = transport2)
+
+            assertTrue(core2.momentsAccount().isSignedIn)
+            // Every Moments action MUST succeed without 401 UNAUTHORIZED after restart!
+            val inviteAfterRestart = core2.createFriendInvite().getOrThrow()
+            assertTrue(inviteAfterRestart.inviteCode.isNotBlank())
+            val discoverAfterRestart = core2.refreshDiscoverFeed().getOrThrow()
+            assertTrue(discoverAfterRestart.items.isNotEmpty())
+            val friendsAfterRestart = core2.syncCircleFriends().getOrThrow()
+            assertEquals(1, friendsAfterRestart.size)
+            assertEquals(demoFriend.accountId, friendsAfterRestart.single().accountId)
+
+            // Delete account also succeeds cleanly after restart
+            core2.deleteMomentsAccount().getOrThrow()
+            assertFalse(core2.momentsAccount().isSignedIn)
+        }
+
+    @Test
     fun `AC-07_1 and AC-07_2 DirectMoment snapshot survives withdrawal`() =
         runTest {
             val clock = FakeClock(utcMs = dec5th2026UtcMs)
