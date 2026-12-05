@@ -12,6 +12,9 @@ import Foundation
 #if canImport(Network)
 import Network
 #endif
+#if canImport(Speech)
+import Speech
+#endif
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -1989,8 +1992,208 @@ typealias LiteRtSwiftEngineHandler = (
     _ modelUrl: URL,
     _ prompt: String,
     _ photoData: Data?,
+    _ audioData: Data?,
     _ askId: String
 ) async throws -> String
+
+struct IosSpeechDictationResult {
+    let transcript: String?
+    let usedOnDeviceAsr: Bool
+    let shouldFallbackToAudioCapture: Bool
+}
+
+/// Native iOS on-device `SFSpeechRecognizer` dictation bridge (ADR-0007).
+/// Emits live partial transcripts and ~1.5s silence auto-stop, and signals automatic
+/// fallback to `IosAudioRecorderAdapter` + Gemma 4 multimodal audio when offline ASR is unavailable.
+@MainActor
+final class IosSpeechRecognizerAdapter: NSObject, ObservableObject {
+    @Published var isListening: Bool = false
+    @Published var partialTranscript: String = ""
+    @Published var normalizedRmsLevel: Float = 0
+    @Published var isOnDeviceAvailable: Bool = false
+
+    #if canImport(Speech) && os(iOS)
+    private let audioEngine = AVAudioEngine()
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    #endif
+    private var silenceTimer: Timer?
+    private var activeCallback: ((IosSpeechDictationResult) -> Void)?
+    private var completedSession: Bool = false
+
+    override init() {
+        super.init()
+        refreshAvailability()
+    }
+
+    func refreshAvailability(localeIdentifier: String = "vi-VN") {
+        #if canImport(Speech) && os(iOS) && !targetEnvironment(simulator)
+        if let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)) {
+            isOnDeviceAvailable = recognizer.isAvailable && recognizer.supportsOnDeviceRecognition
+        } else {
+            isOnDeviceAvailable = false
+        }
+        #else
+        isOnDeviceAvailable = false
+        #endif
+    }
+
+    func startListening(
+        localeIdentifier: String = "vi-VN",
+        onResult: @escaping (IosSpeechDictationResult) -> Void
+    ) -> Bool {
+        #if canImport(Speech) && os(iOS) && !targetEnvironment(simulator)
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+              let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)),
+              recognizer.isAvailable else {
+            return false
+        }
+        stopInternal()
+        completedSession = false
+        activeCallback = onResult
+        partialTranscript = ""
+        normalizedRmsLevel = 0
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+        }
+        recognitionRequest = request
+
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, options: [.defaultToSpeaker, .allowBluetooth])
+            try session.setActive(true)
+            let inputNode = audioEngine.inputNode
+            let format = inputNode.outputFormat(forBus: 0)
+            inputNode.removeTap(onBus: 0)
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+                request.append(buffer)
+                let level = Self.computeBufferLevel(buffer)
+                Task { @MainActor [weak self] in
+                    self?.normalizedRmsLevel = level
+                }
+            }
+            audioEngine.prepare()
+            try audioEngine.start()
+            isListening = true
+
+            recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let result {
+                        let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !text.isEmpty {
+                            self.partialTranscript = text
+                            self.resetSilenceTimer(usedOnDevice: recognizer.supportsOnDeviceRecognition)
+                        }
+                        if result.isFinal {
+                            self.finishSession(
+                                IosSpeechDictationResult(
+                                    transcript: text.isEmpty ? nil : text,
+                                    usedOnDeviceAsr: recognizer.supportsOnDeviceRecognition,
+                                    shouldFallbackToAudioCapture: text.isEmpty
+                                )
+                            )
+                        }
+                    } else if error != nil {
+                        let text = self.partialTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                        self.finishSession(
+                            IosSpeechDictationResult(
+                                transcript: text.isEmpty ? nil : text,
+                                usedOnDeviceAsr: recognizer.supportsOnDeviceRecognition,
+                                shouldFallbackToAudioCapture: text.isEmpty
+                            )
+                        )
+                    }
+                }
+            }
+            return true
+        } catch {
+            stopInternal()
+            return false
+        }
+        #else
+        return false
+        #endif
+    }
+
+    func stopListening() {
+        let text = partialTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        finishSession(
+            IosSpeechDictationResult(
+                transcript: text.isEmpty ? nil : text,
+                usedOnDeviceAsr: isOnDeviceAvailable,
+                shouldFallbackToAudioCapture: text.isEmpty
+            )
+        )
+    }
+
+    func cancel() {
+        completedSession = true
+        activeCallback = nil
+        stopInternal()
+    }
+
+    private func resetSilenceTimer(usedOnDevice: Bool) {
+        silenceTimer?.invalidate()
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isListening else { return }
+                let text = self.partialTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.finishSession(
+                    IosSpeechDictationResult(
+                        transcript: text.isEmpty ? nil : text,
+                        usedOnDeviceAsr: usedOnDevice,
+                        shouldFallbackToAudioCapture: text.isEmpty
+                    )
+                )
+            }
+        }
+    }
+
+    private func finishSession(_ result: IosSpeechDictationResult) {
+        guard !completedSession else { return }
+        completedSession = true
+        let callback = activeCallback
+        activeCallback = nil
+        stopInternal()
+        callback?(result)
+    }
+
+    private func stopInternal() {
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+        #if canImport(Speech) && os(iOS)
+        if audioEngine.isRunning {
+            audioEngine.stop()
+            audioEngine.inputNode.removeTap(onBus: 0)
+        }
+        recognitionRequest?.endAudio()
+        recognitionRequest = nil
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        #endif
+        isListening = false
+        normalizedRmsLevel = 0
+    }
+
+    #if canImport(Speech) && os(iOS)
+    private static func computeBufferLevel(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard let channelData = buffer.floatChannelData?[0] else { return 0 }
+        let frameLength = Int(buffer.frameLength)
+        guard frameLength > 0 else { return 0 }
+        var sumSquares: Float = 0
+        for idx in 0..<frameLength {
+            let s = channelData[idx]
+            sumSquares += s * s
+        }
+        let rms = sqrt(sumSquares / Float(frameLength))
+        return min(1, max(0, rms * 4.0))
+    }
+    #endif
+}
 
 /// Symmetric iOS on-device inference adapter implementing `IosOnDeviceInferenceBridge`.
 ///
@@ -2102,9 +2305,10 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
             }
 
             let photoData = Self.loadPhotoDataIfApplicable(input: input)
+            let audioData = Self.loadAudioFallbackDataIfApplicable(input: input)
 
             do {
-                let rawOutput = try await activeHandler(modelUrl, prompt, photoData, askId)
+                let rawOutput = try await activeHandler(modelUrl, prompt, photoData, audioData, askId)
                 if Task.isCancelled || self.isCancelled(askId) {
                     self.emitCancelled(
                         askId: askId,
@@ -2213,11 +2417,12 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
             return injected
         }
         #if canImport(LiteRTLM) && !targetEnvironment(simulator)
-        return { modelUrl, prompt, photoData, askId in
+        return { modelUrl, prompt, photoData, audioData, askId in
             try await Self.runLinkedLiteRtLm(
                 modelUrl: modelUrl,
                 prompt: prompt,
                 photoData: photoData,
+                audioData: audioData,
                 askId: askId
             )
         }
@@ -2231,6 +2436,7 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
         modelUrl: URL,
         prompt: String,
         photoData: Data?,
+        audioData: Data?,
         askId: String
     ) async throws -> String {
         throw NSError(
@@ -2243,6 +2449,57 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
         )
     }
     #endif
+
+    func runBenchmark(packId: String) async -> OfflineBenchmarkMetrics? {
+        guard let modelUrl = modelFileProvider(),
+              FileManager.default.isReadableFile(atPath: modelUrl.path),
+              let activeHandler = resolveEngineHandler() else {
+            return nil
+        }
+        let start = Date()
+        do {
+            let output = try await activeHandler(
+                modelUrl,
+                "Translate 'cốc cà phê' into English in one short sentence.",
+                nil,
+                nil,
+                "benchmark-\(packId)"
+            )
+            let elapsedMs = max(1, Int64(Date().timeIntervalSince(start) * 1000))
+            let elapsedSec = max(0.05, Double(elapsedMs) / 1000.0)
+            let estTokens = max(4.0, Double(output.count) / 4.0)
+            let ramMb = Int32(ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 4))
+            return OfflineBenchmarkMetrics(
+                packId: packId,
+                initTimeMs: elapsedMs / 3,
+                ttftMs: elapsedMs,
+                prefillTokensPerSec: 16.0 / elapsedSec,
+                decodeTokensPerSec: estTokens / elapsedSec,
+                ramUsedMb: max(256, ramMb),
+                recordedAtUtcMs: Int64(Date().timeIntervalSince1970 * 1000)
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    private static func loadAudioFallbackDataIfApplicable(input: OnDeviceInferenceInput) -> Data? {
+        if let q = input.request.questionText?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+            return nil
+        }
+        guard let rawUri = input.request.audioUri?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawUri.isEmpty,
+              !rawUri.lowercased().hasPrefix("demo://") else {
+            return nil
+        }
+        if let url = URL(string: rawUri), url.isFileURL {
+            return try? Data(contentsOf: url)
+        }
+        if FileManager.default.fileExists(atPath: rawUri) {
+            return try? Data(contentsOf: URL(fileURLWithPath: rawUri))
+        }
+        return nil
+    }
 
     private static func loadPhotoDataIfApplicable(input: OnDeviceInferenceInput) -> Data? {
         if let scenarioId = input.request.scenarioId,

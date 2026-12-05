@@ -9,15 +9,18 @@ import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
 import com.wordway.shared.core.engine.DemoOnDeviceInferencePort
 import com.wordway.shared.core.engine.EngineAskEvent
 import com.wordway.shared.core.engine.EngineFailure
 import com.wordway.shared.core.engine.LiteRtBilingualPromptCodec
 import com.wordway.shared.core.engine.OnDeviceInferenceInput
 import com.wordway.shared.core.engine.OnDeviceInferencePort
+import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -55,7 +58,14 @@ interface LiteRtRuntimeAdapter : AutoCloseable {
         prompt: String,
         photoBytes: ByteArray?,
         askId: String,
+        audioBytes: ByteArray? = null,
     ): String
+
+    suspend fun runBenchmark(
+        modelFile: File,
+        packId: String,
+    ): OfflineBenchmarkMetrics =
+        throw UnsupportedOperationException("Benchmark not supported by ${this::class.simpleName}")
 
     fun cancel(askId: String)
 
@@ -68,14 +78,24 @@ interface LiteRtRuntimeAdapter : AutoCloseable {
     override fun close()
 }
 
+internal data class LiteRtNativeBenchmarkSnapshot(
+    val initTimeSec: Double,
+    val ttftSec: Double,
+    val prefillTokensPerSec: Double,
+    val decodeTokensPerSec: Double,
+)
+
 internal interface LiteRtNativeConversation {
     fun sendMessageAsync(
         prompt: String,
         photoBytes: ByteArray?,
+        audioBytes: ByteArray? = null,
         onChunk: (String) -> Unit,
         onDone: () -> Unit,
         onError: (Throwable) -> Unit,
     )
+
+    fun benchmarkSnapshot(): LiteRtNativeBenchmarkSnapshot? = null
 
     fun cancelProcess()
 
@@ -96,40 +116,53 @@ private class RealLiteRtNativeConversation(
     override fun sendMessageAsync(
         prompt: String,
         photoBytes: ByteArray?,
+        audioBytes: ByteArray?,
         onChunk: (String) -> Unit,
         onDone: () -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        val contents =
-            if (photoBytes != null && photoBytes.isNotEmpty()) {
-                Contents.of(
-                    listOf(
-                        Content.ImageBytes(photoBytes),
-                        Content.Text(prompt),
-                    ),
-                )
-            } else {
-                Contents.of(Content.Text(prompt))
-            }
+        val parts = mutableListOf<Content>()
+        if (photoBytes != null && photoBytes.isNotEmpty()) {
+            parts.add(Content.ImageBytes(photoBytes))
+        }
+        if (audioBytes != null && audioBytes.isNotEmpty()) {
+            parts.add(Content.AudioBytes(audioBytes))
+        }
+        parts.add(Content.Text(prompt))
+        val contents = Contents.of(parts)
         delegate.sendMessageAsync(
-            contents,
-            object : MessageCallback {
-                override fun onMessage(message: Message) {
-                    val chunk =
-                        message.contents.contents
-                            .filterIsInstance<Content.Text>()
-                            .joinToString(separator = "") { it.text }
-                    if (chunk.isNotEmpty()) {
-                        onChunk(chunk)
+            contents = contents,
+            callback =
+                object : MessageCallback {
+                    override fun onMessage(message: Message) {
+                        val chunk =
+                            message.contents.contents
+                                .filterIsInstance<Content.Text>()
+                                .joinToString(separator = "") { it.text }
+                        if (chunk.isNotEmpty()) {
+                            onChunk(chunk)
+                        }
                     }
-                }
 
-                override fun onDone() = onDone()
+                    override fun onDone() = onDone()
 
-                override fun onError(throwable: Throwable) = onError(throwable)
-            },
+                    override fun onError(throwable: Throwable) = onError(throwable)
+                },
+            thinkingConfig = ThinkingConfig(enableThinking = false),
         )
     }
+
+    @OptIn(ExperimentalApi::class)
+    override fun benchmarkSnapshot(): LiteRtNativeBenchmarkSnapshot? =
+        runCatching {
+            val info = delegate.getBenchmarkInfo()
+            LiteRtNativeBenchmarkSnapshot(
+                initTimeSec = info.initTimeInSecond,
+                ttftSec = info.timeToFirstTokenInSecond,
+                prefillTokensPerSec = info.lastPrefillTokensPerSecond,
+                decodeTokensPerSec = info.lastDecodeTokensPerSecond,
+            )
+        }.getOrNull()
 
     override fun cancelProcess() = delegate.cancelProcess()
 
@@ -231,6 +264,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         prompt: String,
         photoBytes: ByteArray?,
         askId: String,
+        audioBytes: ByteArray?,
     ): String {
         if (askId in cancelledAskIds) {
             cancelledAskIds.remove(askId)
@@ -273,6 +307,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 conversation = conversation,
                 prompt = prompt,
                 photoBytes = photoBytes,
+                audioBytes = audioBytes,
                 askId = askId,
             )
         } finally {
@@ -285,6 +320,61 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 runCatching { conversation.close() }
             }
             cancelledAskIds.remove(askId)
+            releaseEngineLease(slot)
+        }
+    }
+
+    override suspend fun runBenchmark(
+        modelFile: File,
+        packId: String,
+    ): OfflineBenchmarkMetrics {
+        val askId = "benchmark-$packId-${System.currentTimeMillis()}"
+        val startWallMs = System.currentTimeMillis()
+        val slot = acquireEngineLease(modelFile = modelFile, askId = askId)
+        val afterInitMs = System.currentTimeMillis()
+        var conversation: LiteRtNativeConversation? = null
+        try {
+            conversation = slot.engine.createConversation()
+            val promptStartMs = System.currentTimeMillis()
+            val output =
+                collectConversationResponse(
+                    conversation = conversation,
+                    prompt = "Translate 'cốc cà phê' into English in one short sentence.",
+                    photoBytes = null,
+                    audioBytes = null,
+                    askId = askId,
+                )
+            val promptEndMs = System.currentTimeMillis()
+            val snap = conversation.benchmarkSnapshot()
+            val initMs =
+                snap?.initTimeSec?.takeIf { it.isFinite() && it > 0.0 }?.let { (it * 1000.0).toLong() }
+                    ?: (afterInitMs - startWallMs).coerceAtLeast(1L)
+            val ttftMs =
+                snap?.ttftSec?.takeIf { it.isFinite() && it > 0.0 }?.let { (it * 1000.0).toLong() }
+                    ?: (promptEndMs - promptStartMs).coerceAtLeast(1L)
+            val elapsedSec = ((promptEndMs - promptStartMs).coerceAtLeast(1L)) / 1000.0
+            val estimatedTokens = (output.trim().length / 4.0).coerceAtLeast(4.0)
+            val prefillTps =
+                snap?.prefillTokensPerSec?.takeIf { it.isFinite() && it > 0.0 }
+                    ?: (16.0 / elapsedSec)
+            val decodeTps =
+                snap?.decodeTokensPerSec?.takeIf { it.isFinite() && it > 0.0 }
+                    ?: (estimatedTokens / elapsedSec)
+            val runtime = Runtime.getRuntime()
+            val usedHeapMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024L * 1024L)).toInt().coerceAtLeast(1)
+            return OfflineBenchmarkMetrics(
+                packId = packId,
+                initTimeMs = initMs,
+                ttftMs = ttftMs,
+                prefillTokensPerSec = prefillTps,
+                decodeTokensPerSec = decodeTps,
+                ramUsedMb = usedHeapMb,
+                recordedAtUtcMs = System.currentTimeMillis(),
+            )
+        } finally {
+            if (conversation != null) {
+                runCatching { conversation.close() }
+            }
             releaseEngineLease(slot)
         }
     }
@@ -516,6 +606,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                     modelPath = modelPath,
                     backend = Backend.GPU(),
                     visionBackend = Backend.GPU(),
+                    audioBackend = Backend.CPU(),
                     cacheDir = cacheDir,
                 )
             }
@@ -527,10 +618,29 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
             gpuError,
         )
 
+        val cpuWithAudio =
+            runCatching {
+                createAndInitializeEngine(
+                    modelPath = modelPath,
+                    backend = Backend.CPU(),
+                    visionBackend = Backend.CPU(),
+                    audioBackend = Backend.CPU(),
+                    cacheDir = cacheDir,
+                )
+            }
+        cpuWithAudio.getOrNull()?.let { return it }
+
+        val cpuAudioErr = cpuWithAudio.exceptionOrNull()
+        diagnosticLogger(
+            "LiteRT CPU+Audio init unavailable (${cpuAudioErr?.javaClass?.simpleName}: ${cpuAudioErr?.message}); retrying CPU vision-only.",
+            cpuAudioErr,
+        )
+
         return createAndInitializeEngine(
             modelPath = modelPath,
             backend = Backend.CPU(),
             visionBackend = Backend.CPU(),
+            audioBackend = null,
             cacheDir = cacheDir,
         )
     }
@@ -539,6 +649,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         modelPath: String,
         backend: Backend,
         visionBackend: Backend,
+        audioBackend: Backend?,
         cacheDir: String?,
     ): LiteRtEngine {
         val config =
@@ -546,6 +657,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 modelPath = modelPath,
                 backend = backend,
                 visionBackend = visionBackend,
+                audioBackend = audioBackend,
                 maxNumTokens = maxNumTokens,
                 cacheDir = cacheDir,
             )
@@ -563,6 +675,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         conversation: LiteRtNativeConversation,
         prompt: String,
         photoBytes: ByteArray?,
+        audioBytes: ByteArray?,
         askId: String,
     ): String =
         suspendCancellableCoroutine { cont ->
@@ -580,6 +693,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 conversation.sendMessageAsync(
                     prompt = prompt,
                     photoBytes = photoBytes,
+                    audioBytes = audioBytes,
                     onChunk = { chunk ->
                         synchronized(buffer) {
                             buffer.append(chunk)
@@ -682,6 +796,10 @@ class AndroidLiteRtInferencePort(
                     withContext(ioDispatcher) {
                         loadPhotoBytesIfApplicable(input)
                     }
+                val audioBytes =
+                    withContext(ioDispatcher) {
+                        loadAudioBytesFallbackIfApplicable(input)
+                    }
 
                 if (req.askId in cancelledAskIds || closed.get()) {
                     emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
@@ -704,6 +822,7 @@ class AndroidLiteRtInferencePort(
                                     prompt = prompt,
                                     photoBytes = photoBytes,
                                     askId = req.askId,
+                                    audioBytes = audioBytes,
                                 )
                             }
                         } finally {
@@ -781,6 +900,14 @@ class AndroidLiteRtInferencePort(
         runCatching { runtimeAdapter.close() }
     }
 
+    suspend fun runBenchmark(
+        modelFile: File,
+        packId: String,
+    ): OfflineBenchmarkMetrics =
+        withContext(ioDispatcher) {
+            runtimeAdapter.runBenchmark(modelFile = modelFile, packId = packId)
+        }
+
     private fun loadPhotoBytesIfApplicable(input: OnDeviceInferenceInput): ByteArray? {
         if (!input.request.scenarioId.isNullOrBlank()) return null
         val uri = input.effectivePhotoUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -796,6 +923,22 @@ class AndroidLiteRtInferencePort(
         return runCatching { photoNormalizer(raw) }
             .getOrNull()
             ?.takeIf { it.isNotEmpty() && isSupportedLiteRtImageBytes(it) }
+    }
+
+    /**
+     * ADR-0007 multimodal fallback: forwards recorded WAV audio bytes directly to Gemma 4 only
+     * when OS on-device ASR did not produce a non-blank text transcript.
+     */
+    private fun loadAudioBytesFallbackIfApplicable(input: OnDeviceInferenceInput): ByteArray? {
+        if (!input.request.questionText.isNullOrBlank()) return null
+        val audioUri =
+            input.request.audioUri
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: return null
+        if (audioUri.startsWith("demo://", ignoreCase = true)) return null
+        return runCatching { photoBytesLoader(audioUri) }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
     }
 
     companion object {

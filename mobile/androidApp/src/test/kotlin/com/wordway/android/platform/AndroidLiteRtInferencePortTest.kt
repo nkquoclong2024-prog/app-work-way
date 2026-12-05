@@ -50,6 +50,7 @@ private class FakeLiteRtRuntimeAdapter(
     var lastModelFile: File? = null
     var lastPrompt: String? = null
     var lastPhotoBytes: ByteArray? = null
+    var lastAudioBytes: ByteArray? = null
     var lastAskId: String? = null
 
     override suspend fun generate(
@@ -57,11 +58,13 @@ private class FakeLiteRtRuntimeAdapter(
         prompt: String,
         photoBytes: ByteArray?,
         askId: String,
+        audioBytes: ByteArray?,
     ): String {
         generateCallCount.incrementAndGet()
         lastModelFile = modelFile
         lastPrompt = prompt
         lastPhotoBytes = photoBytes
+        lastAudioBytes = audioBytes
         lastAskId = askId
         return onGenerate(modelFile, prompt, photoBytes, askId)
     }
@@ -528,6 +531,7 @@ class AndroidLiteRtInferencePortTest {
                             override fun sendMessageAsync(
                                 prompt: String,
                                 photoBytes: ByteArray?,
+                                audioBytes: ByteArray?,
                                 onChunk: (String) -> Unit,
                                 onDone: () -> Unit,
                                 onError: (Throwable) -> Unit,
@@ -773,6 +777,7 @@ class AndroidLiteRtInferencePortTest {
                                     override fun sendMessageAsync(
                                         prompt: String,
                                         photoBytes: ByteArray?,
+                                        audioBytes: ByteArray?,
                                         onChunk: (String) -> Unit,
                                         onDone: () -> Unit,
                                         onError: (Throwable) -> Unit,
@@ -837,5 +842,97 @@ class AndroidLiteRtInferencePortTest {
                     realAdapter.generate(modelFile, "after-close", null, "ask-after-close")
                 }.isFailure,
             )
+        }
+
+    @Test
+    fun forwardsAudioBytesOnlyWhenTranscriptBlankAndRunsNativeBenchmarkSnapshot() =
+        runBlocking<Unit> {
+            val modelFile = createTempModelFile()
+            val wavFile = File(modelFile.parentFile, "spoken-question.wav")
+            val wavBytes =
+                byteArrayOf('R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(), 0x24, 0x00)
+            wavFile.writeBytes(wavBytes)
+            wavFile.deleteOnExit()
+
+            val minimalJson =
+                """
+                {
+                  "segments": [{"seq": 0, "lang": "vi", "text": "Đây là quả bóng."}],
+                  "is_low_confidence": false,
+                  "confidence": 0.9,
+                  "card_candidates": []
+                }
+                """.trimIndent()
+            val fakeAdapter = FakeLiteRtRuntimeAdapter(onGenerate = { _, _, _, _ -> minimalJson })
+            val port =
+                AndroidLiteRtInferencePort(
+                    modelFileProvider = { modelFile },
+                    runtimeAdapter = fakeAdapter,
+                    fallbackPort = DemoOnDeviceInferencePort(),
+                )
+
+            // 1. OS ASR produced a transcript -> audioBytes is NOT sent redundantly
+            val withTranscript =
+                sampleInput(askId = "ask-with-asr", questionText = "Cái này là gì?").let {
+                    it.copy(request = it.request.copy(audioUri = wavFile.toURI().toString()))
+                }
+            port.streamInference(withTranscript).toList()
+            assertNull(fakeAdapter.lastAudioBytes)
+
+            // 2. OS ASR unavailable (questionText == null) -> WAV bytes forwarded via Content.AudioBytes (ADR-0007)
+            val audioFallback =
+                sampleInput(askId = "ask-audio-fallback", questionText = "").let {
+                    it.copy(request = it.request.copy(questionText = null, audioUri = wavFile.toURI().toString()))
+                }
+            port.streamInference(audioFallback).toList()
+            assertContentEquals(wavBytes, fakeAdapter.lastAudioBytes)
+
+            // 3. Benchmark runner returns structured metrics from LiteRtNativeConversation.benchmarkSnapshot()
+            val benchmarkAdapter =
+                GoogleAiEdgeLiteRtAdapter(
+                    closeDispatcher = Dispatchers.IO,
+                    engineInitializer = { _, _ ->
+                        object : LiteRtNativeEngine {
+                            override fun isInitialized(): Boolean = true
+
+                            override fun createConversation(): LiteRtNativeConversation =
+                                object : LiteRtNativeConversation {
+                                    override fun sendMessageAsync(
+                                        prompt: String,
+                                        photoBytes: ByteArray?,
+                                        audioBytes: ByteArray?,
+                                        onChunk: (String) -> Unit,
+                                        onDone: () -> Unit,
+                                        onError: (Throwable) -> Unit,
+                                    ) {
+                                        onChunk("Coffee cup.")
+                                        onDone()
+                                    }
+
+                                    override fun benchmarkSnapshot(): LiteRtNativeBenchmarkSnapshot =
+                                        LiteRtNativeBenchmarkSnapshot(
+                                            initTimeSec = 1.4,
+                                            ttftSec = 0.85,
+                                            prefillTokensPerSec = 42.0,
+                                            decodeTokensPerSec = 11.5,
+                                        )
+
+                                    override fun cancelProcess() = Unit
+
+                                    override fun close() = Unit
+                                }
+
+                            override fun close() = Unit
+                        }
+                    },
+                )
+            val metrics = benchmarkAdapter.runBenchmark(modelFile, "core-offline-v1")
+            assertEquals("core-offline-v1", metrics.packId)
+            assertEquals(1400L, metrics.initTimeMs)
+            assertEquals(850L, metrics.ttftMs)
+            assertEquals(42.0, metrics.prefillTokensPerSec)
+            assertEquals(11.5, metrics.decodeTokensPerSec)
+            assertTrue(metrics.ramUsedMb > 0)
+            benchmarkAdapter.close()
         }
 }
