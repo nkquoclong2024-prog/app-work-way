@@ -57,11 +57,13 @@ android {
 
         val cloudBaseUrl = resolveConfigValue("WORDWAY_CLOUD_BASE_URL")
         val momentsBaseUrl = resolveConfigValue("WORDWAY_MOMENTS_BASE_URL")
+        val modelPackBaseUrl = resolveConfigValue("WORDWAY_MODEL_PACK_BASE_URL")
         val attestationSecretDev = resolveConfigValue("WORDWAY_ATTESTATION_SECRET_DEV")
         val appVersion = resolveConfigValue("WORDWAY_APP_VERSION", versionName ?: "1.0.0")
 
         buildConfigField("String", "WORDWAY_CLOUD_BASE_URL", quoteForBuildConfig(cloudBaseUrl))
         buildConfigField("String", "WORDWAY_MOMENTS_BASE_URL", quoteForBuildConfig(momentsBaseUrl))
+        buildConfigField("String", "WORDWAY_MODEL_PACK_BASE_URL", quoteForBuildConfig(modelPackBaseUrl))
         buildConfigField("String", "WORDWAY_ATTESTATION_SECRET_DEV", quoteForBuildConfig(attestationSecretDev))
         buildConfigField("String", "WORDWAY_APP_VERSION", quoteForBuildConfig(appVersion))
     }
@@ -124,4 +126,5 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(kotlin("test"))
+    testImplementation(libs.sqldelight.sqlite.driver)
 }

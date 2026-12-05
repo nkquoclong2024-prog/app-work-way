@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.android.platform.AndroidCameraController
+import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.widget.WordwayMomentWidgetStore
 import com.wordway.shared.core.WordwayViewModel
@@ -58,6 +59,7 @@ fun WordwayAppShell(
     cameraController: AndroidCameraController,
     audioRecorder: AndroidAudioRecorder,
     privacyBlurProcessor: AndroidPrivacyBlurProcessor,
+    modelPackDownloader: AndroidModelPackDownloader,
     selectedPhotoUri: String?,
     onSelectPhotoUri: (String?) -> Unit,
     onPickGalleryPhoto: () -> Unit,
@@ -135,6 +137,7 @@ fun WordwayAppShell(
                                 uiState = uiState,
                                 viewModel = viewModel,
                                 ttsOrchestrator = ttsOrchestrator,
+                                modelPackDownloader = modelPackDownloader,
                                 freeStorageBytesProvider = freeStorageBytesProvider,
                                 onNavigateBack = { showSettings = false },
                             )

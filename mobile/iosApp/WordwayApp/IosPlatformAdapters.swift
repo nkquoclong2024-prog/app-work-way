@@ -9,6 +9,9 @@ import CryptoKit
 import DeviceCheck
 #endif
 import Foundation
+#if canImport(Network)
+import Network
+#endif
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -588,6 +591,7 @@ extension WordwayEndpointConfig {
     ) -> WordwayEndpointConfig {
         let cloudUrl = resolveConfigValue(key: "WORDWAY_CLOUD_BASE_URL", bundle: bundle, environment: environment)
         let momentsUrl = resolveConfigValue(key: "WORDWAY_MOMENTS_BASE_URL", bundle: bundle, environment: environment)
+        let modelPackUrl = resolveConfigValue(key: "WORDWAY_MODEL_PACK_BASE_URL", bundle: bundle, environment: environment)
         let appVersion =
             resolveConfigValue(key: "WORDWAY_APP_VERSION", bundle: bundle, environment: environment)
                 ?? sanitizeConfigString(bundle.infoDictionary?["CFBundleShortVersionString"] as? String)
@@ -597,7 +601,8 @@ extension WordwayEndpointConfig {
             cloudBaseUrl: cloudUrl,
             momentsBaseUrl: momentsUrl,
             appVersion: appVersion,
-            attestationPlatform: CloudEngine.companion.ATTESTATION_PLATFORM_IOS
+            attestationPlatform: CloudEngine.companion.ATTESTATION_PLATFORM_IOS,
+            modelPackBaseUrl: modelPackUrl
         )
     }
 
@@ -1142,5 +1147,645 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
             return try? Data(contentsOf: URL(fileURLWithPath: trimmed))
         }
         return nil
+    }
+}
+
+// MARK: - M8 Resumable HTTP Range ModelPack Downloader & Real Wi-Fi Detection
+
+/// Real iOS Wi-Fi / wired Ethernet reachability monitor built on `Network.NWPathMonitor`
+/// (PRD F-27/F-28, Ticket #65).
+final class IosConnectivityChecker {
+    private let lock = NSLock()
+    private var wifiAvailable: Bool = false
+    #if canImport(Network)
+    private let monitor = NWPathMonitor()
+    private let monitorQueue = DispatchQueue(label: "com.wordway.ios.connectivity.monitor")
+    #endif
+
+    init() {
+        #if canImport(Network)
+        monitor.pathUpdateHandler = { [weak self] path in
+            let onWifi = path.status == .satisfied &&
+                (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+            self?.setWifiAvailable(onWifi)
+        }
+        monitor.start(queue: monitorQueue)
+        #else
+        setWifiAvailable(true)
+        #endif
+    }
+
+    deinit {
+        #if canImport(Network)
+        monitor.cancel()
+        #endif
+    }
+
+    var isOnWifi: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return wifiAvailable
+    }
+
+    private func setWifiAvailable(_ value: Bool) {
+        lock.lock()
+        wifiAvailable = value
+        lock.unlock()
+    }
+}
+
+enum IosTransferPhase: Equatable {
+    case idle
+    case downloading
+    case verifying
+}
+
+struct IosPackTransferMetrics: Equatable {
+    let packId: String
+    var bytesPerSecond: Int64 = 0
+    var downloadedBytes: Int64 = 0
+    var totalBytes: Int64 = 0
+    var phase: IosTransferPhase = .idle
+    var errorMessage: String? = nil
+
+    var progressFraction: Double {
+        guard totalBytes > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(downloadedBytes) / Double(totalBytes)))
+    }
+}
+
+private final class RedirectPreservingRangeDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var redirected = request
+        if let originalRange = task.originalRequest?.value(forHTTPHeaderField: "Range"),
+           redirected.value(forHTTPHeaderField: "Range") == nil {
+            redirected.setValue(originalRange, forHTTPHeaderField: "Range")
+        }
+        if redirected.value(forHTTPHeaderField: "Accept-Encoding") == nil {
+            redirected.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        }
+        completionHandler(redirected)
+    }
+}
+
+/// Real resumable HTTP Range ModelPack downloader for iOS storing artifacts in
+/// `Application Support/model_packs/<localFileName>` with `.part` resume, `CryptoKit.SHA256`
+/// verification, atomic rename, disk reconciliation, and real file deletion.
+@MainActor
+final class IosModelPackDownloader: ObservableObject {
+    @Published var metricsByPackId: [String: IosPackTransferMetrics] = [:]
+    @Published var allowCellularDownload: Bool = false
+
+    let mirrorBaseUrl: String
+    private let storageDir: URL
+    private let connectivityChecker: IosConnectivityChecker
+    private let session: URLSession
+    private let redirectDelegate = RedirectPreservingRangeDelegate()
+    private let taskLock = NSLock()
+    private var activeTasks: [String: Task<Void, Never>] = [:]
+    private var pausedPacks: Set<String> = []
+    private var removedPacks: Set<String> = []
+    private var shuttingDown: Bool = false
+
+    private static let streamBufferBytes = 64 * 1024
+    private static let progressEmitIntervalSeconds: TimeInterval = 0.35
+
+    init(
+        mirrorBaseUrl: String = "",
+        storageDir: URL? = nil,
+        connectivityChecker: IosConnectivityChecker = IosConnectivityChecker(),
+        session: URLSession? = nil
+    ) {
+        self.mirrorBaseUrl = mirrorBaseUrl
+        if let customDir = storageDir {
+            self.storageDir = customDir
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            self.storageDir = appSupport.appendingPathComponent("model_packs", isDirectory: true)
+        }
+        self.connectivityChecker = connectivityChecker
+        if let customSession = session {
+            self.session = customSession
+        } else {
+            let config = URLSessionConfiguration.default
+            config.requestCachePolicy = .reloadIgnoringLocalCacheData
+            config.timeoutIntervalForRequest = 30
+            config.timeoutIntervalForResource = 60 * 60
+            self.session = URLSession(configuration: config, delegate: redirectDelegate, delegateQueue: nil)
+        }
+    }
+
+    var isOnWifi: Bool {
+        connectivityChecker.isOnWifi
+    }
+
+    func installedModelUrl(descriptor: ModelPackDescriptor) -> URL? {
+        let target = storageDir.appendingPathComponent(descriptor.localFileName)
+        guard FileManager.default.fileExists(atPath: target.path),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: target.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+              fileSize > 0 else {
+            return nil
+        }
+        return target
+    }
+
+    func partFileUrl(descriptor: ModelPackDescriptor) -> URL {
+        storageDir.appendingPathComponent("\(descriptor.localFileName).part")
+    }
+
+    func scanDiskState(descriptors: [ModelPackDescriptor]) -> (installedIds: Set<String>, partialBytes: [String: KotlinLong]) {
+        var installedIds = Set<String>()
+        var partialBytes: [String: KotlinLong] = [:]
+        for descriptor in descriptors {
+            if installedModelUrl(descriptor: descriptor) != nil {
+                installedIds.insert(descriptor.id)
+            } else {
+                let part = partFileUrl(descriptor: descriptor)
+                let size = fileSizeBytes(at: part)
+                if size > 0 {
+                    partialBytes[descriptor.id] = KotlinLong(value: size)
+                }
+            }
+        }
+        return (installedIds: installedIds, partialBytes: partialBytes)
+    }
+
+    func startOrResume(
+        descriptor: ModelPackDescriptor,
+        viewModel: WordwayViewModel,
+        freeStorageBytes: Int64
+    ) {
+        if activeTask(for: descriptor.id) != nil {
+            return
+        }
+
+        guard let resolvedUrlString = descriptor.resolveDownloadUrl(mirrorBaseUrl: mirrorBaseUrl),
+              let resolvedUrl = URL(string: resolvedUrlString) else {
+            let notice = descriptor.customMirrorNoticeVi
+                ?? "Gói model này cần máy chủ mirror nội bộ để tải về."
+            _ = viewModel.failModelPackDownload(packId: descriptor.id, reason: notice)
+            metricsByPackId[descriptor.id] = IosPackTransferMetrics(
+                packId: descriptor.id,
+                downloadedBytes: 0,
+                totalBytes: descriptor.sizeBytes,
+                phase: .idle,
+                errorMessage: notice
+            )
+            return
+        }
+
+        let policy = NetworkPolicy(
+            isOnWifi: connectivityChecker.isOnWifi,
+            allowCellularDownload: allowCellularDownload
+        )
+        let startResult = viewModel.startModelPackDownload(
+            packId: descriptor.id,
+            freeStorageBytes: freeStorageBytes,
+            networkPolicy: policy
+        )
+
+        if let failure = startResult as? CoreResultFailure {
+            let message = Self.describeCoreErrorVi(failure.error)
+            metricsByPackId[descriptor.id] = IosPackTransferMetrics(
+                packId: descriptor.id,
+                downloadedBytes: fileSizeBytes(at: partFileUrl(descriptor: descriptor)),
+                totalBytes: descriptor.sizeBytes,
+                phase: .idle,
+                errorMessage: message
+            )
+            return
+        }
+        if let success = startResult as? CoreResultSuccess<ModelPack>,
+           success.value?.status == ModelPackStatus.installed,
+           installedModelUrl(descriptor: descriptor) != nil {
+            metricsByPackId.removeValue(forKey: descriptor.id)
+            return
+        }
+
+        pausedPacks.remove(descriptor.id)
+        removedPacks.remove(descriptor.id)
+        shuttingDown = false
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.executeTransfer(
+                descriptor: descriptor,
+                url: resolvedUrl,
+                viewModel: viewModel
+            )
+            self.removeActiveTask(for: descriptor.id)
+        }
+        setActiveTask(task, for: descriptor.id)
+    }
+
+    func pause(packId: String, viewModel: WordwayViewModel) {
+        pausedPacks.insert(packId)
+        if let task = removeActiveTask(for: packId) {
+            task.cancel()
+        } else {
+            _ = viewModel.pauseModelPackDownload(packId: packId)
+            if var prev = metricsByPackId[packId] {
+                prev.bytesPerSecond = 0
+                prev.phase = .idle
+                prev.errorMessage = nil
+                metricsByPackId[packId] = prev
+            }
+        }
+    }
+
+    func removePack(descriptor: ModelPackDescriptor, viewModel: WordwayViewModel) {
+        let packId = descriptor.id
+        removedPacks.insert(packId)
+        pausedPacks.remove(packId)
+        if let task = removeActiveTask(for: packId) {
+            task.cancel()
+        }
+        deletePackFiles(descriptor: descriptor)
+        metricsByPackId.removeValue(forKey: packId)
+        _ = viewModel.removeModelPack(packId: packId)
+    }
+
+    nonisolated func cancelAll() {
+        taskLock.lock()
+        let tasks = Array(activeTasks.values)
+        activeTasks.removeAll()
+        taskLock.unlock()
+        for task in tasks {
+            task.cancel()
+        }
+        Task { @MainActor [weak self] in
+            self?.shuttingDown = true
+        }
+    }
+
+    private func executeTransfer(
+        descriptor: ModelPackDescriptor,
+        url: URL,
+        viewModel: WordwayViewModel
+    ) async {
+        let packId = descriptor.id
+        try? FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
+        let partUrl = partFileUrl(descriptor: descriptor)
+        var initialOffset = fileSizeBytes(at: partUrl)
+        if descriptor.sizeBytes > 0 && initialOffset > descriptor.sizeBytes {
+            try? FileManager.default.removeItem(at: partUrl)
+            initialOffset = 0
+        }
+
+        metricsByPackId[packId] = IosPackTransferMetrics(
+            packId: packId,
+            bytesPerSecond: 0,
+            downloadedBytes: initialOffset,
+            totalBytes: descriptor.sizeBytes,
+            phase: .downloading,
+            errorMessage: nil
+        )
+
+        var downloaded = initialOffset
+        var effectiveTotal = descriptor.sizeBytes
+
+        do {
+            let alreadyCompleteOnDisk = descriptor.sizeBytes > 0 && initialOffset == descriptor.sizeBytes
+            if !alreadyCompleteOnDisk {
+                var request = URLRequest(url: url)
+                request.httpMethod = "GET"
+                request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                request.setValue("Wordway/1.0.0", forHTTPHeaderField: "User-Agent")
+                if initialOffset > 0 {
+                    request.setValue("bytes=\(initialOffset)-", forHTTPHeaderField: "Range")
+                }
+
+                let (asyncBytes, response) = try await session.bytes(for: request, delegate: redirectDelegate)
+                guard let httpResponse = response as? HTTPURLResponse else {
+                    throw URLError(.badServerResponse)
+                }
+
+                let statusCode = httpResponse.statusCode
+                let writeOffset: Int64
+                switch statusCode {
+                case 206:
+                    let rangeHeader = httpResponse.value(forHTTPHeaderField: "Content-Range")
+                    let parsed = Self.parseContentRange(rangeHeader)
+                    if let parsed {
+                        if parsed.start == initialOffset {
+                            writeOffset = initialOffset
+                        } else if parsed.start == 0 {
+                            writeOffset = 0
+                        } else {
+                            throw URLError(.badServerResponse)
+                        }
+                        if let total = parsed.total, total > 0 {
+                            effectiveTotal = total
+                        }
+                    } else {
+                        writeOffset = initialOffset
+                        let expectedLen = httpResponse.expectedContentLength
+                        if expectedLen > 0 {
+                            effectiveTotal = writeOffset + expectedLen
+                        }
+                    }
+                case 200:
+                    writeOffset = 0
+                    let expectedLen = httpResponse.expectedContentLength
+                    if expectedLen > 0 {
+                        effectiveTotal = expectedLen
+                    }
+                case 416:
+                    if initialOffset > 0 && initialOffset == descriptor.sizeBytes {
+                        writeOffset = initialOffset
+                    } else {
+                        try? FileManager.default.removeItem(at: partUrl)
+                        throw URLError(.dataLengthExceedsMaximum)
+                    }
+                default:
+                    let msg = "Máy chủ trả về lỗi HTTP \(statusCode) — nhấn thử lại."
+                    recordFailure(descriptor: descriptor, partUrl: partUrl, reason: msg, viewModel: viewModel)
+                    return
+                }
+
+                if statusCode != 416 {
+                    if !FileManager.default.fileExists(atPath: partUrl.path) {
+                        FileManager.default.createFile(atPath: partUrl.path, contents: nil)
+                    }
+                    let handle = try FileHandle(forWritingTo: partUrl)
+                    defer {
+                        try? handle.synchronize()
+                        try? handle.close()
+                    }
+                    try handle.truncate(atOffset: UInt64(max(0, writeOffset)))
+                    try handle.seek(toOffset: UInt64(max(0, writeOffset)))
+
+                    downloaded = writeOffset
+                    var chunk = Data()
+                    chunk.reserveCapacity(Self.streamBufferBytes)
+                    var windowStart = Date()
+                    var windowBytes: Int64 = 0
+                    var smoothedBps: Int64 = 0
+                    var lastEmit = Date()
+
+                    for try await byte in asyncBytes {
+                        if Task.isCancelled || pausedPacks.contains(packId) || removedPacks.contains(packId) {
+                            break
+                        }
+                        chunk.append(byte)
+                        if chunk.count >= Self.streamBufferBytes {
+                            try handle.write(contentsOf: chunk)
+                            let written = Int64(chunk.count)
+                            downloaded += written
+                            windowBytes += written
+                            chunk.removeAll(keepingCapacity: true)
+
+                            let now = Date()
+                            if now.timeIntervalSince(lastEmit) >= Self.progressEmitIntervalSeconds {
+                                let elapsed = max(0.001, now.timeIntervalSince(windowStart))
+                                let instantBps = Int64(Double(windowBytes) / elapsed)
+                                smoothedBps = smoothedBps == 0 ? instantBps : (smoothedBps * 6 + instantBps * 4) / 10
+                                metricsByPackId[packId] = IosPackTransferMetrics(
+                                    packId: packId,
+                                    bytesPerSecond: smoothedBps,
+                                    downloadedBytes: downloaded,
+                                    totalBytes: effectiveTotal,
+                                    phase: .downloading,
+                                    errorMessage: nil
+                                )
+                                if !pausedPacks.contains(packId) && !removedPacks.contains(packId) && !shuttingDown {
+                                    let clamped = min(descriptor.sizeBytes, max(0, downloaded))
+                                    _ = viewModel.updateModelPackProgress(packId: packId, downloadedBytes: clamped)
+                                }
+                                windowStart = now
+                                windowBytes = 0
+                                lastEmit = now
+                            }
+                        }
+                    }
+
+                    if !chunk.isEmpty {
+                        try handle.write(contentsOf: chunk)
+                        downloaded += Int64(chunk.count)
+                        chunk.removeAll()
+                    }
+                }
+            }
+
+            if removedPacks.contains(packId) {
+                deletePackFiles(descriptor: descriptor)
+                metricsByPackId.removeValue(forKey: packId)
+                return
+            }
+            if pausedPacks.contains(packId) || Task.isCancelled {
+                recordPause(descriptor: descriptor, partUrl: partUrl, totalBytes: effectiveTotal, viewModel: viewModel)
+                return
+            }
+            if effectiveTotal > 0 && downloaded < effectiveTotal {
+                throw URLError(.networkConnectionLost)
+            }
+
+            let finalClamped = min(descriptor.sizeBytes, max(0, downloaded))
+            _ = viewModel.updateModelPackProgress(packId: packId, downloadedBytes: finalClamped)
+
+            metricsByPackId[packId] = IosPackTransferMetrics(
+                packId: packId,
+                bytesPerSecond: 0,
+                downloadedBytes: downloaded,
+                totalBytes: effectiveTotal,
+                phase: .verifying,
+                errorMessage: nil
+            )
+
+            let actualSha = try await Task.detached(priority: .utility) {
+                try Self.computeFileSha256Hex(at: partUrl)
+            }.value
+
+            if removedPacks.contains(packId) {
+                deletePackFiles(descriptor: descriptor)
+                metricsByPackId.removeValue(forKey: packId)
+                return
+            }
+            if pausedPacks.contains(packId) || Task.isCancelled {
+                recordPause(descriptor: descriptor, partUrl: partUrl, totalBytes: effectiveTotal, viewModel: viewModel)
+                return
+            }
+
+            let expectedSha = descriptor.checksumSha256.trimmingCharacters(in: .whitespacesAndNewlines)
+            if actualSha.caseInsensitiveCompare(expectedSha) == .orderedSame {
+                let finalUrl = storageDir.appendingPathComponent(descriptor.localFileName)
+                if FileManager.default.fileExists(atPath: finalUrl.path) {
+                    try? FileManager.default.removeItem(at: finalUrl)
+                }
+                try FileManager.default.moveItem(at: partUrl, to: finalUrl)
+                if !removedPacks.contains(packId) && !shuttingDown {
+                    _ = viewModel.completeModelPackDownload(packId: packId, actualChecksumSha256: actualSha)
+                    metricsByPackId.removeValue(forKey: packId)
+                }
+            } else {
+                try? FileManager.default.removeItem(at: partUrl)
+                let mismatchMsg = "Tệp tải về bị lỗi kiểm tra SHA-256 — nhấn thử lại."
+                if !removedPacks.contains(packId) && !shuttingDown {
+                    _ = viewModel.updateModelPackProgress(packId: packId, downloadedBytes: 0)
+                    _ = viewModel.failModelPackDownload(packId: packId, reason: mismatchMsg)
+                    metricsByPackId[packId] = IosPackTransferMetrics(
+                        packId: packId,
+                        bytesPerSecond: 0,
+                        downloadedBytes: 0,
+                        totalBytes: descriptor.sizeBytes,
+                        phase: .idle,
+                        errorMessage: mismatchMsg
+                    )
+                }
+            }
+        } catch is CancellationError {
+            handleStopOrRemoval(descriptor: descriptor, partUrl: partUrl, totalBytes: effectiveTotal, viewModel: viewModel)
+        } catch {
+            if shuttingDown || removedPacks.contains(packId) || pausedPacks.contains(packId) || Task.isCancelled {
+                handleStopOrRemoval(descriptor: descriptor, partUrl: partUrl, totalBytes: effectiveTotal, viewModel: viewModel)
+            } else {
+                let reason = "Mất kết nối khi tải (\(error.localizedDescription)) — nhấn tiếp tục tải."
+                recordFailure(descriptor: descriptor, partUrl: partUrl, reason: reason, viewModel: viewModel)
+            }
+        }
+    }
+
+    private func handleStopOrRemoval(
+        descriptor: ModelPackDescriptor,
+        partUrl: URL,
+        totalBytes: Int64,
+        viewModel: WordwayViewModel
+    ) {
+        if shuttingDown { return }
+        if removedPacks.contains(descriptor.id) {
+            deletePackFiles(descriptor: descriptor)
+            metricsByPackId.removeValue(forKey: descriptor.id)
+            return
+        }
+        if pausedPacks.contains(descriptor.id) {
+            recordPause(descriptor: descriptor, partUrl: partUrl, totalBytes: totalBytes, viewModel: viewModel)
+        }
+    }
+
+    private func recordPause(
+        descriptor: ModelPackDescriptor,
+        partUrl: URL,
+        totalBytes: Int64,
+        viewModel: WordwayViewModel
+    ) {
+        guard !shuttingDown, !removedPacks.contains(descriptor.id) else { return }
+        let savedBytes = min(descriptor.sizeBytes, max(0, fileSizeBytes(at: partUrl)))
+        _ = viewModel.updateModelPackProgress(packId: descriptor.id, downloadedBytes: savedBytes)
+        _ = viewModel.pauseModelPackDownload(packId: descriptor.id)
+        metricsByPackId[descriptor.id] = IosPackTransferMetrics(
+            packId: descriptor.id,
+            bytesPerSecond: 0,
+            downloadedBytes: savedBytes,
+            totalBytes: totalBytes > 0 ? totalBytes : descriptor.sizeBytes,
+            phase: .idle,
+            errorMessage: nil
+        )
+    }
+
+    private func recordFailure(
+        descriptor: ModelPackDescriptor,
+        partUrl: URL,
+        reason: String,
+        viewModel: WordwayViewModel
+    ) {
+        guard !shuttingDown, !removedPacks.contains(descriptor.id) else { return }
+        let savedBytes = min(descriptor.sizeBytes, max(0, fileSizeBytes(at: partUrl)))
+        if savedBytes > 0 {
+            _ = viewModel.updateModelPackProgress(packId: descriptor.id, downloadedBytes: savedBytes)
+        }
+        _ = viewModel.failModelPackDownload(packId: descriptor.id, reason: reason)
+        metricsByPackId[descriptor.id] = IosPackTransferMetrics(
+            packId: descriptor.id,
+            bytesPerSecond: 0,
+            downloadedBytes: savedBytes,
+            totalBytes: descriptor.sizeBytes,
+            phase: .idle,
+            errorMessage: reason
+        )
+    }
+
+    private func deletePackFiles(descriptor: ModelPackDescriptor) {
+        let finalUrl = storageDir.appendingPathComponent(descriptor.localFileName)
+        let partUrl = partFileUrl(descriptor: descriptor)
+        try? FileManager.default.removeItem(at: finalUrl)
+        try? FileManager.default.removeItem(at: partUrl)
+    }
+
+    private func fileSizeBytes(at url: URL) -> Int64 {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attrs[.size] as? NSNumber)?.int64Value else {
+            return 0
+        }
+        return max(0, size)
+    }
+
+    private func activeTask(for packId: String) -> Task<Void, Never>? {
+        taskLock.lock()
+        defer { taskLock.unlock() }
+        return activeTasks[packId]
+    }
+
+    private func setActiveTask(_ task: Task<Void, Never>, for packId: String) {
+        taskLock.lock()
+        activeTasks[packId] = task
+        taskLock.unlock()
+    }
+
+    @discardableResult
+    private func removeActiveTask(for packId: String) -> Task<Void, Never>? {
+        taskLock.lock()
+        defer { taskLock.unlock() }
+        return activeTasks.removeValue(forKey: packId)
+    }
+
+    private static func computeFileSha256Hex(at url: URL) throws -> String {
+        #if canImport(CryptoKit)
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: streamBufferBytes) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+        #else
+        return ""
+        #endif
+    }
+
+    private static func parseContentRange(_ header: String?) -> (start: Int64, total: Int64?)? {
+        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.lowercased().hasPrefix("bytes ") else {
+            return nil
+        }
+        let spec = String(raw.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+        let slashParts = spec.split(separator: "/", maxSplits: 1)
+        guard slashParts.count == 2 else { return nil }
+        let dashParts = slashParts[0].split(separator: "-", maxSplits: 1)
+        guard let start = Int64(dashParts[0].trimmingCharacters(in: .whitespaces)) else { return nil }
+        let totalStr = String(slashParts[1]).trimmingCharacters(in: .whitespaces)
+        let total = totalStr == "*" ? nil : Int64(totalStr)
+        return (start: start, total: total)
+    }
+
+    private static func describeCoreErrorVi(_ error: CoreError) -> String {
+        if error is CoreErrorWifiRequiredForModelPack {
+            return "Cần kết nối Wi-Fi để tải gói model (hoặc bật tùy chọn cho phép tải qua 4G/5G)."
+        }
+        if let storageErr = error as? CoreErrorInsufficientStorageForModelPack {
+            let neededMb = String(format: "%.1f", Double(storageErr.requiredBytes) / (1024.0 * 1024.0))
+            return "Bộ nhớ trống không đủ để tải gói model (cần thêm \(neededMb) MB)."
+        }
+        return "Không thể bắt đầu tải gói model."
     }
 }
