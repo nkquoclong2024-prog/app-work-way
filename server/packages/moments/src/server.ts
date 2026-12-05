@@ -56,6 +56,15 @@ function sendResult<T>(res: ServerResponse, result: ServiceResult<T>): void {
   res.end(JSON.stringify(result.body));
 }
 
+async function sendFlushedResult<T>(
+  res: ServerResponse,
+  service: MomentsService,
+  result: ServiceResult<T>,
+): Promise<void> {
+  await service.flush();
+  sendResult(res, result);
+}
+
 function parseOptionalInt(value: string | null): number | undefined {
   if (value === null) {
     return undefined;
@@ -70,9 +79,10 @@ function parseOptionalInt(value: string | null): number | undefined {
 export function createMomentsHttpServer(service: MomentsService): Server {
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
-      const method = (req.method ?? "GET").toUpperCase();
-      const url = new URL(req.url ?? "/", "http://localhost");
-      const auth = headerValue(req, "authorization");
+      try {
+        const method = (req.method ?? "GET").toUpperCase();
+        const url = new URL(req.url ?? "/", "http://localhost");
+        const auth = headerValue(req, "authorization");
 
       if (method === "GET" && (url.pathname === "/healthz" || url.pathname === "/readyz")) {
         res.writeHead(200, {
@@ -99,18 +109,28 @@ export function createMomentsHttpServer(service: MomentsService): Server {
 
       const subPath = url.pathname.slice(API_PREFIX.length) || "/";
 
+      if (method === "POST" && subPath === "/auth/email-otp") {
+        const parsed = await readJsonBody(req);
+        if (!parsed.ok) {
+          sendResult(res, { statusCode: 400, body: parsed.error });
+          return;
+        }
+        sendResult(res, await service.requestEmailOtpAsync(parsed.value));
+        return;
+      }
+
       if (method === "POST" && subPath === "/accounts") {
         const parsed = await readJsonBody(req);
         if (!parsed.ok) {
           sendResult(res, { statusCode: 400, body: parsed.error });
           return;
         }
-        sendResult(res, service.createAccount(parsed.value));
+        sendResult(res, await service.createAccountAsync(parsed.value));
         return;
       }
 
       if (method === "DELETE" && subPath === "/accounts/me") {
-        sendResult(res, service.deleteMyAccount(auth));
+        await sendFlushedResult(res, service, service.deleteMyAccount(auth));
         return;
       }
 
@@ -120,7 +140,7 @@ export function createMomentsHttpServer(service: MomentsService): Server {
           sendResult(res, { statusCode: 400, body: parsed.error });
           return;
         }
-        sendResult(res, service.createSession(parsed.value));
+        sendResult(res, await service.createSessionAsync(parsed.value));
         return;
       }
 
@@ -130,19 +150,27 @@ export function createMomentsHttpServer(service: MomentsService): Server {
       }
 
       if (method === "POST" && subPath === "/friends/invites") {
-        sendResult(res, service.createFriendInvite(auth));
+        await sendFlushedResult(res, service, service.createFriendInvite(auth));
         return;
       }
 
       const acceptInviteMatch = /^\/friends\/invites\/([^/]+)\/accept$/.exec(subPath);
       if (method === "POST" && acceptInviteMatch?.[1]) {
-        sendResult(res, service.acceptFriendInvite(auth, decodeURIComponent(acceptInviteMatch[1])));
+        await sendFlushedResult(
+          res,
+          service,
+          service.acceptFriendInvite(auth, decodeURIComponent(acceptInviteMatch[1])),
+        );
         return;
       }
 
       const removeFriendMatch = /^\/friends\/([^/]+)$/.exec(subPath);
       if (method === "DELETE" && removeFriendMatch?.[1]) {
-        sendResult(res, service.removeFriend(auth, decodeURIComponent(removeFriendMatch[1])));
+        await sendFlushedResult(
+          res,
+          service,
+          service.removeFriend(auth, decodeURIComponent(removeFriendMatch[1])),
+        );
         return;
       }
 
@@ -152,7 +180,7 @@ export function createMomentsHttpServer(service: MomentsService): Server {
           sendResult(res, { statusCode: 400, body: parsed.error });
           return;
         }
-        sendResult(res, service.requestMediaUpload(auth, parsed.value));
+        await sendFlushedResult(res, service, service.requestMediaUpload(auth, parsed.value));
         return;
       }
 
@@ -162,7 +190,7 @@ export function createMomentsHttpServer(service: MomentsService): Server {
           sendResult(res, { statusCode: 400, body: parsed.error });
           return;
         }
-        sendResult(res, service.createMoment(auth, parsed.value));
+        await sendFlushedResult(res, service, service.createMoment(auth, parsed.value));
         return;
       }
 
@@ -194,7 +222,11 @@ export function createMomentsHttpServer(service: MomentsService): Server {
 
       const saveMomentMatch = /^\/moments\/([^/]+)\/saves$/.exec(subPath);
       if (method === "POST" && saveMomentMatch?.[1]) {
-        sendResult(res, service.recordMomentSave(auth, decodeURIComponent(saveMomentMatch[1])));
+        await sendFlushedResult(
+          res,
+          service,
+          service.recordMomentSave(auth, decodeURIComponent(saveMomentMatch[1])),
+        );
         return;
       }
 
@@ -207,11 +239,11 @@ export function createMomentsHttpServer(service: MomentsService): Server {
             sendResult(res, { statusCode: 400, body: parsed.error });
             return;
           }
-          sendResult(res, service.updateMomentTtl(auth, momentId, parsed.value));
+          await sendFlushedResult(res, service, service.updateMomentTtl(auth, momentId, parsed.value));
           return;
         }
         if (method === "DELETE") {
-          sendResult(res, service.withdrawMoment(auth, momentId));
+          await sendFlushedResult(res, service, service.withdrawMoment(auth, momentId));
           return;
         }
       }
@@ -222,7 +254,7 @@ export function createMomentsHttpServer(service: MomentsService): Server {
           sendResult(res, { statusCode: 400, body: parsed.error });
           return;
         }
-        sendResult(res, service.updateDiscoverSetting(auth, parsed.value));
+        await sendFlushedResult(res, service, service.updateDiscoverSetting(auth, parsed.value));
         return;
       }
 
@@ -247,7 +279,7 @@ export function createMomentsHttpServer(service: MomentsService): Server {
           sendResult(res, { statusCode: 400, body: parsed.error });
           return;
         }
-        sendResult(res, service.createReport(auth, parsed.value));
+        await sendFlushedResult(res, service, service.createReport(auth, parsed.value));
         return;
       }
 
@@ -257,7 +289,7 @@ export function createMomentsHttpServer(service: MomentsService): Server {
           sendResult(res, { statusCode: 400, body: parsed.error });
           return;
         }
-        sendResult(res, service.blockAccount(auth, parsed.value));
+        await sendFlushedResult(res, service, service.blockAccount(auth, parsed.value));
         return;
       }
 
@@ -267,7 +299,7 @@ export function createMomentsHttpServer(service: MomentsService): Server {
           sendResult(res, { statusCode: 400, body: parsed.error });
           return;
         }
-        sendResult(res, service.registerPushToken(auth, parsed.value));
+        await sendFlushedResult(res, service, service.registerPushToken(auth, parsed.value));
         return;
       }
 
@@ -293,8 +325,9 @@ export function createMomentsHttpServer(service: MomentsService): Server {
           sendResult(res, { statusCode: 400, body: parsed.error });
           return;
         }
-        sendResult(
+        await sendFlushedResult(
           res,
+          service,
           service.submitModerationDecision(
             auth,
             decodeURIComponent(modDecisionMatch[1]),
@@ -313,19 +346,33 @@ export function createMomentsHttpServer(service: MomentsService): Server {
             sendResult(res, { statusCode: 400, body: parsed.error });
             return;
           }
-          sendResult(res, service.suspendAccount(auth, accountId, parsed.value));
+          await sendFlushedResult(res, service, service.suspendAccount(auth, accountId, parsed.value));
           return;
         }
         if (method === "DELETE") {
-          sendResult(res, service.unsuspendAccount(auth, accountId));
+          await sendFlushedResult(res, service, service.unsuspendAccount(auth, accountId));
           return;
         }
       }
 
-      sendResult(res, {
-        statusCode: 404,
-        body: { code: "NOT_FOUND", message: "Moments API route not found" },
-      });
+        sendResult(res, {
+          statusCode: 404,
+          body: { code: "NOT_FOUND", message: "Moments API route not found" },
+        });
+      } catch (err: unknown) {
+        if (!res.headersSent) {
+          res.writeHead(500, {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          res.end(
+            JSON.stringify({
+              code: "BAD_REQUEST",
+              message: err instanceof Error ? err.message : "Internal Moments server error",
+            }),
+          );
+        }
+      }
     })();
   });
 }

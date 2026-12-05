@@ -11,10 +11,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@wordway/contracts": "workspace:*"
+    "@wordway/contracts": "workspace:*",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
+    "@types/pg": "^8.23.1",
     "vitest": "^4.0.0"
   }
 }

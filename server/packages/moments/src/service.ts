@@ -6,17 +6,30 @@ import type {
   PartOfSpeech,
   TargetLanguageCode,
 } from "@wordway/contracts";
+import {
+  InMemoryMomentsRepository,
+  canonicalFriendshipPair,
+  type AccountStatus,
+  type MomentsRepository,
+  type PersistedAccountRecord,
+  type PersistedMomentRecord,
+} from "./repository.js";
 import { createDefaultAutomatedModerator, type AutomatedModerator } from "./moderation.js";
 import { OFFICIAL_DISCOVER_SEEDS, OFFICIAL_SEED_SENDER_NAME } from "./seeds.js";
 import {
   calculateAgeYears,
   createDefaultProviderTokenVerifier,
+  hashSessionToken,
+  isValidEmailAddress,
   isValidSha256Hex,
   isValidUuid,
   parseBearerToken,
+  type EmailOtpProvider,
+  type EmailOtpRequestResponse,
   type ModeratorAuthVerifier,
   type ModeratorPrincipal,
   type ProviderTokenVerifier,
+  type VerifiedProviderIdentity,
 } from "./security.js";
 import type {
   AccountSummary,
@@ -145,8 +158,11 @@ const ALLOWED_PUSH_PLATFORMS: ReadonlySet<string> = new Set<PushPlatform>([
 
 interface AccountRecord {
   readonly accountId: string;
+  readonly provider: AuthProvider;
+  readonly providerSubject: string;
   readonly providerKey: string;
   displayName: string;
+  readonly dateOfBirth: string;
   discoverEnabled: boolean;
   suspended: boolean;
   deleted: boolean;
@@ -154,20 +170,27 @@ interface AccountRecord {
   publicPostingSuspendedUntilMs: number | null;
   readonly rejectionTimestampsMs: number[];
   readonly createdAtMs: number;
+  updatedAtMs: number;
+  deletedAtMs: number | null;
 }
 
 interface SessionRecord {
-  readonly accessToken: string;
-  readonly refreshToken: string;
+  readonly sessionId: string;
+  readonly accessTokenHash: string;
+  readonly refreshTokenHash: string;
   readonly accountId: string;
   readonly expiresAtMs: number;
+  readonly createdAtMs: number;
 }
 
 interface InviteRecord {
   readonly code: string;
   readonly inviterAccountId: string;
   readonly expiresAtMs: number;
+  readonly createdAtMs: number;
   used: boolean;
+  usedByAccountId: string | null;
+  usedAtMs: number | null;
 }
 
 interface FriendshipRecord {
@@ -178,6 +201,7 @@ interface FriendshipRecord {
 }
 
 interface UploadedMediaRecord {
+  readonly uploadId: string;
   readonly mediaKey: string;
   readonly ownerAccountId: string;
   readonly contentType: "image/webp" | "image/jpeg";
@@ -218,6 +242,7 @@ interface MomentRecord {
   moderationStatus: ModerationStatus;
   rejectionReason: string | null;
   withdrawn: boolean;
+  withdrawnAtMs: number | null;
   readonly savesByAccount: Map<string, number>;
 }
 
@@ -234,6 +259,8 @@ interface ModerationCaseRecord {
 }
 
 export interface MomentsServiceOptions {
+  readonly repository?: MomentsRepository;
+  readonly emailOtpProvider?: EmailOtpProvider;
   readonly moderatorAuthVerifier?: ModeratorAuthVerifier;
   readonly providerTokenVerifier?: ProviderTokenVerifier;
   readonly automatedModerator?: AutomatedModerator;
@@ -273,15 +300,35 @@ function decodeCursor(cursor: string | null | undefined): number {
 }
 
 function friendshipPairKey(a: string, b: string): string {
-  return a < b ? `${a}:${b}` : `${b}:${a}`;
+  const [first, second] = canonicalFriendshipPair(a, b);
+  return `${first}:${second}`;
+}
+
+function providerLookupKey(provider: AuthProvider, subject: string): string {
+  return `${provider}::${subject}`;
+}
+
+function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "then" in value &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
 }
 
 export class MomentsService {
+  private readonly repository: MomentsRepository;
+  private readonly emailOtpProvider: EmailOtpProvider | undefined;
   private readonly moderatorAuthVerifier: ModeratorAuthVerifier;
   private readonly providerTokenVerifier: ProviderTokenVerifier;
   private readonly automatedModerator: AutomatedModerator;
   private readonly clock: () => Date;
   private readonly publicBaseUrl: string;
+  private readonly includeOfficialSeeds: boolean;
+
+  private writeChain: Promise<void> = Promise.resolve();
+  private pendingWriteError: unknown = null;
 
   private readonly accounts = new Map<string, AccountRecord>();
   private readonly accountsByProviderKey = new Map<string, string>();
@@ -298,16 +345,278 @@ export class MomentsService {
   private readonly mediaHardDeleteQueue: MediaHardDeleteEntry[] = [];
 
   constructor(options: MomentsServiceOptions = {}) {
+    this.repository = options.repository ?? new InMemoryMomentsRepository();
+    this.emailOtpProvider = options.emailOtpProvider;
     this.moderatorAuthVerifier = options.moderatorAuthVerifier ?? { verify: () => null };
     this.providerTokenVerifier =
       options.providerTokenVerifier ?? createDefaultProviderTokenVerifier();
     this.automatedModerator = options.automatedModerator ?? createDefaultAutomatedModerator();
     this.clock = options.clock ?? (() => new Date());
     this.publicBaseUrl = (options.publicBaseUrl ?? "https://cdn.wordway.app").replace(/\/+$/, "");
+    this.includeOfficialSeeds = options.includeOfficialSeeds ?? true;
 
-    if (options.includeOfficialSeeds ?? true) {
+    if (this.includeOfficialSeeds) {
       this.seedOfficialDiscoverMoments();
     }
+  }
+
+  private enqueueWrite(op: () => Promise<void>): void {
+    const next = this.writeChain.then(op);
+    this.writeChain = next.catch((err: unknown) => {
+      this.pendingWriteError = err;
+    });
+  }
+
+  /**
+   * Awaits all pending durable repository writes triggered by service mutations.
+   */
+  async flush(): Promise<void> {
+    await this.writeChain;
+    if (this.pendingWriteError !== null) {
+      const err = this.pendingWriteError;
+      this.pendingWriteError = null;
+      throw err;
+    }
+  }
+
+  /**
+   * Loads durable state from the configured `MomentsRepository` (e.g., PostgreSQL on boot/restart).
+   */
+  async hydrateFromRepository(): Promise<void> {
+    await this.flush();
+    const snapshot = await this.repository.loadSnapshot();
+
+    this.accounts.clear();
+    this.accountsByProviderKey.clear();
+    this.sessions.clear();
+    this.invites.clear();
+    this.friendships.clear();
+    this.friendsByAccount.clear();
+    this.blocksByAccount.clear();
+    this.mediaUploads.clear();
+    this.moments.clear();
+    this.pushTokens.clear();
+    this.moderationCases.clear();
+    this.auditLog.length = 0;
+    this.mediaHardDeleteQueue.length = 0;
+
+    if (this.includeOfficialSeeds) {
+      this.seedOfficialDiscoverMoments();
+    }
+
+    for (const acc of snapshot.accounts) {
+      const key = providerLookupKey(acc.provider, acc.providerSubject);
+      const record: AccountRecord = {
+        accountId: acc.accountId,
+        provider: acc.provider,
+        providerSubject: acc.providerSubject,
+        providerKey: key,
+        displayName: acc.displayName,
+        dateOfBirth: acc.dateOfBirth,
+        discoverEnabled: acc.discoverEnabled,
+        suspended: acc.status === "SUSPENDED",
+        deleted: acc.status === "DELETED" || acc.deletedAtMs !== null,
+        warningCount: acc.warningCount,
+        publicPostingSuspendedUntilMs: acc.publicPostingSuspendedUntilMs,
+        rejectionTimestampsMs: [...acc.rejectionTimestampsMs],
+        createdAtMs: acc.createdAtMs,
+        updatedAtMs: acc.updatedAtMs,
+        deletedAtMs: acc.deletedAtMs,
+      };
+      this.accounts.set(record.accountId, record);
+      if (!record.deleted) {
+        this.accountsByProviderKey.set(key, record.accountId);
+      }
+    }
+
+    for (const sess of snapshot.sessions) {
+      if (sess.revokedAtMs === null) {
+        this.sessions.set(sess.accessTokenHash, {
+          sessionId: sess.sessionId,
+          accessTokenHash: sess.accessTokenHash,
+          refreshTokenHash: sess.refreshTokenHash,
+          accountId: sess.accountId,
+          expiresAtMs: sess.expiresAtMs,
+          createdAtMs: sess.createdAtMs,
+        });
+      }
+    }
+
+    for (const inv of snapshot.invites) {
+      this.invites.set(inv.code, {
+        code: inv.code,
+        inviterAccountId: inv.inviterAccountId,
+        expiresAtMs: inv.expiresAtMs,
+        createdAtMs: inv.createdAtMs,
+        used: inv.usedByAccountId !== null || inv.usedAtMs !== null,
+        usedByAccountId: inv.usedByAccountId,
+        usedAtMs: inv.usedAtMs,
+      });
+    }
+
+    for (const fr of snapshot.friendships) {
+      const [accountA, accountB] = canonicalFriendshipPair(fr.accountA, fr.accountB);
+      this.friendships.set(friendshipPairKey(accountA, accountB), {
+        friendshipId: fr.friendshipId,
+        accountA,
+        accountB,
+        createdAtMs: fr.createdAtMs,
+      });
+      this.getFriendSet(accountA).add(accountB);
+      this.getFriendSet(accountB).add(accountA);
+    }
+
+    for (const block of snapshot.blocks) {
+      this.getBlockSet(block.blockerId).add(block.blockedId);
+    }
+
+    for (const media of snapshot.mediaUploads) {
+      this.mediaUploads.set(media.mediaKey, {
+        uploadId: media.uploadId,
+        mediaKey: media.mediaKey,
+        ownerAccountId: media.ownerAccountId,
+        contentType: media.contentType,
+        widthPx: media.widthPx,
+        heightPx: media.heightPx,
+        byteSize: media.byteSize,
+        sha256: media.sha256,
+        exifStripped: true,
+        facePlateBlurApplied: media.facePlateBlurApplied,
+        photoUrl: media.photoUrl,
+        createdAtMs: media.createdAtMs,
+        scheduledForDeletion: media.scheduledForDeletion,
+      });
+    }
+
+    for (const m of snapshot.moments) {
+      const saves = new Map<string, number>();
+      for (const [saverId, savedAtMs] of Object.entries(m.savesByAccount)) {
+        saves.set(saverId, savedAtMs);
+      }
+      this.moments.set(m.momentId, {
+        momentId: m.momentId,
+        senderAccountId: m.senderAccountId,
+        senderDisplayName: m.senderDisplayName,
+        visibility: m.visibility,
+        cardOrigin: m.cardOrigin,
+        isLearnerEdited: m.isLearnerEdited,
+        term: m.term,
+        sense: m.sense,
+        partOfSpeech: m.partOfSpeech,
+        phonetic: m.phonetic,
+        topic: m.topic,
+        difficulty: m.difficulty,
+        targetLanguage: m.targetLanguage,
+        nativeLanguage: m.nativeLanguage,
+        mediaKey: m.mediaKey,
+        photoUrl: m.photoUrl,
+        recipientAccountIds: [...m.recipientAccountIds],
+        isOfficialSeed: m.isOfficialSeed,
+        createdAtMs: m.createdAtMs,
+        expiresAtMs: m.expiresAtMs,
+        approvedAtMs: m.approvedAtMs,
+        lastActivityAtMs: m.lastActivityAtMs,
+        moderationStatus: m.moderationStatus,
+        rejectionReason: m.rejectionReason,
+        withdrawn: m.withdrawnAtMs !== null,
+        withdrawnAtMs: m.withdrawnAtMs,
+        savesByAccount: saves,
+      });
+    }
+
+    for (const pt of snapshot.pushTokens) {
+      let map = this.pushTokens.get(pt.accountId);
+      if (!map) {
+        map = new Map<PushPlatform, string>();
+        this.pushTokens.set(pt.accountId, map);
+      }
+      map.set(pt.platform, pt.token);
+    }
+
+    for (const c of snapshot.moderationCases) {
+      this.moderationCases.set(c.caseId, {
+        caseId: c.caseId,
+        momentId: c.momentId,
+        senderAccountId: c.senderAccountId,
+        status: c.status,
+        reportCount: c.reportCount,
+        decision: c.decision,
+        publicReason: c.publicReason,
+        createdAtMs: c.createdAtMs,
+        resolvedAtMs: c.resolvedAtMs,
+      });
+    }
+
+    for (const entry of snapshot.auditLog) {
+      this.auditLog.push({ ...entry });
+    }
+
+    for (const hd of snapshot.mediaHardDeleteQueue) {
+      this.mediaHardDeleteQueue.push({
+        media_key: hd.media_key,
+        scheduled_at_utc: hd.scheduled_at_utc,
+        purge_deadline_utc: hd.purge_deadline_utc,
+        reason: hd.reason,
+      });
+    }
+  }
+
+  private toPersistedAccount(account: AccountRecord): PersistedAccountRecord {
+    const status: AccountStatus = account.deleted
+      ? "DELETED"
+      : account.suspended
+        ? "SUSPENDED"
+        : "ACTIVE";
+    return {
+      accountId: account.accountId,
+      provider: account.provider,
+      providerSubject: account.providerSubject,
+      displayName: account.displayName,
+      dateOfBirth: account.dateOfBirth,
+      discoverEnabled: account.discoverEnabled,
+      status,
+      warningCount: account.warningCount,
+      publicPostingSuspendedUntilMs: account.publicPostingSuspendedUntilMs,
+      rejectionTimestampsMs: [...account.rejectionTimestampsMs],
+      createdAtMs: account.createdAtMs,
+      updatedAtMs: account.updatedAtMs,
+      deletedAtMs: account.deletedAtMs,
+    };
+  }
+
+  private toPersistedMoment(record: MomentRecord): PersistedMomentRecord {
+    const savesByAccount: Record<string, number> = {};
+    for (const [accountId, ts] of record.savesByAccount.entries()) {
+      savesByAccount[accountId] = ts;
+    }
+    return {
+      momentId: record.momentId,
+      senderAccountId: record.senderAccountId,
+      senderDisplayName: record.senderDisplayName,
+      visibility: record.visibility,
+      cardOrigin: record.cardOrigin,
+      isLearnerEdited: record.isLearnerEdited,
+      term: record.term,
+      sense: record.sense,
+      partOfSpeech: record.partOfSpeech,
+      phonetic: record.phonetic,
+      topic: record.topic,
+      difficulty: record.difficulty,
+      targetLanguage: record.targetLanguage,
+      nativeLanguage: record.nativeLanguage,
+      mediaKey: record.mediaKey,
+      photoUrl: record.photoUrl,
+      recipientAccountIds: [...record.recipientAccountIds],
+      isOfficialSeed: record.isOfficialSeed,
+      createdAtMs: record.createdAtMs,
+      expiresAtMs: record.expiresAtMs,
+      approvedAtMs: record.approvedAtMs,
+      lastActivityAtMs: record.lastActivityAtMs,
+      moderationStatus: record.moderationStatus,
+      rejectionReason: record.rejectionReason,
+      withdrawnAtMs: record.withdrawnAtMs,
+      savesByAccount,
+    };
   }
 
   private seedOfficialDiscoverMoments(): void {
@@ -341,6 +650,7 @@ export class MomentsService {
         moderationStatus: "APPROVED",
         rejectionReason: null,
         withdrawn: false,
+        withdrawnAtMs: null,
         savesByAccount: new Map<string, number>(),
       });
     });
@@ -390,14 +700,33 @@ export class MomentsService {
   private issueSession(account: AccountRecord): AuthSessionResponse {
     const nowMs = this.nowMs();
     const expiresAtMs = nowMs + SESSION_TTL_MS;
+    const sessionId = randomUUID();
     const accessToken = `ww_acc_${randomBytes(24).toString("hex")}`;
     const refreshToken = `ww_ref_${randomBytes(24).toString("hex")}`;
-    this.sessions.set(accessToken, {
-      accessToken,
-      refreshToken,
+    const accessTokenHash = hashSessionToken(accessToken);
+    const refreshTokenHash = hashSessionToken(refreshToken);
+
+    const record: SessionRecord = {
+      sessionId,
+      accessTokenHash,
+      refreshTokenHash,
       accountId: account.accountId,
       expiresAtMs,
-    });
+      createdAtMs: nowMs,
+    };
+    this.sessions.set(accessTokenHash, record);
+    this.enqueueWrite(() =>
+      this.repository.saveSession({
+        sessionId,
+        accountId: account.accountId,
+        accessTokenHash,
+        refreshTokenHash,
+        expiresAtMs,
+        createdAtMs: nowMs,
+        revokedAtMs: null,
+      }),
+    );
+
     return {
       access_token: accessToken,
       refresh_token: refreshToken,
@@ -407,11 +736,13 @@ export class MomentsService {
   }
 
   private revokeSessionsForAccount(accountId: string): void {
-    for (const [token, session] of this.sessions.entries()) {
+    for (const [tokenHash, session] of this.sessions.entries()) {
       if (session.accountId === accountId) {
-        this.sessions.delete(token);
+        this.sessions.delete(tokenHash);
       }
     }
+    const revokedAtMs = this.nowMs();
+    this.enqueueWrite(() => this.repository.revokeSessionsForAccount(accountId, revokedAtMs));
   }
 
   private requireAccountSession(
@@ -421,7 +752,7 @@ export class MomentsService {
     if (!token) {
       return { error: fail(401, "UNAUTHORIZED", "Missing or invalid session bearer token") };
     }
-    const session = this.sessions.get(token);
+    const session = this.sessions.get(hashSessionToken(token));
     if (!session || session.expiresAtMs <= this.nowMs()) {
       return { error: fail(401, "UNAUTHORIZED", "Session expired or invalid") };
     }
@@ -457,14 +788,23 @@ export class MomentsService {
     const upload = this.mediaUploads.get(mediaKey);
     if (upload) {
       upload.scheduledForDeletion = true;
+      this.enqueueWrite(() => this.repository.markMediaScheduledForDeletion(mediaKey));
     }
     const nowMs = this.nowMs();
-    this.mediaHardDeleteQueue.push({
+    const queueId = randomUUID();
+    const entry: MediaHardDeleteEntry = {
       media_key: mediaKey,
       scheduled_at_utc: new Date(nowMs).toISOString(),
       purge_deadline_utc: new Date(nowMs + HARD_DELETE_WINDOW_MS).toISOString(),
       reason,
-    });
+    };
+    this.mediaHardDeleteQueue.push(entry);
+    this.enqueueWrite(() =>
+      this.repository.enqueueMediaHardDelete({
+        queueId,
+        ...entry,
+      }),
+    );
   }
 
   private toMomentSummary(record: MomentRecord): MomentSummary {
@@ -510,6 +850,8 @@ export class MomentsService {
     for (const existing of this.moderationCases.values()) {
       if (existing.momentId === momentId && existing.status === "OPEN") {
         existing.reportCount += 1;
+        const snapshot = { ...existing };
+        this.enqueueWrite(() => this.repository.upsertModerationCase(snapshot));
         return existing;
       }
     }
@@ -525,6 +867,8 @@ export class MomentsService {
       resolvedAtMs: null,
     };
     this.moderationCases.set(created.caseId, created);
+    const snapshot = { ...created };
+    this.enqueueWrite(() => this.repository.upsertModerationCase(snapshot));
     return created;
   }
 
@@ -548,54 +892,100 @@ export class MomentsService {
 
   // --- Accounts & Auth (F-71, F-84, F-85, EC-38) ---
 
-  createAccount(payload: unknown): ServiceResult<AuthSessionResponse> {
+  async requestEmailOtpAsync(payload: unknown): Promise<ServiceResult<EmailOtpRequestResponse>> {
+    if (!this.emailOtpProvider) {
+      return fail(400, "BAD_REQUEST", "Email OTP delivery provider is not configured");
+    }
     if (!payload || typeof payload !== "object") {
       return fail(400, "BAD_REQUEST", "Request body must be a JSON object");
     }
+    const email = (payload as { email?: unknown }).email;
+    if (typeof email !== "string" || !isValidEmailAddress(email)) {
+      return fail(400, "BAD_REQUEST", "A valid email address is required");
+    }
+    const issued = await this.emailOtpProvider.requestOtp(email);
+    return {
+      statusCode: 201,
+      body: issued,
+    };
+  }
+
+  private validateCreateAccountInput(
+    payload: unknown,
+  ):
+    | {
+        readonly authProvider: AuthProvider;
+        readonly providerToken: string;
+        readonly displayName: string;
+        readonly dateOfBirth: string;
+        readonly now: Date;
+      }
+    | { readonly error: ServiceResult<never> } {
+    if (!payload || typeof payload !== "object") {
+      return { error: fail(400, "BAD_REQUEST", "Request body must be a JSON object") };
+    }
     const req = payload as Partial<CreateAccountRequest>;
     if (typeof req.auth_provider !== "string" || !ALLOWED_AUTH_PROVIDERS.has(req.auth_provider)) {
-      return fail(
-        400,
-        "BAD_REQUEST",
-        "auth_provider must be EMAIL_OTP, GOOGLE, or APPLE (SMS OTP is not supported)",
-      );
+      return {
+        error: fail(
+          400,
+          "BAD_REQUEST",
+          "auth_provider must be EMAIL_OTP, GOOGLE, or APPLE (SMS OTP is not supported)",
+        ),
+      };
     }
     if (typeof req.provider_token !== "string" || req.provider_token.trim().length === 0) {
-      return fail(400, "BAD_REQUEST", "provider_token is required");
+      return { error: fail(400, "BAD_REQUEST", "provider_token is required") };
     }
     if (
       typeof req.display_name !== "string" ||
       req.display_name.trim().length < 1 ||
       req.display_name.trim().length > 50
     ) {
-      return fail(400, "BAD_REQUEST", "display_name must be between 1 and 50 characters");
+      return { error: fail(400, "BAD_REQUEST", "display_name must be between 1 and 50 characters") };
     }
     if (typeof req.date_of_birth !== "string") {
-      return fail(400, "BAD_REQUEST", "date_of_birth (YYYY-MM-DD) is required");
+      return { error: fail(400, "BAD_REQUEST", "date_of_birth (YYYY-MM-DD) is required") };
     }
 
     const now = this.now();
     const ageYears = calculateAgeYears(req.date_of_birth, now);
     if (ageYears === null) {
-      return fail(400, "BAD_REQUEST", "date_of_birth must be a valid past YYYY-MM-DD date");
+      return { error: fail(400, "BAD_REQUEST", "date_of_birth must be a valid past YYYY-MM-DD date") };
     }
     if (ageYears < MINIMUM_AGE_YEARS || req.age_attested_16_plus !== true) {
-      return fail(
-        403,
-        "AGE_GATE_UNDER_16",
-        "Wordway Moments requires learners to be at least 16 years old",
-      );
+      return {
+        error: fail(
+          403,
+          "AGE_GATE_UNDER_16",
+          "Wordway Moments requires learners to be at least 16 years old",
+        ),
+      };
     }
 
-    const verified = this.providerTokenVerifier.verify(
-      req.auth_provider as AuthProvider,
-      req.provider_token,
-    );
+    return {
+      authProvider: req.auth_provider as AuthProvider,
+      providerToken: req.provider_token,
+      displayName: req.display_name.trim(),
+      dateOfBirth: req.date_of_birth.trim(),
+      now,
+    };
+  }
+
+  private completeCreateAccount(
+    validated: {
+      readonly displayName: string;
+      readonly dateOfBirth: string;
+      readonly now: Date;
+    },
+    verified: VerifiedProviderIdentity | null,
+  ): ServiceResult<AuthSessionResponse> {
     if (!verified) {
       return fail(400, "BAD_REQUEST", "Invalid provider authentication token");
     }
 
-    const existingId = this.accountsByProviderKey.get(verified.subject);
+    const key = providerLookupKey(verified.provider, verified.subject);
+    const existingId = this.accountsByProviderKey.get(key);
     if (existingId) {
       const existingAccount = this.accounts.get(existingId);
       if (existingAccount && !existingAccount.deleted) {
@@ -604,20 +994,29 @@ export class MomentsService {
     }
 
     const accountId = randomUUID();
+    const nowMs = validated.now.getTime();
     const record: AccountRecord = {
       accountId,
-      providerKey: verified.subject,
-      displayName: req.display_name.trim(),
+      provider: verified.provider,
+      providerSubject: verified.subject,
+      providerKey: key,
+      displayName: validated.displayName,
+      dateOfBirth: validated.dateOfBirth,
       discoverEnabled: false,
       suspended: false,
       deleted: false,
       warningCount: 0,
       publicPostingSuspendedUntilMs: null,
       rejectionTimestampsMs: [],
-      createdAtMs: now.getTime(),
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+      deletedAtMs: null,
     };
     this.accounts.set(accountId, record);
-    this.accountsByProviderKey.set(verified.subject, accountId);
+    this.accountsByProviderKey.set(key, accountId);
+
+    const persistedAccount = this.toPersistedAccount(record);
+    this.enqueueWrite(() => this.repository.upsertAccount(persistedAccount));
 
     return {
       statusCode: 201,
@@ -625,26 +1024,66 @@ export class MomentsService {
     };
   }
 
-  createSession(payload: unknown): ServiceResult<AuthSessionResponse> {
+  createAccount(payload: unknown): ServiceResult<AuthSessionResponse> {
+    const validated = this.validateCreateAccountInput(payload);
+    if ("error" in validated) {
+      return validated.error;
+    }
+    const verified = this.providerTokenVerifier.verify(
+      validated.authProvider,
+      validated.providerToken,
+    );
+    if (isPromiseLike(verified)) {
+      throw new Error(
+        "Async ProviderTokenVerifier configured; call createAccountAsync() or use the HTTP server",
+      );
+    }
+    return this.completeCreateAccount(validated, verified);
+  }
+
+  async createAccountAsync(payload: unknown): Promise<ServiceResult<AuthSessionResponse>> {
+    const validated = this.validateCreateAccountInput(payload);
+    if ("error" in validated) {
+      return validated.error;
+    }
+    const verified = await this.providerTokenVerifier.verify(
+      validated.authProvider,
+      validated.providerToken,
+    );
+    const result = this.completeCreateAccount(validated, verified);
+    await this.flush();
+    return result;
+  }
+
+  private validateCreateSessionInput(
+    payload: unknown,
+  ):
+    | { readonly authProvider: AuthProvider; readonly providerToken: string }
+    | { readonly error: ServiceResult<never> } {
     if (!payload || typeof payload !== "object") {
-      return fail(400, "BAD_REQUEST", "Request body must be a JSON object");
+      return { error: fail(400, "BAD_REQUEST", "Request body must be a JSON object") };
     }
     const req = payload as Partial<CreateSessionRequest>;
     if (typeof req.auth_provider !== "string" || !ALLOWED_AUTH_PROVIDERS.has(req.auth_provider)) {
-      return fail(400, "BAD_REQUEST", "auth_provider must be EMAIL_OTP, GOOGLE, or APPLE");
+      return { error: fail(400, "BAD_REQUEST", "auth_provider must be EMAIL_OTP, GOOGLE, or APPLE") };
     }
     if (typeof req.provider_token !== "string" || req.provider_token.trim().length === 0) {
-      return fail(400, "BAD_REQUEST", "provider_token is required");
+      return { error: fail(400, "BAD_REQUEST", "provider_token is required") };
     }
+    return {
+      authProvider: req.auth_provider as AuthProvider,
+      providerToken: req.provider_token,
+    };
+  }
 
-    const verified = this.providerTokenVerifier.verify(
-      req.auth_provider as AuthProvider,
-      req.provider_token,
-    );
+  private completeCreateSession(
+    verified: VerifiedProviderIdentity | null,
+  ): ServiceResult<AuthSessionResponse> {
     if (!verified) {
       return fail(401, "UNAUTHORIZED", "Invalid provider credentials");
     }
-    const accountId = this.accountsByProviderKey.get(verified.subject);
+    const key = providerLookupKey(verified.provider, verified.subject);
+    const accountId = this.accountsByProviderKey.get(key);
     if (!accountId) {
       return fail(401, "UNAUTHORIZED", "No Moments account registered for these credentials");
     }
@@ -661,24 +1100,65 @@ export class MomentsService {
     };
   }
 
+  createSession(payload: unknown): ServiceResult<AuthSessionResponse> {
+    const validated = this.validateCreateSessionInput(payload);
+    if ("error" in validated) {
+      return validated.error;
+    }
+    const verified = this.providerTokenVerifier.verify(
+      validated.authProvider,
+      validated.providerToken,
+    );
+    if (isPromiseLike(verified)) {
+      throw new Error(
+        "Async ProviderTokenVerifier configured; call createSessionAsync() or use the HTTP server",
+      );
+    }
+    return this.completeCreateSession(verified);
+  }
+
+  async createSessionAsync(payload: unknown): Promise<ServiceResult<AuthSessionResponse>> {
+    const validated = this.validateCreateSessionInput(payload);
+    if ("error" in validated) {
+      return validated.error;
+    }
+    const verified = await this.providerTokenVerifier.verify(
+      validated.authProvider,
+      validated.providerToken,
+    );
+    const result = this.completeCreateSession(verified);
+    await this.flush();
+    return result;
+  }
+
   deleteMyAccount(authorizationHeader: string | undefined): ServiceResult<DeleteAccountResponse> {
     const auth = this.requireAccountSession(authorizationHeader);
     if ("error" in auth) {
       return auth.error;
     }
+    const nowMs = this.nowMs();
     const account = auth.account;
     account.deleted = true;
+    account.deletedAtMs = nowMs;
+    account.updatedAtMs = nowMs;
     this.accountsByProviderKey.delete(account.providerKey);
+
+    const persistedAccount = this.toPersistedAccount(account);
+    this.enqueueWrite(() => this.repository.upsertAccount(persistedAccount));
     this.revokeSessionsForAccount(account.accountId);
 
     const friends = [...this.getFriendSet(account.accountId)];
     for (const friendId of friends) {
       this.severFriendshipIfPresent(account.accountId, friendId);
     }
+    this.enqueueWrite(() => this.repository.deleteAllFriendshipsForAccount(account.accountId));
 
     for (const moment of this.moments.values()) {
       if (moment.senderAccountId === account.accountId && !moment.withdrawn) {
         moment.withdrawn = true;
+        moment.withdrawnAtMs = nowMs;
+        const persistedMoment = this.toPersistedMoment(moment);
+        this.enqueueWrite(() => this.repository.updateMoment(persistedMoment));
         this.scheduleMediaHardDelete(moment.mediaKey, "ACCOUNT_DELETED");
       }
     }
@@ -688,6 +1168,7 @@ export class MomentsService {
       }
     }
     this.pushTokens.delete(account.accountId);
+    this.enqueueWrite(() => this.repository.deletePushTokensForAccount(account.accountId));
 
     return {
       statusCode: 200,
@@ -712,14 +1193,29 @@ export class MomentsService {
         "Your Circle has reached the maximum of 20 friends",
       );
     }
+    const nowMs = this.nowMs();
     const code = `ww${randomBytes(5).toString("hex")}`;
-    const expiresAtMs = this.nowMs() + INVITE_TTL_MS;
-    this.invites.set(code, {
+    const expiresAtMs = nowMs + INVITE_TTL_MS;
+    const invite: InviteRecord = {
       code,
       inviterAccountId: auth.account.accountId,
       expiresAtMs,
+      createdAtMs: nowMs,
       used: false,
-    });
+      usedByAccountId: null,
+      usedAtMs: null,
+    };
+    this.invites.set(code, invite);
+    this.enqueueWrite(() =>
+      this.repository.saveFriendInvite({
+        code: invite.code,
+        inviterAccountId: invite.inviterAccountId,
+        expiresAtMs: invite.expiresAtMs,
+        usedByAccountId: null,
+        usedAtMs: null,
+        createdAtMs: invite.createdAtMs,
+      }),
+    );
     return {
       statusCode: 201,
       body: {
@@ -782,16 +1278,24 @@ export class MomentsService {
     }
 
     const nowMs = this.nowMs();
+    const [accountA, accountB] = canonicalFriendshipPair(inviter.accountId, accepter.accountId);
     const friendship: FriendshipRecord = {
       friendshipId: randomUUID(),
-      accountA: inviter.accountId,
-      accountB: accepter.accountId,
+      accountA,
+      accountB,
       createdAtMs: nowMs,
     };
     this.friendships.set(pairKey, friendship);
     this.getFriendSet(inviter.accountId).add(accepter.accountId);
     this.getFriendSet(accepter.accountId).add(inviter.accountId);
     invite.used = true;
+    invite.usedByAccountId = accepter.accountId;
+    invite.usedAtMs = nowMs;
+
+    this.enqueueWrite(() => this.repository.createFriendship(friendship));
+    this.enqueueWrite(() =>
+      this.repository.markFriendInviteUsed(invite.code, accepter.accountId, nowMs),
+    );
 
     return {
       statusCode: 200,
@@ -821,6 +1325,10 @@ export class MomentsService {
     if (!severed) {
       return fail(404, "NOT_FOUND", "Friendship not found");
     }
+    const accountId = auth.account.accountId;
+    this.enqueueWrite(async () => {
+      await this.repository.deleteFriendship(accountId, friendAccountId);
+    });
     return { statusCode: 204, body: null };
   }
 
@@ -912,9 +1420,11 @@ export class MomentsService {
     }
 
     const ext = req.content_type === "image/webp" ? "webp" : "jpg";
-    const mediaKey = `moments/${auth.account.accountId}/${randomUUID()}.${ext}`;
+    const uploadId = randomUUID();
+    const mediaKey = `moments/${auth.account.accountId}/${uploadId}.${ext}`;
     const nowMs = this.nowMs();
     const record: UploadedMediaRecord = {
+      uploadId,
       mediaKey,
       ownerAccountId: auth.account.accountId,
       contentType: req.content_type,
@@ -929,6 +1439,7 @@ export class MomentsService {
       scheduledForDeletion: false,
     };
     this.mediaUploads.set(mediaKey, record);
+    this.enqueueWrite(() => this.repository.saveMediaUpload({ ...record }));
 
     return {
       statusCode: 201,
@@ -1127,12 +1638,16 @@ export class MomentsService {
       moderationStatus,
       rejectionReason,
       withdrawn: false,
+      withdrawnAtMs: null,
       savesByAccount: new Map<string, number>(),
     };
     this.moments.set(momentId, record);
+    const persistedMoment = this.toPersistedMoment(record);
+    this.enqueueWrite(() => this.repository.saveMoment(persistedMoment));
 
     if (moderationStatus === "REJECTED") {
       auth.account.rejectionTimestampsMs.push(nowMs);
+      auth.account.updatedAtMs = nowMs;
       const windowStart = nowMs - PUBLIC_STRIKE_WINDOW_MS;
       const recentRejections = auth.account.rejectionTimestampsMs.filter(
         (ts) => ts >= windowStart,
@@ -1141,6 +1656,8 @@ export class MomentsService {
         auth.account.publicPostingSuspendedUntilMs = nowMs + PUBLIC_STRIKE_WINDOW_MS;
         this.openOrIncrementModerationCase(momentId, auth.account.accountId);
       }
+      const persistedAccount = this.toPersistedAccount(auth.account);
+      this.enqueueWrite(() => this.repository.upsertAccount(persistedAccount));
     }
 
     return {
@@ -1180,6 +1697,8 @@ export class MomentsService {
     }
     const ttl = req.ttl as DirectMomentTtl;
     record.expiresAtMs = record.createdAtMs + ALLOWED_TTLS[ttl];
+    const persistedMoment = this.toPersistedMoment(record);
+    this.enqueueWrite(() => this.repository.updateMoment(persistedMoment));
     return {
       statusCode: 200,
       body: this.toMomentSummary(record),
@@ -1205,6 +1724,9 @@ export class MomentsService {
       return fail(403, "FORBIDDEN", "Only the Moment sender can withdraw it");
     }
     record.withdrawn = true;
+    record.withdrawnAtMs = this.nowMs();
+    const persistedMoment = this.toPersistedMoment(record);
+    this.enqueueWrite(() => this.repository.updateMoment(persistedMoment));
     this.scheduleMediaHardDelete(record.mediaKey, "MOMENT_WITHDRAWN");
     return { statusCode: 204, body: null };
   }
@@ -1358,9 +1880,18 @@ export class MomentsService {
     if (existingSaveMs === undefined) {
       record.savesByAccount.set(auth.account.accountId, savedAtMs);
     }
-    if (record.visibility === "PUBLIC") {
+    const refreshLastActive = record.visibility === "PUBLIC";
+    if (refreshLastActive) {
       record.lastActivityAtMs = nowMs;
     }
+    const saverAccountId = auth.account.accountId;
+    if (record.isOfficialSeed) {
+      const persistedSeed = this.toPersistedMoment(record);
+      this.enqueueWrite(() => this.repository.saveMoment(persistedSeed));
+    }
+    this.enqueueWrite(() =>
+      this.repository.saveMomentSave(record.momentId, saverAccountId, savedAtMs, refreshLastActive),
+    );
 
     return {
       statusCode: 200,
@@ -1390,6 +1921,9 @@ export class MomentsService {
       return fail(400, "BAD_REQUEST", "discover_enabled boolean is required");
     }
     auth.account.discoverEnabled = req.discover_enabled;
+    auth.account.updatedAtMs = this.nowMs();
+    const persistedAccount = this.toPersistedAccount(auth.account);
+    this.enqueueWrite(() => this.repository.upsertAccount(persistedAccount));
     return {
       statusCode: 200,
       body: { discover_enabled: auth.account.discoverEnabled },
@@ -1559,6 +2093,12 @@ export class MomentsService {
       auth.account.accountId,
       target.accountId,
     );
+    const blockerId = auth.account.accountId;
+    const blockedId = target.accountId;
+    const blockedAtMs = this.nowMs();
+    this.enqueueWrite(async () => {
+      await this.repository.saveBlockAndSeverFriendship(blockerId, blockedId, blockedAtMs);
+    });
 
     return {
       statusCode: 201,
@@ -1592,7 +2132,14 @@ export class MomentsService {
       accountTokens = new Map<PushPlatform, string>();
       this.pushTokens.set(auth.account.accountId, accountTokens);
     }
-    accountTokens.set(req.platform as PushPlatform, req.token.trim());
+    const platform = req.platform as PushPlatform;
+    const trimmedToken = req.token.trim();
+    accountTokens.set(platform, trimmedToken);
+    const accountId = auth.account.accountId;
+    const updatedAtMs = this.nowMs();
+    this.enqueueWrite(() =>
+      this.repository.upsertPushToken(accountId, platform, trimmedToken, updatedAtMs),
+    );
     return {
       statusCode: 201,
       body: { registered: true },
@@ -1689,18 +2236,25 @@ export class MomentsService {
         moment.moderationStatus = "APPROVED";
         moment.rejectionReason = null;
         moment.approvedAtMs = nowMs;
+        const persistedMoment = this.toPersistedMoment(moment);
+        this.enqueueWrite(() => this.repository.updateMoment(persistedMoment));
       }
     } else if (decision === "HIDE_MOMENT") {
       if (moment) {
         moment.moderationStatus = "HIDDEN";
         moment.rejectionReason =
           publicReason ?? "Hidden for violating community learning guidelines.";
+        const persistedMoment = this.toPersistedMoment(moment);
+        this.enqueueWrite(() => this.repository.updateMoment(persistedMoment));
         this.scheduleMediaHardDelete(moment.mediaKey, "MODERATION_HIDDEN");
       }
     } else {
       const sender = this.accounts.get(record.senderAccountId);
       if (sender) {
         sender.warningCount += 1;
+        sender.updatedAtMs = nowMs;
+        const persistedSender = this.toPersistedAccount(sender);
+        this.enqueueWrite(() => this.repository.upsertAccount(persistedSender));
       }
     }
 
@@ -1708,8 +2262,10 @@ export class MomentsService {
     record.decision = decision;
     record.publicReason = publicReason;
     record.resolvedAtMs = nowMs;
+    const caseSnapshot = { ...record };
+    this.enqueueWrite(() => this.repository.upsertModerationCase(caseSnapshot));
 
-    this.auditLog.push({
+    const auditEntry: ModerationAuditEntry = {
       audit_id: randomUUID(),
       moderator_subject: auth.principal.subject,
       action: "MODERATION_DECISION",
@@ -1717,7 +2273,9 @@ export class MomentsService {
       detail: `${decision} on moment=${record.momentId}`,
       audit_notes: req.audit_notes.trim(),
       recorded_at_utc: new Date(nowMs).toISOString(),
-    });
+    };
+    this.auditLog.push(auditEntry);
+    this.enqueueWrite(() => this.repository.appendModerationAudit(auditEntry));
 
     return {
       statusCode: 200,
@@ -1760,18 +2318,24 @@ export class MomentsService {
       return fail(400, "BAD_REQUEST", "audit_notes must be 1 to 1000 characters");
     }
 
+    const nowMs = this.nowMs();
     account.suspended = true;
+    account.updatedAtMs = nowMs;
+    const persistedAccount = this.toPersistedAccount(account);
+    this.enqueueWrite(() => this.repository.upsertAccount(persistedAccount));
     this.revokeSessionsForAccount(account.accountId);
 
     for (const moment of this.moments.values()) {
       if (moment.senderAccountId === account.accountId && !moment.withdrawn) {
         moment.withdrawn = true;
+        moment.withdrawnAtMs = nowMs;
+        const persistedMoment = this.toPersistedMoment(moment);
+        this.enqueueWrite(() => this.repository.updateMoment(persistedMoment));
         this.scheduleMediaHardDelete(moment.mediaKey, "ACCOUNT_SUSPENDED");
       }
     }
 
-    const nowMs = this.nowMs();
-    this.auditLog.push({
+    const auditEntry: ModerationAuditEntry = {
       audit_id: randomUUID(),
       moderator_subject: auth.principal.subject,
       action: "SUSPEND_ACCOUNT",
@@ -1779,7 +2343,9 @@ export class MomentsService {
       detail: `Suspended: ${req.reason.trim()}`,
       audit_notes: req.audit_notes.trim(),
       recorded_at_utc: new Date(nowMs).toISOString(),
-    });
+    };
+    this.auditLog.push(auditEntry);
+    this.enqueueWrite(() => this.repository.appendModerationAudit(auditEntry));
 
     return {
       statusCode: 200,
@@ -1807,10 +2373,13 @@ export class MomentsService {
     if (!account || account.deleted) {
       return fail(404, "NOT_FOUND", "Account not found");
     }
-    account.suspended = false;
     const nowMs = this.nowMs();
+    account.suspended = false;
+    account.updatedAtMs = nowMs;
+    const persistedAccount = this.toPersistedAccount(account);
+    this.enqueueWrite(() => this.repository.upsertAccount(persistedAccount));
 
-    this.auditLog.push({
+    const auditEntry: ModerationAuditEntry = {
       audit_id: randomUUID(),
       moderator_subject: auth.principal.subject,
       action: "UNSUSPEND_ACCOUNT",
@@ -1818,7 +2387,9 @@ export class MomentsService {
       detail: "Suspension lifted",
       audit_notes: "Account reinstated by moderator",
       recorded_at_utc: new Date(nowMs).toISOString(),
-    });
+    };
+    this.auditLog.push(auditEntry);
+    this.enqueueWrite(() => this.repository.appendModerationAudit(auditEntry));
 
     return {
       statusCode: 200,
@@ -1865,6 +2436,9 @@ export class MomentsService {
       }
       if (nowMs - record.lastActivityAtMs >= PUBLIC_INACTIVITY_WINDOW_MS) {
         record.withdrawn = true;
+        record.withdrawnAtMs = nowMs;
+        const persistedMoment = this.toPersistedMoment(record);
+        this.enqueueWrite(() => this.repository.updateMoment(persistedMoment));
         this.scheduleMediaHardDelete(record.mediaKey, "PUBLIC_INACTIVE_90D");
         purged += 1;
       }
