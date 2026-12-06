@@ -772,6 +772,7 @@ class AndroidLiteRtInferencePort(
     private val modelFileProvider: () -> File?,
     private val runtimeAdapter: LiteRtRuntimeAdapter,
     private val fallbackPort: OnDeviceInferencePort = DemoOnDeviceInferencePort(),
+    private val allowDemoFallback: Boolean = true,
     private val photoBytesLoader: (String) -> ByteArray? = AndroidHttpTransport::readLocalUriBytes,
     private val photoNormalizer: (ByteArray) -> ByteArray? = ::transcodeNonNativeImageToJpeg,
     private val modelVersion: String = DEFAULT_MODEL_VERSION,
@@ -808,7 +809,20 @@ class AndroidLiteRtInferencePort(
                         .getOrNull()
                         ?.takeIf { it.isFile && it.canRead() && it.length() > 0L }
                 if (modelFile == null) {
-                    emitAll(fallbackPort.streamInference(input))
+                    if (allowDemoFallback) {
+                        emitAll(fallbackPort.streamInference(input))
+                    } else {
+                        emit(
+                            EngineAskEvent.Failed(
+                                askId = req.askId,
+                                idempotencyKey = req.idempotencyKey,
+                                failure =
+                                    EngineFailure.ModelUnavailable(
+                                        "Chưa tải mô hình ngoại tuyến Gemma 4. Hãy tải gói mô hình để hỏi ngoại tuyến.",
+                                    ),
+                            ),
+                        )
+                    }
                     return@flow
                 }
 
@@ -861,10 +875,21 @@ class AndroidLiteRtInferencePort(
                             emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                             return@flow
                         }
-                        _runtimeFallbackNotice.value = describeRuntimeFallbackNoticeVi(err)
+                        val noticeVi = describeRuntimeFallbackNoticeVi(err)
                         runCatching { runtimeAdapter.reset() }
                         onRuntimeFallback(err)
-                        emitAll(fallbackPort.streamInference(input))
+                        if (allowDemoFallback) {
+                            _runtimeFallbackNotice.value = noticeVi
+                            emitAll(fallbackPort.streamInference(input))
+                        } else {
+                            emit(
+                                EngineAskEvent.Failed(
+                                    askId = req.askId,
+                                    idempotencyKey = req.idempotencyKey,
+                                    failure = EngineFailure.InvalidRequest(noticeVi),
+                                ),
+                            )
+                        }
                         return@flow
                     }
 

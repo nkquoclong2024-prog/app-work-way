@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.shared.core.CoreError
+import com.wordway.shared.core.CoreErrorFormatter
 import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.TargetLanguage
@@ -94,9 +95,9 @@ fun MomentsScreen(
 
     // Onboarding fields (shown only when !account.isSignedIn)
     var provider by remember { mutableStateOf(MomentAuthProvider.EMAIL_OTP) }
-    var displayName by remember { mutableStateOf("Minh") }
-    var dateOfBirth by remember { mutableStateOf("2003-05-15") }
-    var providerToken by remember { mutableStateOf("minh@wordway.app") }
+    var displayName by remember { mutableStateOf("") }
+    var dateOfBirth by remember { mutableStateOf("") }
+    var providerToken by remember { mutableStateOf("") }
     var attested16Plus by remember { mutableStateOf(false) }
 
     // Feed filter + composer state
@@ -610,6 +611,11 @@ fun MomentsScreen(
                             applyPrivacyBlur = shouldBlur,
                         )
                     isProcessingPrivacyBlur = false
+                    if (blurResult.usedDemoFallback) {
+                        statusBanner =
+                            "Không tìm thấy ảnh gốc trên máy để xử lý bảo mật. Hãy chọn thẻ có ảnh chụp thật."
+                        return@launch
+                    }
                     val blurSummary =
                         if (shouldBlur && blurResult.totalRegionsBlurred > 0) {
                             " (đã làm mờ ${blurResult.facesDetected} khuôn mặt, ${blurResult.platesDetected} biển số)"
@@ -1468,7 +1474,7 @@ private fun CircleFriendsSheet(
                 value = inviteCodeInput,
                 onValueChange = onInviteInputChange,
                 label = "Nhập mã mời bạn",
-                placeholder = "Ví dụ: WW-DEMO-LAN",
+                placeholder = "Nhập mã mời từ bạn bè",
                 modifier = Modifier.weight(1f),
             )
             WordwayPrimaryButton(
@@ -1483,7 +1489,7 @@ private fun CircleFriendsSheet(
 
         if (friends.isEmpty()) {
             WordwayText(
-                text = "Mẹo thử nhanh: nhập mã WW-DEMO-LAN rồi bấm Kết bạn.",
+                text = "Chia sẻ mã mời của bạn hoặc nhập mã của bạn bè để kết nối vòng tròn.",
                 style = WordwayDesign.typography.bodySmall,
                 color = WordwayColors.InkSecondary,
             )
@@ -1954,30 +1960,4 @@ private fun DiscoverCardStack(
     }
 }
 
-private fun formatMomentsErrorVi(error: CoreError): String =
-    when (error) {
-        CoreError.MomentsAgeGateLocked ->
-            "Moments chỉ dành cho người học từ 16 tuổi trở lên."
-        CoreError.MomentsAccountRequired ->
-            "Vui lòng bật hồ sơ Moments trước khi sử dụng."
-        CoreError.MomentsTransportNotConfigured ->
-            "Chưa cấu hình máy chủ Moments."
-        CoreError.DiscoverNotEnabled ->
-            "Hãy bật Khám phá trước khi tải danh sách thẻ."
-        is CoreError.InvalidMomentInput -> error.reason
-        is CoreError.MomentsRequestFailed ->
-            if (error.code == "NOT_FOUND") {
-                "Mã mời không hợp lệ hoặc đã hết hạn."
-            } else {
-                "Không thể thực hiện (${error.code}): ${error.reason}"
-            }
-        is CoreError.CircleLimitReached ->
-            "Vòng bạn bè đã đạt tối đa ${error.limit} bạn."
-        is CoreError.ManualCardNotEligibleForDiscover ->
-            "Chỉ thẻ chụp bằng camera mới có thể đăng lên Khám phá."
-        is CoreError.IncompleteCardNotEligible ->
-            "Thẻ chưa đủ nghĩa nên chưa thể gửi qua Moments."
-        is CoreError.MomentsAccountSuspended ->
-            "Tài khoản Moments đang tạm khóa: ${error.reason}"
-        else -> "Chưa thể thực hiện: $error"
-    }
+private fun formatMomentsErrorVi(error: CoreError): String = CoreErrorFormatter.formatVi(error)

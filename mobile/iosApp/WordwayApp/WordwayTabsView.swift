@@ -37,6 +37,16 @@ struct WordwayRootView: View {
     @State private var isCameraDarkStage: Bool = true
     @State private var isCameraSheetOpen: Bool = false
     @State private var isModalSheetPresented: Bool = false
+    private let enableMoments: Bool = WordwayEndpointConfig.isMomentsFeatureEnabled()
+
+    private func openSettings() {
+        if enableMoments {
+            showSettings = true
+        } else {
+            showSettings = false
+            activeTab = .settings
+        }
+    }
 
     var body: some View {
         if showSplash {
@@ -56,12 +66,12 @@ struct WordwayRootView: View {
             ZStack(alignment: .bottom) {
                 (isDarkTop ? WordwayColors.cameraDark : WordwayColors.sunlitCream).ignoresSafeArea()
                 if showSettings {
-                PacksSettingsTabView(store: store, onBack: { showSettings = false })
+                PacksSettingsTabView(store: store, showBackButton: true, onBack: { showSettings = false })
             } else {
                 VStack(spacing: 0) {
                     if let coreError = store.uiState.lastError {
                         WordwayNoticeBanner(
-                            text: "\(coreError)",
+                            text: CoreErrorFormatter.shared.formatVi(error: coreError),
                             isError: true,
                             actionLabel: "Đóng",
                             onAction: { store.viewModel.dismissError() }
@@ -75,7 +85,7 @@ struct WordwayRootView: View {
                         case .home:
                             HomeTabView(
                                 store: store,
-                                onOpenSettings: { showSettings = true },
+                                onOpenSettings: { openSettings() },
                                 onOpenReview: {
                                     cardsSection = .review
                                     activeTab = .cards
@@ -113,7 +123,7 @@ struct WordwayRootView: View {
                                 cameraController: store.cameraController,
                                 audioRecorder: store.audioRecorder,
                                 speechRecognizer: store.speechRecognizer,
-                                onOpenSettings: { showSettings = true },
+                                onOpenSettings: { openSettings() },
                                 onDarkStageChanged: { isCameraDarkStage = $0 },
                                 onResultsSheetOpenChanged: { isCameraSheetOpen = $0 },
                                 onSheetPresentedChanged: { isModalSheetPresented = $0 }
@@ -125,12 +135,18 @@ struct WordwayRootView: View {
                                 onImmersiveChanged: { isPlayImmersive = $0 }
                             )
                         case .moments:
-                            MomentsTabView(
-                                store: store,
-                                onOpenCamera: { activeTab = .camera },
-                                onOpenPlay: { activeTab = .play },
-                                onSheetPresentedChanged: { isModalSheetPresented = $0 }
-                            )
+                            if enableMoments {
+                                MomentsTabView(
+                                    store: store,
+                                    onOpenCamera: { activeTab = .camera },
+                                    onOpenPlay: { activeTab = .play },
+                                    onSheetPresentedChanged: { isModalSheetPresented = $0 }
+                                )
+                            } else {
+                                PacksSettingsTabView(store: store, showBackButton: false, onBack: { activeTab = .home })
+                            }
+                        case .settings:
+                            PacksSettingsTabView(store: store, showBackButton: false, onBack: { activeTab = .home })
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -143,7 +159,8 @@ struct WordwayRootView: View {
                     VStack(spacing: 0) {
                         WordwayPillBottomBar(
                             activeTab: $activeTab,
-                            dueReviewCount: Int(store.uiState.dueReviewCount)
+                            dueReviewCount: Int(store.uiState.dueReviewCount),
+                            enableMoments: enableMoments
                         )
                     }
                     .background(
@@ -778,8 +795,12 @@ struct ReviewTabView: View {
         if isRecordingPronunciation {
             isRecordingPronunciation = false
             let rec = audioRecorder.stopRecording()
+            guard let uri = rec.audioUri, !uri.isEmpty else {
+                pronunciationMessage = "Chưa thu được âm thanh từ micro. Hãy nói rõ gần micro và thử lại."
+                return
+            }
             Task {
-                await evaluatePronunciation(cardId: cardId, audioUri: rec.audioUri ?? "file:///tmp/practice.wav")
+                await evaluatePronunciation(cardId: cardId, audioUri: uri)
             }
             return
         }
@@ -804,18 +825,17 @@ struct ReviewTabView: View {
                 if isRecordingPronunciation {
                     isRecordingPronunciation = false
                     let rec = audioRecorder.stopRecording()
+                    guard let uri = rec.audioUri, !uri.isEmpty else {
+                        pronunciationMessage = "Chưa thu được âm thanh từ micro. Hãy thử ghi âm lại."
+                        return
+                    }
                     Task {
-                        await evaluatePronunciation(
-                            cardId: cardId,
-                            audioUri: rec.audioUri ?? "file:///tmp/practice.wav"
-                        )
+                        await evaluatePronunciation(cardId: cardId, audioUri: uri)
                     }
                 }
             }
         } else {
-            Task {
-                await evaluatePronunciation(cardId: cardId, audioUri: "file:///tmp/practice.wav")
-            }
+            pronunciationMessage = "Không mở được micro để ghi âm. Hãy kiểm tra quyền micro rồi thử lại."
         }
     }
 
@@ -1545,6 +1565,7 @@ struct ProgressPlayTabView: View {
 
 struct PacksSettingsTabView: View {
     @ObservedObject var store: WordwayStore
+    var showBackButton: Bool = true
     var onBack: () -> Void = {}
     @State private var showCloudConsentDialog: Bool = false
     @State private var benchmarkingPackId: String? = nil
@@ -1580,8 +1601,10 @@ struct PacksSettingsTabView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        WordwayTonalChip(text: "Quay lại", icon: .back, action: onBack)
-                        Spacer()
+                        if showBackButton {
+                            WordwayTonalChip(text: "Quay lại", icon: .back, action: onBack)
+                            Spacer()
+                        }
                         WordwayWordmark(fontSize: 22, showRays: true)
                         Spacer()
                         WordwayPillTag(

@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.android.platform.AndroidCameraController
+import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.platform.CameraAvailabilityState
@@ -72,8 +73,12 @@ import com.wordway.android.platform.WordwayLiveCameraPreview
 import com.wordway.shared.contracts.CardCandidate
 import com.wordway.shared.contracts.Response
 import com.wordway.shared.contracts.ResponseSegment
+import com.wordway.shared.core.ConsentDecision
+import com.wordway.shared.core.ConsentType
+import com.wordway.shared.core.CoreErrorFormatter
 import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.Persona
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.WordwayUiState
@@ -81,9 +86,9 @@ import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.cards.AutoSaveOutcome
 import com.wordway.shared.core.cards.DuplicateResolution
 import com.wordway.shared.core.cards.SaveCardOutcome
-import com.wordway.shared.core.demo.OfflineDemoBundle
 import com.wordway.shared.core.engine.AskStreamEvent
 import com.wordway.shared.core.engine.ScenarioSession
+import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.scenarios.CuratedScenario
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.Dispatchers
@@ -119,6 +124,9 @@ fun AskScreen(
     audioRecorder: AndroidAudioRecorder,
     speechRecognizer: AndroidSpeechRecognizerAdapter,
     photoCompressor: AndroidPhotoCompressor,
+    modelPackDownloader: AndroidModelPackDownloader,
+    freeStorageBytesProvider: () -> Long,
+    isCloudConfigured: Boolean = false,
     selectedPhotoUri: String?,
     onSelectPhotoUri: (String?) -> Unit,
     onPickGalleryPhoto: () -> Unit,
@@ -154,9 +162,10 @@ fun AskScreen(
     var showPersonaSheet by remember { mutableStateOf(false) }
     var showKeyboardSheet by remember { mutableStateOf(false) }
     var showScenarioSheet by remember { mutableStateOf(false) }
-    var showDemoPickerSheet by remember { mutableStateOf(false) }
     var keyboardQuestion by remember { mutableStateOf("") }
     var keyboardIncludePhoto by remember { mutableStateOf(true) }
+    val transferMetricsByPackId by modelPackDownloader.transferMetrics.collectAsState()
+    val allowCellularDownload by modelPackDownloader.allowCellularDownload.collectAsState()
 
     // Active Ask & Result state
     var isStreaming by remember { mutableStateOf(false) }
@@ -233,12 +242,6 @@ fun AskScreen(
     }
 
     val activeDisplayPhotoUri = sessionCroppedPhotoUri ?: selectedPhotoUri
-    val matchedDemoFixture =
-        remember(selectedPhotoUri) {
-            OfflineDemoBundle.demoPrompts.firstOrNull {
-                it.photoUri.equals(selectedPhotoUri?.trim(), ignoreCase = true)
-            }
-        }
     val frozenFrameBitmap by rememberDecodedPhotoBitmap(sessionRawPhotoUri ?: activeDisplayPhotoUri)
     val circularObjectBitmap by rememberDecodedPhotoBitmap(activeDisplayPhotoUri)
 
@@ -252,7 +255,6 @@ fun AskScreen(
 
     fun defaultQuestionForObject(): String =
         activeScenario?.starterQuestionVi
-            ?: matchedDemoFixture?.questionText
             ?: "Vật trong ảnh này tiếng $targetLangCode gọi là gì?"
 
     suspend fun captureAndCropCurrentFrameIfLive(): String? {
@@ -360,7 +362,7 @@ fun AskScreen(
                             statusNotice = "Đang ngoại tuyến — câu hỏi sẽ tự gửi khi có mạng."
                         }
                         is AskStreamEvent.Failed -> {
-                            statusNotice = "Không thể xử lý câu hỏi: ${event.error}"
+                            statusNotice = CoreErrorFormatter.formatVi(event.error)
                         }
                     }
                 }
@@ -571,8 +573,11 @@ fun AskScreen(
         } else {
             StudioCameraFallbackBackdrop(
                 cameraAvailability = cameraAvailability,
-                matchedDemoTitle = matchedDemoFixture?.title,
                 onRequestCameraPermission = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                onPickGalleryPhoto = {
+                    useLiveViewfinder = false
+                    onPickGalleryPhoto()
+                },
             )
         }
 
@@ -612,40 +617,107 @@ fun AskScreen(
             Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.75f)))
         }
 
-        // 2. Center Viewfinder Reticle & Prompt (visible when live & no result overlay)
+        // 2. Center Viewfinder Reticle OR First-Run Offline Model Onboarding Card
+        val needsOfflineCoreSetup = uiState.processingMode == ProcessingMode.OFFLINE && !uiState.isOfflineCoreReady
         if (!showResultOverlay) {
-            Column(
-                modifier = Modifier.align(Alignment.Center).padding(bottom = 84.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Box(
+            if (needsOfflineCoreSetup) {
+                val defaultCoreEntry =
+                    uiState.modelPackCatalog.firstOrNull {
+                        it.descriptor.id == ModelPackCatalog.CORE_OFFLINE_PACK_ID
+                    }
+                val coreDesc =
+                    defaultCoreEntry?.descriptor
+                        ?: ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
+                val coreTransfer = coreDesc?.let { transferMetricsByPackId[it.id] }
+                val effectiveTotalBytes =
+                    coreTransfer?.totalBytes?.takeIf { it > 0L } ?: coreDesc?.sizeBytes ?: 2_580_000_000L
+                val effectiveDownloadedBytes =
+                    when {
+                        defaultCoreEntry?.status == ModelPackStatus.DOWNLOADING && coreTransfer != null ->
+                            coreTransfer.downloadedBytes
+                        coreTransfer != null && coreTransfer.downloadedBytes > 0L -> coreTransfer.downloadedBytes
+                        else -> defaultCoreEntry?.downloadedBytes ?: 0L
+                    }
+                val effectiveProgress =
+                    if (effectiveTotalBytes > 0L) {
+                        (effectiveDownloadedBytes.toDouble() / effectiveTotalBytes.toDouble())
+                            .toFloat()
+                            .coerceIn(0f, 1f)
+                    } else {
+                        defaultCoreEntry?.progressFraction ?: 0f
+                    }
+                FirstRunOfflineModelOnboardingCard(
+                    status = defaultCoreEntry?.status ?: ModelPackStatus.NOT_DOWNLOADED,
+                    progressFraction = effectiveProgress,
+                    downloadedBytes = effectiveDownloadedBytes,
+                    totalBytes = effectiveTotalBytes,
+                    speedBytesPerSec = coreTransfer?.bytesPerSecond ?: 0L,
+                    failureReason =
+                        defaultCoreEntry?.lastErrorReason?.takeIf { it.isNotBlank() }
+                            ?: coreTransfer?.errorMessage?.takeIf { it.isNotBlank() },
+                    isCloudConfigured = isCloudConfigured,
+                    onStartOrResumeDownload = {
+                        coreDesc?.let { desc ->
+                            modelPackDownloader.startOrResume(
+                                descriptor = desc,
+                                viewModel = viewModel,
+                                freeStorageBytes = freeStorageBytesProvider(),
+                                allowCellularDownload = allowCellularDownload,
+                            )
+                        }
+                    },
+                    onPauseDownload = {
+                        coreDesc?.let { desc ->
+                            modelPackDownloader.pause(desc.id, viewModel)
+                        }
+                    },
+                    onSwitchToCloud = {
+                        if (!uiState.isCloudConsentActive) {
+                            viewModel.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
+                        }
+                        viewModel.selectProcessingMode(ProcessingMode.CLOUD)
+                    },
+                    onOpenSettings = onOpenSettings,
                     modifier =
                         Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(WordwayColors.CameraGlass)
-                            .border(1.dp, WordwayColors.CameraGlassStroke, RoundedCornerShape(20.dp))
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .align(Alignment.Center)
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 80.dp),
+                )
+            } else {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(bottom = 84.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    WordwayText(
-                        text =
-                            if (activeScenario != null) {
-                                "Tình huống: ${activeScenario!!.titleVi}"
-                            } else {
-                                "Đưa đồ vật vào giữa khung hình rồi nói câu hỏi"
-                            },
-                        style = WordwayDesign.typography.labelChip,
-                        color = WordwayColors.InkOnDark,
-                        textAlign = TextAlign.Center,
-                    )
-                }
+                    Box(
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(WordwayColors.CameraGlass)
+                                .border(1.dp, WordwayColors.CameraGlassStroke, RoundedCornerShape(20.dp))
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        WordwayText(
+                            text =
+                                if (activeScenario != null) {
+                                    "Tình huống: ${activeScenario!!.titleVi}"
+                                } else {
+                                    "Đưa đồ vật vào giữa khung hình rồi nói câu hỏi"
+                                },
+                            style = WordwayDesign.typography.labelChip,
+                            color = WordwayColors.InkOnDark,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
 
-                // Crisp viewfinder brackets framing the default 1:1 center object crop region
-                Box(modifier = Modifier.size(216.dp)) {
-                    ViewfinderReticleCanvas(
-                        accentColor =
-                            if (isListening) WordwayColors.BrandTangerine else Color.White.copy(alpha = 0.86f),
-                    )
+                    // Crisp viewfinder brackets framing the default 1:1 center object crop region
+                    Box(modifier = Modifier.size(216.dp)) {
+                        ViewfinderReticleCanvas(
+                            accentColor =
+                                if (isListening) WordwayColors.BrandTangerine else Color.White.copy(alpha = 0.86f),
+                        )
+                    }
                 }
             }
         }
@@ -719,7 +791,10 @@ fun AskScreen(
                 },
                 onTapMic = { triggerPointAndSpeakVoice(isFollowUp = false) },
                 onTapQuickShutter = { triggerSilentQuickCapture() },
-                onOpenGalleryOrDemo = { showDemoPickerSheet = true },
+                onOpenGalleryOrDemo = {
+                    useLiveViewfinder = false
+                    onPickGalleryPhoto()
+                },
                 onOpenScenarios = { showScenarioSheet = true },
                 onOpenKeyboard = {
                     keyboardIncludePhoto = activeScenario == null
@@ -980,84 +1055,6 @@ fun AskScreen(
                         background = WordwayColors.SurfaceElevated,
                         contentColor = WordwayColors.InkSecondary,
                     )
-                }
-            }
-        }
-    }
-
-    // Gallery & Sample Photo Picker Sheet
-    if (showDemoPickerSheet) {
-        WordwayBottomSheet(
-            title = "Chọn ảnh từ máy hoặc ảnh mẫu",
-            subtitle = "Chọn ảnh thư viện để cắt vật thể và hỏi Gemma 4 ngay",
-            onDismissRequest = { showDemoPickerSheet = false },
-            badgePose = WordwayMascotPose.CAMERA,
-            headerTint = WordwayColors.HeroMintBg,
-            footer = {
-                WordwayPrimaryButton(
-                    text = "Mở thư viện ảnh",
-                    icon = WordwayIconGlyph.PHOTO,
-                    tone = WordwayButtonTone.TANGERINE,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        showDemoPickerSheet = false
-                        useLiveViewfinder = false
-                        onPickGalleryPhoto()
-                    },
-                )
-            },
-        ) {
-            if (!useLiveViewfinder && cameraAvailability == CameraAvailabilityState.LIVE_READY) {
-                WordwaySecondaryButton(
-                    text = "Quay lại camera trực tiếp",
-                    icon = WordwayIconGlyph.CAMERA,
-                    compact = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        useLiveViewfinder = true
-                        showDemoPickerSheet = false
-                    },
-                )
-            }
-            OfflineDemoBundle.demoPrompts.forEach { fixture ->
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(WordwayColors.CanvasCream)
-                            .border(1.5.dp, WordwayColors.BorderCrisp, RoundedCornerShape(16.dp))
-                            .clickable {
-                                showDemoPickerSheet = false
-                                useLiveViewfinder = false
-                                sessionRawPhotoUri = null
-                                sessionCroppedPhotoUri = null
-                                onResetFollowUp()
-                                onSelectPhotoUri(fixture.photoUri)
-                                submitPointAndSpeakAsk(
-                                    questionText = fixture.questionText,
-                                    audioUri = null,
-                                    photoUri = fixture.photoUri,
-                                )
-                            }.padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    WordwayIcon(
-                        glyph = WordwayIconGlyph.PHOTO,
-                        tint = WordwayColors.ActionOrangePrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        WordwayText(fixture.title, style = WordwayDesign.typography.titleSmall)
-                        WordwayText(
-                            fixture.questionText,
-                            style = WordwayDesign.typography.bodySmall,
-                            color = WordwayColors.InkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
             }
         }
@@ -1987,10 +1984,129 @@ private fun ViewfinderReticleCanvas(accentColor: Color) {
 }
 
 @Composable
+private fun FirstRunOfflineModelOnboardingCard(
+    status: ModelPackStatus,
+    progressFraction: Float,
+    downloadedBytes: Long,
+    totalBytes: Long,
+    speedBytesPerSec: Long,
+    failureReason: String?,
+    isCloudConfigured: Boolean,
+    onStartOrResumeDownload: () -> Unit,
+    onPauseDownload: () -> Unit,
+    onSwitchToCloud: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val sizeGb = totalBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
+    val downloadedMb = downloadedBytes / (1024L * 1024L)
+    val totalMb = (totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+    val isDownloading = status == ModelPackStatus.DOWNLOADING
+    val isPaused = status == ModelPackStatus.PAUSED
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(WordwayColors.SurfaceElevated.copy(alpha = 0.96f))
+                .border(2.dp, WordwayColors.BorderCrisp, RoundedCornerShape(24.dp))
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        WordwayMascotView(
+            pose = WordwayMascotPose.CAMERA,
+            height = 78.dp,
+            animated = true,
+            showShadow = false,
+        )
+        WordwayText(
+            text = "Tải Gemma 4 để học ngoại tuyến",
+            style = WordwayDesign.typography.titleMedium,
+            color = WordwayColors.InkPrimary,
+            textAlign = TextAlign.Center,
+        )
+        WordwayText(
+            text =
+                "Tải gói Gemma 4 E2B (~${String.format(java.util.Locale.US, "%.1f", sizeGb)} GB qua Wi-Fi) " +
+                    "một lần duy nhất để chỉ camera hỏi từ và học mọi lúc không cần mạng.",
+            style = WordwayDesign.typography.bodySmall,
+            color = WordwayColors.InkSecondary,
+            textAlign = TextAlign.Center,
+        )
+
+        if (isDownloading || isPaused || progressFraction > 0f) {
+            WordwayProgressBar(
+                progress = progressFraction.coerceIn(0f, 1f),
+                fillColor = WordwayColors.ActionOrangePrimary,
+            )
+            val speedText =
+                if (isDownloading && speedBytesPerSec > 0L) {
+                    " · ${String.format(java.util.Locale.US, "%.1f", speedBytesPerSec / (1024.0 * 1024.0))} MB/s"
+                } else {
+                    ""
+                }
+            WordwayText(
+                text = "$downloadedMb / $totalMb MB (${(progressFraction * 100f).toInt()}%)$speedText",
+                style = WordwayDesign.typography.labelChip,
+                color = WordwayColors.InkSecondary,
+            )
+        }
+
+        if (!failureReason.isNullOrBlank()) {
+            WordwayText(
+                text = failureReason,
+                style = WordwayDesign.typography.bodySmall,
+                color = WordwayColors.DangerInk,
+                textAlign = TextAlign.Center,
+            )
+        }
+
+        if (isDownloading) {
+            WordwaySecondaryButton(
+                text = "Tạm dừng tải",
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onPauseDownload,
+            )
+        } else {
+            WordwayPrimaryButton(
+                text =
+                    when {
+                        isPaused -> "Tiếp tục tải Gemma 4 E2B"
+                        status == ModelPackStatus.FAILED -> "Thử tải lại Gemma 4 E2B"
+                        else -> "Tải Gemma 4 E2B (~${String.format(java.util.Locale.US, "%.1f", sizeGb)} GB)"
+                    },
+                icon = WordwayIconGlyph.SPARKLE,
+                tone = WordwayButtonTone.TANGERINE,
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onStartOrResumeDownload,
+            )
+        }
+
+        if (isCloudConfigured) {
+            WordwaySecondaryButton(
+                text = "Dùng ngay bằng AI đám mây",
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onSwitchToCloud,
+            )
+        }
+
+        WordwayGhostButton(
+            text = "Quản lý gói mô hình trong Cài đặt",
+            onClick = onOpenSettings,
+        )
+    }
+}
+
+@Composable
 private fun StudioCameraFallbackBackdrop(
     cameraAvailability: CameraAvailabilityState,
-    matchedDemoTitle: String?,
     onRequestCameraPermission: () -> Unit,
+    onPickGalleryPhoto: () -> Unit,
 ) {
     Box(
         modifier =
@@ -2010,12 +2126,19 @@ private fun StudioCameraFallbackBackdrop(
         ) {
             WordwayMascotView(
                 pose = WordwayMascotPose.CAMERA,
-                height = 104.dp,
+                height = 96.dp,
                 animated = true,
                 showShadow = false,
             )
             WordwayText(
-                text = matchedDemoTitle ?: "Chế độ ảnh mẫu Bé Cam Studio",
+                text =
+                    if (cameraAvailability == CameraAvailabilityState.PERMISSION_REQUIRED ||
+                        cameraAvailability == CameraAvailabilityState.PERMISSION_DENIED
+                    ) {
+                        "Cấp quyền camera để chỉ vật và học từ trực tiếp"
+                    } else {
+                        "Chọn ảnh từ thư viện hoặc dùng câu hỏi bằng chữ"
+                    },
                 style = WordwayDesign.typography.titleMedium,
                 color = WordwayColors.InkOnDark,
                 textAlign = TextAlign.Center,
@@ -2029,7 +2152,15 @@ private fun StudioCameraFallbackBackdrop(
                     tone = WordwayButtonTone.TANGERINE,
                     compact = true,
                     onClick = onRequestCameraPermission,
-                    modifier = Modifier.width(200.dp),
+                    modifier = Modifier.width(210.dp),
+                )
+            } else {
+                WordwaySecondaryButton(
+                    text = "Chọn ảnh từ thư viện",
+                    icon = WordwayIconGlyph.PHOTO,
+                    compact = true,
+                    onClick = onPickGalleryPhoto,
+                    modifier = Modifier.width(210.dp),
                 )
             }
         }

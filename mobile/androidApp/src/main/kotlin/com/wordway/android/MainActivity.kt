@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
     private var audioRecorder: AndroidAudioRecorder? = null
     private var speechRecognizer: AndroidSpeechRecognizerAdapter? = null
     private var modelPackDownloader: AndroidModelPackDownloader? = null
-    private val selectedPhotoUriState = mutableStateOf<String?>("demo://photos/cup.jpg")
+    private val selectedPhotoUriState = mutableStateOf<String?>(null)
     private val requestedTabState = mutableStateOf<WordwayNavTab?>(null)
 
     private lateinit var photoCompressor: AndroidPhotoCompressor
@@ -122,6 +122,7 @@ class MainActivity : ComponentActivity() {
                     GoogleAiEdgeLiteRtAdapter(
                         cacheDirProvider = { applicationContext.cacheDir.absolutePath },
                     ),
+                allowDemoFallback = false,
             )
         liteRtInferencePort = inferencePort
 
@@ -130,7 +131,7 @@ class MainActivity : ComponentActivity() {
             LocalEngine(
                 inferencePort = inferencePort,
                 isCorePackReady = { readyCheck() },
-                allowDemoFallback = true,
+                allowDemoFallback = false,
             )
         localEngine = engine
         val deviceIdStore = AndroidDeviceIdStore(applicationContext)
@@ -208,6 +209,8 @@ class MainActivity : ComponentActivity() {
                 onDismissRuntimeFallbackNotice = { inferencePort.dismissRuntimeFallbackNotice() },
                 requestedTab = requestedTabState.value,
                 onConsumedRequestedTab = { requestedTabState.value = null },
+                enableMoments = BuildConfig.WORDWAY_ENABLE_MOMENTS,
+                isCloudConfigured = endpointConfig.isCloudEnabled,
                 selectedPhotoUri = selectedPhotoUriState.value,
                 onSelectPhotoUri = { selectedPhotoUriState.value = it },
                 onPickGalleryPhoto = {

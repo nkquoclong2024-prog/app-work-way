@@ -39,6 +39,7 @@ import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.shared.contracts.Band
 import com.wordway.shared.contracts.PhonemeAssessment
 import com.wordway.shared.contracts.RecallSource
+import com.wordway.shared.core.CoreErrorFormatter
 import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.WordwayUiState
@@ -120,7 +121,7 @@ fun ReviewScreen(
             }
             is CoreResult.Failure -> {
                 pronunciationBandFeedback = null
-                pronunciationNotice = "Chưa chấm được phát âm: ${res.error}"
+                pronunciationNotice = CoreErrorFormatter.formatVi(res.error)
             }
         }
     }
@@ -131,10 +132,16 @@ fun ReviewScreen(
             scope.launch {
                 val recorded = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
                 micAmplitude = 0f
-                evaluateRecordedPronunciation(
-                    cardId = cardId,
-                    audioUri = recorded.audioUri ?: "file:///tmp/practice.wav",
-                )
+                val uri = recorded.audioUri
+                if (uri.isNullOrBlank()) {
+                    pronunciationBandFeedback = null
+                    pronunciationNotice = "Chưa thu được âm thanh từ micro. Hãy nói rõ gần micro và thử lại."
+                } else {
+                    evaluateRecordedPronunciation(
+                        cardId = cardId,
+                        audioUri = uri,
+                    )
+                }
             }
             return
         }
@@ -152,19 +159,21 @@ fun ReviewScreen(
                     isRecordingPronunciation = false
                     val recorded = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
                     micAmplitude = 0f
-                    evaluateRecordedPronunciation(
-                        cardId = cardId,
-                        audioUri = recorded.audioUri ?: "file:///tmp/practice.wav",
-                    )
+                    val uri = recorded.audioUri
+                    if (uri.isNullOrBlank()) {
+                        pronunciationBandFeedback = null
+                        pronunciationNotice = "Chưa thu được âm thanh từ micro. Hãy thử ghi âm lại."
+                    } else {
+                        evaluateRecordedPronunciation(
+                            cardId = cardId,
+                            audioUri = uri,
+                        )
+                    }
                 }
             }
         } else {
-            scope.launch {
-                evaluateRecordedPronunciation(
-                    cardId = cardId,
-                    audioUri = "file:///tmp/practice.wav",
-                )
-            }
+            pronunciationBandFeedback = null
+            pronunciationNotice = "Không mở được micro để ghi âm. Hãy kiểm tra quyền micro rồi thử lại."
         }
     }
 

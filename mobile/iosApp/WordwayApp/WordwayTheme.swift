@@ -119,6 +119,7 @@ enum WordwayNavTab: String, CaseIterable, Identifiable {
     case camera
     case play
     case moments
+    case settings
 
     var id: String { rawValue }
 
@@ -129,6 +130,7 @@ enum WordwayNavTab: String, CaseIterable, Identifiable {
         case .camera: return "Camera"
         case .play: return "Chơi"
         case .moments: return "Moments"
+        case .settings: return "Cài đặt"
         }
     }
 
@@ -139,6 +141,7 @@ enum WordwayNavTab: String, CaseIterable, Identifiable {
         case .camera: return .camera
         case .play: return .gamepad
         case .moments: return .sparkle
+        case .settings: return .settings
         }
     }
 }
@@ -1077,18 +1080,25 @@ struct WordwayPhotoVisual: View {
     var background: Color = WordwayColors.surfaceTonal
     var withBottomScrim: Bool = false
 
-    private var caption: String {
-        if let uri = photoUri, let last = uri.split(separator: "/").last, !last.isEmpty {
-            return String(last)
+    private var isStarterVirtualUri: Bool {
+        photoUri?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("demo://") == true
+    }
+
+    private var remoteImageUrl: URL? {
+        guard let raw = photoUri?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.lowercased().hasPrefix("https://") || raw.lowercased().hasPrefix("http://") else {
+            return nil
         }
-        return label
+        return URL(string: raw)
     }
 
     #if canImport(UIKit)
     private var localImage: UIImage? {
         guard let uri = photoUri?.trimmingCharacters(in: .whitespacesAndNewlines),
               !uri.isEmpty,
-              !uri.hasPrefix("demo://") else {
+              !uri.lowercased().hasPrefix("demo://"),
+              !uri.lowercased().hasPrefix("http://"),
+              !uri.lowercased().hasPrefix("https://") else {
             return nil
         }
         if let url = URL(string: uri), url.isFileURL {
@@ -1101,41 +1111,59 @@ struct WordwayPhotoVisual: View {
     }
     #endif
 
+    @ViewBuilder
+    private var placeholderVisual: some View {
+        VStack(spacing: 6) {
+            WordwayIcon(
+                glyph: isStarterVirtualUri ? .sparkle : .photo,
+                tint: isStarterVirtualUri
+                    ? WordwayColors.actionOrangePrimary
+                    : WordwayColors.actionGreenPrimary.opacity(0.72),
+                size: 28
+            )
+            if !withBottomScrim && !label.isEmpty {
+                Text(label)
+                    .font(WordwayFonts.labelChip)
+                    .foregroundColor(WordwayColors.inkPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .padding(.horizontal, 10)
+    }
+
     var body: some View {
         ZStack {
-            background
-            #if canImport(UIKit)
-            if let img = localImage {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity)
-                    .frame(height: height)
-                    .clipped()
-            } else {
-                VStack(spacing: 6) {
-                    WordwayIcon(glyph: .photo, tint: WordwayColors.actionGreenPrimary.opacity(0.72), size: 30)
-                    if !withBottomScrim {
-                        Text(caption)
-                            .font(WordwayFonts.labelNav)
-                            .foregroundColor(WordwayColors.inkSecondary)
-                            .lineLimit(1)
+            isStarterVirtualUri ? WordwayColors.heroPeachBg : background
+            if let url = remoteImageUrl {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                            .frame(maxWidth: .infinity)
+                            .frame(height: height)
+                            .clipped()
+                    } else {
+                        placeholderVisual
                     }
                 }
-                .padding(.horizontal, 8)
-            }
-            #else
-            VStack(spacing: 6) {
-                WordwayIcon(glyph: .photo, tint: WordwayColors.actionGreenPrimary.opacity(0.72), size: 30)
-                if !withBottomScrim {
-                    Text(caption)
-                        .font(WordwayFonts.labelNav)
-                        .foregroundColor(WordwayColors.inkSecondary)
-                        .lineLimit(1)
+            } else {
+                #if canImport(UIKit)
+                if let img = localImage {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity)
+                        .frame(height: height)
+                        .clipped()
+                } else {
+                    placeholderVisual
                 }
+                #else
+                placeholderVisual
+                #endif
             }
-            .padding(.horizontal, 8)
-            #endif
 
             if withBottomScrim {
                 LinearGradient(
@@ -1164,6 +1192,11 @@ struct WordwayPhotoVisual: View {
 struct WordwayPillBottomBar: View {
     @Binding var activeTab: WordwayNavTab
     let dueReviewCount: Int
+    var enableMoments: Bool = true
+
+    private var visibleTabs: [WordwayNavTab] {
+        [.home, .cards, .camera, .play, enableMoments ? .moments : .settings]
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -1173,7 +1206,7 @@ struct WordwayPillBottomBar: View {
                 .offset(y: 4)
 
             HStack(spacing: 4) {
-                ForEach(WordwayNavTab.allCases) { tab in
+                ForEach(visibleTabs) { tab in
                     if tab == .camera {
                         Spacer().frame(width: 66)
                     } else {

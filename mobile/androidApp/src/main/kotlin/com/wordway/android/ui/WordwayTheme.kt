@@ -2,6 +2,7 @@ package com.wordway.android.ui
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -93,6 +94,8 @@ import com.wordway.android.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.math.roundToInt
 
 /**
@@ -1866,6 +1869,19 @@ fun WordwayTileMascot(modifier: Modifier = Modifier.size(44.dp)) {
     }
 }
 
+private object WordwayRemotePhotoCache {
+    private val cache = LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(24)
+
+    fun get(url: String): androidx.compose.ui.graphics.ImageBitmap? = cache.get(url)
+
+    fun put(
+        url: String,
+        bitmap: androidx.compose.ui.graphics.ImageBitmap,
+    ) {
+        cache.put(url, bitmap)
+    }
+}
+
 @Composable
 fun WordwayPhotoVisual(
     photoUri: String?,
@@ -1875,17 +1891,21 @@ fun WordwayPhotoVisual(
     containerColor: Color = WordwayColors.SurfaceTonal,
     withBottomScrim: Boolean = false,
 ) {
-    val shortName =
-        photoUri
-            ?.substringAfterLast('/')
-            ?.substringBefore('?')
-            ?.takeIf { it.isNotBlank() }
-    var decodedBitmap by remember(photoUri) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    val isStarterVirtualUri = photoUri?.trim()?.startsWith("demo://", ignoreCase = true) == true
+    var decodedBitmap by remember(photoUri) {
+        mutableStateOf(
+            photoUri
+                ?.trim()
+                ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+                ?.let { WordwayRemotePhotoCache.get(it) },
+        )
+    }
 
     LaunchedEffect(photoUri) {
+        if (decodedBitmap != null) return@LaunchedEffect
         decodedBitmap =
             withContext(Dispatchers.IO) {
-                decodeLocalPhotoThumbnail(photoUri)
+                decodePhotoThumbnail(photoUri)
             }
     }
 
@@ -1894,7 +1914,7 @@ fun WordwayPhotoVisual(
         modifier =
             modifier
                 .clip(shape)
-                .background(containerColor)
+                .background(if (isStarterVirtualUri) WordwayColors.HeroPeachBg else containerColor)
                 .border(1.5.dp, WordwayColors.BorderCrisp, shape),
     ) {
         val bmp = decodedBitmap
@@ -1907,21 +1927,26 @@ fun WordwayPhotoVisual(
             )
         } else {
             Column(
-                modifier = Modifier.align(Alignment.Center).padding(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 10.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 WordwayIcon(
-                    glyph = WordwayIconGlyph.PHOTO,
-                    tint = WordwayColors.ActionGreenPrimary.copy(alpha = 0.72f),
+                    glyph = if (isStarterVirtualUri) WordwayIconGlyph.SPARKLE else WordwayIconGlyph.PHOTO,
+                    tint =
+                        if (isStarterVirtualUri) {
+                            WordwayColors.ActionOrangePrimary
+                        } else {
+                            WordwayColors.ActionGreenPrimary.copy(alpha = 0.72f)
+                        },
                     modifier = Modifier.size(24.dp),
                 )
-                if (!withBottomScrim) {
+                if (!withBottomScrim && label.isNotBlank()) {
                     WordwayText(
-                        text = shortName ?: label,
-                        style = WordwayDesign.typography.labelNav,
-                        color = WordwayColors.InkSecondary,
-                        maxLines = 1,
+                        text = label,
+                        style = WordwayDesign.typography.labelChip,
+                        color = WordwayColors.InkPrimary,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1947,12 +1972,20 @@ fun WordwayPhotoVisual(
     }
 }
 
-private fun decodeLocalPhotoThumbnail(
+private fun decodePhotoThumbnail(
     photoUri: String?,
     maxDimPx: Int = 512,
 ): androidx.compose.ui.graphics.ImageBitmap? {
     val raw = photoUri?.trim().orEmpty()
-    if (raw.isEmpty() || raw.startsWith("demo://")) return null
+    if (raw.isEmpty() || raw.startsWith("demo://", ignoreCase = true)) return null
+    if (raw.startsWith("https://", ignoreCase = true) || raw.startsWith("http://", ignoreCase = true)) {
+        WordwayRemotePhotoCache.get(raw)?.let { return it }
+        val loaded = decodeRemotePhotoThumbnail(raw, maxDimPx)
+        if (loaded != null) {
+            WordwayRemotePhotoCache.put(raw, loaded)
+        }
+        return loaded
+    }
     val path =
         when {
             raw.startsWith("file:", ignoreCase = true) -> Uri.parse(raw).path
@@ -1973,6 +2006,47 @@ private fun decodeLocalPhotoThumbnail(
     }.getOrNull()
 }
 
+private fun decodeRemotePhotoThumbnail(
+    urlString: String,
+    maxDimPx: Int,
+): androidx.compose.ui.graphics.ImageBitmap? =
+    runCatching {
+        val conn = (URL(urlString).openConnection() as? HttpURLConnection) ?: return null
+        try {
+            conn.connectTimeout = 6_000
+            conn.readTimeout = 6_000
+            conn.instanceFollowRedirects = true
+            if (conn.responseCode !in 200..299) return null
+            val bytes =
+                conn.inputStream.use { stream ->
+                    val maxBytes = 5 * 1024 * 1024
+                    val buffer = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8_192)
+                    var total = 0
+                    while (true) {
+                        val read = stream.read(chunk)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) return null
+                        buffer.write(chunk, 0, read)
+                    }
+                    buffer.toByteArray()
+                }
+            if (bytes.isEmpty()) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sampleSize = 1
+            val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
+            while (longEdge / (sampleSize * 2) >= maxDimPx) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+
 /**
  * Tactile Crisp floating capsule bottom bar (zero blurry shadow: 2dp crisp outline + 4dp hard lip,
  * exact concentric 34dp outer / 28dp active capsule, unified WordwayIcon vectors, elevated tactile Camera CTA).
@@ -1983,9 +2057,20 @@ fun WordwayPillBottomBar(
     dueReviewCount: Int,
     onSelectTab: (WordwayNavTab) -> Unit,
     modifier: Modifier = Modifier,
+    enableMoments: Boolean = true,
 ) {
     val haptic = LocalHapticFeedback.current
     val outerShape = RoundedCornerShape(34.dp)
+    val visibleTabs =
+        remember(enableMoments) {
+            listOf(
+                WordwayNavTab.HOME,
+                WordwayNavTab.CARDS,
+                WordwayNavTab.CAMERA,
+                WordwayNavTab.PLAY,
+                if (enableMoments) WordwayNavTab.MOMENTS else WordwayNavTab.SETTINGS,
+            )
+        }
 
     Box(
         modifier =
@@ -2018,7 +2103,7 @@ fun WordwayPillBottomBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                WordwayNavTab.entries.forEach { tab ->
+                visibleTabs.forEach { tab ->
                     if (tab == WordwayNavTab.CAMERA) {
                         Spacer(Modifier.width(66.dp))
                     } else {
@@ -2032,6 +2117,7 @@ fun WordwayPillBottomBar(
                                 WordwayNavTab.CAMERA -> WordwayIconGlyph.CAMERA
                                 WordwayNavTab.PLAY -> WordwayIconGlyph.GAMEPAD
                                 WordwayNavTab.MOMENTS -> WordwayIconGlyph.SPARKLE
+                                WordwayNavTab.SETTINGS -> WordwayIconGlyph.SETTINGS
                             }
                         Box(
                             modifier =

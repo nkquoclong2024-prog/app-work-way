@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -32,8 +33,8 @@ struct AskTabView: View {
     @State private var flashActive: Bool = false
     @State private var showKeyboardSheet: Bool = false
     @State private var showScenarioSheet: Bool = false
-    @State private var showDemoPickerSheet: Bool = false
     @State private var showCropSheet: Bool = false
+    @State private var pickedPhotoItem: PhotosPickerItem? = nil
     @State private var keyboardDraft: String = ""
 
     private var isListeningAny: Bool {
@@ -42,13 +43,6 @@ struct AskTabView: View {
 
     private var activeVoiceLevel: Float {
         speechRecognizer.isListening ? speechRecognizer.normalizedRmsLevel : audioRecorder.normalizedLevel
-    }
-
-    private var matchedDemoFixture: DemoPromptFixture? {
-        guard let uri = store.selectedPhotoUri else { return nil }
-        return OfflineDemoBundle.shared.demoPrompts.first {
-            $0.photoUri.caseInsensitiveCompare(uri.trimmingCharacters(in: .whitespaces)) == .orderedSame
-        }
     }
 
     private func personaLabel(_ persona: Persona) -> String {
@@ -74,7 +68,8 @@ struct AskTabView: View {
            let sc = store.viewModel.curatedScenarios().first(where: { $0.code == code }) {
             return sc.starterQuestionVi
         }
-        return matchedDemoFixture?.questionText ?? "Vật trong ảnh này tiếng Anh gọi là gì?"
+        let targetCode = store.uiState.activeTrack?.targetLanguage.isoCode.uppercased() ?? "EN"
+        return "Vật trong ảnh này tiếng \(targetCode) gọi là gì?"
     }
 
     private func autoCropObjectPhoto(from rawPhotoUri: String?) -> String? {
@@ -280,15 +275,21 @@ struct AskTabView: View {
 
     var body: some View {
         let showLive = !showResultOverlay && cameraController.availability == .liveReady && useLiveViewfinder
-        let anyModal = showKeyboardSheet || showScenarioSheet || showDemoPickerSheet || showCropSheet
+        let anyModal = showKeyboardSheet || showScenarioSheet || showCropSheet
+        let needsOfflineCoreSetup =
+            store.uiState.processingMode == ProcessingMode.offline && !store.uiState.isOfflineCoreReady
 
         ZStack(alignment: .top) {
             // 1. Live viewfinder or frozen frame background
             cameraBackdrop(showLive: showLive)
 
-            // 2. Viewfinder reticle when pointing
+            // 2. Viewfinder reticle OR First-Run Offline Model Onboarding Card
             if !showResultOverlay {
-                viewfinderReticle(showLive: showLive)
+                if needsOfflineCoreSetup {
+                    firstRunOfflineModelOnboardingCard()
+                } else {
+                    viewfinderReticle(showLive: showLive)
+                }
             }
 
             // 3. Top bar: Offline/Cloud + 1-tap Persona + Track badge
@@ -312,9 +313,6 @@ struct AskTabView: View {
             }
             if showScenarioSheet {
                 scenariosBottomSheet()
-            }
-            if showDemoPickerSheet {
-                demoPhotosBottomSheet()
             }
             if showCropSheet, let srcUri = activeSourcePhotoUri ?? store.selectedPhotoUri {
                 WordwayPhotoCropSheet(
@@ -349,6 +347,32 @@ struct AskTabView: View {
         }
         .onChange(of: anyModal) { next in
             onSheetPresentedChanged(next)
+        }
+        .onChange(of: pickedPhotoItem) { newItem in
+            guard let newItem else { return }
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self) {
+                    #if canImport(UIKit)
+                    if let uiImage = UIImage(data: data),
+                       let savedUrl = IosPhotoCompressor.compressAndStripExif(
+                           image: uiImage,
+                           batterySaver: store.uiState.learner.batterySaver
+                       ) {
+                        await MainActor.run {
+                            store.endScenario()
+                            useLiveViewfinder = false
+                            let uri = savedUrl.absoluteString
+                            store.selectedPhotoUri = uri
+                            activeSourcePhotoUri = uri
+                            activeCroppedPhotoUri = autoCropObjectPhoto(from: uri)
+                        }
+                    }
+                    #endif
+                }
+                await MainActor.run {
+                    pickedPhotoItem = nil
+                }
+            }
         }
     }
 
@@ -412,9 +436,7 @@ struct AskTabView: View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 let isOffline = store.uiState.processingMode == ProcessingMode.offline
-                let modeLabel = isOffline && !store.uiState.isOfflineCoreReady
-                    ? "Bản thử"
-                    : (isOffline ? "Ngoại tuyến" : "Đám mây")
+                let modeLabel = isOffline ? "Ngoại tuyến" : "Đám mây"
                 Button(action: onOpenSettings) {
                     HStack(spacing: 6) {
                         Circle()
@@ -574,46 +596,21 @@ struct AskTabView: View {
                     .clipShape(Capsule())
             }
 
-            // Quick demo photo strip when camera not live
-            if !showLive {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        if cameraController.availability == .liveReady {
-                            Button {
-                                useLiveViewfinder = true
-                                cameraController.startSession()
-                            } label: {
-                                Text("Camera thật")
-                                    .font(WordwayFonts.labelChip)
-                                    .foregroundColor(WordwayColors.inkPrimary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(WordwayColors.brandTangerine)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        ForEach(Array(OfflineDemoBundle.shared.demoPrompts.prefix(4)), id: \.id) { fixture in
-                            let picked = store.selectedPhotoUri == fixture.photoUri
-                            Button {
-                                WordwayHaptics.selection()
-                                store.endScenario()
-                                useLiveViewfinder = false
-                                store.selectedPhotoUri = fixture.photoUri
-                            } label: {
-                                Text(fixture.title.components(separatedBy: " (").first ?? fixture.title)
-                                    .font(WordwayFonts.labelChip)
-                                    .foregroundColor(picked ? WordwayColors.inkPrimary : WordwayColors.inkOnDark)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(picked ? WordwayColors.brandTangerine : WordwayColors.cameraGlass)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 16)
+            // Return to live camera pill when viewing a gallery photo
+            if !showLive && cameraController.availability == .liveReady {
+                Button {
+                    useLiveViewfinder = true
+                    cameraController.startSession()
+                } label: {
+                    Text("Quay lại camera trực tiếp")
+                        .font(WordwayFonts.labelChip)
+                        .foregroundColor(WordwayColors.inkPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(WordwayColors.brandTangerine)
+                        .clipShape(Capsule())
                 }
+                .buttonStyle(.plain)
             }
 
             // Main unified Point & Speak control dock
@@ -622,9 +619,23 @@ struct AskTabView: View {
                     showKeyboardSheet = true
                 }
 
-                dockSecondaryButton(glyph: .photo, label: "Ảnh") {
-                    showDemoPickerSheet = true
+                PhotosPicker(selection: $pickedPhotoItem, matching: .images, photoLibrary: .shared()) {
+                    VStack(spacing: 4) {
+                        ZStack {
+                            Circle()
+                                .fill(WordwayColors.cameraGlass)
+                                .frame(width: 48, height: 48)
+                                .overlay(
+                                    Circle().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1.2)
+                                )
+                            WordwayIcon(glyph: .photo, tint: WordwayColors.inkOnDark, size: 20)
+                        }
+                        Text("Ảnh")
+                            .font(WordwayFonts.labelNav)
+                            .foregroundColor(WordwayColors.inkOnDark)
+                    }
                 }
+                .buttonStyle(.plain)
 
                 // Hero Tap-to-Speak Mic button
                 VStack(spacing: 4) {
@@ -1093,62 +1104,106 @@ struct AskTabView: View {
     }
 
     @ViewBuilder
-    private func demoPhotosBottomSheet() -> some View {
-        WordwayBottomSheetOverlay(
-            title: "Chọn ảnh thử nhanh",
-            subtitle: "Trải nghiệm Point & Speak ngoại tuyến tức thì",
-            badgePose: .camera,
-            headerTint: WordwayColors.heroMintBg,
-            onDismiss: { showDemoPickerSheet = false }
-        ) {
-            ForEach(OfflineDemoBundle.shared.demoPrompts, id: \.id) { fixture in
-                let isSelected = store.selectedPhotoUri == fixture.photoUri
-                Button {
-                    store.endScenario()
-                    useLiveViewfinder = false
-                    store.selectedPhotoUri = fixture.photoUri
-                    showDemoPickerSheet = false
-                } label: {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(isSelected ? WordwayColors.actionGreenPrimary : WordwayColors.surfaceElevated)
-                                .frame(width: 42, height: 42)
-                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(WordwayColors.borderCrisp, lineWidth: 1))
-                            WordwayIcon(
-                                glyph: isSelected ? .check : .camera,
-                                tint: isSelected ? WordwayColors.inkOnDark : WordwayColors.actionGreenPrimary,
-                                size: 20
+    private func firstRunOfflineModelOnboardingCard() -> some View {
+        let defaultEntry = store.uiState.modelPackCatalog.first {
+            $0.descriptor.id == ModelPackCatalog.shared.CORE_OFFLINE_PACK_ID
+        }
+        let descriptor = defaultEntry?.descriptor
+            ?? ModelPackCatalog.shared.descriptorFor(packId: ModelPackCatalog.shared.CORE_OFFLINE_PACK_ID)
+        let status = defaultEntry?.status ?? ModelPackStatus.notDownloaded
+        let progress = Double(defaultEntry?.progressFraction ?? 0)
+        let downloadedMb = (defaultEntry?.downloadedBytes ?? 0) / (1024 * 1024)
+        let totalBytes = descriptor?.sizeBytes ?? 2_580_000_000
+        let totalMb = max(1, totalBytes / (1024 * 1024))
+        let sizeGb = Double(totalBytes) / (1024.0 * 1024.0 * 1024.0)
+        let isDownloading = status == ModelPackStatus.downloading
+        let isPaused = status == ModelPackStatus.paused
+
+        VStack {
+            Spacer()
+            VStack(spacing: 10) {
+                WordwayMascotView(pose: .camera, height: 78, animated: true, showShadow: false)
+                Text("Tải Gemma 4 để học ngoại tuyến")
+                    .font(WordwayFonts.titleMedium)
+                    .foregroundColor(WordwayColors.inkPrimary)
+                    .multilineTextAlignment(.center)
+                Text(
+                    String(
+                        format: "Tải gói Gemma 4 E2B (~%.1f GB qua Wi-Fi) một lần duy nhất để chỉ camera hỏi từ và học mọi lúc không cần mạng.",
+                        sizeGb
+                    )
+                )
+                .font(WordwayFonts.bodySmall)
+                .foregroundColor(WordwayColors.inkSecondary)
+                .multilineTextAlignment(.center)
+
+                if isDownloading || isPaused || progress > 0 {
+                    WordwayProgressBar(
+                        progress: min(max(progress, 0), 1),
+                        fillColor: WordwayColors.actionOrangePrimary
+                    )
+                    Text("\(downloadedMb) / \(totalMb) MB (\(Int(progress * 100))%)")
+                        .font(WordwayFonts.labelChip)
+                        .foregroundColor(WordwayColors.inkSecondary)
+                }
+
+                if let err = defaultEntry?.lastErrorReason, !err.isEmpty {
+                    Text(err)
+                        .font(WordwayFonts.bodySmall)
+                        .foregroundColor(WordwayColors.dangerInk)
+                        .multilineTextAlignment(.center)
+                }
+
+                if isDownloading {
+                    WordwaySecondaryButton(text: "Tạm dừng tải", compact: true) {
+                        if let desc = descriptor {
+                            store.modelPackDownloader.pause(packId: desc.id, viewModel: store.viewModel)
+                        }
+                    }
+                } else {
+                    let ctaLabel: String = {
+                        if isPaused { return "Tiếp tục tải Gemma 4 E2B" }
+                        if status == ModelPackStatus.failed { return "Thử tải lại Gemma 4 E2B" }
+                        return String(format: "Tải Gemma 4 E2B (~%.1f GB)", sizeGb)
+                    }()
+                    WordwayPrimaryButton(text: ctaLabel, icon: .sparkle, tone: .tangerine, compact: true) {
+                        if let desc = descriptor {
+                            store.modelPackDownloader.startOrResume(
+                                descriptor: desc,
+                                viewModel: store.viewModel,
+                                freeStorageBytes: store.freeStorageBytes()
                             )
                         }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(fixture.title.components(separatedBy: " (").first ?? fixture.title)
-                                .font(WordwayFonts.titleSmall)
-                                .foregroundColor(WordwayColors.inkPrimary)
-                            Text(fixture.questionText)
-                                .font(WordwayFonts.bodySmall)
-                                .foregroundColor(WordwayColors.inkSecondary)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        WordwayPillTag(
-                            text: "\(fixture.cardCandidates.count) thẻ",
-                            background: WordwayColors.surfaceTonal,
-                            foreground: WordwayColors.actionOrangePrimary
-                        )
                     }
-                    .padding(14)
-                    .background(isSelected ? WordwayColors.heroMintBg : WordwayColors.canvasCream)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .stroke(isSelected ? WordwayColors.actionGreenPrimary : WordwayColors.borderCrisp, lineWidth: isSelected ? 2 : 1.5)
-                    )
                 }
-                .buttonStyle(.plain)
+
+                if store.endpointConfig.isCloudEnabled {
+                    WordwaySecondaryButton(text: "Dùng ngay bằng AI đám mây", compact: true) {
+                        if !store.uiState.isCloudConsentActive {
+                            _ = store.viewModel.recordConsent(
+                                type: ConsentType.cloudProcessing,
+                                decision: ConsentDecision.granted
+                            )
+                        }
+                        _ = store.viewModel.selectProcessingMode(mode: ProcessingMode.cloud)
+                    }
+                }
+
+                WordwayGhostButton(text: "Quản lý gói mô hình trong Cài đặt") {
+                    onOpenSettings()
+                }
             }
-        } footerContent: {
-            EmptyView()
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .background(WordwayColors.surfaceElevated.opacity(0.96))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .stroke(WordwayColors.borderCrisp, lineWidth: 2)
+            )
+            .padding(.horizontal, 20)
+            Spacer()
         }
+        .padding(.bottom, 100)
     }
 }

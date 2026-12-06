@@ -36,6 +36,7 @@ import com.wordway.shared.core.cards.CollectionFilter
 import com.wordway.shared.core.cards.ManualCardInput
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -43,7 +44,7 @@ fun CollectionScreen(
     uiState: WordwayUiState,
     viewModel: WordwayViewModel,
     ttsOrchestrator: TtsOrchestrator,
-    onShareCardToFriends: (String) -> Unit = {},
+    onShareCardToFriends: ((String) -> Unit)? = null,
     onStartReview: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -329,7 +330,7 @@ fun CollectionScreen(
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (card.isEligibleForDirectMoment) {
+                                if (card.isEligibleForDirectMoment && onShareCardToFriends != null) {
                                     WordwayGhostButton(
                                         text = "Gửi bạn",
                                         icon = WordwayIconGlyph.SHARE,
@@ -431,8 +432,9 @@ fun CollectionScreen(
     }
 
     if (showTripDialog) {
+        val todayIso = remember { LocalDate.now().toString() }
         var name by remember { mutableStateOf("") }
-        var startDate by remember { mutableStateOf("2026-12-05") }
+        var startDate by remember { mutableStateOf(todayIso) }
         WordwayBottomSheet(
             title = "Tạo chuyến đi mới",
             subtitle = "Thẻ từ vựng lưu mới sẽ tự động gắn vào chuyến đi đang bật",
@@ -480,7 +482,7 @@ fun CollectionScreen(
                 value = startDate,
                 onValueChange = { startDate = it },
                 label = "Ngày bắt đầu (YYYY-MM-DD)",
-                placeholder = "2026-12-05",
+                placeholder = todayIso,
             )
         }
     }

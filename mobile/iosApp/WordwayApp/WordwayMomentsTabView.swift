@@ -30,9 +30,9 @@ struct MomentsTabView: View {
 
     // Onboarding
     @State private var provider: MomentAuthProvider = .emailOtp
-    @State private var displayName: String = "Minh"
-    @State private var providerToken: String = "minh@wordway.app"
-    @State private var dateOfBirth: String = "2003-05-15"
+    @State private var displayName: String = ""
+    @State private var providerToken: String = ""
+    @State private var dateOfBirth: String = ""
     @State private var attested16Plus: Bool = false
 
     // Filter + Composer + Safety
@@ -579,7 +579,7 @@ struct MomentsTabView: View {
                 WordwayNoticeBanner(text: "Mã mời của bạn: \(code)")
             }
             HStack(alignment: .bottom, spacing: 8) {
-                WordwayTextField(label: "Nhập mã mời bạn", placeholder: "Ví dụ: WW-DEMO-LAN", text: $inviteCodeInput)
+                WordwayTextField(label: "Nhập mã mời bạn", placeholder: "Nhập mã mời từ bạn bè", text: $inviteCodeInput)
                 WordwayPrimaryButton(text: "Kết bạn", tone: .success, compact: true, enabled: !inviteCodeInput.trimmingCharacters(in: .whitespaces).isEmpty) {
                     store.acceptFriendInvite(code: inviteCodeInput)
                     inviteCodeInput = ""
@@ -587,7 +587,7 @@ struct MomentsTabView: View {
                 .frame(width: 104)
             }
             if store.uiState.circleFriends.isEmpty {
-                Text("Mẹo thử nhanh: nhập mã WW-DEMO-LAN rồi bấm Kết bạn.")
+                Text("Chia sẻ mã mời của bạn hoặc nhập mã của bạn bè để kết nối vòng tròn.")
                     .font(WordwayFonts.bodySmall)
                     .foregroundColor(WordwayColors.inkSecondary)
             } else {
@@ -752,7 +752,7 @@ struct MomentsTabView: View {
                 WordwayTonalChip(text: "Apple", selected: provider == .apple) { provider = .apple }
             }
             WordwayTextField(label: "Tên hiển thị", placeholder: "Minh", text: $displayName)
-            WordwayTextField(label: "Email hoặc mã xác thực", placeholder: "minh@wordway.app", text: $providerToken)
+            WordwayTextField(label: "Email hoặc mã xác thực", placeholder: "name@example.com", text: $providerToken)
             WordwayTextField(label: "Ngày sinh (YYYY-MM-DD)", placeholder: "2003-05-15", text: $dateOfBirth)
             WordwayCheckboxRow(label: "Tôi xác nhận mình từ đủ 16 tuổi trở lên.", isChecked: $attested16Plus)
             WordwayPrimaryButton(

@@ -935,4 +935,32 @@ class AndroidLiteRtInferencePortTest {
             assertTrue(metrics.ramUsedMb > 0)
             benchmarkAdapter.close()
         }
+
+    @Test
+    fun failClosedWhenAllowDemoFallbackIsFalseEmitsFailuresInsteadOfDemo() =
+        runBlocking<Unit> {
+            val missingModelPort =
+                AndroidLiteRtInferencePort(
+                    modelFileProvider = { null },
+                    runtimeAdapter = FakeLiteRtRuntimeAdapter(),
+                    allowDemoFallback = false,
+                )
+            val missingEvents = missingModelPort.streamInference(sampleInput(askId = "ask-missing")).toList()
+            val missingFailed = assertIs<EngineAskEvent.Failed>(missingEvents.single())
+            assertIs<EngineFailure.ModelUnavailable>(missingFailed.failure)
+
+            val modelFile = createTempModelFile()
+            val crashingPort =
+                AndroidLiteRtInferencePort(
+                    modelFileProvider = { modelFile },
+                    runtimeAdapter =
+                        FakeLiteRtRuntimeAdapter(
+                            onGenerate = { _, _, _, _ -> error("Simulated native crash") },
+                        ),
+                    allowDemoFallback = false,
+                )
+            val crashEvents = crashingPort.streamInference(sampleInput(askId = "ask-crash")).toList()
+            val crashFailed = assertIs<EngineAskEvent.Failed>(crashEvents.single())
+            assertIs<EngineFailure.InvalidRequest>(crashFailed.failure)
+        }
 }

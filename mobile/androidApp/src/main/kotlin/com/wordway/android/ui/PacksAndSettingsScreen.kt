@@ -54,6 +54,8 @@ fun PacksAndSettingsScreen(
     ttsOrchestrator: TtsOrchestrator,
     modelPackDownloader: AndroidModelPackDownloader,
     freeStorageBytesProvider: () -> Long,
+    isCloudConfigured: Boolean = false,
+    showBackButton: Boolean = true,
     onRunModelBenchmark: suspend (packId: String) -> OfflineBenchmarkMetrics? = { null },
     onNavigateBack: () -> Unit = {},
 ) {
@@ -98,7 +100,13 @@ fun PacksAndSettingsScreen(
         )
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            contentPadding =
+                PaddingValues(
+                    start = 16.dp,
+                    top = 16.dp,
+                    end = 16.dp,
+                    bottom = if (showBackButton) 24.dp else 110.dp,
+                ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
@@ -107,11 +115,13 @@ fun PacksAndSettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    WordwayTonalChip(
-                        text = "Quay lại",
-                        icon = WordwayIconGlyph.BACK,
-                        onClick = onNavigateBack,
-                    )
+                    if (showBackButton) {
+                        WordwayTonalChip(
+                            text = "Quay lại",
+                            icon = WordwayIconGlyph.BACK,
+                            onClick = onNavigateBack,
+                        )
+                    }
                     WordwayWordmark(fontSize = 22.sp, showRays = true)
                     WordwayPillTag(
                         text = "Cài đặt",

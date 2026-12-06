@@ -657,7 +657,41 @@ extension WordwayEndpointConfig {
         bundle: Bundle = .main,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> String? {
-        resolveConfigValue(key: "WORDWAY_ATTESTATION_SECRET_DEV", bundle: bundle, environment: environment)
+        #if DEBUG
+        return resolveConfigValue(key: "WORDWAY_ATTESTATION_SECRET_DEV", bundle: bundle, environment: environment)
+        #else
+        return nil
+        #endif
+    }
+
+    static func isMomentsFeatureEnabled(
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        if let raw = resolveConfigValue(key: "WORDWAY_ENABLE_MOMENTS", bundle: bundle, environment: environment) {
+            return raw.lowercased() == "true" || raw == "1"
+        }
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    static func privacyPolicyUrl(
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        resolveConfigValue(key: "WORDWAY_PRIVACY_POLICY_URL", bundle: bundle, environment: environment)
+            ?? "https://wordway.app/privacy"
+    }
+
+    static func termsUrl(
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        resolveConfigValue(key: "WORDWAY_TERMS_URL", bundle: bundle, environment: environment)
+            ?? "https://wordway.app/terms"
     }
 
     private static func resolveConfigValue(
@@ -1182,6 +1216,15 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
 
         appendUtf8("--\(boundary)--\r\n")
         return body
+    }
+
+    static func readLocalUriKotlinByteArray(uriString: String) -> KotlinByteArray? {
+        guard let data = readLocalFileData(uriString: uriString), !data.isEmpty else { return nil }
+        let out = KotlinByteArray(size: Int32(data.count))
+        for (idx, byte) in data.enumerated() {
+            out.set(index: Int32(idx), value: Int8(bitPattern: byte))
+        }
+        return out
     }
 
     private static func readLocalFileData(uriString: String) -> Data? {

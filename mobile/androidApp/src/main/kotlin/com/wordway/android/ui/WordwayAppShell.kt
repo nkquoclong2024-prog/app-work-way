@@ -34,6 +34,7 @@ import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.widget.WordwayMomentWidgetStore
+import com.wordway.shared.core.CoreErrorFormatter
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import com.wordway.shared.core.speech.TtsOrchestrator
@@ -48,6 +49,7 @@ enum class WordwayNavTab(
     CAMERA("Camera"),
     PLAY("Chơi"),
     MOMENTS("Moments"),
+    SETTINGS("Cài đặt"),
 }
 
 private enum class CardsSubSection(
@@ -77,6 +79,8 @@ fun WordwayAppShell(
     onDismissRuntimeFallbackNotice: () -> Unit = {},
     requestedTab: WordwayNavTab? = null,
     onConsumedRequestedTab: () -> Unit = {},
+    enableMoments: Boolean = true,
+    isCloudConfigured: Boolean = false,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val runtimeFallbackNotice by runtimeFallbackNoticeFlow.collectAsState()
@@ -96,11 +100,24 @@ fun WordwayAppShell(
         WordwayMomentWidgetStore.syncAndNotify(context, uiState.latestWidgetMoment)
     }
 
-    LaunchedEffect(requestedTab) {
+    LaunchedEffect(requestedTab, enableMoments) {
         if (requestedTab != null) {
+            if (requestedTab == WordwayNavTab.MOMENTS && !enableMoments) {
+                onConsumedRequestedTab()
+                return@LaunchedEffect
+            }
             showSettings = false
             activeTab = requestedTab
             onConsumedRequestedTab()
+        }
+    }
+
+    val openSettings: () -> Unit = {
+        if (enableMoments) {
+            showSettings = true
+        } else {
+            showSettings = false
+            activeTab = WordwayNavTab.SETTINGS
         }
     }
 
@@ -144,7 +161,7 @@ fun WordwayAppShell(
                     val error = uiState.lastError
                     if (error != null) {
                         WordwayNoticeBanner(
-                            text = error.toString(),
+                            text = CoreErrorFormatter.formatVi(error),
                             isError = true,
                             actionLabel = "Đóng",
                             onAction = { viewModel.dismissError() },
@@ -160,6 +177,8 @@ fun WordwayAppShell(
                                 ttsOrchestrator = ttsOrchestrator,
                                 modelPackDownloader = modelPackDownloader,
                                 freeStorageBytesProvider = freeStorageBytesProvider,
+                                isCloudConfigured = isCloudConfigured,
+                                showBackButton = true,
                                 onRunModelBenchmark = onRunModelBenchmark,
                                 onNavigateBack = { showSettings = false },
                             )
@@ -169,7 +188,7 @@ fun WordwayAppShell(
                                     HomeScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        onOpenSettings = { showSettings = true },
+                                        onOpenSettings = openSettings,
                                         onOpenReview = {
                                             cardsSubSection = CardsSubSection.REVIEW
                                             activeTab = WordwayNavTab.CARDS
@@ -194,10 +213,15 @@ fun WordwayAppShell(
                                                         uiState = uiState,
                                                         viewModel = viewModel,
                                                         ttsOrchestrator = ttsOrchestrator,
-                                                        onShareCardToFriends = { cardId ->
-                                                            pendingShareCardId = cardId
-                                                            activeTab = WordwayNavTab.MOMENTS
-                                                        },
+                                                        onShareCardToFriends =
+                                                            if (enableMoments) {
+                                                                { cardId ->
+                                                                    pendingShareCardId = cardId
+                                                                    activeTab = WordwayNavTab.MOMENTS
+                                                                }
+                                                            } else {
+                                                                null
+                                                            },
                                                         onStartReview = { cardsSubSection = CardsSubSection.REVIEW },
                                                     )
                                                 CardsSubSection.REVIEW ->
@@ -221,13 +245,16 @@ fun WordwayAppShell(
                                         audioRecorder = audioRecorder,
                                         speechRecognizer = speechRecognizer,
                                         photoCompressor = photoCompressor,
+                                        modelPackDownloader = modelPackDownloader,
+                                        freeStorageBytesProvider = freeStorageBytesProvider,
+                                        isCloudConfigured = isCloudConfigured,
                                         selectedPhotoUri = selectedPhotoUri,
                                         onSelectPhotoUri = onSelectPhotoUri,
                                         onPickGalleryPhoto = onPickGalleryPhoto,
                                         onResetFollowUp = onResetFollowUp,
                                         runtimeFallbackNotice = runtimeFallbackNotice,
                                         onDismissRuntimeFallbackNotice = onDismissRuntimeFallbackNotice,
-                                        onOpenSettings = { showSettings = true },
+                                        onOpenSettings = openSettings,
                                         onDarkStageChanged = { isCameraDarkStage = it },
                                         onResultsSheetOpenChanged = { isCameraSheetOpen = it },
                                     )
@@ -240,15 +267,41 @@ fun WordwayAppShell(
                                         onImmersiveChanged = { isPlayImmersive = it },
                                     )
                                 WordwayNavTab.MOMENTS ->
-                                    MomentsScreen(
+                                    if (enableMoments) {
+                                        MomentsScreen(
+                                            uiState = uiState,
+                                            viewModel = viewModel,
+                                            ttsOrchestrator = ttsOrchestrator,
+                                            privacyBlurProcessor = privacyBlurProcessor,
+                                            preselectedCardId = pendingShareCardId,
+                                            onConsumePreselectedCard = { pendingShareCardId = null },
+                                            onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
+                                            onOpenPlay = { activeTab = WordwayNavTab.PLAY },
+                                        )
+                                    } else {
+                                        PacksAndSettingsScreen(
+                                            uiState = uiState,
+                                            viewModel = viewModel,
+                                            ttsOrchestrator = ttsOrchestrator,
+                                            modelPackDownloader = modelPackDownloader,
+                                            freeStorageBytesProvider = freeStorageBytesProvider,
+                                            isCloudConfigured = isCloudConfigured,
+                                            showBackButton = false,
+                                            onRunModelBenchmark = onRunModelBenchmark,
+                                            onNavigateBack = { activeTab = WordwayNavTab.HOME },
+                                        )
+                                    }
+                                WordwayNavTab.SETTINGS ->
+                                    PacksAndSettingsScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
                                         ttsOrchestrator = ttsOrchestrator,
-                                        privacyBlurProcessor = privacyBlurProcessor,
-                                        preselectedCardId = pendingShareCardId,
-                                        onConsumePreselectedCard = { pendingShareCardId = null },
-                                        onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
-                                        onOpenPlay = { activeTab = WordwayNavTab.PLAY },
+                                        modelPackDownloader = modelPackDownloader,
+                                        freeStorageBytesProvider = freeStorageBytesProvider,
+                                        isCloudConfigured = isCloudConfigured,
+                                        showBackButton = false,
+                                        onRunModelBenchmark = onRunModelBenchmark,
+                                        onNavigateBack = { activeTab = WordwayNavTab.HOME },
                                     )
                             }
                         }
@@ -277,6 +330,7 @@ fun WordwayAppShell(
                         WordwayPillBottomBar(
                             activeTab = activeTab,
                             dueReviewCount = uiState.dueReviewCount,
+                            enableMoments = enableMoments,
                             onSelectTab = { nextTab -> activeTab = nextTab },
                         )
                     }

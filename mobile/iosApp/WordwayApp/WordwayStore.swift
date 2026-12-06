@@ -29,7 +29,7 @@ final class WordwayStore: ObservableObject {
     private var stateTask: Task<Void, Never>?
 
     @Published var uiState: WordwayUiState
-    @Published var selectedPhotoUri: String? = "demo://photos/cup.jpg"
+    @Published var selectedPhotoUri: String? = nil
     @Published var activeScenarioCode: String?
     @Published var activeScenarioSessionId: String?
     @Published var streamedSegments: [ResponseSegment] = []
@@ -74,6 +74,11 @@ final class WordwayStore: ObservableObject {
                 return downloader.installedModelFile(descriptor: descriptor)
             }
         )
+        #if DEBUG
+        let allowDemoMomentsFallback = true
+        #else
+        let allowDemoMomentsFallback = false
+        #endif
         let handle = WordwayIosFactory.shared.createConfiguredBackend(
             databaseName: databaseName,
             endpointConfig: resolvedConfig,
@@ -82,7 +87,12 @@ final class WordwayStore: ObservableObject {
             deviceIdProvider: { IosDeviceIdStore.getOrCreateDeviceId() },
             attestationBridge: attestation,
             onDeviceInferenceBridge: inferenceAdapter,
-            onDeviceInferencePort: nil
+            onDeviceInferencePort: nil,
+            allowDemoFallback: false,
+            allowDemoMomentsFallback: allowDemoMomentsFallback,
+            localPhotoBytesLoader: { uri in
+                IosHttpTransport.readLocalUriKotlinByteArray(uriString: uri)
+            }
         )
         resolvedViewModelRef = handle.viewModel
         self.endpointConfig = handle.endpointConfig
@@ -223,7 +233,7 @@ final class WordwayStore: ObservableObject {
                 case .queued:
                     statusNotice = "Đang ngoại tuyến — câu hỏi sẽ tự gửi khi có mạng."
                 case .failed(let failEvent):
-                    statusNotice = "Không thể xử lý lượt hỏi: \(failEvent.error)"
+                    statusNotice = CoreErrorFormatter.shared.formatVi(error: failEvent.error)
                 }
             }
 
@@ -270,7 +280,7 @@ final class WordwayStore: ObservableObject {
         if res is CoreResultSuccess<Learner> {
             statusNotice = "Đã chuyển mô hình lõi đang hoạt động."
         } else if let fail = res as? CoreResultFailure {
-            statusNotice = "Chưa thể chuyển mô hình: \(fail.error)"
+            statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
         }
     }
 
@@ -279,11 +289,12 @@ final class WordwayStore: ObservableObject {
             _ = viewModel.recordOfflineBenchmark(metrics: metrics)
             let caps = deviceProbe.probe()
             let updatedCaps = DeviceCapabilities(
+                os: caps.os,
                 totalRamMb: caps.totalRamMb,
                 availableMemoryMb: caps.availableMemoryMb,
                 freeStorageMb: caps.freeStorageMb,
                 hasNpuOrNeuralEngine: caps.hasNpuOrNeuralEngine,
-                osVersionSupported: caps.osVersionSupported,
+                osMajorVersion: caps.osMajorVersion,
                 benchmarkLatencyMs: KotlinLong(value: metrics.ttftMs)
             )
             _ = viewModel.assessDevice(
@@ -361,7 +372,7 @@ final class WordwayStore: ObservableObject {
                 latestInviteCode = invite.inviteCode
                 statusNotice = "Mã mời Circle: \(invite.inviteCode)"
             } else if let fail = res as? CoreResultFailure {
-                statusNotice = "Không thể tạo mã mời: \(fail.error)"
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
             }
         }
     }
@@ -373,7 +384,7 @@ final class WordwayStore: ObservableObject {
                 _ = try? await viewModel.refreshMomentsInbox()
                 statusNotice = "Đã kết bạn 2 chiều với \(friend.displayName)."
             } else if let fail = res as? CoreResultFailure {
-                statusNotice = "Không thể kết bạn: \(fail.error)"
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
             }
         }
     }
@@ -427,6 +438,10 @@ final class WordwayStore: ObservableObject {
                 applyPrivacyBlur: applyBlur
             )
             isProcessingPrivacyBlur = false
+            if blurResult.usedDemoFallback {
+                statusNotice = "Không tìm thấy ảnh gốc trên máy để xử lý bảo mật. Hãy chọn thẻ có ảnh chụp thật."
+                return
+            }
             let res = try? await viewModel.sendDirectMoment(
                 cardId: cardId,
                 photo: blurResult.payload,
@@ -520,7 +535,7 @@ final class WordwayStore: ObservableObject {
                 _ = try? await viewModel.refreshDiscoverFeed(cursor: nil, limit: 50)
                 statusNotice = "Đã bật Discover và xếp hạng cục bộ trên thiết bị."
             } else if let fail = res as? CoreResultFailure {
-                statusNotice = "Chưa thể thay đổi Discover: \(fail.error)"
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
             } else if !enabled {
                 statusNotice = "Đã tắt Discover."
             }
@@ -544,6 +559,10 @@ final class WordwayStore: ObservableObject {
                 applyPrivacyBlur: true
             )
             isProcessingPrivacyBlur = false
+            if blurResult.usedDemoFallback {
+                statusNotice = "Không tìm thấy ảnh gốc trên máy để xử lý bảo mật. Hãy chọn thẻ có ảnh chụp thật."
+                return
+            }
             let res = try? await viewModel.publishPublicMoment(cardId: cardId, photo: blurResult.payload)
             if let ok = res as? CoreResultSuccess<CachedMoment>, let moment = ok.value {
                 let blurNote = blurResult.totalRegionsBlurred > 0
