@@ -1,0 +1,149 @@
+package com.wordway.shared.core
+
+import com.wordway.shared.contracts.ModelPackTier
+import com.wordway.shared.core.engine.AppAttestationProvider
+import com.wordway.shared.core.engine.EngineFailure
+import com.wordway.shared.core.engine.LocalEngine
+import com.wordway.shared.core.minigame.MinigameKind
+import com.wordway.shared.core.moments.HttpMomentsTransport
+import com.wordway.shared.core.moments.MediaUploadTicket
+import com.wordway.shared.core.moments.MomentsRawHttpClient
+import com.wordway.shared.core.moments.MomentsRawHttpRequest
+import com.wordway.shared.core.moments.MomentsRawHttpResponse
+import com.wordway.shared.core.moments.MomentsTransportFailure
+import com.wordway.shared.core.moments.MomentsTransportResult
+import com.wordway.shared.core.moments.SquarePhotoPayload
+import com.wordway.shared.core.packs.ModelPackCatalog
+import com.wordway.shared.db.createInMemorySqlDriver
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class WordwayM10ProductionHardeningTest {
+    @Test
+    fun coreErrorFormatterReturnsFriendlyVietnameseForAllCoreErrorsAndEngineFailures() {
+        val sampleErrors =
+            listOf(
+                CoreError.CloudConsentRequired,
+                CoreError.NoActiveTrack,
+                CoreError.EngineNotConfigured,
+                CoreError.MomentsTransportNotConfigured,
+                CoreError.EngineRequestFailed(EngineFailure.ModelUnavailable()),
+                CoreError.EngineRequestFailed(EngineFailure.QuotaExceeded()),
+                CoreError.EngineRequestFailed(EngineFailure.AttestationFailed()),
+                CoreError.EngineRequestFailed(EngineFailure.NetworkUnavailable()),
+                CoreError.InsufficientStorageForModelPack("core-offline-v1", 2_500_000_000L, 500_000_000L),
+            )
+        sampleErrors.forEach { err ->
+            val formatted = CoreErrorFormatter.formatVi(err)
+            assertTrue(formatted.isNotBlank(), "Formatted message must not be blank for $err")
+            assertFalse(formatted.contains("CoreError"), "Must not leak raw Kotlin class name: $formatted")
+            assertFalse(formatted.contains("EngineFailure"), "Must not leak raw EngineFailure class name: $formatted")
+        }
+    }
+
+    @Test
+    fun backendWiringFailsClosedWithoutDemoMomentsWhenAllowDemoMomentsFallbackIsFalse() {
+        val wiring =
+            WordwayBackendWiring.build(
+                localEngine = LocalEngine.demo(),
+                config = WordwayEndpointConfig(),
+                cloudTransportFactory = { error("Should not be called without cloudBaseUrl") },
+                momentsHttpClientFactory = { error("Should not be called without momentsBaseUrl") },
+                deviceIdProvider = { "dev-test" },
+                attestationProvider =
+                    object : AppAttestationProvider {
+                        override suspend fun attestationToken(deviceId: String): String = "ww-attest.deadbeef"
+                    },
+                allowDemoMomentsFallback = false,
+            )
+        assertNull(wiring.cloudEngine)
+        assertNull(wiring.momentsTransport)
+    }
+
+    @Test
+    fun httpMomentsTransportFailsClosedWhenPresignedPhotoBytesAreMissing() =
+        runTest {
+            val dummyClient =
+                object : MomentsRawHttpClient {
+                    override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse =
+                        MomentsRawHttpResponse.Http(200, "{}")
+
+                    override suspend fun uploadPresignedPhoto(
+                        uploadUrl: String,
+                        contentType: String,
+                        bytes: ByteArray,
+                    ): MomentsRawHttpResponse = MomentsRawHttpResponse.Http(200, "")
+                }
+            val transport =
+                HttpMomentsTransport(
+                    baseUrl = "https://moments.wordway.app",
+                    httpClient = dummyClient,
+                    localPhotoBytesLoader = { null },
+                )
+            val result =
+                transport.uploadSquarePhoto(
+                    ticket =
+                        MediaUploadTicket(
+                            mediaKey = "moments/test.jpg",
+                            uploadUrl = "https://r2.wordway.app/upload/signed?sig=abc",
+                            expiresAtUtcMs = 999_999L,
+                        ),
+                    photo =
+                        SquarePhotoPayload(
+                            localUri = "demo://moments/missing.webp",
+                            contentType = "image/jpeg",
+                            widthPx = 1080,
+                            heightPx = 1080,
+                            byteSize = 0,
+                            sha256 = "a".repeat(64),
+                            exifStripped = true,
+                            facePlateBlurApplied = true,
+                            photoBytes = null,
+                        ),
+                )
+            val fail = assertIs<MomentsTransportResult.Failure>(result)
+            val invalidMedia = assertIs<MomentsTransportFailure.InvalidMedia>(fail.failure)
+            assertEquals("MISSING_PHOTO_BYTES", invalidMedia.code)
+        }
+
+    @Test
+    fun modelPackCatalogV1ProductionExposesOnlyActiveCoreModels() {
+        val visible = ModelPackCatalog.v1ProductionDescriptors()
+        assertEquals(2, visible.size)
+        assertTrue(visible.all { it.tier == ModelPackTier.CORE_OFFLINE })
+        assertEquals(
+            setOf(ModelPackCatalog.CORE_OFFLINE_PACK_ID, ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID),
+            visible.map { it.id }.toSet(),
+        )
+        ModelPackCatalog.entries
+            .filter { it.tier != ModelPackTier.CORE_OFFLINE }
+            .forEach { hidden ->
+                assertFalse(ModelPackCatalog.isVisibleInV1Release(hidden))
+            }
+    }
+
+    @Test
+    fun minigameAvailabilityHidesObjectHuntAndAvoidsDemoCopyInStarterMessages() {
+        createInMemorySqlDriver().use { driver ->
+            val core =
+                WordwayCore(
+                    driver = driver,
+                    clock = FakeClock(utcMs = 1_796_600_000_000L, tzOffsetMinutes = 420),
+                    engine = LocalEngine.demo(),
+                )
+            core.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
+            val availability = core.minigameAvailability(includeObjectHunt = false)
+            assertTrue(availability.none { it.kind == MinigameKind.OBJECT_HUNT })
+            assertEquals(MinigameKind.entries.size - 1, availability.size)
+            availability.forEach { entry ->
+                val msg = entry.lockMessageVi.orEmpty()
+                assertFalse(msg.contains("Demo", ignoreCase = true), "Must not contain 'Demo': $msg")
+            }
+        }
+    }
+}

@@ -190,6 +190,7 @@ private class BridgeCompletionFlag {
 
 private class BridgedIosOnDeviceInferencePort(
     private val bridge: IosOnDeviceInferenceBridge,
+    private val allowDemoFallback: Boolean = false,
     private val fallbackPort: OnDeviceInferencePort = DemoOnDeviceInferencePort(),
 ) : OnDeviceInferencePort {
     override fun streamInference(input: OnDeviceInferenceInput): Flow<EngineAskEvent> =
@@ -223,7 +224,19 @@ private class BridgedIosOnDeviceInferencePort(
                 }
             }
             if (shouldFallback) {
-                emitAll(fallbackPort.streamInference(input))
+                if (allowDemoFallback) {
+                    emitAll(fallbackPort.streamInference(input))
+                } else {
+                    emit(
+                        EngineAskEvent.Failed(
+                            askId = input.request.askId,
+                            idempotencyKey = input.request.idempotencyKey,
+                            failure =
+                                com.wordway.shared.core.engine.EngineFailure
+                                    .ModelUnavailable(),
+                        ),
+                    )
+                }
             }
         }
 
@@ -274,17 +287,25 @@ object WordwayIosFactory {
         attestationBridge: IosAttestationBridge?,
         onDeviceInferenceBridge: IosOnDeviceInferenceBridge? = null,
         onDeviceInferencePort: OnDeviceInferencePort? = null,
+        allowDemoFallback: Boolean = false,
+        allowDemoMomentsFallback: Boolean = false,
+        localPhotoBytesLoader: (String) -> ByteArray? = { null },
     ): WordwayIosBackendHandle {
         var readyCheck: () -> Boolean = { false }
         val resolvedInferencePort =
             onDeviceInferencePort
-                ?: onDeviceInferenceBridge?.let { BridgedIosOnDeviceInferencePort(it) }
+                ?: onDeviceInferenceBridge?.let {
+                    BridgedIosOnDeviceInferencePort(
+                        bridge = it,
+                        allowDemoFallback = allowDemoFallback,
+                    )
+                }
                 ?: DemoOnDeviceInferencePort()
         val localEngine =
             LocalEngine(
                 inferencePort = resolvedInferencePort,
                 isCorePackReady = { readyCheck() },
-                allowDemoFallback = true,
+                allowDemoFallback = allowDemoFallback,
             )
 
         val effectiveConfig =
@@ -306,6 +327,8 @@ object WordwayIosFactory {
                 },
                 deviceIdProvider = deviceIdProvider,
                 attestationProvider = BridgedIosAttestationProvider(attestationBridge),
+                localPhotoBytesLoader = localPhotoBytesLoader,
+                allowDemoMomentsFallback = allowDemoMomentsFallback,
             )
 
         val core =

@@ -262,6 +262,14 @@ object ModelPackCatalog {
     fun descriptorFor(packId: String): ModelPackDescriptor? = entries.firstOrNull { it.id == packId }
 
     fun coreDescriptors(): List<ModelPackDescriptor> = entries.filter { it.tier == ModelPackTier.CORE_OFFLINE }
+
+    /**
+     * Production v1.0 catalog filter (M10-T1 / Q5): expose only model packs backed by an active
+     * native runtime (Gemma 4 E2B & E4B) so learners never download unused language/PAM packs.
+     */
+    fun isVisibleInV1Release(descriptor: ModelPackDescriptor): Boolean = descriptor.tier == ModelPackTier.CORE_OFFLINE
+
+    fun v1ProductionDescriptors(): List<ModelPackDescriptor> = entries.filter(::isVisibleInV1Release)
 }
 
 /**

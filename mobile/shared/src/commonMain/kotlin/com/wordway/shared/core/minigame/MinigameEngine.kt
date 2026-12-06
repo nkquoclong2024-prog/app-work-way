@@ -129,11 +129,19 @@ internal class MinigameEngine(
         processingMode: ProcessingMode,
         osOfflineAsrAvailable: Boolean = true,
         remainingCloudAsks: Int? = null,
+        includeObjectHunt: Boolean = true,
     ): List<MinigameAvailability> {
         val completeCount = eligibleCards.size
         val withExamplesCount = eligibleCards.count { it.example != null && it.example.target.isNotBlank() }
 
-        return MinigameKind.entries.map { kind ->
+        val kinds =
+            if (includeObjectHunt) {
+                MinigameKind.entries
+            } else {
+                MinigameKind.entries.filter { it != MinigameKind.OBJECT_HUNT }
+            }
+
+        return kinds.map { kind ->
             if (kind in preferences.disabledKinds) {
                 return@map MinigameAvailability(
                     kind = kind,
@@ -185,7 +193,7 @@ internal class MinigameEngine(
                     lockReason = MinigameLockReason.NOT_ENOUGH_COMPLETE_CARDS,
                     lockMessageVi =
                         "Cần ít nhất ${kind.minRequiredCards} thẻ đầy đủ (hiện có $completeCount). " +
-                            "Bạn có thể chơi thử bằng bộ thẻ mẫu.",
+                            "Bạn có thể chơi thử bằng bộ từ khởi động.",
                     canTryWithDemoCards = true,
                     remainingCloudAsks = if (kind == MinigameKind.OBJECT_HUNT) remainingCloudAsks else null,
                 )
@@ -197,7 +205,7 @@ internal class MinigameEngine(
                     titleVi = kind.titleVi,
                     isAvailable = false,
                     lockReason = MinigameLockReason.MISSING_EXAMPLES,
-                    lockMessageVi = "Chưa có thẻ kèm câu ví dụ. Bạn có thể chơi thử bằng bộ thẻ Demo.",
+                    lockMessageVi = "Chưa có thẻ kèm câu ví dụ. Bạn có thể chơi thử bằng bộ từ khởi động.",
                     canTryWithDemoCards = true,
                 )
             }

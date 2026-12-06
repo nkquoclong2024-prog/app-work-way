@@ -1027,6 +1027,7 @@ class WordwayCore(
     fun minigameAvailability(
         osOfflineAsrAvailable: Boolean = true,
         remainingCloudAsks: Int? = null,
+        includeObjectHunt: Boolean = true,
     ): List<MinigameAvailability> =
         minigameEngine.evaluateAvailability(
             eligibleCards = minigameEligibleCards(),
@@ -1034,6 +1035,7 @@ class WordwayCore(
             processingMode = learner().processingMode,
             osOfflineAsrAvailable = osOfflineAsrAvailable,
             remainingCloudAsks = remainingCloudAsks,
+            includeObjectHunt = includeObjectHunt,
         )
 
     fun startMinigameRound(

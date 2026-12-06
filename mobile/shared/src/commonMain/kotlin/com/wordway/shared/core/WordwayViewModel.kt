@@ -453,10 +453,12 @@ class WordwayViewModel(
     fun minigameAvailability(
         osOfflineAsrAvailable: Boolean = true,
         remainingCloudAsks: Int? = null,
+        includeObjectHunt: Boolean = true,
     ): List<MinigameAvailability> =
         core.minigameAvailability(
             osOfflineAsrAvailable = osOfflineAsrAvailable,
             remainingCloudAsks = remainingCloudAsks,
+            includeObjectHunt = includeObjectHunt,
         )
 
     fun startMinigameRound(

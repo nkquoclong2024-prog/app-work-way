@@ -123,7 +123,7 @@ data class WordwayEndpointConfig(
 data class WordwayBackendWiringResult(
     val engine: StreamingEngine,
     val cloudEngine: CloudEngine?,
-    val momentsTransport: MomentsTransport,
+    val momentsTransport: MomentsTransport?,
     val config: WordwayEndpointConfig,
 )
 
@@ -142,6 +142,7 @@ object WordwayBackendWiring {
         attestationProvider: AppAttestationProvider,
         clock: Clock = systemClock(),
         localPhotoBytesLoader: (String) -> ByteArray? = { null },
+        allowDemoMomentsFallback: Boolean = true,
     ): WordwayBackendWiringResult {
         val cloudOrigin = config.cloudBaseUrl
         val cloudEngine =
@@ -165,16 +166,17 @@ object WordwayBackendWiring {
             }
 
         val momentsApiBase = config.momentsBaseUrl
-        val effectiveMomentsTransport: MomentsTransport =
-            if (momentsApiBase != null) {
-                HttpMomentsTransport(
-                    baseUrl = momentsApiBase,
-                    httpClient = momentsHttpClientFactory(),
-                    nowProvider = { clock.utcMs },
-                    localPhotoBytesLoader = localPhotoBytesLoader,
-                )
-            } else {
-                InMemoryDemoMomentsTransport(clock = clock)
+        val effectiveMomentsTransport: MomentsTransport? =
+            when {
+                momentsApiBase != null ->
+                    HttpMomentsTransport(
+                        baseUrl = momentsApiBase,
+                        httpClient = momentsHttpClientFactory(),
+                        nowProvider = { clock.utcMs },
+                        localPhotoBytesLoader = localPhotoBytesLoader,
+                    )
+                allowDemoMomentsFallback -> InMemoryDemoMomentsTransport(clock = clock)
+                else -> null
             }
 
         return WordwayBackendWiringResult(

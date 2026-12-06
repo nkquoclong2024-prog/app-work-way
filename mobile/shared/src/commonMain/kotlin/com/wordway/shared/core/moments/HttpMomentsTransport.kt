@@ -582,7 +582,12 @@ class HttpMomentsTransport(
         val resolvedBytes =
             photo.photoBytes?.takeIf { it.isNotEmpty() }
                 ?: localPhotoBytesLoader(photo.localUri)?.takeIf { it.isNotEmpty() }
-                ?: return MomentsTransportResult.Success(Unit)
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.InvalidMedia(
+                        code = "MISSING_PHOTO_BYTES",
+                        message = "Không thể đọc dữ liệu ảnh hợp lệ để tải lên.",
+                    ),
+                )
         return uploadSquarePhoto(
             uploadUrl = uploadUrl,
             contentType = photo.contentType,
@@ -596,8 +601,16 @@ class HttpMomentsTransport(
         bytes: ByteArray,
     ): MomentsTransportResult<Unit> {
         val normalizedUrl = uploadUrl.trim()
-        if (!isPresignedHttpUploadUrl(normalizedUrl) || bytes.isEmpty()) {
+        if (!isPresignedHttpUploadUrl(normalizedUrl)) {
             return MomentsTransportResult.Success(Unit)
+        }
+        if (bytes.isEmpty()) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.InvalidMedia(
+                    code = "MISSING_PHOTO_BYTES",
+                    message = "Không thể đọc dữ liệu ảnh hợp lệ để tải lên.",
+                ),
+            )
         }
         return when (
             val response =
