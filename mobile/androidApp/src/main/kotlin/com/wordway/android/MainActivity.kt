@@ -1,5 +1,6 @@
 package com.wordway.android
 
+import android.content.Intent
 import android.os.Bundle
 import android.os.StatFs
 import androidx.activity.ComponentActivity
@@ -24,6 +25,7 @@ import com.wordway.android.platform.AndroidTextToSpeechAdapter
 import com.wordway.android.platform.GoogleAiEdgeLiteRtAdapter
 import com.wordway.android.platform.GooglePlayIntegritySdkBridge
 import com.wordway.android.ui.WordwayAppShell
+import com.wordway.android.ui.WordwayNavTab
 import com.wordway.shared.core.Level
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayEndpointConfig
@@ -45,6 +47,7 @@ class MainActivity : ComponentActivity() {
     private var speechRecognizer: AndroidSpeechRecognizerAdapter? = null
     private var modelPackDownloader: AndroidModelPackDownloader? = null
     private val selectedPhotoUriState = mutableStateOf<String?>("demo://photos/cup.jpg")
+    private val requestedTabState = mutableStateOf<WordwayNavTab?>(null)
 
     private lateinit var photoCompressor: AndroidPhotoCompressor
 
@@ -66,6 +69,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIncomingIntent(intent)
         enableEdgeToEdge(
             statusBarStyle =
                 SystemBarStyle.auto(
@@ -130,9 +134,18 @@ class MainActivity : ComponentActivity() {
             )
         localEngine = engine
         val deviceIdStore = AndroidDeviceIdStore(applicationContext)
+        val cloudProjectNumber =
+            BuildConfig.WORDWAY_PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER
+                .trim()
+                .toLongOrNull()
+                ?.takeIf { it > 0L }
         val attestationProvider =
             AndroidPlayIntegrityProvider(
-                playIntegrityBridge = GooglePlayIntegritySdkBridge(applicationContext),
+                playIntegrityBridge =
+                    GooglePlayIntegritySdkBridge(
+                        context = applicationContext,
+                        cloudProjectNumber = cloudProjectNumber,
+                    ),
                 devAttestationSecret = BuildConfig.WORDWAY_ATTESTATION_SECRET_DEV,
                 isDebugBuild = BuildConfig.DEBUG,
             )
@@ -141,6 +154,7 @@ class MainActivity : ComponentActivity() {
                 localEngine = engine,
                 config = endpointConfig,
                 deviceIdProvider = { deviceIdStore.getOrCreateDeviceId() },
+                isDebugBuild = BuildConfig.DEBUG,
                 attestationProvider = attestationProvider,
             )
         cloudEngine = backendWiring.cloudEngine
@@ -192,6 +206,8 @@ class MainActivity : ComponentActivity() {
                 },
                 runtimeFallbackNoticeFlow = inferencePort.runtimeFallbackNotice,
                 onDismissRuntimeFallbackNotice = { inferencePort.dismissRuntimeFallbackNotice() },
+                requestedTab = requestedTabState.value,
+                onConsumedRequestedTab = { requestedTabState.value = null },
                 selectedPhotoUri = selectedPhotoUriState.value,
                 onSelectPhotoUri = { selectedPhotoUriState.value = it },
                 onPickGalleryPhoto = {
@@ -226,5 +242,20 @@ class MainActivity : ComponentActivity() {
         cloudEngine = null
         localEngine = null
         super.onDestroy()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme.equals("wordway", ignoreCase = true) && data.host.equals("moments", ignoreCase = true)) {
+            if (BuildConfig.WORDWAY_ENABLE_MOMENTS) {
+                requestedTabState.value = WordwayNavTab.MOMENTS
+            }
+        }
     }
 }

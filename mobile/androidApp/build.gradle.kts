@@ -34,6 +34,12 @@ val hasReleaseSigning =
         releaseKeystorePassword.isNotEmpty() &&
         releaseKeyAlias.isNotEmpty() &&
         releaseKeyPassword.isNotEmpty()
+val allowUnsignedRelease =
+    resolveConfigValue("WORDWAY_ALLOW_UNSIGNED_RELEASE", "false").equals("true", ignoreCase = true)
+val attestationSecretDev = resolveConfigValue("WORDWAY_ATTESTATION_SECRET_DEV")
+val enableMomentsOverride = resolveConfigValue("WORDWAY_ENABLE_MOMENTS")
+val debugEnableMoments = enableMomentsOverride.ifEmpty { "true" }.toBooleanStrictOrNull() ?: true
+val releaseEnableMoments = enableMomentsOverride.ifEmpty { "false" }.toBooleanStrictOrNull() ?: false
 
 android {
     namespace = "com.wordway.android"
@@ -58,13 +64,21 @@ android {
         val cloudBaseUrl = resolveConfigValue("WORDWAY_CLOUD_BASE_URL")
         val momentsBaseUrl = resolveConfigValue("WORDWAY_MOMENTS_BASE_URL")
         val modelPackBaseUrl = resolveConfigValue("WORDWAY_MODEL_PACK_BASE_URL")
-        val attestationSecretDev = resolveConfigValue("WORDWAY_ATTESTATION_SECRET_DEV")
+        val playIntegrityCloudProjectNumber = resolveConfigValue("WORDWAY_PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER")
+        val privacyPolicyUrl = resolveConfigValue("WORDWAY_PRIVACY_POLICY_URL", "https://wordway.app/privacy")
+        val termsUrl = resolveConfigValue("WORDWAY_TERMS_URL", "https://wordway.app/terms")
         val appVersion = resolveConfigValue("WORDWAY_APP_VERSION", versionName ?: "1.0.0")
 
         buildConfigField("String", "WORDWAY_CLOUD_BASE_URL", quoteForBuildConfig(cloudBaseUrl))
         buildConfigField("String", "WORDWAY_MOMENTS_BASE_URL", quoteForBuildConfig(momentsBaseUrl))
         buildConfigField("String", "WORDWAY_MODEL_PACK_BASE_URL", quoteForBuildConfig(modelPackBaseUrl))
-        buildConfigField("String", "WORDWAY_ATTESTATION_SECRET_DEV", quoteForBuildConfig(attestationSecretDev))
+        buildConfigField(
+            "String",
+            "WORDWAY_PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER",
+            quoteForBuildConfig(playIntegrityCloudProjectNumber),
+        )
+        buildConfigField("String", "WORDWAY_PRIVACY_POLICY_URL", quoteForBuildConfig(privacyPolicyUrl))
+        buildConfigField("String", "WORDWAY_TERMS_URL", quoteForBuildConfig(termsUrl))
         buildConfigField("String", "WORDWAY_APP_VERSION", quoteForBuildConfig(appVersion))
     }
 
@@ -80,9 +94,16 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            buildConfigField("String", "WORDWAY_ATTESTATION_SECRET_DEV", quoteForBuildConfig(attestationSecretDev))
+            buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", debugEnableMoments.toString())
+        }
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Strip dev attestation secrets unconditionally from release binaries (ADR-0003).
+            buildConfigField("String", "WORDWAY_ATTESTATION_SECRET_DEV", "\"\"")
+            buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", releaseEnableMoments.toString())
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -133,9 +154,25 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.mlkit.face.detection)
+    implementation(libs.play.integrity)
     implementation(libs.litertlm.android)
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.sqldelight.sqlite.driver)
+}
+
+gradle.taskGraph.whenReady {
+    val requestedReleasePackaging =
+        allTasks.any { task ->
+            task.project == project &&
+                task.name in setOf("assembleRelease", "bundleRelease", "packageRelease", "packageReleaseBundle")
+        }
+    if (requestedReleasePackaging && !hasReleaseSigning && !allowUnsignedRelease) {
+        throw GradleException(
+            "Release signing is not configured. Provide WORDWAY_KEYSTORE_PATH, " +
+                "WORDWAY_KEYSTORE_PASSWORD, WORDWAY_KEY_ALIAS, and WORDWAY_KEY_PASSWORD " +
+                "(or pass -PWORDWAY_ALLOW_UNSIGNED_RELEASE=true for unsigned local/CI verification).",
+        )
+    }
 }

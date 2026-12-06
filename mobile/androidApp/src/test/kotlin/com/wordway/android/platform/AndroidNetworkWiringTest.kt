@@ -160,6 +160,8 @@ class AndroidNetworkWiringTest {
     fun `Android BuildConfig defaults app version to 1_0_0 matching Cloud min_app_version`() {
         assertEquals("1.0.0", BuildConfig.VERSION_NAME)
         assertEquals("1.0.0", BuildConfig.WORDWAY_APP_VERSION)
+        assertEquals("https://wordway.app/privacy", BuildConfig.WORDWAY_PRIVACY_POLICY_URL)
+        assertEquals("https://wordway.app/terms", BuildConfig.WORDWAY_TERMS_URL)
     }
 
     @Test
@@ -475,10 +477,23 @@ class AndroidNetworkWiringTest {
                 config = WordwayEndpointConfig.fromRaw(cloudBaseUrl = "", momentsBaseUrl = ""),
                 deviceIdProvider = { "11111111-1111-4111-8111-111111111111" },
                 devAttestationSecret = "",
+                isDebugBuild = true,
             )
         assertSame(local, offlineWiring.engine)
         assertNull(offlineWiring.cloudEngine)
         assertIs<InMemoryDemoMomentsTransport>(offlineWiring.momentsTransport)
+
+        val releaseOfflineWiring =
+            AndroidBackendFactory.build(
+                localEngine = local,
+                config = WordwayEndpointConfig.fromRaw(cloudBaseUrl = "", momentsBaseUrl = ""),
+                deviceIdProvider = { "11111111-1111-4111-8111-111111111111" },
+                devAttestationSecret = "",
+                isDebugBuild = false,
+            )
+        assertSame(local, releaseOfflineWiring.engine)
+        assertNull(releaseOfflineWiring.cloudEngine)
+        assertNull(releaseOfflineWiring.momentsTransport)
 
         val liveWiring =
             AndroidBackendFactory.build(

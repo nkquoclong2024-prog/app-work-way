@@ -75,6 +75,8 @@ fun WordwayAppShell(
     onRunModelBenchmark: suspend (packId: String) -> OfflineBenchmarkMetrics? = { null },
     runtimeFallbackNoticeFlow: StateFlow<String?> = MutableStateFlow(null),
     onDismissRuntimeFallbackNotice: () -> Unit = {},
+    requestedTab: WordwayNavTab? = null,
+    onConsumedRequestedTab: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val runtimeFallbackNotice by runtimeFallbackNoticeFlow.collectAsState()
@@ -92,6 +94,14 @@ fun WordwayAppShell(
 
     LaunchedEffect(uiState.latestWidgetMoment) {
         WordwayMomentWidgetStore.syncAndNotify(context, uiState.latestWidgetMoment)
+    }
+
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            showSettings = false
+            activeTab = requestedTab
+            onConsumedRequestedTab()
+        }
     }
 
     WordwayTheme {

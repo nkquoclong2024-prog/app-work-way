@@ -1,11 +1,12 @@
 package com.wordway.android.platform
 
 import android.content.Context
+import com.google.android.play.core.integrity.IntegrityManagerFactory
+import com.google.android.play.core.integrity.IntegrityTokenRequest
 import com.wordway.android.BuildConfig
 import com.wordway.shared.core.engine.AppAttestationProvider
 import com.wordway.shared.core.engine.CloudEngine
 import kotlinx.coroutines.suspendCancellableCoroutine
-import java.lang.reflect.Proxy
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
@@ -49,8 +50,9 @@ interface PlayIntegrityTokenBridge {
 }
 
 /**
- * Invokes Google Play Integrity (`com.google.android.play.core.integrity.IntegrityManagerFactory`)
- * whenever the Play Integrity SDK is linked in the APK/AAB, returning `null` cleanly otherwise.
+ * Invokes Google Play Integrity (`com.google.android.play:integrity`) directly to obtain
+ * an attested token bound to the device's SHA-256 base64url nonce (ADR-0003).
+ * Returns `null` cleanly on devices without Play Services so Release builds fail closed.
  */
 class GooglePlayIntegritySdkBridge(
     private val context: Context,
@@ -65,89 +67,31 @@ class GooglePlayIntegritySdkBridge(
 
         val task =
             runCatching {
-                val factoryClass = Class.forName(INTEGRITY_MANAGER_FACTORY_CLASS)
-                val createMethod = factoryClass.getMethod("create", Context::class.java)
-                val integrityManager = createMethod.invoke(null, context.applicationContext) ?: return null
-
-                val requestClass = Class.forName(INTEGRITY_TOKEN_REQUEST_CLASS)
-                val builder = requestClass.getMethod("builder").invoke(null) ?: return null
-                builder.javaClass.getMethod("setNonce", String::class.java).invoke(builder, trimmedNonce)
-                cloudProjectNumber?.let { projectNum ->
-                    runCatching {
-                        builder.javaClass
-                            .getMethod("setCloudProjectNumber", Long::class.javaPrimitiveType)
-                            .invoke(builder, projectNum)
-                    }
+                val integrityManager = IntegrityManagerFactory.create(context.applicationContext)
+                val requestBuilder = IntegrityTokenRequest.builder().setNonce(trimmedNonce)
+                cloudProjectNumber?.takeIf { it > 0L }?.let { projectNum ->
+                    requestBuilder.setCloudProjectNumber(projectNum)
                 }
-                val tokenRequest = builder.javaClass.getMethod("build").invoke(builder) ?: return null
-                val requestMethod =
-                    integrityManager.javaClass.getMethod("requestIntegrityToken", requestClass)
-                requestMethod.invoke(integrityManager, tokenRequest)
+                integrityManager.requestIntegrityToken(requestBuilder.build())
             }.getOrNull() ?: return null
 
-        return awaitPlayServicesTaskToken(task)
-    }
-
-    private suspend fun awaitPlayServicesTaskToken(task: Any): String? =
-        suspendCancellableCoroutine { continuation ->
-            val registered =
-                runCatching {
-                    val onSuccessClass = Class.forName(GMS_ON_SUCCESS_LISTENER_CLASS)
-                    val onFailureClass = Class.forName(GMS_ON_FAILURE_LISTENER_CLASS)
-                    val onCanceledClass = Class.forName(GMS_ON_CANCELED_LISTENER_CLASS)
-                    val loader = task.javaClass.classLoader
-
-                    val successProxy =
-                        Proxy.newProxyInstance(loader, arrayOf(onSuccessClass)) { _, method, args ->
-                            if (method.name == "onSuccess") {
-                                val response = args?.firstOrNull()
-                                val token =
-                                    runCatching {
-                                        response
-                                            ?.javaClass
-                                            ?.getMethod("token")
-                                            ?.invoke(response) as? String
-                                    }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-                                if (continuation.isActive) {
-                                    continuation.resume(token)
-                                }
-                            }
-                            null
-                        }
-                    val failureProxy =
-                        Proxy.newProxyInstance(loader, arrayOf(onFailureClass)) { _, method, _ ->
-                            if (method.name == "onFailure" && continuation.isActive) {
-                                continuation.resume(null)
-                            }
-                            null
-                        }
-                    val canceledProxy =
-                        Proxy.newProxyInstance(loader, arrayOf(onCanceledClass)) { _, method, _ ->
-                            if (method.name == "onCanceled" && continuation.isActive) {
-                                continuation.resume(null)
-                            }
-                            null
-                        }
-
-                    task.javaClass.getMethod("addOnSuccessListener", onSuccessClass).invoke(task, successProxy)
-                    task.javaClass.getMethod("addOnFailureListener", onFailureClass).invoke(task, failureProxy)
-                    task.javaClass.getMethod("addOnCanceledListener", onCanceledClass).invoke(task, canceledProxy)
-                    true
-                }.getOrDefault(false)
-
-            if (!registered && continuation.isActive) {
-                continuation.resume(null)
-            }
+        return suspendCancellableCoroutine { continuation ->
+            task
+                .addOnSuccessListener { response ->
+                    val token = response?.token()?.trim()?.takeIf { it.isNotEmpty() }
+                    if (continuation.isActive) {
+                        continuation.resume(token)
+                    }
+                }.addOnFailureListener {
+                    if (continuation.isActive) {
+                        continuation.resume(null)
+                    }
+                }.addOnCanceledListener {
+                    if (continuation.isActive) {
+                        continuation.resume(null)
+                    }
+                }
         }
-
-    companion object {
-        private const val INTEGRITY_MANAGER_FACTORY_CLASS =
-            "com.google.android.play.core.integrity.IntegrityManagerFactory"
-        private const val INTEGRITY_TOKEN_REQUEST_CLASS =
-            "com.google.android.play.core.integrity.IntegrityTokenRequest"
-        private const val GMS_ON_SUCCESS_LISTENER_CLASS = "com.google.android.gms.tasks.OnSuccessListener"
-        private const val GMS_ON_FAILURE_LISTENER_CLASS = "com.google.android.gms.tasks.OnFailureListener"
-        private const val GMS_ON_CANCELED_LISTENER_CLASS = "com.google.android.gms.tasks.OnCanceledListener"
     }
 }
 

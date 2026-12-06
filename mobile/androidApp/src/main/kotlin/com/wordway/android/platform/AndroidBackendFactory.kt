@@ -12,8 +12,8 @@ import com.wordway.shared.core.engine.StreamingEngine
  * Android composition helper wiring [WordwayEndpointConfig] to [AndroidHttpTransport]
  * and [AndroidPlayIntegrityProvider] via shared KMP [WordwayBackendWiring].
  *
- * Defaults cleanly to 100% offline-first `LocalEngine` and `InMemoryDemoMomentsTransport`
- * whenever Cloud / Moments URLs are blank.
+ * Defaults cleanly to 100% offline-first `LocalEngine` when Cloud URL is blank, and fails
+ * closed (`momentsTransport = null`) in Release builds when Moments URL is blank.
  */
 object AndroidBackendFactory {
     fun build(
@@ -23,6 +23,7 @@ object AndroidBackendFactory {
         devAttestationSecret: String? = null,
         playIntegrityBridge: PlayIntegrityTokenBridge? = null,
         isDebugBuild: Boolean = BuildConfig.DEBUG,
+        allowDemoMomentsFallback: Boolean = isDebugBuild,
         attestationProvider: AppAttestationProvider =
             AndroidPlayIntegrityProvider(
                 playIntegrityBridge = playIntegrityBridge,
@@ -48,6 +49,7 @@ object AndroidBackendFactory {
             deviceIdProvider = deviceIdProvider,
             attestationProvider = attestationProvider,
             localPhotoBytesLoader = AndroidHttpTransport::readLocalUriBytes,
+            allowDemoMomentsFallback = allowDemoMomentsFallback,
         )
     }
 }
