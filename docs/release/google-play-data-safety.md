@@ -4,8 +4,9 @@ This document maps Wordway v1.0 architecture (`ADR-0001`–`ADR-0004`) directly 
 
 ## Core Privacy Posture
 - **Offline-first learning core (no account required)**: In default `OFFLINE` `ProcessingMode`, camera photos, microphone recordings, vocabulary `Card`s, FSRS-5 review schedules, streaks, and minigame scores stay 100% on-device inside OS-encrypted SQLite (`SQLDelight`).
+- **Wave 1 Launch Scope**: Release Wave 1 ships with `WORDWAY_ENABLE_MOMENTS=false` by default (5-slot navigation shows `Cài đặt` in slot 5). Moments social rows below apply starting Wave 2 when `WORDWAY_ENABLE_MOMENTS=true` is enabled. When `WORDWAY_CLOUD_BASE_URL` is omitted in Release, Cloud Mode is hidden and zero user data leaves the device.
 - **Zero third-party ad SDKs and zero cross-app tracking**.
-- **Data encrypted in transit**: All Cloud (`/api/cloud/v1`) and Moments (`/api/moments/v1`) traffic uses TLS 1.3.
+- **Data encrypted in transit**: All Cloud (`/api/cloud/v1`) and Moments (`/api/moments/v1`) traffic uses TLS 1.3; Android Cloud requests are attested via Google Play Integrity SDK (`com.google.android.play:integrity`).
 
 ## Data Types Matrix
 

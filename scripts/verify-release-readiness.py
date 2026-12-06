@@ -28,6 +28,9 @@ REQUIRED_CONTAINERS = (
     "mobile/androidApp/proguard-rules.pro",
     "mobile/iosApp/project.yml",
     "scripts/setup-production-wizard.sh",
+    "THIRD_PARTY_NOTICE.txt",
+    "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt",
+    "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt",
 )
 
 

@@ -20,7 +20,7 @@ Before signing production Google Play / App Store builds for **Wordway v1.0**, L
 
 | Asset | Tier / Target | Upstream License | Pre-GA Verification Required |
 | :--- | :--- | :--- | :--- |
-| **Gemma 4 E2B IT (`gemma-4-E2B-it.litertlm`)** | Offline Core (`CORE_OFFLINE`) & Cloud GPU | Apache 2.0 | Retain Apache 2.0 notice & acceptable-use disclosures in Terms of Service + model notice screen; checksum pinned in `ModelPackCatalog`. |
+| **Gemma 4 E2B IT (`gemma-4-E2B-it.litertlm`) & Gemma 4 E4B IT (`gemma-4-E4B-it.litertlm`)** | Offline Core (`CORE_OFFLINE`) & Cloud GPU | Apache 2.0 | Bundled Apache 2.0 attribution & acceptable-use notice in `THIRD_PARTY_NOTICE.txt` (root, Android `assets/`, iOS bundle) and in-app `Cài đặt -> Thông tin & Pháp lý -> Giấy phép mã nguồn mở`; SHA-256 checksums pinned in `ModelPackCatalog` and `server/packages/cloud/src/service.ts`. |
 | **Parakeet-TDT 0.6B (ASR)** | Offline Core / Target Language packs | CC-BY-4.0 / NVIDIA Open Model License (verify exact checkpoint) | Confirm exact Hugging Face checkpoint license before uploading signed model pack manifest. |
 | **Kokoro-82M (`kokoro_int8_fp16.litertlm`)** | Offline Target Language speech packs (`JA`, `KO`, `ZH`) | Apache 2.0 | Retain Apache 2.0 notice; checksum pinned in `ModelPackCatalog`. |
 | **Pocket-TTS (`pocket_tts_en_int8.litertlm` / `pocket_tts_fr_int8.litertlm`)** | Offline Target Language speech packs (`EN`, `FR`) | CC-BY-4.0 | Retain CC-BY-4.0 attribution notice in app About screen / `NOTICE`; checksum pinned in `ModelPackCatalog`. |
@@ -29,5 +29,5 @@ Before signing production Google Play / App Store builds for **Wordway v1.0**, L
 
 ## 3. Trademark & AI Disclaimers
 - Verify trademark availability for **"Wordway"** on Google Play, Apple App Store, and target regional registries (Vietnam + international).
-- Keep in-app AI disclaimer visible: AI-generated explanations and pronunciation Band feedback are learning aids, not official language certifications (`F-11`, `F-50`, `F-63`).
+- Keep in-app AI disclaimer visible in `Cài đặt -> Thông tin & Pháp lý` alongside bundled `THIRD_PARTY_NOTICE.txt`, Privacy Policy (`WORDWAY_PRIVACY_POLICY_URL`), and Terms of Service (`WORDWAY_TERMS_URL`): AI-generated explanations and pronunciation Band feedback are learning aids, not official language certifications (`F-11`, `F-50`, `F-63`).
 - Keep Vietnam Decree 13/2023/ND-CP legal sign-off on 16+ Moments age verification (`F-84`) and data residency/DPA for Object Storage & automated moderation providers.

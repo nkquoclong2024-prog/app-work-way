@@ -89,6 +89,7 @@ const DEFAULT_RATE_LIMITS: CloudRateLimitConfig = {
 };
 
 const DEFAULT_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
+const MAX_IN_MEMORY_BUFFER_ENTRIES = 2_000;
 
 const DEFAULT_RUNTIME_CONFIG: AdminRuntimeConfig = {
   default_daily_asks: 30,
@@ -107,9 +108,20 @@ const DEFAULT_RUNTIME_CONFIG: AdminRuntimeConfig = {
       tier: "CORE_OFFLINE",
       target_language: null,
       version: "1.0.0",
-      size_bytes: 3_221_225_472,
-      checksum_sha256: "0".repeat(64),
-      download_url: "https://cdn.wordway.app/models/core-offline-v1.bin",
+      size_bytes: 2_588_147_712,
+      checksum_sha256: "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
+      download_url:
+        "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+    },
+    {
+      id: "core-offline-e4b-v1",
+      tier: "CORE_OFFLINE",
+      target_language: null,
+      version: "1.0.0",
+      size_bytes: 3_659_530_240,
+      checksum_sha256: "0b2a8980ce155fd97673d8e820b4d29d9c7d99b8fa6806f425d969b145bd52e0",
+      download_url:
+        "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
     },
   ],
 };
@@ -473,6 +485,9 @@ export class CloudService {
       processingMode: payload.processing_mode,
       optionalComment: safeComment,
     });
+    if (this.storedFeedback.length > MAX_IN_MEMORY_BUFFER_ENTRIES) {
+      this.storedFeedback.splice(0, this.storedFeedback.length - MAX_IN_MEMORY_BUFFER_ENTRIES);
+    }
 
     this.recordMetric("/feedback", payload.model_version, headers.appVersion ?? null, Date.now() - startMs, false, 0);
     return {
@@ -704,6 +719,9 @@ export class CloudService {
       isError,
       estimatedCostUsd,
     });
+    if (this.anonymousMetrics.length > MAX_IN_MEMORY_BUFFER_ENTRIES) {
+      this.anonymousMetrics.splice(0, this.anonymousMetrics.length - MAX_IN_MEMORY_BUFFER_ENTRIES);
+    }
   }
 }
 

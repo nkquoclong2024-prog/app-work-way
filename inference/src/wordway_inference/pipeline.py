@@ -35,7 +35,8 @@ from wordway_inference.contracts import (
 )
 from wordway_inference.worker import WorkerConfig, evaluate_worker_readiness
 
-_POLICY_BLOCK_TERMS: tuple[str, ...] = ("[policy-violation]", "malware", "exploit")
+_POLICY_BLOCK_TERMS: tuple[str, ...] = ("malware", "exploit")
+_TEST_POLICY_BLOCK_TERMS: tuple[str, ...] = ("[policy-violation]",)
 
 
 @dataclass(frozen=True)
@@ -113,7 +114,12 @@ class StatelessInferenceWorker:
 
             if request.question_text:
                 lower_q = request.question_text.lower()
-                if any(term in lower_q for term in _POLICY_BLOCK_TERMS):
+                active_block_terms = (
+                    _POLICY_BLOCK_TERMS
+                    if self.config.is_production
+                    else _POLICY_BLOCK_TERMS + _TEST_POLICY_BLOCK_TERMS
+                )
+                if any(term in lower_q for term in active_block_terms):
                     raise WorkerDomainError(
                         422,
                         "POLICY_VIOLATION",
