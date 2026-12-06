@@ -1050,18 +1050,91 @@ struct ProgressPlayTabView: View {
     @State private var revealedFlipIds: Set<String> = []
     @State private var showExitConfirm: Bool = false
     @State private var isRecordingSayWord: Bool = false
+    @State private var sayWordFeedback: String? = nil
+    @State private var sayWordFeedbackIsError: Bool = false
+
+    private func speechLocaleIdentifier(for language: TargetLanguageCode?) -> String {
+        switch language {
+        case .en: return "en-US"
+        case .ja: return "ja-JP"
+        case .ko: return "ko-KR"
+        case .zh: return "zh-CN"
+        case .fr: return "fr-FR"
+        default: return "en-US"
+        }
+    }
+
+    private func transcriptMatchesTarget(_ transcript: String, targetTerm: String) -> Bool {
+        func normalize(_ raw: String) -> String {
+            raw.lowercased()
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+        }
+        let spoken = normalize(transcript)
+        let expected = normalize(targetTerm)
+        guard !spoken.isEmpty, !expected.isEmpty else { return false }
+        if spoken == expected { return true }
+        if spoken.replacingOccurrences(of: " ", with: "") == expected.replacingOccurrences(of: " ", with: "") {
+            return true
+        }
+        return spoken.split(separator: " ").map(String.init).contains(expected) || spoken.contains(expected)
+    }
+
+    private func startSayWordAsrCheck(_ q: MinigameQuestion) {
+        let localeId = speechLocaleIdentifier(for: store.uiState.activeTrack?.targetLanguage)
+        let started = store.speechRecognizer.startListening(localeIdentifier: localeId) { result in
+            Task { @MainActor in
+                let transcript = result.transcript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if transcript.isEmpty {
+                    sayWordFeedbackIsError = true
+                    sayWordFeedback = "Chưa nghe rõ từ bạn đọc. Hãy chạm micro và đọc rõ '\(q.targetTerm)'."
+                } else if transcriptMatchesTarget(transcript, targetTerm: q.targetTerm) {
+                    sayWordFeedbackIsError = false
+                    sayWordFeedback = "Chuẩn rồi! Hệ thống nghe được: \"\(transcript)\""
+                    submitAnswer(q, correct: true)
+                } else {
+                    sayWordFeedbackIsError = true
+                    sayWordFeedback = "Hệ thống nghe được: \"\(transcript)\" — chưa khớp '\(q.targetTerm)'. Hãy thử đọc lại!"
+                }
+            }
+        }
+        if !started {
+            sayWordFeedbackIsError = true
+            sayWordFeedback = "Thiết bị chưa có nhận diện giọng nói ngoại tuyến cho ngôn ngữ này. Hãy bật AI đám mây trong Cài đặt hoặc bỏ qua câu này."
+        } else {
+            sayWordFeedbackIsError = false
+            sayWordFeedback = "Đang nghe... hãy đọc to '\(q.targetTerm)'."
+        }
+    }
 
     private func triggerSayWordCapture(_ q: MinigameQuestion, isDemoRound: Bool) {
+        if store.speechRecognizer.isListening {
+            store.speechRecognizer.stopListening()
+            return
+        }
         if isRecordingSayWord {
             isRecordingSayWord = false
             let rec = audioRecorder.stopRecording()
             completeSayWordAttempt(q, audioUri: rec.audioUri, isDemoRound: isDemoRound)
             return
         }
+        let cap = store.viewModel.pronunciationCapability()
+        let pamAvailable = !isDemoRound
+            && (cap == PronunciationCapability.calibratedPamCloud || cap == PronunciationCapability.calibratedPamOffline)
+        if !pamAvailable {
+            startSayWordAsrCheck(q)
+            return
+        }
         if audioRecorder.availability == .permissionRequired {
-            audioRecorder.requestPermission { _ in
+            audioRecorder.requestPermission { granted in
                 Task { @MainActor in
-                    beginSayWordCapture(q, isDemoRound: isDemoRound)
+                    if granted {
+                        beginSayWordCapture(q, isDemoRound: isDemoRound)
+                    } else {
+                        sayWordFeedbackIsError = true
+                        sayWordFeedback = "Cần quyền Micro để kiểm tra phát âm của bạn."
+                    }
                 }
             }
         } else {
@@ -1071,32 +1144,55 @@ struct ProgressPlayTabView: View {
 
     private func beginSayWordCapture(_ q: MinigameQuestion, isDemoRound: Bool) {
         let startedLive = audioRecorder.startRecording()
+        guard startedLive else {
+            startSayWordAsrCheck(q)
+            return
+        }
         isRecordingSayWord = true
-        let waitSeconds = startedLive ? 2.0 : 0.65
-        DispatchQueue.main.asyncAfter(deadline: .now() + waitSeconds) {
+        sayWordFeedbackIsError = false
+        sayWordFeedback = "Đang ghi âm giọng đọc... chạm lại để chấm ngay."
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
             if isRecordingSayWord {
                 isRecordingSayWord = false
-                let rec = startedLive ? audioRecorder.stopRecording() : nil
-                completeSayWordAttempt(q, audioUri: rec?.audioUri, isDemoRound: isDemoRound)
+                let rec = audioRecorder.stopRecording()
+                completeSayWordAttempt(q, audioUri: rec.audioUri, isDemoRound: isDemoRound)
             }
         }
     }
 
     private func completeSayWordAttempt(_ q: MinigameQuestion, audioUri: String?, isDemoRound: Bool) {
-        if isDemoRound {
-            submitAnswer(q, correct: true)
+        guard let uri = audioUri, !uri.isEmpty else {
+            sayWordFeedbackIsError = true
+            sayWordFeedback = "Chưa thu được âm thanh từ micro. Hãy nói rõ gần micro và thử lại."
             return
         }
         Task {
             let fb = await store.evaluateCardPronunciation(
                 cardId: q.targetCardId,
-                audioUri: audioUri ?? "file:///tmp/say_the_word.wav"
+                audioUri: uri
             )
             if let bandFb = fb as? PronunciationFeedbackBandEvaluated {
-                let passed = bandFb.band == Band.good || bandFb.band == Band.close
-                submitAnswer(q, correct: passed)
+                if bandFb.band == Band.good || bandFb.band == Band.close {
+                    sayWordFeedbackIsError = false
+                    sayWordFeedback = "Phát âm \(bandFb.bandLabelVi)!"
+                    submitAnswer(q, correct: true)
+                } else {
+                    sayWordFeedbackIsError = true
+                    sayWordFeedback = "Kết quả: \(bandFb.bandLabelVi). Hãy nghe mẫu rồi đọc lại nhé!"
+                }
+            } else if let wrong = fb as? PronunciationFeedbackWrongWordSpoken {
+                sayWordFeedbackIsError = true
+                sayWordFeedback = wrong.messageVi
+            } else if let quality = fb as? PronunciationFeedbackAudioQualityRejected {
+                sayWordFeedbackIsError = true
+                sayWordFeedback = quality.messageVi
+            } else if fb is PronunciationFeedbackOfflinePamUnavailable
+                || fb is PronunciationFeedbackLanguageNotCalibrated
+                || fb is PronunciationFeedbackOutOfLexicon {
+                startSayWordAsrCheck(q)
             } else {
-                submitAnswer(q, correct: true)
+                sayWordFeedbackIsError = true
+                sayWordFeedback = "Chưa chấm được phát âm — hãy thử đọc lại hoặc bỏ qua."
             }
         }
     }
@@ -1161,6 +1257,8 @@ struct ProgressPlayTabView: View {
         if correct { celebrationNonce += 1 }
         showHint = false
         revealedFlipIds = []
+        sayWordFeedback = nil
+        sayWordFeedbackIsError = false
         roundNotice = correct ? "Chính xác!" : "Đáp án đúng: \(q.targetTerm)"
         questionIndex += 1
     }
@@ -1206,7 +1304,8 @@ struct ProgressPlayTabView: View {
         } else {
             let availability = store.viewModel.minigameAvailability(
                 osOfflineAsrAvailable: true,
-                remainingCloudAsks: nil
+                remainingCloudAsks: nil,
+                includeObjectHunt: false
             )
             let dailyPoints = Int(store.viewModel.minigameDailyPoints())
 
@@ -1277,7 +1376,7 @@ struct ProgressPlayTabView: View {
                                     )
                                 }
                                 WordwayPillTag(
-                                    text: round.isDemoRound ? "Thẻ mẫu" : "\(dailyPoints)",
+                                    text: round.isDemoRound ? "Khởi động" : "\(dailyPoints)",
                                     icon: .star,
                                     background: WordwayColors.sunGoldSoft,
                                     foreground: WordwayColors.inkWarmBrown,
@@ -1339,26 +1438,40 @@ struct ProgressPlayTabView: View {
                                             WordwayPillTag(text: "Gần đúng", background: WordwayColors.pamCloseSoft, foreground: WordwayColors.pamCloseInk, borderColor: nil)
                                             WordwayPillTag(text: "Cần luyện", background: WordwayColors.pamRetrySoft, foreground: WordwayColors.pamRetryInk, borderColor: nil)
                                         }
-                                        if isRecordingSayWord {
+                                        if isRecordingSayWord || store.speechRecognizer.isListening {
+                                            let liveText = store.speechRecognizer.partialTranscript.isEmpty
+                                                ? "Đang lắng nghe giọng đọc của bạn..."
+                                                : store.speechRecognizer.partialTranscript
                                             WordwayPillTag(
-                                                text: "Đang ghi âm giọng đọc...",
+                                                text: liveText,
                                                 icon: .mic,
                                                 background: WordwayColors.heroPeachBg,
                                                 foreground: WordwayColors.actionOrangePrimary,
                                                 borderColor: WordwayColors.brandTangerine
                                             )
                                         }
+                                        if let fb = sayWordFeedback {
+                                            WordwayNoticeBanner(text: fb, isError: sayWordFeedbackIsError)
+                                        }
                                         HStack(spacing: 18) {
                                             WordwayTurtleSlowButton(compact: true) { speakTerm(q.targetTerm) }
                                             WordwayPulsingOrb(glyph: .mic, orbSize: 86) {
                                                 triggerSayWordCapture(q, isDemoRound: round.isDemoRound)
                                             }
-                                            .scaleEffect(isRecordingSayWord ? (1.0 + CGFloat(audioRecorder.normalizedLevel) * 0.14) : 1.0)
+                                            .scaleEffect((isRecordingSayWord || store.speechRecognizer.isListening) ? (1.0 + CGFloat(audioRecorder.normalizedLevel) * 0.14) : 1.0)
                                             WordwayTonalChip(text: "Bỏ qua", unselectedBg: WordwayColors.sunGoldSoft) {
                                                 audioRecorder.cancelAndRelease()
+                                                store.speechRecognizer.cancel()
                                                 isRecordingSayWord = false
+                                                sayWordFeedback = nil
+                                                sayWordFeedbackIsError = false
                                                 comboCount = 0
                                                 questionIndex += 1
+                                            }
+                                        }
+                                        if sayWordFeedbackIsError {
+                                            WordwayGhostButton(text: "Đánh dấu cần ôn thêm & sang từ tiếp") {
+                                                submitAnswer(q, correct: false)
                                             }
                                         }
                                     }
@@ -1452,6 +1565,17 @@ struct ProgressPlayTabView: View {
                                             accessibilityLabelText: "Gợi ý"
                                         ) { showHint.toggle() }
                                     }
+                                } else if q.kind == MinigameKind.letterScramble {
+                                    LetterScrambleArenaView(
+                                        question: q,
+                                        onSpeak: { speakTerm(q.targetTerm) },
+                                        onAnswer: { correct in submitAnswer(q, correct: correct) },
+                                        onSkip: {
+                                            comboCount = 0
+                                            showHint = false
+                                            questionIndex += 1
+                                        }
+                                    )
                                 } else {
                                     Text(q.promptText).font(WordwayFonts.titleMedium)
                                     HStack(spacing: 10) {
@@ -1506,7 +1630,7 @@ struct ProgressPlayTabView: View {
                                     .font(WordwayFonts.titleMedium)
                                     .foregroundColor(WordwayColors.inkPrimary)
                                 Spacer()
-                                Text("Chơi thử được ngay")
+                                Text("Khởi động ngay")
                                     .font(WordwayFonts.labelChip)
                                     .foregroundColor(WordwayColors.inkSecondary)
                             }
@@ -1542,7 +1666,7 @@ struct ProgressPlayTabView: View {
                                             pendingKind = entry.kind
                                         }
                                     } else if entry.canTryWithDemoCards {
-                                        WordwayPrimaryButton(text: "Chơi thử bằng thẻ mẫu", icon: .sparkle, tone: .tangerine, compact: true) {
+                                        WordwayPrimaryButton(text: "Chơi bằng bộ từ khởi động", icon: .sparkle, tone: .tangerine, compact: true) {
                                             pendingUseDemo = true
                                             pendingKind = entry.kind
                                         }
@@ -1559,6 +1683,171 @@ struct ProgressPlayTabView: View {
                 WordwayCelebrationBurst(triggerKey: celebrationNonce)
             }
             .onDisappear { audioRecorder.cancelAndRelease() }
+        }
+    }
+}
+
+struct LetterScrambleArenaView: View {
+    let question: MinigameQuestion
+    let onSpeak: () -> Void
+    let onAnswer: (Bool) -> Void
+    let onSkip: () -> Void
+
+    @State private var selectedIndices: [Int] = []
+
+    private var letters: [String] {
+        if !question.scrambledLetters.isEmpty {
+            return question.scrambledLetters
+        }
+        return question.targetTerm.filter { !$0.isWhitespace }.map { String($0) }
+    }
+
+    private var expectedChars: [String] {
+        question.targetTerm.filter { !$0.isWhitespace }.map { String($0) }
+    }
+
+    private var assembled: String {
+        selectedIndices.map { letters[$0] }.joined()
+    }
+
+    private var isFull: Bool {
+        !expectedChars.isEmpty && selectedIndices.count == expectedChars.count
+    }
+
+    var body: some View {
+        WordwayCard(
+            cornerRadius: 24,
+            padding: 18,
+            background: WordwayColors.surfaceElevated,
+            borderColor: WordwayColors.borderTonal,
+            showBottomLip: true,
+            lipColor: WordwayColors.blobPeach
+        ) {
+            VStack(spacing: 14) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Xếp chữ cho nghĩa")
+                            .font(WordwayFonts.labelChip)
+                            .foregroundColor(WordwayColors.inkSecondary)
+                        Text(question.targetSense)
+                            .font(WordwayFonts.headlineSmall)
+                            .foregroundColor(WordwayColors.inkPrimary)
+                    }
+                    Spacer()
+                    WordwayIconButton(
+                        glyph: .speaker,
+                        size: 42,
+                        cornerRadius: 21,
+                        faceColor: WordwayColors.heroPeachBg,
+                        borderColor: WordwayColors.borderTonal,
+                        lipColor: WordwayColors.blobPeach,
+                        tint: WordwayColors.actionOrangePrimary,
+                        accessibilityLabelText: "Nghe gợi ý phát âm",
+                        action: onSpeak
+                    )
+                }
+
+                if let uri = question.photoUri {
+                    WordwayPhotoVisual(photoUri: uri, label: question.targetSense, height: 110, cornerRadius: 16)
+                }
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 42), spacing: 8)], spacing: 8) {
+                    ForEach(expectedChars.indices, id: \.self) { slotIndex in
+                        let pickedIdx = slotIndex < selectedIndices.count ? selectedIndices[slotIndex] : nil
+                        let charText = pickedIdx.map { letters[$0].uppercased() } ?? ""
+                        let filled = pickedIdx != nil
+                        Button {
+                            if filled {
+                                selectedIndices.remove(at: slotIndex)
+                            }
+                        } label: {
+                            Text(charText)
+                                .font(WordwayFonts.titleMedium)
+                                .foregroundColor(WordwayColors.actionOrangeInk)
+                                .frame(width: 42, height: 46)
+                                .background(filled ? WordwayColors.heroPeachBg : WordwayColors.canvasCream)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .stroke(
+                                            filled ? WordwayColors.actionOrangePrimary : WordwayColors.borderCrisp,
+                                            lineWidth: filled ? 2 : 1.5
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!filled)
+                    }
+                }
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 8)], spacing: 8) {
+                    ForEach(Array(letters.enumerated()), id: \.offset) { tileIdx, letter in
+                        let used = selectedIndices.contains(tileIdx)
+                        Button {
+                            if !used && selectedIndices.count < expectedChars.count {
+                                selectedIndices.append(tileIdx)
+                            }
+                        } label: {
+                            Text(letter.uppercased())
+                                .font(WordwayFonts.titleMedium)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                                .frame(width: 44, height: 46)
+                                .background(WordwayColors.brandTangerine)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .stroke(WordwayColors.brandTangerineBorder, lineWidth: 1.5)
+                                )
+                                .opacity(used ? 0.25 : 1.0)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(used || selectedIndices.count >= expectedChars.count)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    WordwayTonalChip(text: "Gợi ý 1 chữ", icon: .hint, unselectedBg: WordwayColors.sunGoldSoft) {
+                        var correctPrefix: [Int] = []
+                        for (pos, idx) in selectedIndices.enumerated() {
+                            if pos < expectedChars.count,
+                               letters[idx].caseInsensitiveCompare(expectedChars[pos]) == .orderedSame {
+                                correctPrefix.append(idx)
+                            } else {
+                                break
+                            }
+                        }
+                        let nextPos = correctPrefix.count
+                        if nextPos < expectedChars.count {
+                            let needed = expectedChars[nextPos]
+                            if let matchIdx = letters.indices.first(where: { i in
+                                !correctPrefix.contains(i) && letters[i].caseInsensitiveCompare(needed) == .orderedSame
+                            }) {
+                                correctPrefix.append(matchIdx)
+                            }
+                        }
+                        selectedIndices = correctPrefix
+                    }
+                    WordwayTonalChip(text: "Xóa 1") {
+                        if !selectedIndices.isEmpty {
+                            selectedIndices.removeLast()
+                        }
+                    }
+                    WordwayTonalChip(text: "Xếp lại") {
+                        selectedIndices = []
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    WordwayPrimaryButton(text: "Kiểm tra", icon: .check, tone: .success, compact: true, enabled: isFull) {
+                        let expectedJoined = expectedChars.joined()
+                        onAnswer(assembled.caseInsensitiveCompare(expectedJoined) == .orderedSame)
+                    }
+                    WordwaySecondaryButton(text: "Bỏ qua", compact: true, action: onSkip)
+                }
+            }
+        }
+        .onChange(of: question.targetCardId) { _ in
+            selectedIndices = []
         }
     }
 }

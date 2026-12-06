@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
@@ -44,14 +48,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.AndroidAudioRecorder
+import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.shared.contracts.Band
+import com.wordway.shared.core.CoreErrorFormatter
 import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.minigame.MinigameKind
 import com.wordway.shared.core.minigame.MinigameQuestion
 import com.wordway.shared.core.minigame.MinigameRound
+import com.wordway.shared.core.speech.PronunciationCapability
 import com.wordway.shared.core.speech.PronunciationFeedback
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.Dispatchers
@@ -74,12 +82,25 @@ private data class GameCardTheme(
     val mascotPose: WordwayMascotPose,
 )
 
+private sealed interface SayWordEvalOutcome {
+    data class Passed(
+        val messageVi: String,
+    ) : SayWordEvalOutcome
+
+    data class Retry(
+        val messageVi: String,
+    ) : SayWordEvalOutcome
+
+    data object FallbackToAsr : SayWordEvalOutcome
+}
+
 @Composable
 fun ProgressAndPlayScreen(
     uiState: WordwayUiState,
     viewModel: WordwayViewModel,
     ttsOrchestrator: TtsOrchestrator,
     audioRecorder: AndroidAudioRecorder,
+    speechRecognizer: AndroidSpeechRecognizerAdapter,
     onImmersiveChanged: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -99,9 +120,13 @@ fun ProgressAndPlayScreen(
 
     val availability =
         remember(uiState.savedCardCount, uiState.activeTrack?.id, uiState.processingMode, refreshNonce) {
-            viewModel.minigameAvailability()
+            viewModel.minigameAvailability(includeObjectHunt = false)
         }
     val dailyPoints = remember(refreshNonce) { viewModel.minigameDailyPoints() }
+    val pronunciationCapability =
+        remember(uiState.activeTrack?.targetLanguage, uiState.processingMode, uiState.modelPacks) {
+            viewModel.pronunciationCapability()
+        }
 
     val launchSpec = pendingLaunch
     if (launchSpec != null) {
@@ -194,6 +219,13 @@ fun ProgressAndPlayScreen(
                     }
                 } else {
                     val question = currentRound.questions.getOrNull(questionIndex)
+                    val targetLanguage = uiState.activeTrack?.targetLanguage ?: TargetLanguage.EN
+                    val pamAvailable =
+                        !currentRound.isDemoRound &&
+                            (
+                                pronunciationCapability == PronunciationCapability.CALIBRATED_PAM_CLOUD ||
+                                    pronunciationCapability == PronunciationCapability.CALIBRATED_PAM_OFFLINE
+                            )
                     item {
                         MinigameArenaStage(
                             round = currentRound,
@@ -203,26 +235,39 @@ fun ProgressAndPlayScreen(
                             dailyPoints = dailyPoints,
                             showHint = showHint,
                             roundNotice = roundNotice,
+                            targetLanguage = targetLanguage,
+                            pamAvailable = pamAvailable,
                             audioRecorder = audioRecorder,
+                            speechRecognizer = speechRecognizer,
                             onEvaluatePronunciation = { q, audioUri ->
-                                if (currentRound.isDemoRound) {
-                                    true
-                                } else {
-                                    when (
-                                        val res =
-                                            viewModel.evaluateCardPronunciation(
-                                                cardId = q.targetCardId,
-                                                audioUri = audioUri,
-                                            )
-                                    ) {
-                                        is CoreResult.Success ->
-                                            when (val fb = res.value) {
-                                                is PronunciationFeedback.BandEvaluated ->
-                                                    fb.band == Band.GOOD || fb.band == Band.CLOSE
-                                                else -> false
-                                            }
-                                        is CoreResult.Failure -> true
-                                    }
+                                when (
+                                    val res =
+                                        viewModel.evaluateCardPronunciation(
+                                            cardId = q.targetCardId,
+                                            audioUri = audioUri,
+                                        )
+                                ) {
+                                    is CoreResult.Success ->
+                                        when (val fb = res.value) {
+                                            is PronunciationFeedback.BandEvaluated ->
+                                                if (fb.band == Band.GOOD || fb.band == Band.CLOSE) {
+                                                    SayWordEvalOutcome.Passed("Phát âm ${fb.bandLabelVi}!")
+                                                } else {
+                                                    SayWordEvalOutcome.Retry(
+                                                        "Kết quả: ${fb.bandLabelVi}. Hãy nghe mẫu rồi đọc lại nhé!",
+                                                    )
+                                                }
+                                            is PronunciationFeedback.WrongWordSpoken ->
+                                                SayWordEvalOutcome.Retry(fb.messageVi)
+                                            is PronunciationFeedback.AudioQualityRejected ->
+                                                SayWordEvalOutcome.Retry(fb.messageVi)
+                                            is PronunciationFeedback.OfflinePamUnavailable,
+                                            is PronunciationFeedback.LanguageNotCalibrated,
+                                            is PronunciationFeedback.OutOfLexicon,
+                                            -> SayWordEvalOutcome.FallbackToAsr
+                                        }
+                                    is CoreResult.Failure ->
+                                        SayWordEvalOutcome.Retry(CoreErrorFormatter.formatVi(res.error))
                                 }
                             },
                             onToggleHint = { showHint = !showHint },
@@ -319,7 +364,7 @@ fun ProgressAndPlayScreen(
                             style = WordwayDesign.typography.titleMedium,
                         )
                         WordwayText(
-                            text = "Chơi thử được ngay",
+                            text = "Khởi động ngay",
                             style = WordwayDesign.typography.labelChip,
                             color = WordwayColors.InkSecondary,
                         )
@@ -400,7 +445,7 @@ fun ProgressAndPlayScreen(
                             }
                             if (entry.canTryWithDemoCards) {
                                 WordwayPrimaryButton(
-                                    text = "Chơi thử bằng thẻ mẫu",
+                                    text = "Chơi bằng bộ từ khởi động",
                                     icon = WordwayIconGlyph.SPARKLE,
                                     onClick = {
                                         pendingLaunch = PendingGameLaunch(entry.kind, useDemoCards = true)
@@ -429,8 +474,11 @@ private fun MinigameArenaStage(
     dailyPoints: Int,
     showHint: Boolean,
     roundNotice: String?,
+    targetLanguage: TargetLanguage,
+    pamAvailable: Boolean,
     audioRecorder: AndroidAudioRecorder,
-    onEvaluatePronunciation: suspend (MinigameQuestion, String) -> Boolean,
+    speechRecognizer: AndroidSpeechRecognizerAdapter,
+    onEvaluatePronunciation: suspend (MinigameQuestion, String) -> SayWordEvalOutcome,
     onToggleHint: () -> Unit,
     onSpeakTerm: (String) -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
@@ -485,7 +533,7 @@ private fun MinigameArenaStage(
                 )
             }
             WordwayPillTag(
-                text = if (round.isDemoRound) "Thẻ mẫu" else "$dailyPoints",
+                text = if (round.isDemoRound) "Khởi động" else "$dailyPoints",
                 icon = WordwayIconGlyph.STAR,
                 background = WordwayColors.SunGoldSoft,
                 contentColor = WordwayColors.InkWarmBrown,
@@ -549,7 +597,10 @@ private fun MinigameArenaStage(
                 MinigameKind.SAY_THE_WORD ->
                     SayTheWordFigmaArena(
                         question = question,
+                        targetLanguage = targetLanguage,
+                        pamAvailable = pamAvailable,
                         audioRecorder = audioRecorder,
+                        speechRecognizer = speechRecognizer,
                         onEvaluatePronunciation = onEvaluatePronunciation,
                         onSpeak = { onSpeakTerm(question.targetTerm) },
                         onAnswer = onAnswer,
@@ -569,6 +620,13 @@ private fun MinigameArenaStage(
                         onToggleHint = onToggleHint,
                         onSpeak = { onSpeakTerm(question.targetTerm) },
                         onAnswer = onAnswer,
+                    )
+                MinigameKind.LETTER_SCRAMBLE ->
+                    LetterScrambleArena(
+                        question = question,
+                        onSpeak = { onSpeakTerm(question.targetTerm) },
+                        onAnswer = onAnswer,
+                        onSkip = onSkip,
                     )
                 else ->
                     StandardQuestionArena(
@@ -822,69 +880,146 @@ private fun ListenAndPickFigmaArena(
 }
 
 /**
- * Figma `346:561` Say the Word arena preserving PRD's 3-Band PAM (`Tốt / Gần đúng / Cần luyện`).
+ * Figma `346:561` Say the Word arena preserving PRD's 3-Band PAM (`Tốt / Gần đúng / Cần luyện`)
+ * with honest grading via real PAM evaluation or on-device speech recognition transcript match.
  */
 @Composable
 private fun SayTheWordFigmaArena(
     question: MinigameQuestion,
+    targetLanguage: TargetLanguage,
+    pamAvailable: Boolean,
     audioRecorder: AndroidAudioRecorder,
-    onEvaluatePronunciation: suspend (MinigameQuestion, String) -> Boolean,
+    speechRecognizer: AndroidSpeechRecognizerAdapter,
+    onEvaluatePronunciation: suspend (MinigameQuestion, String) -> SayWordEvalOutcome,
     onSpeak: () -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
     onSkip: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var isRecording by remember(question.targetCardId) { mutableStateOf(false) }
+    val speechState by speechRecognizer.state.collectAsState()
+    var isRecordingAudio by remember(question.targetCardId) { mutableStateOf(false) }
     var micLevel by remember(question.targetCardId) { mutableFloatStateOf(0f) }
+    var feedbackNotice by remember(question.targetCardId) { mutableStateOf<String?>(null) }
+    var feedbackIsError by remember(question.targetCardId) { mutableStateOf(false) }
+    val isListeningAny = isRecordingAudio || speechState.isListening
+    val liveLevel = if (speechState.isListening) speechState.normalizedRmsLevel else micLevel
 
-    DisposableEffect(audioRecorder, question.targetCardId) {
+    DisposableEffect(audioRecorder, speechRecognizer, question.targetCardId) {
         onDispose {
             audioRecorder.cancelAndRelease()
+            speechRecognizer.cancel()
+        }
+    }
+
+    fun startAsrCheck() {
+        val localeTag = speechLocaleTagFor(targetLanguage)
+        val started =
+            speechRecognizer.startListening(localeTag = localeTag) { result ->
+                val transcript = result.transcript?.trim().orEmpty()
+                if (transcript.isEmpty()) {
+                    feedbackIsError = true
+                    feedbackNotice = "Chưa nghe rõ từ bạn đọc. Hãy chạm micro và đọc rõ '${question.targetTerm}'."
+                } else if (transcriptMatchesTargetTerm(transcript, question.targetTerm)) {
+                    feedbackIsError = false
+                    feedbackNotice = "Chuẩn rồi! Hệ thống nghe được: \"$transcript\""
+                    onAnswer(question, true)
+                } else {
+                    feedbackIsError = true
+                    feedbackNotice =
+                        "Hệ thống nghe được: \"$transcript\" — chưa khớp '${question.targetTerm}'. Hãy thử đọc lại!"
+                }
+            }
+        if (!started) {
+            feedbackIsError = true
+            feedbackNotice =
+                "Thiết bị chưa có nhận diện giọng nói ngoại tuyến cho ngôn ngữ này. " +
+                "Hãy bật AI đám mây trong Cài đặt hoặc bỏ qua câu này."
+        } else {
+            feedbackIsError = false
+            feedbackNotice = "Đang nghe... hãy đọc to '${question.targetTerm}'."
         }
     }
 
     fun startOrFinishSpeech() {
-        if (isRecording) {
-            isRecording = false
+        if (speechState.isListening) {
+            speechRecognizer.stopListening()
+            return
+        }
+        if (isRecordingAudio) {
+            isRecordingAudio = false
             scope.launch {
                 val rec = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
                 micLevel = 0f
-                val passed =
-                    onEvaluatePronunciation(
-                        question,
-                        rec.audioUri ?: "file:///tmp/say_the_word.wav",
-                    )
-                onAnswer(question, passed)
+                val uri = rec.audioUri
+                if (uri.isNullOrBlank()) {
+                    feedbackIsError = true
+                    feedbackNotice = "Chưa thu được âm thanh từ micro. Hãy nói rõ gần micro và thử lại."
+                    return@launch
+                }
+                when (val outcome = onEvaluatePronunciation(question, uri)) {
+                    is SayWordEvalOutcome.Passed -> {
+                        feedbackIsError = false
+                        feedbackNotice = outcome.messageVi
+                        onAnswer(question, true)
+                    }
+                    is SayWordEvalOutcome.Retry -> {
+                        feedbackIsError = true
+                        feedbackNotice = outcome.messageVi
+                    }
+                    SayWordEvalOutcome.FallbackToAsr -> startAsrCheck()
+                }
             }
             return
         }
 
-        val startedLive = audioRecorder.startRecording { level -> micLevel = level }
-        isRecording = true
-        scope.launch {
-            delay(if (startedLive) 2000L else 650L)
-            if (isRecording) {
-                isRecording = false
-                val rec =
-                    if (startedLive) {
-                        withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
-                    } else {
-                        null
-                    }
-                micLevel = 0f
-                val passed =
-                    onEvaluatePronunciation(
-                        question,
-                        rec?.audioUri ?: "file:///tmp/say_the_word.wav",
-                    )
-                onAnswer(question, passed)
+        if (pamAvailable) {
+            val startedLive = audioRecorder.startRecording { level -> micLevel = level }
+            if (!startedLive) {
+                startAsrCheck()
+                return
             }
+            isRecordingAudio = true
+            feedbackIsError = false
+            feedbackNotice = "Đang ghi âm giọng đọc... chạm lại để chấm ngay."
+            scope.launch {
+                delay(2400L)
+                if (isRecordingAudio) {
+                    isRecordingAudio = false
+                    val rec = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
+                    micLevel = 0f
+                    val uri = rec.audioUri
+                    if (uri.isNullOrBlank()) {
+                        feedbackIsError = true
+                        feedbackNotice = "Chưa thu được âm thanh từ micro. Hãy thử đọc lại."
+                        return@launch
+                    }
+                    when (val outcome = onEvaluatePronunciation(question, uri)) {
+                        is SayWordEvalOutcome.Passed -> {
+                            feedbackIsError = false
+                            feedbackNotice = outcome.messageVi
+                            onAnswer(question, true)
+                        }
+                        is SayWordEvalOutcome.Retry -> {
+                            feedbackIsError = true
+                            feedbackNotice = outcome.messageVi
+                        }
+                        SayWordEvalOutcome.FallbackToAsr -> startAsrCheck()
+                    }
+                }
+            }
+        } else {
+            startAsrCheck()
         }
     }
 
     val micPermissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-            startOrFinishSpeech()
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                startOrFinishSpeech()
+            } else {
+                feedbackIsError = true
+                feedbackNotice = "Cần quyền Micro để kiểm tra phát âm của bạn."
+            }
         }
 
     Column(
@@ -952,14 +1087,21 @@ private fun SayTheWordFigmaArena(
             )
         }
 
-        if (isRecording) {
+        if (isListeningAny) {
+            val liveText =
+                speechState.partialTranscript.takeIf { it.isNotBlank() }
+                    ?: "Đang lắng nghe giọng đọc của bạn..."
             WordwayPillTag(
-                text = "Đang ghi âm giọng đọc...",
+                text = liveText,
                 icon = WordwayIconGlyph.MIC,
                 background = WordwayColors.HeroPeachBg,
                 contentColor = WordwayColors.ActionOrangePrimary,
                 borderColor = WordwayColors.BrandTangerine,
             )
+        }
+
+        feedbackNotice?.let { msg ->
+            WordwayNoticeBanner(text = msg, isError = feedbackIsError)
         }
 
         Row(
@@ -969,14 +1111,14 @@ private fun SayTheWordFigmaArena(
         ) {
             WordwayTurtleSlowButton(compact = true, onClick = onSpeak)
             Box(
-                modifier = Modifier.scale(if (isRecording) 1f + micLevel * 0.14f else 1f),
+                modifier = Modifier.scale(if (isListeningAny) 1f + liveLevel * 0.14f else 1f),
                 contentAlignment = Alignment.Center,
             ) {
                 WordwayPulsingOrb(
                     glyph = WordwayIconGlyph.MIC,
                     isPulsing = true,
                     onClick = {
-                        if (isRecording) {
+                        if (isListeningAny) {
                             startOrFinishSpeech()
                         } else if (
                             audioRecorder.hasMicrophoneHardware() &&
@@ -995,10 +1137,310 @@ private fun SayTheWordFigmaArena(
                 text = "Bỏ qua",
                 selected = false,
                 unselectedBg = WordwayColors.SunGoldSoft,
-                onClick = onSkip,
+                onClick = {
+                    audioRecorder.cancelAndRelease()
+                    speechRecognizer.cancel()
+                    isRecordingAudio = false
+                    onSkip()
+                },
+            )
+        }
+
+        if (feedbackIsError) {
+            WordwayGhostButton(
+                text = "Đánh dấu cần ôn thêm & sang từ tiếp",
+                onClick = { onAnswer(question, false) },
             )
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LetterScrambleArena(
+    question: MinigameQuestion,
+    onSpeak: () -> Unit,
+    onAnswer: (MinigameQuestion, Boolean) -> Unit,
+    onSkip: () -> Unit,
+) {
+    val letters =
+        remember(question.targetCardId, question.scrambledLetters) {
+            if (question.scrambledLetters.isNotEmpty()) {
+                question.scrambledLetters
+            } else {
+                question.targetTerm.filter { !it.isWhitespace() }.map { it.toString() }
+            }
+        }
+    val expectedChars =
+        remember(question.targetTerm) {
+            question.targetTerm.filter { !it.isWhitespace() }.map { it.toString() }
+        }
+    var selectedIndices by remember(question.targetCardId) { mutableStateOf<List<Int>>(emptyList()) }
+    var wrongShakeNotice by remember(question.targetCardId) { mutableStateOf<String?>(null) }
+
+    val assembled = selectedIndices.joinToString(separator = "") { letters[it] }
+    val isFull = selectedIndices.size == expectedChars.size && expectedChars.isNotEmpty()
+
+    WordwayCard(
+        cornerRadius = 24.dp,
+        containerColor = WordwayColors.SurfaceElevated,
+        borderColor = WordwayColors.BorderTonal,
+        lipColor = WordwayColors.BlobPeach,
+        contentPadding = PaddingValues(18.dp),
+        showBottomLip = true,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    WordwayText(
+                        text = "Xếp chữ cho nghĩa",
+                        style = WordwayDesign.typography.labelChip,
+                        color = WordwayColors.InkSecondary,
+                    )
+                    WordwayText(
+                        text = question.targetSense,
+                        style = WordwayDesign.typography.headlineSmall,
+                        color = WordwayColors.InkPrimary,
+                    )
+                }
+                WordwayIconButton(
+                    glyph = WordwayIconGlyph.SPEAKER,
+                    size = 42.dp,
+                    cornerRadius = 21.dp,
+                    faceColor = WordwayColors.HeroPeachBg,
+                    borderColor = WordwayColors.BorderTonal,
+                    lipColor = WordwayColors.BlobPeach,
+                    tint = WordwayColors.ActionOrangePrimary,
+                    contentDescription = "Nghe gợi ý phát âm",
+                    onClick = onSpeak,
+                )
+            }
+
+            if (question.photoUri != null) {
+                WordwayPhotoVisual(
+                    photoUri = question.photoUri,
+                    label = question.targetSense,
+                    modifier = Modifier.fillMaxWidth().height(110.dp),
+                    cornerRadius = 16.dp,
+                )
+            }
+
+            // Answer slots (tap a filled slot to return its tile to the bank)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                expectedChars.indices.forEach { slotIndex ->
+                    val pickedTileIdx = selectedIndices.getOrNull(slotIndex)
+                    val charText = pickedTileIdx?.let { letters[it].uppercase() } ?: ""
+                    val filled = pickedTileIdx != null
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(width = 42.dp, height = 46.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (filled) WordwayColors.HeroPeachBg else WordwayColors.CanvasCream,
+                                ).border(
+                                    width = if (filled) 2.dp else 1.5.dp,
+                                    color =
+                                        if (filled) {
+                                            WordwayColors.ActionOrangePrimary
+                                        } else {
+                                            WordwayColors.BorderCrisp
+                                        },
+                                    shape = RoundedCornerShape(14.dp),
+                                ).clickable(enabled = filled) {
+                                    wrongShakeNotice = null
+                                    selectedIndices = selectedIndices.filterIndexed { i, _ -> i != slotIndex }
+                                },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WordwayText(
+                            text = charText,
+                            style = WordwayDesign.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = WordwayColors.ActionOrangeInk,
+                        )
+                    }
+                }
+            }
+
+            wrongShakeNotice?.let { msg ->
+                WordwayNoticeBanner(text = msg, isError = true)
+            }
+
+            // Scrambled letter tile bank (tap tile to place into next open slot)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                letters.forEachIndexed { tileIdx, letter ->
+                    val used = tileIdx in selectedIndices
+                    val tileShape = RoundedCornerShape(14.dp)
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(width = 44.dp, height = 48.dp)
+                                .alpha(if (used) 0.25f else 1f)
+                                .clickable(enabled = !used && selectedIndices.size < expectedChars.size) {
+                                    wrongShakeNotice = null
+                                    selectedIndices = selectedIndices + tileIdx
+                                },
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .matchParentSize()
+                                    .padding(top = 3.dp)
+                                    .clip(tileShape)
+                                    .background(WordwayColors.BrandTangerineLip),
+                        )
+                        Box(
+                            modifier =
+                                Modifier
+                                    .matchParentSize()
+                                    .padding(bottom = 3.dp)
+                                    .clip(tileShape)
+                                    .background(WordwayColors.BrandTangerine)
+                                    .border(1.5.dp, WordwayColors.BrandTangerineBorder, tileShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            WordwayText(
+                                text = letter.uppercase(),
+                                style = WordwayDesign.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WordwayColors.InkPrimary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Utility actions: Hint 1 letter · Backspace · Reset
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                WordwayTonalChip(
+                    text = "Gợi ý 1 chữ",
+                    icon = WordwayIconGlyph.HINT,
+                    unselectedBg = WordwayColors.SunGoldSoft,
+                    onClick = {
+                        wrongShakeNotice = null
+                        // Keep only the correct prefix, then place the next right letter
+                        val correctPrefix = mutableListOf<Int>()
+                        for (pos in selectedIndices.indices) {
+                            val idx = selectedIndices[pos]
+                            if (pos < expectedChars.size &&
+                                letters[idx].equals(expectedChars[pos], ignoreCase = true)
+                            ) {
+                                correctPrefix.add(idx)
+                            } else {
+                                break
+                            }
+                        }
+                        val nextPos = correctPrefix.size
+                        if (nextPos < expectedChars.size) {
+                            val needed = expectedChars[nextPos]
+                            val matchTile =
+                                letters.indices.firstOrNull { i ->
+                                    i !in correctPrefix && letters[i].equals(needed, ignoreCase = true)
+                                }
+                            if (matchTile != null) {
+                                correctPrefix.add(matchTile)
+                            }
+                        }
+                        selectedIndices = correctPrefix
+                    },
+                )
+                WordwayTonalChip(
+                    text = "Xóa 1",
+                    onClick = {
+                        if (selectedIndices.isNotEmpty()) {
+                            wrongShakeNotice = null
+                            selectedIndices = selectedIndices.dropLast(1)
+                        }
+                    },
+                )
+                WordwayTonalChip(
+                    text = "Xếp lại",
+                    onClick = {
+                        wrongShakeNotice = null
+                        selectedIndices = emptyList()
+                    },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                WordwayPrimaryButton(
+                    text = "Kiểm tra",
+                    icon = WordwayIconGlyph.CHECK,
+                    tone = WordwayButtonTone.SUCCESS,
+                    enabled = isFull,
+                    compact = true,
+                    modifier = Modifier.weight(1.4f),
+                    onClick = {
+                        val expectedJoined = expectedChars.joinToString(separator = "")
+                        val isMatch = assembled.equals(expectedJoined, ignoreCase = true)
+                        if (isMatch) {
+                            onAnswer(question, true)
+                        } else {
+                            onAnswer(question, false)
+                        }
+                    },
+                )
+                WordwaySecondaryButton(
+                    text = "Bỏ qua",
+                    compact = true,
+                    modifier = Modifier.weight(0.75f),
+                    onClick = onSkip,
+                )
+            }
+        }
+    }
+}
+
+private fun speechLocaleTagFor(language: TargetLanguage): String =
+    when (language) {
+        TargetLanguage.EN -> "en-US"
+        TargetLanguage.JA -> "ja-JP"
+        TargetLanguage.KO -> "ko-KR"
+        TargetLanguage.ZH -> "zh-CN"
+        TargetLanguage.FR -> "fr-FR"
+    }
+
+private fun transcriptMatchesTargetTerm(
+    transcript: String,
+    targetTerm: String,
+): Boolean {
+    val normalize: (String) -> String = { raw ->
+        raw
+            .lowercase()
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+    val spoken = normalize(transcript)
+    val expected = normalize(targetTerm)
+    if (spoken.isEmpty() || expected.isEmpty()) return false
+    if (spoken == expected) return true
+    if (spoken.replace(" ", "") == expected.replace(" ", "")) return true
+    val spokenWords = spoken.split(" ")
+    return expected in spokenWords || spoken.contains(expected)
 }
 
 /**

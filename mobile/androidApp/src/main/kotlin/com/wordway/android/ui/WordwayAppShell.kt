@@ -264,6 +264,7 @@ fun WordwayAppShell(
                                         viewModel = viewModel,
                                         ttsOrchestrator = ttsOrchestrator,
                                         audioRecorder = audioRecorder,
+                                        speechRecognizer = speechRecognizer,
                                         onImmersiveChanged = { isPlayImmersive = it },
                                     )
                                 WordwayNavTab.MOMENTS ->
