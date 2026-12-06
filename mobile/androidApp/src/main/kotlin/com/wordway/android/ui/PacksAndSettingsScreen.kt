@@ -1,5 +1,7 @@
 package com.wordway.android.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -26,8 +28,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wordway.android.BuildConfig
 import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.shared.contracts.ModelPackTier
 import com.wordway.shared.core.ConsentDecision
@@ -60,13 +64,40 @@ fun PacksAndSettingsScreen(
     onNavigateBack: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val ttsPrefs by ttsOrchestrator.preferences.collectAsState()
     val transferMetricsByPackId by modelPackDownloader.transferMetrics.collectAsState()
     val allowCellularDownload by modelPackDownloader.allowCellularDownload.collectAsState()
     var showCloudConsentDialog by remember { mutableStateOf(false) }
+    var showOssLicensesSheet by remember { mutableStateOf(false) }
     var benchmarkingPackId by remember { mutableStateOf<String?>(null) }
     var benchmarkNotice by remember { mutableStateOf<String?>(null) }
     val activeCoreDescriptor = viewModel.activeCoreModelPackDescriptor()
+    val visibleModelPacks =
+        remember(uiState.modelPackCatalog) {
+            uiState.modelPackCatalog.filter { ModelPackCatalog.isVisibleInV1Release(it.descriptor) }
+        }
+    val ossNoticeText =
+        remember(context) {
+            runCatching {
+                context.assets
+                    .open("THIRD_PARTY_NOTICE.txt")
+                    .bufferedReader()
+                    .use { it.readText() }
+            }.getOrElse {
+                "Wordway sử dụng Gemma 4 (Apache 2.0), Google AI Edge LiteRT-LM (Apache 2.0), " +
+                    "Kotlin Multiplatform, Jetpack Compose, SQLDelight, Nunito & Be Vietnam Pro (SIL OFL 1.1)."
+            }
+        }
+
+    fun openExternalUrl(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
+            context.startActivity(intent)
+        }
+    }
 
     fun triggerBenchmark(packId: String) {
         if (benchmarkingPackId != null) return
@@ -293,24 +324,34 @@ fun PacksAndSettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         WordwayTonalChip(
                             text = "Ngoại tuyến (trên máy)",
-                            selected = uiState.processingMode == ProcessingMode.OFFLINE,
+                            selected = uiState.processingMode == ProcessingMode.OFFLINE || !isCloudConfigured,
                             selectedBg = WordwayColors.ActionGreenSoft,
                             selectedInk = WordwayColors.PamGoodInk,
                             onClick = { viewModel.selectProcessingMode(ProcessingMode.OFFLINE) },
                         )
-                        WordwayTonalChip(
-                            text = "AI đám mây",
-                            selected = uiState.processingMode == ProcessingMode.CLOUD,
-                            onClick = {
-                                if (uiState.isCloudConsentActive) {
-                                    viewModel.selectProcessingMode(ProcessingMode.CLOUD)
-                                } else {
-                                    showCloudConsentDialog = true
-                                }
-                            },
-                        )
+                        if (isCloudConfigured) {
+                            WordwayTonalChip(
+                                text = "AI đám mây",
+                                selected = uiState.processingMode == ProcessingMode.CLOUD,
+                                onClick = {
+                                    if (uiState.isCloudConsentActive) {
+                                        viewModel.selectProcessingMode(ProcessingMode.CLOUD)
+                                    } else {
+                                        showCloudConsentDialog = true
+                                    }
+                                },
+                            )
+                        }
                     }
-                    if (uiState.isCloudConsentActive) {
+                    if (!isCloudConfigured) {
+                        WordwayText(
+                            text =
+                                "Bản phát hành ngoại tuyến ưu tiên quyền riêng tư: " +
+                                    "mọi ảnh và giọng nói được xử lý trực tiếp trên máy.",
+                            style = WordwayDesign.typography.bodySmall,
+                            color = WordwayColors.InkSecondary,
+                        )
+                    } else if (uiState.isCloudConsentActive) {
                         WordwayGhostButton(
                             text = "Tắt AI đám mây & chỉ dùng ngoại tuyến",
                             isDanger = true,
@@ -354,12 +395,12 @@ fun PacksAndSettingsScreen(
 
             item {
                 WordwayText(
-                    text = "Gói học ngoại tuyến",
+                    text = "Mô hình AI ngoại tuyến (Gemma 4)",
                     style = WordwayDesign.typography.titleLarge,
                 )
             }
 
-            items(uiState.modelPackCatalog, key = { it.descriptor.id }) { entry ->
+            items(visibleModelPacks, key = { it.descriptor.id }) { entry ->
                 val desc = entry.descriptor
                 val sizeMb = desc.sizeBytes / (1024L * 1024L)
                 val metrics = transferMetricsByPackId[desc.id]
@@ -612,6 +653,80 @@ fun PacksAndSettingsScreen(
                     }
                 }
             }
+
+            item {
+                WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WordwayText(
+                            text = "Thông tin & Pháp lý",
+                            style = WordwayDesign.typography.titleMedium,
+                        )
+                        WordwayPillTag(
+                            text = "v${BuildConfig.WORDWAY_APP_VERSION}",
+                            background = WordwayColors.SurfaceTonal,
+                            contentColor = WordwayColors.InkSecondary,
+                            borderColor = null,
+                        )
+                    }
+                    WordwayText(
+                        text =
+                            "Phản hồi AI và chấm phát âm là công cụ hỗ trợ học tập, " +
+                                "không thay thế chứng chỉ ngoại ngữ chính thức.",
+                        style = WordwayDesign.typography.bodySmall,
+                        color = WordwayColors.InkSecondary,
+                    )
+                    WordwaySecondaryButton(
+                        text = "Giấy phép mã nguồn mở & Mô hình",
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { showOssLicensesSheet = true },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        WordwayGhostButton(
+                            text = "Chính sách bảo mật",
+                            onClick = { openExternalUrl(BuildConfig.WORDWAY_PRIVACY_POLICY_URL) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        WordwayGhostButton(
+                            text = "Điều khoản sử dụng",
+                            onClick = { openExternalUrl(BuildConfig.WORDWAY_TERMS_URL) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showOssLicensesSheet) {
+        WordwayBottomSheet(
+            title = "Giấy phép mã nguồn mở",
+            subtitle = "Gemma 4, LiteRT-LM, thư viện mã nguồn mở & bộ chữ",
+            onDismissRequest = { showOssLicensesSheet = false },
+            badgeIcon = WordwayIconGlyph.LIBRARY,
+            headerTint = WordwayColors.HeroMintBg,
+            footer = {
+                WordwayPrimaryButton(
+                    text = "Đóng",
+                    tone = WordwayButtonTone.TANGERINE,
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { showOssLicensesSheet = false },
+                )
+            },
+        ) {
+            WordwayText(
+                text = ossNoticeText,
+                style = WordwayDesign.typography.bodySmall,
+                color = WordwayColors.InkPrimary,
+            )
         }
     }
 

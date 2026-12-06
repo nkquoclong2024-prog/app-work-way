@@ -1857,8 +1857,17 @@ struct PacksSettingsTabView: View {
     var showBackButton: Bool = true
     var onBack: () -> Void = {}
     @State private var showCloudConsentDialog: Bool = false
+    @State private var showOssLicensesSheet: Bool = false
     @State private var benchmarkingPackId: String? = nil
     @State private var benchmarkNotice: String? = nil
+
+    private var ossNoticeText: String {
+        if let url = Bundle.main.url(forResource: "THIRD_PARTY_NOTICE", withExtension: "txt"),
+           let text = try? String(contentsOf: url, encoding: .utf8) {
+            return text
+        }
+        return "Wordway sử dụng Gemma 4 (Apache 2.0), Google AI Edge LiteRT-LM (Apache 2.0), Kotlin Multiplatform, SQLDelight, SKIE, Nunito & Be Vietnam Pro (SIL OFL 1.1)."
+    }
 
     private func triggerBenchmark(packId: String) {
         guard benchmarkingPackId == nil else { return }
@@ -1961,22 +1970,29 @@ struct PacksSettingsTabView: View {
                         HStack(spacing: 8) {
                             WordwayTonalChip(
                                 text: "Ngoại tuyến (trên máy)",
-                                selected: store.uiState.processingMode == ProcessingMode.offline,
+                                selected: store.uiState.processingMode == ProcessingMode.offline || !store.endpointConfig.isCloudEnabled,
                                 selectedBg: WordwayColors.actionGreenSoft,
                                 selectedInk: WordwayColors.pamGoodInk
                             ) {
                                 store.viewModel.selectProcessingMode(mode: ProcessingMode.offline)
                             }
-                            WordwayTonalChip(
-                                text: "AI đám mây",
-                                selected: store.uiState.processingMode == ProcessingMode.cloud
-                            ) {
-                                if store.uiState.isCloudConsentActive {
-                                    store.viewModel.selectProcessingMode(mode: ProcessingMode.cloud)
-                                } else {
-                                    showCloudConsentDialog = true
+                            if store.endpointConfig.isCloudEnabled {
+                                WordwayTonalChip(
+                                    text: "AI đám mây",
+                                    selected: store.uiState.processingMode == ProcessingMode.cloud
+                                ) {
+                                    if store.uiState.isCloudConsentActive {
+                                        store.viewModel.selectProcessingMode(mode: ProcessingMode.cloud)
+                                    } else {
+                                        showCloudConsentDialog = true
+                                    }
                                 }
                             }
+                        }
+                        if !store.endpointConfig.isCloudEnabled {
+                            Text("Bản phát hành ngoại tuyến ưu tiên quyền riêng tư: mọi ảnh và giọng nói được xử lý trực tiếp trên máy.")
+                                .font(WordwayFonts.bodySmall)
+                                .foregroundColor(WordwayColors.inkSecondary)
                         }
                     }
 
@@ -1986,8 +2002,67 @@ struct PacksSettingsTabView: View {
                         benchmarkingPackId: benchmarkingPackId,
                         onRunBenchmark: { packId in triggerBenchmark(packId: packId) }
                     )
+
+                    WordwayCard(cornerRadius: 20, padding: 16) {
+                        HStack {
+                            Text("Thông tin & Pháp lý").font(WordwayFonts.titleMedium)
+                            Spacer()
+                            WordwayPillTag(
+                                text: "v\(store.endpointConfig.appVersion)",
+                                background: WordwayColors.surfaceTonal,
+                                foreground: WordwayColors.inkSecondary,
+                                borderColor: nil
+                            )
+                        }
+                        Text("Phản hồi AI và chấm phát âm là công cụ hỗ trợ học tập, không thay thế chứng chỉ ngoại ngữ chính thức.")
+                            .font(WordwayFonts.bodySmall)
+                            .foregroundColor(WordwayColors.inkSecondary)
+                        WordwaySecondaryButton(text: "Giấy phép mã nguồn mở & Mô hình", compact: true) {
+                            showOssLicensesSheet = true
+                        }
+                        HStack(spacing: 12) {
+                            if let privacyUrl = URL(string: WordwayEndpointConfig.privacyPolicyUrl()) {
+                                Link("Chính sách bảo mật", destination: privacyUrl)
+                                    .font(WordwayFonts.labelChip)
+                                    .foregroundColor(WordwayColors.actionOrangePrimary)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            if let termsUrl = URL(string: WordwayEndpointConfig.termsUrl()) {
+                                Link("Điều khoản sử dụng", destination: termsUrl)
+                                    .font(WordwayFonts.labelChip)
+                                    .foregroundColor(WordwayColors.actionOrangePrimary)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                    }
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, showBackButton ? 24 : 110)
+            }
+
+            if showOssLicensesSheet {
+                WordwayBottomSheetOverlay(
+                    title: "Giấy phép mã nguồn mở",
+                    subtitle: "Gemma 4, LiteRT-LM, thư viện mã nguồn mở & bộ chữ",
+                    badgeIcon: .library,
+                    headerTint: WordwayColors.heroMintBg,
+                    onDismiss: { showOssLicensesSheet = false }
+                ) {
+                    Text(ossNoticeText)
+                        .font(WordwayFonts.bodySmall)
+                        .foregroundColor(WordwayColors.inkPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } footerContent: {
+                    VStack(spacing: 0) {
+                        WordwayDivider()
+                        WordwayPrimaryButton(text: "Đóng", tone: .tangerine, compact: true) {
+                            showOssLicensesSheet = false
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 14)
+                    }
+                }
             }
 
             if showCloudConsentDialog {
@@ -2057,9 +2132,12 @@ private struct ModelPackSettingsSectionView: View {
                 }
             }
 
-            Text("Gói học ngoại tuyến").font(WordwayFonts.titleLarge)
+            Text("Mô hình AI ngoại tuyến (Gemma 4)").font(WordwayFonts.titleLarge)
 
-            ForEach(store.uiState.modelPackCatalog, id: \.descriptor.id) { entry in
+            let visiblePacks = store.uiState.modelPackCatalog.filter {
+                ModelPackCatalog.shared.isVisibleInV1Release(descriptor: $0.descriptor)
+            }
+            ForEach(visiblePacks, id: \.descriptor.id) { entry in
             let desc = entry.descriptor
             let sizeMb = desc.sizeBytes / (1024 * 1024)
             let metrics = downloader.metricsByPackId[desc.id]

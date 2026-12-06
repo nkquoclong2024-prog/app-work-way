@@ -48,6 +48,8 @@ targets:
           - "*.png"
       - path: WordwayApp/PrivacyInfo.xcprivacy
         buildPhase: resources
+      - path: WordwayApp/THIRD_PARTY_NOTICE.txt
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.wordway.app
