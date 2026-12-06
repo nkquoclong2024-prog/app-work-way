@@ -408,6 +408,8 @@ struct WordwayTextField: View {
     let label: String
     var placeholder: String = ""
     @Binding var text: String
+    var leadingIcon: WordwayIconGlyph? = nil
+    var clearable: Bool = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -417,22 +419,42 @@ struct WordwayTextField: View {
                     .font(WordwayFonts.labelChip)
                     .foregroundColor(isFocused ? WordwayColors.actionOrangePrimary : WordwayColors.inkSecondary)
             }
-            TextField(placeholder, text: $text)
-                .font(WordwayFonts.bodyLarge)
-                .foregroundColor(WordwayColors.inkPrimary)
-                .tint(WordwayColors.actionOrangePrimary)
-                .focused($isFocused)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 13)
-                .background(isFocused ? WordwayColors.surfaceTonal.opacity(0.45) : WordwayColors.surfaceElevated)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(
-                            isFocused ? WordwayColors.actionOrangePrimary : WordwayColors.borderInputRest,
-                            lineWidth: isFocused ? 2 : 1.5
-                        )
-                )
+            HStack(spacing: 10) {
+                if let leadingIcon {
+                    WordwayIcon(
+                        glyph: leadingIcon,
+                        tint: isFocused ? WordwayColors.actionOrangePrimary : WordwayColors.inkTertiary,
+                        size: 18
+                    )
+                }
+                TextField(placeholder, text: $text)
+                    .font(WordwayFonts.bodyLarge)
+                    .foregroundColor(WordwayColors.inkPrimary)
+                    .tint(WordwayColors.actionOrangePrimary)
+                    .focused($isFocused)
+                if clearable && !text.isEmpty {
+                    Button {
+                        text = ""
+                    } label: {
+                        WordwayIcon(glyph: .close, tint: WordwayColors.inkSecondary, size: 13)
+                            .frame(width: 28, height: 28)
+                            .background(WordwayColors.surfaceMuted)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(isFocused ? WordwayColors.surfaceTonal.opacity(0.45) : WordwayColors.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(
+                        isFocused ? WordwayColors.actionOrangePrimary : WordwayColors.borderInputRest,
+                        lineWidth: isFocused ? 2 : 1.5
+                    )
+            )
         }
     }
 }

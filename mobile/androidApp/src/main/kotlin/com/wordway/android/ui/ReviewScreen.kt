@@ -5,12 +5,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.shared.contracts.Band
@@ -60,12 +63,14 @@ fun ReviewScreen(
     ttsOrchestrator: TtsOrchestrator,
     audioRecorder: AndroidAudioRecorder,
     onOpenCamera: () -> Unit = {},
+    onOpenCreateCard: () -> Unit = {},
     onOpenPlay: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var refreshNonce by remember { mutableIntStateOf(0) }
     var reviewedInSession by remember { mutableIntStateOf(0) }
     var revealed by remember { mutableStateOf(false) }
+    var showOfflineWordCheck by remember { mutableStateOf(false) }
     var activePhotoCue by remember { mutableStateOf<CardPhoto?>(null) }
     var spokenWordCheck by remember { mutableStateOf("") }
     var pronunciationBandFeedback by remember { mutableStateOf<PronunciationFeedback.BandEvaluated?>(null) }
@@ -200,6 +205,7 @@ fun ReviewScreen(
 
     LaunchedEffect(currentCard?.id) {
         revealed = false
+        showOfflineWordCheck = false
         spokenWordCheck = ""
         pronunciationBandFeedback = null
         pronunciationNotice = null
@@ -214,221 +220,365 @@ fun ReviewScreen(
 
     var celebrationNonce by remember { mutableIntStateOf(0) }
 
-    Box(modifier = Modifier.fillMaxSize().background(WordwayColors.CanvasCream)) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 116.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (currentCard != null || reviewedInSession > 0) {
+    fun speakCurrentTerm(
+        term: String,
+        slow: Boolean,
+    ) {
+        val lang =
+            uiState.activeTrack?.targetLanguage?.isoCode?.let {
+                LanguageCode.fromIsoCode(it)
+            } ?: LanguageCode.EN
+        scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
+        if (currentCard == null) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 116.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (reviewedInSession > 0) {
+                    item {
                         WordwayProgressBar(
-                            progress =
-                                if (currentCard == null) {
-                                    1f
-                                } else {
-                                    reviewedInSession.toFloat() / totalInSession.toFloat()
-                                },
+                            progress = 1f,
                             fillColor = WordwayColors.ActionGreenPrimary,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        WordwayPillTag(
-                            text = "Đến hạn: ${queue.size} thẻ",
-                            background = WordwayColors.SurfaceTonal,
-                            contentColor = WordwayColors.ActionOrangeInk,
-                        )
-                        WordwayPillTag(
-                            text = "Chuỗi ${uiState.streakCount} ngày",
-                            icon = WordwayIconGlyph.STAR,
-                            background = WordwayColors.ActionGreenSoft,
-                            contentColor = WordwayColors.PamGoodInk,
-                            borderColor = null,
+                            height = 10.dp,
                         )
                     }
                 }
-            }
-
-            if (currentCard == null) {
                 item {
-                    WordwayCard(
-                        cornerRadius = 26.dp,
-                        containerColor = WordwayColors.HeroPeachBg,
-                        borderColor = WordwayColors.BorderTonal,
-                        lipColor = WordwayColors.BlobPeach,
-                        contentPadding = PaddingValues(24.dp),
-                        showBottomLip = true,
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                    if (uiState.savedCardCount == 0) {
+                        // Honest empty state when learner has no cards yet
+                        WordwayCard(
+                            cornerRadius = 26.dp,
+                            containerColor = WordwayColors.HeroPeachBg,
+                            borderColor = WordwayColors.BorderTonal,
+                            lipColor = WordwayColors.BlobPeach,
+                            contentPadding = PaddingValues(24.dp),
+                            showBottomLip = true,
                         ) {
-                            WordwayMascotView(
-                                pose = WordwayMascotPose.CELEBRATE,
-                                height = 122.dp,
-                                animated = true,
-                                showShadow = true,
-                                showSparkles = false,
-                            )
-                            WordwayText(
-                                text = "Bạn đã ôn xong thẻ hôm nay!",
-                                style = WordwayDesign.typography.headlineSmall,
-                            )
-                            WordwayText(
-                                text = "Chụp thêm đồ vật bằng camera hoặc chơi minigame để giữ nhịp học nhé.",
-                                style = WordwayDesign.typography.bodyMedium,
-                                color = WordwayColors.InkSecondary,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            )
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                WordwayPrimaryButton(
-                                    text = "Mở camera",
-                                    icon = WordwayIconGlyph.CAMERA,
-                                    onClick = onOpenCamera,
-                                    tone = WordwayButtonTone.BURNT_ORANGE,
-                                    compact = true,
-                                    modifier = Modifier.weight(1f),
+                                WordwayMascotView(
+                                    pose = WordwayMascotPose.BOOK,
+                                    height = 116.dp,
+                                    animated = true,
+                                    showShadow = true,
+                                    showSparkles = false,
                                 )
-                                WordwaySecondaryButton(
-                                    text = "Chơi game",
-                                    icon = WordwayIconGlyph.GAMEPAD,
-                                    onClick = onOpenPlay,
-                                    compact = true,
-                                    modifier = Modifier.weight(1f),
+                                WordwayText(
+                                    text = "Chưa có thẻ để ôn tập",
+                                    style = WordwayDesign.typography.headlineSmall,
+                                    textAlign = TextAlign.Center,
                                 )
+                                WordwayText(
+                                    text =
+                                        "Chụp đồ vật bằng Camera hoặc tạo thẻ mới để bắt đầu lịch ôn tập giãn cách.",
+                                    style = WordwayDesign.typography.bodyMedium,
+                                    color = WordwayColors.InkSecondary,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    WordwayPrimaryButton(
+                                        text = "Mở camera",
+                                        icon = WordwayIconGlyph.CAMERA,
+                                        onClick = onOpenCamera,
+                                        tone = WordwayButtonTone.BURNT_ORANGE,
+                                        compact = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    WordwaySecondaryButton(
+                                        text = "Tạo thẻ",
+                                        icon = WordwayIconGlyph.PLUS,
+                                        onClick = onOpenCreateCard,
+                                        compact = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        WordwayCard(
+                            cornerRadius = 26.dp,
+                            containerColor = WordwayColors.HeroMintBg,
+                            borderColor = WordwayColors.ActionGreenPrimary.copy(alpha = 0.30f),
+                            lipColor = WordwayColors.BlobSage,
+                            contentPadding = PaddingValues(24.dp),
+                            showBottomLip = true,
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                WordwayMascotView(
+                                    pose = WordwayMascotPose.CELEBRATE,
+                                    height = 122.dp,
+                                    animated = true,
+                                    showShadow = true,
+                                    showSparkles = false,
+                                )
+                                WordwayText(
+                                    text = "Bạn đã ôn xong thẻ hôm nay!",
+                                    style = WordwayDesign.typography.headlineSmall,
+                                    textAlign = TextAlign.Center,
+                                )
+                                WordwayText(
+                                    text =
+                                        if (reviewedInSession > 0) {
+                                            "Bạn vừa hoàn thành $reviewedInSession thẻ. Hẹn gặp lại ở lượt ôn tiếp theo."
+                                        } else {
+                                            "Hiện chưa có thẻ nào đến hạn. Chụp thêm từ mới hoặc chơi trò chơi ôn từ nhé."
+                                        },
+                                    style = WordwayDesign.typography.bodyMedium,
+                                    color = WordwayColors.InkSecondary,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    WordwayPrimaryButton(
+                                        text = "Mở camera",
+                                        icon = WordwayIconGlyph.CAMERA,
+                                        onClick = onOpenCamera,
+                                        tone = WordwayButtonTone.BURNT_ORANGE,
+                                        compact = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    WordwaySecondaryButton(
+                                        text = "Chơi game",
+                                        icon = WordwayIconGlyph.GAMEPAD,
+                                        onClick = onOpenPlay,
+                                        compact = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            } else {
-                item {
-                    WordwayCard(
-                        cornerRadius = 28.dp,
-                        contentPadding = PaddingValues(20.dp),
-                        showBottomLip = true,
-                        lipDepth = 5.dp,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Slim session progress strip
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WordwayText(
+                        text = "$reviewedInSession/$totalInSession",
+                        style = WordwayDesign.typography.labelChip,
+                        color = WordwayColors.InkSecondary,
+                    )
+                    WordwayProgressBar(
+                        progress = reviewedInSession.toFloat() / totalInSession.toFloat(),
+                        fillColor = WordwayColors.ActionGreenPrimary,
+                        height = 10.dp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    WordwayText(
+                        text = "Còn ${queue.size}",
+                        style = WordwayDesign.typography.labelChip,
+                        color = WordwayColors.ActionOrangeInk,
+                    )
+                }
+
+                // Scrollable flashcard stage
+                val hasCardPhoto = !activePhotoCue?.uri.isNullOrBlank()
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    item {
+                        WordwayCard(
+                            cornerRadius = 26.dp,
+                            contentPadding = PaddingValues(20.dp),
+                            showBottomLip = true,
+                            lipDepth = 4.dp,
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (!revealed && !hasCardPhoto) {
+                                            Modifier.defaultMinSize(minHeight = 256.dp)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ).clickable(enabled = !revealed) { revealed = true },
                         ) {
-                            WordwayPillTag(
-                                text = currentCard.topic?.name ?: "Ôn tập",
-                                background = WordwayColors.SurfaceTonal,
-                                contentColor = WordwayColors.ActionOrangeInk,
-                            )
-                            val masteryVi =
-                                when (currentCard.mastery.name) {
-                                    "MASTERED" -> "Đã nhớ"
-                                    "LEARNING" -> "Đang học"
-                                    else -> "Mới"
-                                }
-                            WordwayPillTag(
-                                text = masteryVi,
-                                background = WordwayColors.ActionGreenSoft,
-                                contentColor = WordwayColors.PamGoodInk,
-                                borderColor = null,
-                            )
-                        }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                WordwayPillTag(
+                                    text = currentCard.topic?.name ?: "Ôn tập",
+                                    background = WordwayColors.SurfaceTonal,
+                                    contentColor = WordwayColors.ActionOrangeInk,
+                                    borderColor = null,
+                                )
+                                val masteryVi =
+                                    when (currentCard.mastery.name) {
+                                        "MASTERED" -> "Đã nhớ"
+                                        "LEARNING" -> "Đang học"
+                                        else -> "Mới"
+                                    }
+                                WordwayPillTag(
+                                    text = masteryVi,
+                                    background = WordwayColors.ActionGreenSoft,
+                                    contentColor = WordwayColors.PamGoodInk,
+                                    borderColor = null,
+                                )
+                            }
 
-                        WordwayPhotoVisual(
-                            photoUri = activePhotoCue?.uri,
-                            label = "Ảnh gợi nhớ ngữ cảnh",
-                            modifier = Modifier.fillMaxWidth().height(184.dp),
-                            cornerRadius = 16.dp,
-                        )
+                            if (hasCardPhoto) {
+                                WordwayPhotoVisual(
+                                    photoUri = activePhotoCue?.uri,
+                                    label = currentCard.term,
+                                    modifier = Modifier.fillMaxWidth().height(176.dp),
+                                    cornerRadius = 16.dp,
+                                )
+                            }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            WordwayText(
-                                text = currentCard.term,
-                                style = WordwayDesign.typography.headlineLarge,
-                            )
-                            if (revealed) {
-                                currentCard.phonetic?.takeIf { it.isNotBlank() }?.let { phonetic ->
+                            if (!revealed && !hasCardPhoto) {
+                                Column(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 22.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
                                     WordwayText(
-                                        text = phonetic,
-                                        style = WordwayDesign.typography.bodyMedium,
+                                        text = currentCard.term,
+                                        style = WordwayDesign.typography.displayMetric,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        WordwayIconButton(
+                                            glyph = WordwayIconGlyph.SPEAKER,
+                                            size = 46.dp,
+                                            cornerRadius = 15.dp,
+                                            faceColor = WordwayColors.SurfaceTonal,
+                                            borderColor = WordwayColors.BorderTonal,
+                                            lipColor = WordwayColors.BorderCrisp,
+                                            tint = WordwayColors.ActionOrangeInk,
+                                            contentDescription = "Nghe mẫu",
+                                            onClick = { speakCurrentTerm(currentCard.term, slow = false) },
+                                        )
+                                        WordwayTurtleSlowButton(
+                                            compact = true,
+                                            onClick = { speakCurrentTerm(currentCard.term, slow = true) },
+                                        )
+                                    }
+                                }
+                                WordwayText(
+                                    text = "Chạm vào thẻ để xem đáp án",
+                                    style = WordwayDesign.typography.bodySmall,
+                                    color = WordwayColors.InkTertiary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        WordwayText(
+                                            text = currentCard.term,
+                                            style = WordwayDesign.typography.headlineLarge,
+                                        )
+                                        if (revealed) {
+                                            currentCard.phonetic?.takeIf { it.isNotBlank() }?.let { phonetic ->
+                                                WordwayText(
+                                                    text = phonetic,
+                                                    style = WordwayDesign.typography.bodyMedium,
+                                                    color = WordwayColors.InkTertiary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        WordwayIconButton(
+                                            glyph = WordwayIconGlyph.SPEAKER,
+                                            size = 44.dp,
+                                            cornerRadius = 14.dp,
+                                            faceColor = WordwayColors.SurfaceTonal,
+                                            borderColor = WordwayColors.BorderTonal,
+                                            lipColor = WordwayColors.BorderCrisp,
+                                            tint = WordwayColors.ActionOrangeInk,
+                                            contentDescription = "Nghe mẫu",
+                                            onClick = { speakCurrentTerm(currentCard.term, slow = false) },
+                                        )
+                                        WordwayTurtleSlowButton(
+                                            compact = true,
+                                            onClick = { speakCurrentTerm(currentCard.term, slow = true) },
+                                        )
+                                    }
+                                }
+
+                                if (!revealed) {
+                                    WordwayText(
+                                        text = "Chạm vào thẻ để xem đáp án",
+                                        style = WordwayDesign.typography.bodySmall,
                                         color = WordwayColors.InkTertiary,
                                     )
                                 }
                             }
-                        }
 
-                        if (!revealed) {
-                            WordwayPrimaryButton(
-                                text = "Hiện nghĩa và câu ví dụ",
-                                onClick = { revealed = true },
-                                tone = WordwayButtonTone.TANGERINE,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else {
-                            Column(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(WordwayColors.CanvasCream)
-                                        .border(1.5.dp, WordwayColors.BorderCrisp, RoundedCornerShape(16.dp))
-                                        .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                WordwayText(
-                                    text = currentCard.sense.orEmpty(),
-                                    style = WordwayDesign.typography.titleLarge,
-                                )
-                                currentCard.example?.let { example ->
+                            if (revealed) {
+                                WordwayDivider()
+                                Column(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(WordwayColors.CanvasCream)
+                                            .border(1.dp, WordwayColors.BorderCrisp, RoundedCornerShape(16.dp))
+                                            .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
                                     WordwayText(
-                                        text = example.target,
-                                        style = WordwayDesign.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium,
+                                        text = currentCard.sense.orEmpty(),
+                                        style = WordwayDesign.typography.titleLarge,
                                     )
-                                    WordwayText(
-                                        text = example.native,
-                                        style = WordwayDesign.typography.bodyMedium,
-                                        color = WordwayColors.InkSecondary,
-                                    )
+                                    currentCard.example?.let { example ->
+                                        WordwayText(
+                                            text = example.target,
+                                            style = WordwayDesign.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        WordwayText(
+                                            text = example.native,
+                                            style = WordwayDesign.typography.bodyMedium,
+                                            color = WordwayColors.InkSecondary,
+                                        )
+                                    }
                                 }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                WordwaySecondaryButton(
-                                    text = "Nghe mẫu",
-                                    icon = WordwayIconGlyph.SPEAKER,
-                                    onClick = {
-                                        val lang =
-                                            uiState.activeTrack?.targetLanguage?.isoCode?.let {
-                                                LanguageCode.fromIsoCode(it)
-                                            } ?: LanguageCode.EN
-                                        scope.launch { ttsOrchestrator.speakText(currentCard.term, lang, slow = false) }
-                                    },
-                                    compact = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-
-                                WordwayTurtleSlowButton(
-                                    compact = true,
-                                    onClick = {
-                                        val lang =
-                                            uiState.activeTrack?.targetLanguage?.isoCode?.let {
-                                                LanguageCode.fromIsoCode(it)
-                                            } ?: LanguageCode.EN
-                                        scope.launch { ttsOrchestrator.speakText(currentCard.term, lang, slow = true) }
-                                    },
-                                )
 
                                 if (pronunciationCapability == PronunciationCapability.CALIBRATED_PAM_CLOUD ||
                                     pronunciationCapability == PronunciationCapability.CALIBRATED_PAM_OFFLINE
@@ -437,9 +587,9 @@ fun ReviewScreen(
                                         if (isRecordingPronunciation) {
                                             if (micAmplitude > 0.15f) "Đang thu..." else "Dừng đọc"
                                         } else {
-                                            "Đọc thử"
+                                            "Đọc thử phát âm"
                                         }
-                                    WordwayPrimaryButton(
+                                    WordwaySecondaryButton(
                                         text = recordLabel,
                                         icon = WordwayIconGlyph.MIC,
                                         onClick = {
@@ -455,86 +605,149 @@ fun ReviewScreen(
                                                 startOrFinishPronunciationCapture(currentCard.id)
                                             }
                                         },
-                                        tone =
-                                            if (isRecordingPronunciation) {
-                                                WordwayButtonTone.BURNT_ORANGE
-                                            } else {
-                                                WordwayButtonTone.TANGERINE
-                                            },
                                         compact = true,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-
-                            pronunciationBandFeedback?.let { fb ->
-                                PamThreeBandFeedbackCard(
-                                    band = fb.band,
-                                    bandLabelVi = fb.bandLabelVi,
-                                    phonemesToPractice = fb.phonemesToPractice,
-                                )
-                            }
-
-                            if (pronunciationCapability == PronunciationCapability.WORD_CHECK_ONLY_OFFLINE) {
-                                Column(
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(WordwayColors.CanvasCream)
-                                            .border(1.5.dp, WordwayColors.BorderCrisp, RoundedCornerShape(14.dp))
-                                            .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    WordwayTextField(
-                                        value = spokenWordCheck,
-                                        onValueChange = { spokenWordCheck = it },
-                                        label = "Kiểm tra nhận từ ngoại tuyến",
-                                        placeholder = "Gõ từ bạn vừa đọc...",
-                                    )
-                                    WordwaySecondaryButton(
-                                        text = "Kiểm tra từ",
-                                        compact = true,
-                                        onClick = {
-                                            when (
-                                                val wc =
-                                                    viewModel.evaluateWordCheck(
-                                                        currentCard.id,
-                                                        spokenWordCheck,
-                                                    )
-                                            ) {
-                                                is CoreResult.Success -> {
-                                                    pronunciationNotice =
-                                                        if (wc.value.matched) {
-                                                            "Khớp từ '${currentCard.term}'!"
-                                                        } else {
-                                                            "Chưa khớp '${currentCard.term}', thử đọc lại nhé."
-                                                        }
-                                                    refreshNonce += 1
-                                                }
-                                                is CoreResult.Failure -> {
-                                                    pronunciationNotice = CoreErrorFormatter.formatVi(wc.error)
-                                                }
-                                            }
-                                        },
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
-                            } else if (pronunciationCapability == PronunciationCapability.LISTEN_AND_REPEAT_ONLY) {
-                                WordwayText(
-                                    text = "Chấm phát âm hiện hỗ trợ Tiếng Anh. Bạn hãy nghe mẫu và đọc theo nhé.",
-                                    style = WordwayDesign.typography.bodySmall,
-                                    color = WordwayColors.InkSecondary,
-                                )
-                            }
 
-                            pronunciationNotice?.let { notice -> WordwayNoticeBanner(text = notice) }
+                                pronunciationBandFeedback?.let { fb ->
+                                    PamThreeBandFeedbackCard(
+                                        band = fb.band,
+                                        bandLabelVi = fb.bandLabelVi,
+                                        phonemesToPractice = fb.phonemesToPractice,
+                                    )
+                                }
+
+                                if (pronunciationCapability == PronunciationCapability.WORD_CHECK_ONLY_OFFLINE) {
+                                    if (!showOfflineWordCheck) {
+                                        Row(
+                                            modifier =
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(WordwayColors.CanvasCream)
+                                                    .border(1.dp, WordwayColors.BorderCrisp, RoundedCornerShape(14.dp))
+                                                    .clickable { showOfflineWordCheck = true }
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                WordwayIcon(
+                                                    glyph = WordwayIconGlyph.KEYBOARD,
+                                                    tint = WordwayColors.InkSecondary,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                WordwayText(
+                                                    text = "Kiểm tra gõ từ ngoại tuyến",
+                                                    style = WordwayDesign.typography.labelChip,
+                                                    color = WordwayColors.InkSecondary,
+                                                )
+                                            }
+                                            WordwayIcon(
+                                                glyph = WordwayIconGlyph.CHEVRON_DOWN,
+                                                tint = WordwayColors.InkTertiary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    } else {
+                                        Column(
+                                            modifier =
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(WordwayColors.CanvasCream)
+                                                    .border(1.dp, WordwayColors.BorderCrisp, RoundedCornerShape(14.dp))
+                                                    .padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Row(
+                                                modifier =
+                                                    Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { showOfflineWordCheck = false },
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                WordwayText(
+                                                    text = "Kiểm tra gõ từ ngoại tuyến",
+                                                    style = WordwayDesign.typography.labelChip,
+                                                    color = WordwayColors.InkSecondary,
+                                                )
+                                                WordwayIcon(
+                                                    glyph = WordwayIconGlyph.CHEVRON_UP,
+                                                    tint = WordwayColors.InkTertiary,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                            WordwayTextField(
+                                                value = spokenWordCheck,
+                                                onValueChange = { spokenWordCheck = it },
+                                                label = "",
+                                                placeholder = "Gõ từ bạn vừa đọc...",
+                                            )
+                                            WordwaySecondaryButton(
+                                                text = "Kiểm tra từ",
+                                                compact = true,
+                                                onClick = {
+                                                    when (
+                                                        val wc =
+                                                            viewModel.evaluateWordCheck(
+                                                                currentCard.id,
+                                                                spokenWordCheck,
+                                                            )
+                                                    ) {
+                                                        is CoreResult.Success -> {
+                                                            pronunciationNotice =
+                                                                if (wc.value.matched) {
+                                                                    "Khớp từ '${currentCard.term}'!"
+                                                                } else {
+                                                                    "Chưa khớp '${currentCard.term}', thử đọc lại nhé."
+                                                                }
+                                                            refreshNonce += 1
+                                                        }
+                                                        is CoreResult.Failure -> {
+                                                            pronunciationNotice = CoreErrorFormatter.formatVi(wc.error)
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                } else if (pronunciationCapability == PronunciationCapability.LISTEN_AND_REPEAT_ONLY) {
+                                    WordwayText(
+                                        text = "Chấm phát âm hiện hỗ trợ Tiếng Anh. Bạn hãy nghe mẫu và đọc theo nhé.",
+                                        style = WordwayDesign.typography.bodySmall,
+                                        color = WordwayColors.InkSecondary,
+                                    )
+                                }
+
+                                pronunciationNotice?.let { notice -> WordwayNoticeBanner(text = notice) }
+                            }
                         }
                     }
                 }
 
-                if (revealed) {
-                    item {
+                // Pinned bottom decision bar (always thumb-reachable above bottom pill nav)
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .background(WordwayColors.SunlitCream)
+                            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 106.dp),
+                ) {
+                    if (!revealed) {
+                        WordwayPrimaryButton(
+                            text = "Hiện đáp án",
+                            onClick = { revealed = true },
+                            tone = WordwayButtonTone.TANGERINE,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -28,6 +28,7 @@ enum WordwayIconGlyph {
     case edit
     case keyboard
     case heart
+    case search
 }
 
 struct WordwayIcon: View {
@@ -357,6 +358,15 @@ struct WordwayIcon: View {
                 } else {
                     ctx.stroke(heart, with: .color(tint), style: style)
                 }
+
+            case .search:
+                let r = w * 0.27
+                let lens = Path(ellipseIn: CGRect(x: w * 0.44 - r, y: h * 0.44 - r, width: r * 2, height: r * 2))
+                ctx.stroke(lens, with: .color(tint), style: style)
+                var handle = Path()
+                handle.move(to: CGPoint(x: w * 0.64, y: h * 0.64))
+                handle.addLine(to: CGPoint(x: w * 0.85, y: h * 0.85))
+                ctx.stroke(handle, with: .color(tint), style: style)
             }
         }
         .frame(width: size, height: size)

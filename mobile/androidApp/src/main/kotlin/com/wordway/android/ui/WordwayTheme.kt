@@ -774,6 +774,8 @@ fun WordwayTextField(
     modifier: Modifier = Modifier,
     placeholder: String = "",
     singleLine: Boolean = true,
+    leadingIcon: WordwayIconGlyph? = null,
+    onClear: (() -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -797,7 +799,7 @@ fun WordwayTextField(
                 color = if (isFocused) WordwayColors.ActionOrangePrimary else WordwayColors.InkSecondary,
             )
         }
-        Box(
+        Row(
             modifier =
                 Modifier
                     .fillMaxWidth()
@@ -805,26 +807,56 @@ fun WordwayTextField(
                     .clip(shape)
                     .background(bgColor)
                     .border(if (isFocused) 2.dp else 1.5.dp, borderColor, shape)
-                    .padding(horizontal = 14.dp, vertical = 13.dp),
-            contentAlignment = Alignment.CenterStart,
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (value.isEmpty() && placeholder.isNotEmpty()) {
-                WordwayText(
-                    text = placeholder,
-                    style = WordwayDesign.typography.bodyLarge,
-                    color = WordwayColors.InkTertiary,
-                    maxLines = if (singleLine) 1 else 3,
+            if (leadingIcon != null) {
+                WordwayIcon(
+                    glyph = leadingIcon,
+                    tint = if (isFocused) WordwayColors.ActionOrangePrimary else WordwayColors.InkTertiary,
+                    modifier = Modifier.size(18.dp),
                 )
             }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = singleLine,
-                interactionSource = interactionSource,
-                textStyle = WordwayDesign.typography.bodyLarge.copy(color = WordwayColors.InkPrimary),
-                cursorBrush = SolidColor(WordwayColors.ActionOrangePrimary),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) {
+                    WordwayText(
+                        text = placeholder,
+                        style = WordwayDesign.typography.bodyLarge,
+                        color = WordwayColors.InkTertiary,
+                        maxLines = if (singleLine) 1 else 3,
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = singleLine,
+                    interactionSource = interactionSource,
+                    textStyle = WordwayDesign.typography.bodyLarge.copy(color = WordwayColors.InkPrimary),
+                    cursorBrush = SolidColor(WordwayColors.ActionOrangePrimary),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (onClear != null && value.isNotEmpty()) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(WordwayColors.SurfaceMuted)
+                            .clickable(onClick = onClear),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WordwayIcon(
+                        glyph = WordwayIconGlyph.CLOSE,
+                        tint = WordwayColors.InkSecondary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
         }
     }
 }

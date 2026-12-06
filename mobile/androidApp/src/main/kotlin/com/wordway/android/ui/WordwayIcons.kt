@@ -45,6 +45,7 @@ enum class WordwayIconGlyph {
     EDIT,
     KEYBOARD,
     HEART,
+    SEARCH,
 }
 
 @Composable
@@ -433,6 +434,21 @@ fun WordwayIcon(
                 } else {
                     drawPath(heart, color = tint, style = stroke)
                 }
+            }
+            WordwayIconGlyph.SEARCH -> {
+                drawCircle(
+                    color = tint,
+                    radius = w * 0.27f,
+                    center = Offset(w * 0.44f, h * 0.44f),
+                    style = stroke,
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.64f, h * 0.64f),
+                    end = Offset(w * 0.85f, h * 0.85f),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round,
+                )
             }
         }
     }

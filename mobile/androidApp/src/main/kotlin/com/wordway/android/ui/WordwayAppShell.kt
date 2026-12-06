@@ -2,14 +2,22 @@ package com.wordway.android.ui
 
 import android.app.Activity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -20,10 +28,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.wordway.android.platform.AndroidAudioRecorder
@@ -34,6 +45,8 @@ import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.widget.WordwayMomentWidgetStore
 import com.wordway.shared.core.CoreErrorFormatter
+import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import com.wordway.shared.core.speech.TtsOrchestrator
@@ -93,6 +106,8 @@ fun WordwayAppShell(
     var isCameraDarkStage by remember { mutableStateOf(true) }
     var isCameraSheetOpen by remember { mutableStateOf(false) }
     var pendingShareCardId by remember { mutableStateOf<String?>(null) }
+    var pendingCreateCard by remember { mutableStateOf(false) }
+    var pendingTripSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.latestWidgetMoment) {
         WordwayMomentWidgetStore.syncAndNotify(context, uiState.latestWidgetMoment)
@@ -189,8 +204,10 @@ fun WordwayAppShell(
                                     Column(modifier = Modifier.fillMaxSize()) {
                                         CardsSegmentedHeader(
                                             selected = cardsSubSection,
-                                            dueCount = uiState.dueReviewCount,
+                                            uiState = uiState,
                                             onSelect = { cardsSubSection = it },
+                                            onCreateCard = { pendingCreateCard = true },
+                                            onManageTrips = { pendingTripSheet = true },
                                         )
                                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                             when (cardsSubSection) {
@@ -199,6 +216,10 @@ fun WordwayAppShell(
                                                         uiState = uiState,
                                                         viewModel = viewModel,
                                                         ttsOrchestrator = ttsOrchestrator,
+                                                        pendingCreateCard = pendingCreateCard,
+                                                        onConsumePendingCreateCard = { pendingCreateCard = false },
+                                                        pendingTripSheet = pendingTripSheet,
+                                                        onConsumePendingTripSheet = { pendingTripSheet = false },
                                                         onShareCardToFriends =
                                                             if (enableMoments) {
                                                                 { cardId ->
@@ -209,6 +230,7 @@ fun WordwayAppShell(
                                                                 null
                                                             },
                                                         onStartReview = { cardsSubSection = CardsSubSection.REVIEW },
+                                                        onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
                                                     )
                                                 CardsSubSection.REVIEW ->
                                                     ReviewScreen(
@@ -217,6 +239,10 @@ fun WordwayAppShell(
                                                         ttsOrchestrator = ttsOrchestrator,
                                                         audioRecorder = audioRecorder,
                                                         onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
+                                                        onOpenCreateCard = {
+                                                            cardsSubSection = CardsSubSection.COLLECTION
+                                                            pendingCreateCard = true
+                                                        },
                                                         onOpenPlay = { activeTab = WordwayNavTab.PLAY },
                                                     )
                                             }
@@ -330,22 +356,133 @@ fun WordwayAppShell(
 @Composable
 private fun CardsSegmentedHeader(
     selected: CardsSubSection,
-    dueCount: Int,
+    uiState: WordwayUiState,
     onSelect: (CardsSubSection) -> Unit,
+    onCreateCard: () -> Unit,
+    onManageTrips: () -> Unit,
 ) {
+    val dueCount = uiState.dueReviewCount
+    val activeTrack = uiState.activeTrack
+    val subtitleText =
+        if (uiState.savedCardCount > 0) {
+            "${uiState.savedCardCount} thẻ · Đã nhớ ${uiState.masteredCardCount}"
+        } else if (activeTrack != null) {
+            "${WordwayDisplayLabels.targetLanguageNameVi(
+                activeTrack.targetLanguage,
+            )} · Trình độ ${activeTrack.level.name}"
+        } else {
+            "Sổ từ vựng cá nhân"
+        }
+
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .background(WordwayColors.CanvasCream)
+                .background(WordwayColors.SunlitCream)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        WordwayText(
-            text = "Bộ thẻ",
-            style = WordwayDesign.typography.headlineLarge,
-            color = WordwayColors.InkPrimary,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                WordwayText(
+                    text = "Bộ thẻ",
+                    style = WordwayDesign.typography.headlineLarge,
+                    color = WordwayColors.InkPrimary,
+                )
+                WordwayText(
+                    text = subtitleText,
+                    style = WordwayDesign.typography.labelChip,
+                    color = WordwayColors.InkSecondary,
+                )
+            }
+
+            if (selected == CardsSubSection.COLLECTION) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val hasActiveTrip = uiState.activeTrip != null
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        WordwayIconButton(
+                            glyph = WordwayIconGlyph.FLAG,
+                            onClick = onManageTrips,
+                            size = 44.dp,
+                            cornerRadius = 14.dp,
+                            faceColor = if (hasActiveTrip) WordwayColors.HeroPeachBg else WordwayColors.SurfaceElevated,
+                            borderColor =
+                                if (hasActiveTrip) WordwayColors.ActionOrangePrimary else WordwayColors.BorderCrisp,
+                            lipColor = if (hasActiveTrip) WordwayColors.BlobPeach else WordwayColors.LipNeutral,
+                            tint = if (hasActiveTrip) WordwayColors.ActionOrangePrimary else WordwayColors.InkSecondary,
+                            contentDescription = "Chuyến đi",
+                        )
+                        if (hasActiveTrip) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .offset(x = 2.dp, y = (-2).dp)
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(WordwayColors.ActionGreenPrimary)
+                                        .border(1.5.dp, WordwayColors.SunlitCream, CircleShape),
+                            )
+                        }
+                    }
+
+                    val pillShape = RoundedCornerShape(14.dp)
+                    Box(
+                        modifier =
+                            Modifier
+                                .height(44.dp)
+                                .semantics { contentDescription = "Tạo thẻ mới" }
+                                .clickable(onClick = onCreateCard),
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .matchParentSize()
+                                    .padding(top = 3.dp)
+                                    .clip(pillShape)
+                                    .background(WordwayColors.BrandTangerineLip),
+                        )
+                        Row(
+                            modifier =
+                                Modifier
+                                    .height(41.dp)
+                                    .clip(pillShape)
+                                    .background(WordwayColors.BrandTangerine)
+                                    .border(1.5.dp, WordwayColors.BrandTangerineBorder, pillShape)
+                                    .padding(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            WordwayIcon(
+                                glyph = WordwayIconGlyph.PLUS,
+                                tint = WordwayColors.InkPrimary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            WordwayText(
+                                text = "Tạo thẻ",
+                                style = WordwayDesign.typography.labelButton,
+                                color = WordwayColors.InkPrimary,
+                            )
+                        }
+                    }
+                }
+            } else {
+                WordwayPillTag(
+                    text = "Chuỗi ${uiState.streakCount} ngày",
+                    icon = WordwayIconGlyph.STAR,
+                    background = WordwayColors.ActionGreenSoft,
+                    contentColor = WordwayColors.PamGoodInk,
+                    borderColor = null,
+                )
+            }
+        }
+
         val options =
             listOf(
                 CardsSubSection.COLLECTION.labelVi,
