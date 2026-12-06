@@ -42,6 +42,7 @@ import com.wordway.shared.core.CoreErrorFormatter
 import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.cards.Card
@@ -193,12 +194,6 @@ fun MomentsScreen(
         }
 
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
-        WordwaySceneryBackdrop(
-            showCornerBlobs = true,
-            showSparkles = true,
-            showMeadowHills = false,
-        )
-
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding =
@@ -257,7 +252,7 @@ fun MomentsScreen(
                             WordwayIconButton(
                                 glyph = WordwayIconGlyph.SETTINGS,
                                 onClick = { activeSheet = MomentsSheet.SETTINGS },
-                                size = 40.dp,
+                                size = 44.dp,
                                 cornerRadius = 14.dp,
                                 contentDescription = "Cài đặt Moments",
                             )
@@ -336,9 +331,11 @@ fun MomentsScreen(
                             actionLabel = "Thử lại",
                             onAction = {
                                 scope.launch {
-                                    val res = viewModel.retryPendingMoments()
-                                    if (res is CoreResult.Success) {
-                                        statusBanner = "Đã gửi lại ${res.value.sentCount} thẻ."
+                                    when (val res = viewModel.retryPendingMoments()) {
+                                        is CoreResult.Success ->
+                                            statusBanner = "Đã gửi lại ${res.value.sentCount} thẻ."
+                                        is CoreResult.Failure ->
+                                            statusBanner = formatMomentsErrorVi(res.error)
                                     }
                                 }
                             },
@@ -380,7 +377,7 @@ fun MomentsScreen(
                                 moment = moment,
                                 onSpeak = {
                                     val lang = LanguageCode.fromIsoCode(moment.targetLanguage.isoCode)
-                                    scope.launch { ttsOrchestrator.speakWordByWord(moment.term, lang) }
+                                    scope.launch { ttsOrchestrator.speakText(moment.term, lang, slow = false) }
                                 },
                                 onSave = {
                                     scope.launch {
@@ -402,7 +399,7 @@ fun MomentsScreen(
                                                             outcome.momentId to outcome.targetLanguage
                                                 }
                                             is CoreResult.Failure ->
-                                                statusBanner = "Lỗi lưu thẻ: ${res.error}"
+                                                statusBanner = formatMomentsErrorVi(res.error)
                                         }
                                     }
                                 },
@@ -488,7 +485,7 @@ fun MomentsScreen(
                                 remainingCount = uiState.discoverFeed.size,
                                 onSpeak = {
                                     val lang = LanguageCode.fromIsoCode(topItem.targetLanguage.isoCode)
-                                    scope.launch { ttsOrchestrator.speakWordByWord(topItem.term, lang) }
+                                    scope.launch { ttsOrchestrator.speakText(topItem.term, lang, slow = false) }
                                 },
                                 onSave = {
                                     scope.launch {
@@ -503,7 +500,7 @@ fun MomentsScreen(
                                                         statusBanner = out.noticeVi
                                                 }
                                             is CoreResult.Failure ->
-                                                statusBanner = "Không lưu được thẻ: ${res.error}"
+                                                statusBanner = formatMomentsErrorVi(res.error)
                                         }
                                     }
                                 },
@@ -526,11 +523,18 @@ fun MomentsScreen(
                                 },
                                 onReport = {
                                     scope.launch {
-                                        viewModel.reportDiscoverMoment(
-                                            momentId = topItem.momentId,
-                                            reason = MomentReportReason.NON_LEARNING_CONTENT,
-                                        )
-                                        statusBanner = "Đã báo cáo và ẩn thẻ khỏi Khám phá."
+                                        when (
+                                            val res =
+                                                viewModel.reportDiscoverMoment(
+                                                    momentId = topItem.momentId,
+                                                    reason = MomentReportReason.NON_LEARNING_CONTENT,
+                                                )
+                                        ) {
+                                            is CoreResult.Success ->
+                                                statusBanner = "Đã báo cáo và ẩn thẻ khỏi Khám phá."
+                                            is CoreResult.Failure ->
+                                                statusBanner = formatMomentsErrorVi(res.error)
+                                        }
                                     }
                                 },
                             )
@@ -658,7 +662,7 @@ fun MomentsScreen(
                                         is SendMomentOutcome.Sent ->
                                             "Đã gửi thẻ tới bạn thân$blurSummary."
                                         is SendMomentOutcome.QueuedOffline ->
-                                            "Ngoại tuyến — thẻ sẽ tự gửi khi có mạng."
+                                            "Đang ngoại tuyến. Thẻ sẽ tự gửi khi có mạng."
                                     }
                                 val sent = viewModel.listSentMoments()
                                 if (sent is CoreResult.Success) sentMoments = sent.value
@@ -751,10 +755,15 @@ fun MomentsScreen(
             onSync = { syncMoments() },
             onWithdrawMoment = { momentId ->
                 scope.launch {
-                    viewModel.withdrawMoment(momentId)
-                    val refreshed = viewModel.listSentMoments()
-                    if (refreshed is CoreResult.Success) sentMoments = refreshed.value
-                    statusBanner = "Đã thu hồi thẻ đã gửi."
+                    when (val res = viewModel.withdrawMoment(momentId)) {
+                        is CoreResult.Success -> {
+                            val refreshed = viewModel.listSentMoments()
+                            if (refreshed is CoreResult.Success) sentMoments = refreshed.value
+                            statusBanner = "Đã thu hồi thẻ đã gửi."
+                        }
+                        is CoreResult.Failure ->
+                            statusBanner = formatMomentsErrorVi(res.error)
+                    }
                 }
             },
             onRequestDeleteAccount = {
@@ -783,11 +792,16 @@ fun MomentsScreen(
                     val mId = target.momentId
                     safetyActionMoment = null
                     scope.launch {
-                        viewModel.reportMoment(
-                            momentId = mId,
-                            reason = MomentReportReason.NON_LEARNING_CONTENT,
-                        )
-                        statusBanner = "Đã gửi báo cáo kiểm duyệt."
+                        when (
+                            val res =
+                                viewModel.reportMoment(
+                                    momentId = mId,
+                                    reason = MomentReportReason.NON_LEARNING_CONTENT,
+                                )
+                        ) {
+                            is CoreResult.Success -> statusBanner = "Đã gửi báo cáo."
+                            is CoreResult.Failure -> statusBanner = formatMomentsErrorVi(res.error)
+                        }
                     }
                 },
             )
@@ -799,10 +813,12 @@ fun MomentsScreen(
                         val name = target.senderDisplayName
                         safetyActionMoment = null
                         scope.launch {
-                            val res = viewModel.blockSender(senderId, name)
-                            if (res is CoreResult.Success) {
-                                statusBanner =
-                                    "Đã chặn $name và ẩn danh ${res.value.savedCardsAnonymized} thẻ đã lưu."
+                            when (val res = viewModel.blockSender(senderId, name)) {
+                                is CoreResult.Success ->
+                                    statusBanner =
+                                        "Đã chặn $name và ẩn danh ${res.value.savedCardsAnonymized} thẻ đã lưu."
+                                is CoreResult.Failure ->
+                                    statusBanner = formatMomentsErrorVi(res.error)
                             }
                         }
                     },
@@ -849,18 +865,22 @@ fun MomentsScreen(
     }
 
     missingTrackPrompt?.let { (momentId, missingLang) ->
+        val missingLangName = WordwayDisplayLabels.targetLanguageNameVi(missingLang)
         WordwayDialog(
-            title = "Thêm ngôn ngữ ${missingLang.isoCode.uppercase()}?",
+            title = "Thêm $missingLangName?",
             onDismissRequest = { missingTrackPrompt = null },
             confirmText = "Thêm & lưu",
             confirmTone = WordwayButtonTone.SUCCESS,
             onConfirm = {
                 missingTrackPrompt = null
                 scope.launch {
-                    val res = viewModel.saveReceivedMomentAsCard(momentId, createMissingTrack = true)
-                    if (res is CoreResult.Success && res.value is SaveMomentOutcome.Saved) {
-                        statusBanner =
-                            "Đã thêm ngôn ngữ ${missingLang.isoCode.uppercase()} và lưu thẻ."
+                    when (val res = viewModel.saveReceivedMomentAsCard(momentId, createMissingTrack = true)) {
+                        is CoreResult.Success ->
+                            if (res.value is SaveMomentOutcome.Saved) {
+                                statusBanner = "Đã thêm $missingLangName và lưu thẻ."
+                            }
+                        is CoreResult.Failure ->
+                            statusBanner = formatMomentsErrorVi(res.error)
                     }
                 }
             },
@@ -870,7 +890,7 @@ fun MomentsScreen(
         ) {
             WordwayText(
                 text =
-                    "Thẻ này thuộc ngôn ngữ ${missingLang.isoCode.uppercase()} mà bạn chưa bật học. " +
+                    "Thẻ này thuộc $missingLangName mà bạn chưa bật học. " +
                         "Wordway sẽ tạo bộ thẻ riêng cho ngôn ngữ này và lưu thẻ ngay.",
                 style = WordwayDesign.typography.bodyMedium,
                 color = WordwayColors.InkSecondary,
@@ -919,7 +939,7 @@ private fun FriendFilterStrip(
         WordwayIconButton(
             glyph = WordwayIconGlyph.REFRESH,
             onClick = onSync,
-            size = 38.dp,
+            size = 44.dp,
             cornerRadius = 12.dp,
             contentDescription = "Làm mới",
         )
@@ -982,7 +1002,7 @@ private fun MomentPhotoFeedCard(
                 Box(
                     modifier =
                         Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(WordwayColors.CameraGlass)
                             .border(1.dp, WordwayColors.CameraGlassStroke, CircleShape)
@@ -1081,7 +1101,7 @@ private fun MomentsEmptyFeedCard(
                 height = 116.dp,
                 animated = true,
                 showShadow = true,
-                showSparkles = true,
+                showSparkles = false,
             )
             when {
                 hasFilter -> {
@@ -1104,8 +1124,7 @@ private fun MomentsEmptyFeedCard(
                     )
                     WordwayText(
                         text =
-                            "Mời tối đa 20 người bạn để gửi ảnh từ vựng qua widget — " +
-                                "không bình luận, không xao nhãng.",
+                            "Mời tối đa 20 người bạn để chia sẻ ảnh từ vựng ngay trên màn hình chính.",
                         style = WordwayDesign.typography.bodySmall,
                         color = WordwayColors.InkSecondary,
                         textAlign = TextAlign.Center,
@@ -1175,7 +1194,7 @@ private fun DiscoverOptInEmptyCard(onEnableDiscover: () -> Unit) {
                 height = 116.dp,
                 animated = true,
                 showShadow = true,
-                showSparkles = true,
+                showSparkles = false,
             )
             WordwayText(
                 text = "Khám phá từ vựng đời thực",
@@ -1192,7 +1211,7 @@ private fun DiscoverOptInEmptyCard(onEnableDiscover: () -> Unit) {
             )
             WordwayPrimaryButton(
                 text = "Bật Khám phá",
-                icon = WordwayIconGlyph.SPARKLE,
+                icon = WordwayIconGlyph.HEART,
                 tone = WordwayButtonTone.SUCCESS,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onEnableDiscover,
@@ -1271,7 +1290,7 @@ private fun SendMomentSheet(
                         if (shareVisibility == MomentVisibility.PUBLIC) {
                             "Chỉ thẻ chụp từ Camera mới đăng được lên Khám phá."
                         } else {
-                            "Chưa có thẻ nào — hãy chụp vật đầu tiên nhé."
+                            "Chưa có thẻ nào. Hãy chụp vật đầu tiên nhé."
                         },
                     style = WordwayDesign.typography.bodySmall,
                     color = WordwayColors.InkSecondary,
@@ -1362,13 +1381,8 @@ private fun SendMomentSheet(
                 }
             }
 
-            // 4. Compact expandable summary for TTL & Privacy Blur (zero clutter by default!)
-            val ttlVi =
-                when (selectedTtl) {
-                    DirectMomentTtl.HOURS_24 -> "24 giờ"
-                    DirectMomentTtl.DAYS_7 -> "7 ngày"
-                    DirectMomentTtl.DAYS_30 -> "30 ngày"
-                }
+            // 4. Compact expandable summary for TTL & Privacy Blur
+            val ttlVi = WordwayDisplayLabels.directMomentTtlVi(selectedTtl)
             val blurVi = if (applyPrivacyBlur) "Làm mờ mặt/biển số" else "Không làm mờ"
             Row(
                 modifier =
@@ -1399,7 +1413,7 @@ private fun SendMomentSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         DirectMomentTtl.entries.forEach { ttl ->
                             WordwayTonalChip(
-                                text = ttl.wireValue,
+                                text = WordwayDisplayLabels.directMomentTtlVi(ttl),
                                 selected = selectedTtl == ttl,
                                 onClick = { onSelectTtl(ttl) },
                             )
@@ -1447,7 +1461,7 @@ private fun CircleFriendsSheet(
 ) {
     WordwayBottomSheet(
         title = "Vòng bạn bè ($circleCount/$circleLimit)",
-        subtitle = "Kết bạn 2 chiều bằng mã mời · Không nhắn tin, không bình luận",
+        subtitle = "Kết nối bằng mã mời để chia sẻ ảnh từ vựng",
         badgeIcon = WordwayIconGlyph.PLUS,
         headerTint = WordwayColors.HeroMintBg,
         onDismissRequest = onDismiss,
@@ -1552,9 +1566,9 @@ private fun MomentsSettingsSheet(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                WordwayText("Khám phá cộng đồng (Discover)", style = WordwayDesign.typography.titleSmall)
+                WordwayText("Khám phá cộng đồng", style = WordwayDesign.typography.titleSmall)
                 WordwayText(
-                    "Tắt mặc định · Bộ thẻ cá nhân luôn ở trên máy",
+                    "Tắt mặc định. Bộ thẻ cá nhân luôn ở trên máy.",
                     style = WordwayDesign.typography.labelNav,
                     color = WordwayColors.InkSecondary,
                 )
@@ -1717,7 +1731,7 @@ private fun MomentsOnboardingCard(
             )
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 WordwayText(
-                    text = "Bật Moments (16+)",
+                    text = "Bật Moments",
                     style = WordwayDesign.typography.titleLarge,
                 )
                 WordwayText(
@@ -1756,7 +1770,8 @@ private fun MomentsOnboardingCard(
         WordwayTextField(
             value = dateOfBirth,
             onValueChange = onDateOfBirthChange,
-            label = "Ngày sinh (YYYY-MM-DD)",
+            label = "Ngày sinh",
+            placeholder = "VD: 2004-08-15",
         )
         WordwayCheckboxRow(
             checked = attested16Plus,
@@ -1865,7 +1880,7 @@ private fun DiscoverCardStack(
                         Box(
                             modifier =
                                 Modifier
-                                    .size(36.dp)
+                                    .size(44.dp)
                                     .clip(CircleShape)
                                     .background(WordwayColors.CameraGlass)
                                     .border(1.dp, WordwayColors.CameraGlassStroke, CircleShape)
@@ -1875,13 +1890,13 @@ private fun DiscoverCardStack(
                             WordwayIcon(
                                 glyph = WordwayIconGlyph.REFRESH,
                                 tint = WordwayColors.InkOnDark,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                         Box(
                             modifier =
                                 Modifier
-                                    .size(36.dp)
+                                    .size(44.dp)
                                     .clip(CircleShape)
                                     .background(WordwayColors.CameraGlass)
                                     .border(1.dp, WordwayColors.CameraGlassStroke, CircleShape)
@@ -1891,7 +1906,7 @@ private fun DiscoverCardStack(
                             WordwayIcon(
                                 glyph = WordwayIconGlyph.FLAG,
                                 tint = WordwayColors.InkOnDark,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }

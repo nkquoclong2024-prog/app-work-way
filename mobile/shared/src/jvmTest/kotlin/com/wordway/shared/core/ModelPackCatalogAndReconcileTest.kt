@@ -83,7 +83,7 @@ class ModelPackCatalogAndReconcileTest {
         assertEquals("Apache-2.0", pam.licenseSpdx)
         assertTrue(pam.requiresCustomMirror)
         assertEquals(
-            "Gói PAM Offline cần máy chủ mirror nội bộ hoặc dùng AI đám mây",
+            ModelPackCatalog.PAM_CUSTOM_MIRROR_NOTICE_VI,
             pam.customMirrorNoticeVi,
         )
 

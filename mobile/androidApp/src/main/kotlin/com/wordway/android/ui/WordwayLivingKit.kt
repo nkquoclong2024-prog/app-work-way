@@ -18,9 +18,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -55,10 +53,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.wordway.android.R
 import kotlin.math.PI
 import kotlin.math.cos
@@ -202,8 +198,7 @@ fun WordwayMascotView(
 }
 
 /**
- * Storybook pastel scenery backdrop inspired by Figma `Trang trí nền` & `Phong cảnh đồi xanh`:
- * organic pastel sage/butter blobs, twinkling 4-point flowers, and optional rolling meadow hills + sprouts.
+ * Storybook pastel scenery backdrop with soft pastel blobs and optional rolling meadow hills.
  */
 @Composable
 fun WordwaySceneryBackdrop(
@@ -425,320 +420,7 @@ private fun DrawScope.drawSproutCluster(
 }
 
 /**
- * Full-screen Figma-inspired `Play • Learn • Grow` loading & splash experience with Bé Cam mascot,
- * rolling meadow hills, sunny hand-drawn underline, and glossy tangerine candy progress bar.
- */
-@Composable
-fun WordwayLoadingScreen(
-    pose: WordwayMascotPose,
-    subtitle: String = "Play • Learn • Grow",
-    statusText: String = "Đang chuẩn bị...",
-    durationMs: Int = 920,
-    allowTapSkip: Boolean = true,
-    showFloatingLetters: Boolean = false,
-    showViewfinderBrackets: Boolean = false,
-    onFinished: () -> Unit,
-) {
-    val progressAnim = remember { Animatable(0.08f) }
-    LaunchedEffect(pose, durationMs) {
-        progressAnim.snapTo(0.08f)
-        progressAnim.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
-        )
-        onFinished()
-    }
-
-    val infinite = rememberInfiniteTransition(label = "loadingFloat")
-    val tileBob by infinite.animateFloat(
-        initialValue = -6f,
-        targetValue = -6f,
-        animationSpec =
-            infiniteRepeatable(
-                animation =
-                    keyframes {
-                        durationMillis = 2800
-                        -6f at 0 using FastOutSlowInEasing
-                        6f at 1400 using FastOutSlowInEasing
-                        -6f at 2800
-                    },
-            ),
-        label = "letterBob",
-    )
-
-    val pct = (progressAnim.value * 100f).toInt().coerceIn(0, 100)
-
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(WordwayColors.SunlitCream)
-                .then(
-                    if (allowTapSkip) {
-                        Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onFinished,
-                        )
-                    } else {
-                        Modifier
-                    },
-                ),
-    ) {
-        WordwaySceneryBackdrop(
-            showMeadowHills = true,
-            showCornerBlobs = true,
-            showSparkles = true,
-        )
-
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 28.dp, vertical = 52.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Spacer(Modifier.weight(0.6f))
-
-            WordwayWordmark(
-                fontSize = 40.sp,
-                showRays = true,
-            )
-            Spacer(Modifier.height(8.dp))
-            WordwayText(
-                text = subtitle,
-                style = WordwayDesign.typography.titleMedium,
-                color = WordwayColors.InkWarmBrown,
-                textAlign = TextAlign.Center,
-            )
-            // Hand-drawn sunny curved underline from Figma Loading screens
-            Canvas(modifier = Modifier.width(176.dp).height(14.dp)) {
-                val p =
-                    Path().apply {
-                        moveTo(4.dp.toPx(), size.height * 0.78f)
-                        quadraticTo(
-                            size.width * 0.5f,
-                            size.height * 0.05f,
-                            size.width - 4.dp.toPx(),
-                            size.height * 0.72f,
-                        )
-                    }
-                drawPath(
-                    path = p,
-                    color = WordwayColors.SunGold.copy(alpha = 0.75f),
-                    style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round),
-                )
-            }
-
-            Spacer(Modifier.height(28.dp))
-
-            // Center animated Bé Cam stage with optional floating A/B tiles or viewfinder brackets
-            Box(
-                modifier = Modifier.fillMaxWidth().height(220.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (showViewfinderBrackets) {
-                    Canvas(modifier = Modifier.size(width = 256.dp, height = 200.dp)) {
-                        val arm = 28.dp.toPx()
-                        val st = 4.5.dp.toPx()
-                        val c = WordwayColors.SunGold.copy(alpha = 0.55f)
-                        drawLine(c, Offset(0f, 0f), Offset(arm, 0f), st, StrokeCap.Round)
-                        drawLine(c, Offset(0f, 0f), Offset(0f, arm), st, StrokeCap.Round)
-                        drawLine(c, Offset(size.width - arm, 0f), Offset(size.width, 0f), st, StrokeCap.Round)
-                        drawLine(c, Offset(size.width, 0f), Offset(size.width, arm), st, StrokeCap.Round)
-                        drawLine(c, Offset(0f, size.height), Offset(arm, size.height), st, StrokeCap.Round)
-                        drawLine(c, Offset(0f, size.height - arm), Offset(0f, size.height), st, StrokeCap.Round)
-                        drawLine(
-                            c,
-                            Offset(size.width - arm, size.height),
-                            Offset(size.width, size.height),
-                            st,
-                            StrokeCap.Round,
-                        )
-                        drawLine(
-                            c,
-                            Offset(size.width, size.height - arm),
-                            Offset(size.width, size.height),
-                            st,
-                            StrokeCap.Round,
-                        )
-                    }
-                }
-
-                if (showFloatingLetters) {
-                    FloatingLetterTile(
-                        letter = "A",
-                        inkColor = WordwayColors.ActionOrangePrimary,
-                        modifier =
-                            Modifier
-                                .align(Alignment.TopStart)
-                                .padding(start = 18.dp, top = 14.dp)
-                                .offset(y = tileBob.dp)
-                                .rotate(-12f),
-                    )
-                    FloatingLetterTile(
-                        letter = "B",
-                        inkColor = WordwayColors.ActionGreenPrimary,
-                        modifier =
-                            Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = 14.dp, top = 26.dp)
-                                .offset(y = (-tileBob).dp)
-                                .rotate(11f),
-                    )
-                }
-
-                WordwayMascotView(
-                    pose = pose,
-                    height = if (pose == WordwayMascotPose.CARDS) 168.dp else 188.dp,
-                    animated = true,
-                    showShadow = true,
-                    showSparkles = false,
-                )
-            }
-
-            Spacer(Modifier.height(26.dp))
-
-            WordwayText(
-                text = statusText,
-                style = WordwayDesign.typography.titleMedium,
-                color = WordwayColors.InkWarmBrown,
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                WordwayProgressBar(
-                    progress = progressAnim.value,
-                    fillColor = WordwayColors.BrandTangerine,
-                    height = 20.dp,
-                    animated = false,
-                    modifier = Modifier.weight(1f),
-                )
-                WordwayText(
-                    text = "$pct%",
-                    style = WordwayDesign.typography.titleSmall,
-                    color = WordwayColors.InkWarmBrown,
-                    modifier = Modifier.width(46.dp),
-                    textAlign = TextAlign.End,
-                )
-            }
-
-            if (allowTapSkip) {
-                Spacer(Modifier.height(12.dp))
-                WordwayText(
-                    text = "Chạm bất kỳ đâu để vào ngay",
-                    style = WordwayDesign.typography.labelNav,
-                    color = WordwayColors.InkTertiary,
-                )
-            }
-
-            Spacer(Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun FloatingLetterTile(
-    letter: String,
-    inkColor: Color,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(14.dp)
-    Box(
-        modifier =
-            modifier
-                .size(52.dp)
-                .clip(shape)
-                .background(WordwayColors.SurfaceTonal)
-                .border(2.dp, WordwayColors.SunGold.copy(alpha = 0.65f), shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        WordwayText(
-            text = letter,
-            style = WordwayDesign.typography.headlineSmall,
-            color = inkColor,
-        )
-    }
-}
-
-/**
- * Full-screen playful `Thoát game?` overlay faithful to Figma `344:224`.
- */
-@Composable
-fun WordwayExitGameOverlay(
-    onStay: () -> Unit,
-    onExit: () -> Unit,
-) {
-    Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(WordwayColors.SunlitCream)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
-    ) {
-        WordwaySceneryBackdrop(
-            showMeadowHills = true,
-            showCornerBlobs = true,
-            showSparkles = true,
-        )
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 28.dp, vertical = 48.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            WordwayWordmark(fontSize = 36.sp, showRays = true)
-            Spacer(Modifier.height(22.dp))
-            WordwayMascotView(
-                pose = WordwayMascotPose.WAVE_BYE,
-                height = 122.dp,
-                animated = true,
-                showShadow = true,
-            )
-            Spacer(Modifier.height(18.dp))
-            WordwayText(
-                text = "Thoát ván chơi?",
-                style = WordwayDesign.typography.headlineLarge,
-                color = WordwayColors.InkWarmBrown,
-            )
-            Spacer(Modifier.height(8.dp))
-            WordwayText(
-                text = "Các câu bạn đã trả lời vẫn được lưu vào lịch ôn tập.",
-                style = WordwayDesign.typography.bodyMedium,
-                color = WordwayColors.InkSecondary,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(28.dp))
-            WordwayPrimaryButton(
-                text = "Không, chơi tiếp",
-                tone = WordwayButtonTone.SUCCESS,
-                onClick = onStay,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(12.dp))
-            WordwayPrimaryButton(
-                text = "Có, thoát ván",
-                tone = WordwayButtonTone.TANGERINE,
-                onClick = onExit,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(44.dp))
-        }
-    }
-}
-
-/**
- * Concentric pulsing tangerine orb button (Speaker / Mic) straight from Figma `337:41` & `346:561`.
+ * Concentric pulsing tangerine orb button (Speaker / Mic).
  */
 @Composable
 fun WordwayPulsingOrb(
@@ -840,7 +522,7 @@ fun WordwayPulsingOrb(
 }
 
 /**
- * Adorable vector turtle `0.75x` slow-playback circular button inspired by Figma `337:41`.
+ * Turtle `0.75x` slow-playback circular button.
  */
 @Composable
 fun WordwayTurtleSlowButton(
@@ -955,7 +637,7 @@ fun WordwayTurtleSlowButton(
 }
 
 /**
- * Playful winking orange memory/match card back straight from Figma `330:39`.
+ * Orange memory/match card back.
  */
 @Composable
 fun WordwayOrangeCardBack(
@@ -1144,7 +826,7 @@ fun WordwayCelebrationBurst(
 }
 
 /**
- * Playful illustrated orange calendar badge for Home `Tiến độ học` header (Figma `298:165`).
+ * Illustrated orange calendar badge for Home `Tiến độ học` header.
  */
 @Composable
 fun WordwayCalendarBadge(modifier: Modifier = Modifier.size(30.dp)) {
@@ -1195,7 +877,7 @@ fun WordwayCalendarBadge(modifier: Modifier = Modifier.size(30.dp)) {
 }
 
 /**
- * Green sprouting seedling badge for `Đang học` stat pill (Figma `298:165`).
+ * Green sprouting seedling badge for `Đang học` stat.
  */
 @Composable
 fun WordwaySproutBadge(modifier: Modifier = Modifier.size(22.dp)) {
@@ -1225,7 +907,7 @@ fun WordwaySproutBadge(modifier: Modifier = Modifier.size(22.dp)) {
 }
 
 /**
- * Orange circle star badge + playful splash rays for `Vừa học gần đây` section (Figma `298:165`).
+ * Orange circle star badge for `Vừa học gần đây` section.
  */
 @Composable
 fun WordwaySectionStarBadge(modifier: Modifier = Modifier) {
@@ -1270,55 +952,6 @@ fun WordwaySectionStarBadge(modifier: Modifier = Modifier) {
                 filled = true,
                 modifier = Modifier.size(16.dp),
             )
-        }
-    }
-}
-
-/**
- * Compact animated Bé Cam thinking banner shown while AI streams an answer or downloads packs.
- */
-@Composable
-fun WordwayMascotThinkingBanner(
-    text: String,
-    pose: WordwayMascotPose = WordwayMascotPose.THINKING,
-    progress: Float = 0.65f,
-    modifier: Modifier = Modifier,
-) {
-    WordwayCard(
-        modifier = modifier,
-        cornerRadius = 20.dp,
-        containerColor = WordwayColors.HeroPeachBg,
-        borderColor = WordwayColors.BorderTonal,
-        contentPadding =
-            androidx.compose.foundation.layout
-                .PaddingValues(14.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            WordwayMascotView(
-                pose = pose,
-                height = 64.dp,
-                animated = true,
-                showShadow = false,
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                WordwayText(
-                    text = text,
-                    style = WordwayDesign.typography.titleSmall,
-                    color = WordwayColors.InkWarmBrown,
-                )
-                WordwayProgressBar(
-                    progress = progress,
-                    fillColor = WordwayColors.BrandTangerine,
-                    height = 12.dp,
-                )
-            }
         }
     }
 }

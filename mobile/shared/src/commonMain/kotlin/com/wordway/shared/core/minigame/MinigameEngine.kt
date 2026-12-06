@@ -165,8 +165,8 @@ internal class MinigameEngine(
                     isAvailable = false,
                     lockReason = MinigameLockReason.OFFLINE_ASR_UNAVAILABLE,
                     lockMessageVi =
-                        "Ngôn ngữ '${targetLanguage.isoCode}' chưa hỗ trợ nhận giọng nói ngoại tuyến; " +
-                            "hãy bật nhận giọng nói hệ thống hoặc chuyển sang AI đám mây trong Cài đặt.",
+                        "${com.wordway.shared.core.WordwayDisplayLabels.targetLanguageNameVi(targetLanguage)} " +
+                            "chưa hỗ trợ nhận giọng nói ngoại tuyến. Hãy bật nhận giọng nói của máy hoặc AI đám mây.",
                 )
             }
 
@@ -494,14 +494,19 @@ internal class MinigameEngine(
                     isDemoRound = isDemoRound,
                 )
             MinigameKind.FILL_IN_THE_BLANK -> {
-                val sentence = exampleTarget ?: "This is $targetTerm."
-                val masked = sentence.replace(targetTerm, "____", ignoreCase = true)
+                val sentence = exampleTarget?.takeIf { it.isNotBlank() }
+                val masked =
+                    if (sentence != null) {
+                        sentence.replace(targetTerm, "____", ignoreCase = true)
+                    } else {
+                        "____ ($targetSense)"
+                    }
                 MinigameQuestion(
                     kind = kind,
                     targetCardId = targetId,
                     targetTerm = targetTerm,
                     targetSense = targetSense,
-                    promptText = "Điền từ còn thiếu vào câu ví dụ:",
+                    promptText = "Chọn từ phù hợp điền vào chỗ trống:",
                     photoUri = photoUri,
                     choices = fourChoices,
                     blankSentence = masked,

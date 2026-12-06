@@ -3,7 +3,6 @@ package com.wordway.android.ui
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,9 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -54,6 +51,7 @@ import com.wordway.shared.core.CoreErrorFormatter
 import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.minigame.MinigameKind
@@ -62,15 +60,11 @@ import com.wordway.shared.core.minigame.MinigameRound
 import com.wordway.shared.core.speech.PronunciationCapability
 import com.wordway.shared.core.speech.PronunciationFeedback
 import com.wordway.shared.core.speech.TtsOrchestrator
+import com.wordway.shared.core.speech.WordCheckEvaluator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private data class PendingGameLaunch(
-    val kind: MinigameKind,
-    val useDemoCards: Boolean,
-)
 
 private data class GameCardTheme(
     val cardBg: Color,
@@ -105,18 +99,36 @@ fun ProgressAndPlayScreen(
 ) {
     val scope = rememberCoroutineScope()
     var refreshNonce by remember { mutableIntStateOf(0) }
-    var pendingLaunch by remember { mutableStateOf<PendingGameLaunch?>(null) }
     var activeRound by remember { mutableStateOf<MinigameRound?>(null) }
     var questionIndex by remember { mutableIntStateOf(0) }
-    var comboCount by remember { mutableIntStateOf(0) }
+    var streakCount by remember { mutableIntStateOf(0) }
     var celebrationNonce by remember { mutableIntStateOf(0) }
     var roundNotice by remember { mutableStateOf<String?>(null) }
     var showHint by remember { mutableStateOf(false) }
     var showExitConfirm by remember { mutableStateOf(false) }
 
-    val immersive = pendingLaunch != null || activeRound != null || showExitConfirm
+    val immersive = activeRound != null || showExitConfirm
     LaunchedEffect(immersive) { onImmersiveChanged(immersive) }
     DisposableEffect(Unit) { onDispose { onImmersiveChanged(false) } }
+
+    fun launchGame(
+        kind: MinigameKind,
+        useDemoCards: Boolean,
+    ) {
+        activeRound =
+            when {
+                kind == MinigameKind.ARCADE_BLITZ ->
+                    viewModel.startArcadeBlitzRound(maxQuestions = 16)
+                useDemoCards ->
+                    viewModel.startDemoMinigameRound(kind)
+                else ->
+                    viewModel.startMinigameRound(kind)
+            }
+        questionIndex = 0
+        streakCount = 0
+        showHint = false
+        roundNotice = null
+    }
 
     val availability =
         remember(uiState.savedCardCount, uiState.activeTrack?.id, uiState.processingMode, refreshNonce) {
@@ -128,57 +140,16 @@ fun ProgressAndPlayScreen(
             viewModel.pronunciationCapability()
         }
 
-    val launchSpec = pendingLaunch
-    if (launchSpec != null) {
-        val pose = gameMascotPose(launchSpec.kind)
-        WordwayLoadingScreen(
-            pose = pose,
-            subtitle = "Play • Learn • Grow",
-            statusText = loadingLabelVi(launchSpec.kind),
-            durationMs = 860,
-            allowTapSkip = true,
-            showFloatingLetters = launchSpec.kind == MinigameKind.LISTEN_AND_PICK,
-            showViewfinderBrackets = launchSpec.kind == MinigameKind.OBJECT_HUNT,
-            onFinished = {
-                activeRound =
-                    when {
-                        launchSpec.kind == MinigameKind.ARCADE_BLITZ ->
-                            viewModel.startArcadeBlitzRound(maxQuestions = 16)
-                        launchSpec.useDemoCards ->
-                            viewModel.startDemoMinigameRound(launchSpec.kind)
-                        else ->
-                            viewModel.startMinigameRound(launchSpec.kind)
-                    }
-                questionIndex = 0
-                comboCount = 0
-                showHint = false
-                roundNotice = null
-                pendingLaunch = null
-            },
-        )
-        return
-    }
-
     val currentRound = activeRound
-    if (showExitConfirm && currentRound != null) {
-        WordwayExitGameOverlay(
-            onStay = { showExitConfirm = false },
-            onExit = {
-                showExitConfirm = false
-                activeRound = null
-                comboCount = 0
-                showHint = false
-            },
-        )
-        return
-    }
 
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
-        WordwaySceneryBackdrop(
-            showCornerBlobs = true,
-            showSparkles = true,
-            showMeadowHills = currentRound != null,
-        )
+        if (currentRound != null) {
+            WordwaySceneryBackdrop(
+                showCornerBlobs = false,
+                showSparkles = false,
+                showMeadowHills = true,
+            )
+        }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -197,7 +168,7 @@ fun ProgressAndPlayScreen(
                                     uiState.activeTrack?.targetLanguage?.isoCode?.let {
                                         LanguageCode.fromIsoCode(it)
                                     } ?: LanguageCode.EN
-                                scope.launch { ttsOrchestrator.speakWordByWord(term, lang) }
+                                scope.launch { ttsOrchestrator.speakText(term, lang, slow = false) }
                             },
                             onSubmitAnswer = { q, isCorrect ->
                                 viewModel.submitMinigameAnswer(q, isCorrect)
@@ -231,7 +202,7 @@ fun ProgressAndPlayScreen(
                             round = currentRound,
                             question = question,
                             questionIndex = questionIndex,
-                            comboCount = comboCount,
+                            streakCount = streakCount,
                             dailyPoints = dailyPoints,
                             showHint = showHint,
                             roundNotice = roundNotice,
@@ -271,29 +242,29 @@ fun ProgressAndPlayScreen(
                                 }
                             },
                             onToggleHint = { showHint = !showHint },
-                            onSpeakTerm = { term ->
+                            onSpeakTerm = { term, slow ->
                                 val lang =
                                     uiState.activeTrack?.targetLanguage?.isoCode?.let {
                                         LanguageCode.fromIsoCode(it)
                                     } ?: LanguageCode.EN
-                                scope.launch { ttsOrchestrator.speakWordByWord(term, lang) }
+                                scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
                             },
                             onAnswer = { q, isCorrect ->
                                 val outcome = viewModel.submitMinigameAnswer(q, isCorrect)
-                                comboCount = if (isCorrect) comboCount + 1 else 0
+                                streakCount = if (isCorrect) streakCount + 1 else 0
                                 if (isCorrect) celebrationNonce += 1
                                 showHint = false
                                 roundNotice =
                                     if (isCorrect) {
-                                        "Chính xác! +${outcome.pointsAwarded} điểm thưởng ngày."
+                                        "Đúng rồi! +${outcome.pointsAwarded} điểm."
                                     } else {
-                                        "Chưa đúng — đáp án là '${q.targetTerm}' (${q.targetSense})."
+                                        "Chưa đúng. Đáp án là '${q.targetTerm}' (${q.targetSense})."
                                     }
                                 questionIndex += 1
                                 refreshNonce += 1
                             },
                             onSkip = {
-                                comboCount = 0
+                                streakCount = 0
                                 showHint = false
                                 questionIndex += 1
                                 roundNotice = "Đã chuyển sang câu tiếp theo."
@@ -316,13 +287,13 @@ fun ProgressAndPlayScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            WordwayWordmark(
-                                fontSize = 26.sp,
-                                showOrangeEmblem = true,
-                                showRays = true,
+                            WordwayText(
+                                text = "Trò chơi",
+                                style = WordwayDesign.typography.headlineLarge.copy(fontSize = 28.sp),
+                                color = WordwayColors.InkPrimary,
                             )
                             WordwayText(
-                                text = "Chơi ngắn 2 phút · Ôn từ bằng ảnh thật",
+                                text = "Luyện nhớ từ vựng qua trò chơi ngắn",
                                 style = WordwayDesign.typography.labelChip,
                                 color = WordwayColors.InkSecondary,
                             )
@@ -337,38 +308,22 @@ fun ProgressAndPlayScreen(
                     }
                 }
 
-                // M9-T5: Pinned Arcade Blitz 60s hero card at the top of Play tab
                 item {
                     ArcadeBlitzHeroCard(
                         bestScore = uiState.activeTrack?.arcadeBestScore ?: 0,
                         savedCardCount = uiState.savedCardCount,
                         onStartArcade = {
-                            pendingLaunch =
-                                PendingGameLaunch(
-                                    kind = MinigameKind.ARCADE_BLITZ,
-                                    useDemoCards = false,
-                                )
+                            launchGame(kind = MinigameKind.ARCADE_BLITZ, useDemoCards = false)
                         },
                     )
                 }
 
                 val classicGames = availability.filter { it.kind != MinigameKind.ARCADE_BLITZ }
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        WordwayText(
-                            text = "Trò chơi ôn từ khác (${classicGames.size})",
-                            style = WordwayDesign.typography.titleMedium,
-                        )
-                        WordwayText(
-                            text = "Khởi động ngay",
-                            style = WordwayDesign.typography.labelChip,
-                            color = WordwayColors.InkSecondary,
-                        )
-                    }
+                    WordwayText(
+                        text = "Trò chơi ôn từ (${classicGames.size})",
+                        style = WordwayDesign.typography.titleMedium,
+                    )
                 }
 
                 items(classicGames, key = { it.kind.name }) { entry ->
@@ -429,7 +384,7 @@ fun ProgressAndPlayScreen(
                                 text = "Chơi ngay",
                                 icon = WordwayIconGlyph.GAMEPAD,
                                 onClick = {
-                                    pendingLaunch = PendingGameLaunch(entry.kind, useDemoCards = false)
+                                    launchGame(kind = entry.kind, useDemoCards = false)
                                 },
                                 tone = WordwayButtonTone.TANGERINE,
                                 compact = true,
@@ -446,9 +401,9 @@ fun ProgressAndPlayScreen(
                             if (entry.canTryWithDemoCards) {
                                 WordwayPrimaryButton(
                                     text = "Chơi bằng bộ từ khởi động",
-                                    icon = WordwayIconGlyph.SPARKLE,
+                                    icon = WordwayIconGlyph.GAMEPAD,
                                     onClick = {
-                                        pendingLaunch = PendingGameLaunch(entry.kind, useDemoCards = true)
+                                        launchGame(kind = entry.kind, useDemoCards = true)
                                     },
                                     tone = WordwayButtonTone.TANGERINE,
                                     compact = true,
@@ -463,6 +418,30 @@ fun ProgressAndPlayScreen(
 
         WordwayCelebrationBurst(triggerKey = celebrationNonce)
     }
+
+    if (showExitConfirm && currentRound != null) {
+        WordwayDialog(
+            title = "Thoát ván chơi?",
+            onDismissRequest = { showExitConfirm = false },
+            confirmText = "Thoát ván",
+            confirmTone = WordwayButtonTone.BURNT_ORANGE,
+            onConfirm = {
+                showExitConfirm = false
+                activeRound = null
+                streakCount = 0
+                showHint = false
+            },
+            dismissText = "Chơi tiếp",
+            badgePose = WordwayMascotPose.WAVE_BYE,
+            headerTint = WordwayColors.HeroPeachBg,
+        ) {
+            WordwayText(
+                text = "Các câu bạn đã trả lời vẫn được lưu vào lịch ôn tập.",
+                style = WordwayDesign.typography.bodyMedium,
+                color = WordwayColors.InkSecondary,
+            )
+        }
+    }
 }
 
 @Composable
@@ -470,7 +449,7 @@ private fun MinigameArenaStage(
     round: MinigameRound,
     question: MinigameQuestion?,
     questionIndex: Int,
-    comboCount: Int,
+    streakCount: Int,
     dailyPoints: Int,
     showHint: Boolean,
     roundNotice: String?,
@@ -480,7 +459,7 @@ private fun MinigameArenaStage(
     speechRecognizer: AndroidSpeechRecognizerAdapter,
     onEvaluatePronunciation: suspend (MinigameQuestion, String) -> SayWordEvalOutcome,
     onToggleHint: () -> Unit,
-    onSpeakTerm: (String) -> Unit,
+    onSpeakTerm: (String, Boolean) -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
     onSkip: () -> Unit,
     onRequestExit: () -> Unit,
@@ -489,7 +468,6 @@ private fun MinigameArenaStage(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Figma HUD header: circular back button, center fraction + candy progress bar, star score pill
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -562,10 +540,10 @@ private fun MinigameArenaStage(
                         height = 148.dp,
                         animated = true,
                         showShadow = true,
-                        showSparkles = true,
+                        showSparkles = false,
                     )
                     WordwayText(
-                        text = "Xuất sắc! Hoàn thành ${cleanMinigameTitle(round.kind)}",
+                        text = "Hoàn thành ${cleanMinigameTitle(round.kind)}",
                         style = WordwayDesign.typography.headlineSmall,
                         textAlign = TextAlign.Center,
                     )
@@ -585,62 +563,54 @@ private fun MinigameArenaStage(
             }
         } else {
             when (question.kind) {
-                MinigameKind.OBJECT_HUNT ->
-                    ObjectHuntFigmaArena(
-                        question = question,
-                        showHint = showHint,
-                        onToggleHint = onToggleHint,
-                        onSpeak = { onSpeakTerm(question.targetTerm) },
-                        onAnswer = onAnswer,
-                        onSkip = onSkip,
-                    )
                 MinigameKind.SAY_THE_WORD ->
-                    SayTheWordFigmaArena(
+                    SayTheWordArena(
                         question = question,
                         targetLanguage = targetLanguage,
                         pamAvailable = pamAvailable,
                         audioRecorder = audioRecorder,
                         speechRecognizer = speechRecognizer,
                         onEvaluatePronunciation = onEvaluatePronunciation,
-                        onSpeak = { onSpeakTerm(question.targetTerm) },
+                        onSpeakSlow = { onSpeakTerm(question.targetTerm, true) },
                         onAnswer = onAnswer,
                         onSkip = onSkip,
                     )
                 MinigameKind.LISTEN_AND_PICK ->
-                    ListenAndPickFigmaArena(
+                    ListenAndPickArena(
                         question = question,
-                        onSpeak = { onSpeakTerm(question.targetTerm) },
+                        onSpeakNormal = { onSpeakTerm(question.targetTerm, false) },
+                        onSpeakSlow = { onSpeakTerm(question.targetTerm, true) },
                         onAnswer = onAnswer,
                     )
                 MinigameKind.MATCH_PHOTO_TERM, MinigameKind.MEMORY_FLIP ->
-                    MatchAndFlipFigmaArena(
+                    MatchAndFlipArena(
                         question = question,
-                        comboCount = comboCount,
+                        streakCount = streakCount,
                         showHint = showHint,
                         onToggleHint = onToggleHint,
-                        onSpeak = { onSpeakTerm(question.targetTerm) },
+                        onSpeak = { onSpeakTerm(question.targetTerm, false) },
                         onAnswer = onAnswer,
                     )
                 MinigameKind.LETTER_SCRAMBLE ->
                     LetterScrambleArena(
                         question = question,
-                        onSpeak = { onSpeakTerm(question.targetTerm) },
+                        onSpeak = { onSpeakTerm(question.targetTerm, false) },
                         onAnswer = onAnswer,
                         onSkip = onSkip,
                     )
                 else ->
-                    StandardQuestionArena(
+                    FillInTheBlankArena(
                         question = question,
                         onAnswer = onAnswer,
                     )
             }
 
-            if (comboCount >= 2 &&
+            if (streakCount >= 2 &&
                 question.kind != MinigameKind.MATCH_PHOTO_TERM &&
                 question.kind != MinigameKind.MEMORY_FLIP
             ) {
-                ComboStreakBanner(
-                    comboCount = comboCount,
+                RoundStreakBanner(
+                    streakCount = streakCount,
                     showHint = showHint,
                     onToggleHint = onToggleHint,
                 )
@@ -649,14 +619,10 @@ private fun MinigameArenaStage(
     }
 }
 
-/**
- * Figma `330:39` Match / Memory Flip arena:
- * bright tangerine winking orange card backs (`WordwayOrangeCardBack`) + flipped word/photo cards + Combo & Hint bar.
- */
 @Composable
-private fun MatchAndFlipFigmaArena(
+private fun MatchAndFlipArena(
     question: MinigameQuestion,
-    comboCount: Int,
+    streakCount: Int,
     showHint: Boolean,
     onToggleHint: () -> Unit,
     onSpeak: () -> Unit,
@@ -692,7 +658,7 @@ private fun MatchAndFlipFigmaArena(
             WordwayIconButton(
                 glyph = WordwayIconGlyph.SPEAKER,
                 onClick = onSpeak,
-                size = 42.dp,
+                size = 44.dp,
                 cornerRadius = 14.dp,
                 faceColor = WordwayColors.SurfaceTonal,
                 borderColor = WordwayColors.BorderTonal,
@@ -716,7 +682,7 @@ private fun MatchAndFlipFigmaArena(
                         WordwayOrangeCardBack(
                             winkingVariant = idx,
                             onClick = { revealedIds = revealedIds + choice.cardId },
-                            modifier = Modifier.weight(1f).height(132.dp),
+                            modifier = Modifier.weight(1f).height(148.dp),
                         )
                     } else {
                         val isHintTarget = showHint && choice.cardId == question.targetCardId
@@ -727,7 +693,7 @@ private fun MatchAndFlipFigmaArena(
                             modifier =
                                 Modifier
                                     .weight(1f)
-                                    .height(132.dp)
+                                    .height(148.dp)
                                     .clickable {
                                         onAnswer(question, choice.cardId == question.targetCardId)
                                     },
@@ -748,21 +714,22 @@ private fun MatchAndFlipFigmaArena(
                                         .clip(shape)
                                         .background(WordwayColors.SurfaceElevated)
                                         .border(2.dp, cardBorder, shape)
-                                        .padding(12.dp),
+                                        .padding(10.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
+                                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
                             ) {
-                                WordwayText(
-                                    text = choice.term,
-                                    style = WordwayDesign.typography.titleMedium,
-                                    textAlign = TextAlign.Center,
+                                WordwayPhotoVisual(
+                                    photoUri = choice.photoUri,
+                                    label = choice.sense,
+                                    modifier = Modifier.fillMaxWidth().height(80.dp),
+                                    cornerRadius = 12.dp,
                                 )
-                                Spacer(Modifier.height(4.dp))
                                 WordwayText(
                                     text = choice.sense,
-                                    style = WordwayDesign.typography.labelChip,
-                                    color = WordwayColors.InkSecondary,
+                                    style = WordwayDesign.typography.titleSmall,
+                                    color = WordwayColors.InkPrimary,
                                     textAlign = TextAlign.Center,
+                                    maxLines = 2,
                                 )
                             }
                         }
@@ -773,21 +740,18 @@ private fun MatchAndFlipFigmaArena(
         }
     }
 
-    ComboStreakBanner(
-        comboCount = comboCount,
+    RoundStreakBanner(
+        streakCount = streakCount,
         showHint = showHint,
         onToggleHint = onToggleHint,
     )
 }
 
-/**
- * Figma `337:41` Listen & Pick arena:
- * timer badge + huge pulsing orange Speaker orb + cute `0.75x` turtle slow button + 2x2 photo grid.
- */
 @Composable
-private fun ListenAndPickFigmaArena(
+private fun ListenAndPickArena(
     question: MinigameQuestion,
-    onSpeak: () -> Unit,
+    onSpeakNormal: () -> Unit,
+    onSpeakSlow: () -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
 ) {
     Column(
@@ -795,7 +759,6 @@ private fun ListenAndPickFigmaArena(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Timer / prompt pill matching Figma top pill
         WordwayPillTag(
             text = "Nghe từ và chọn đúng thẻ",
             icon = WordwayIconGlyph.SPEAKER,
@@ -804,7 +767,6 @@ private fun ListenAndPickFigmaArena(
             borderColor = WordwayColors.BorderTonal,
         )
 
-        // Hero pulsing Speaker orb + cute 0.75x turtle side-by-side
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center,
@@ -813,12 +775,12 @@ private fun ListenAndPickFigmaArena(
             Spacer(Modifier.width(56.dp))
             WordwayPulsingOrb(
                 glyph = WordwayIconGlyph.SPEAKER,
-                onClick = onSpeak,
+                onClick = onSpeakNormal,
                 orbSize = 86.dp,
                 contentDescription = "Nghe từ",
             )
             Spacer(Modifier.width(10.dp))
-            WordwayTurtleSlowButton(onClick = onSpeak)
+            WordwayTurtleSlowButton(onClick = onSpeakSlow)
         }
 
         val rows = question.choices.chunked(2)
@@ -879,19 +841,15 @@ private fun ListenAndPickFigmaArena(
     }
 }
 
-/**
- * Figma `346:561` Say the Word arena preserving PRD's 3-Band PAM (`Tốt / Gần đúng / Cần luyện`)
- * with honest grading via real PAM evaluation or on-device speech recognition transcript match.
- */
 @Composable
-private fun SayTheWordFigmaArena(
+private fun SayTheWordArena(
     question: MinigameQuestion,
     targetLanguage: TargetLanguage,
     pamAvailable: Boolean,
     audioRecorder: AndroidAudioRecorder,
     speechRecognizer: AndroidSpeechRecognizerAdapter,
     onEvaluatePronunciation: suspend (MinigameQuestion, String) -> SayWordEvalOutcome,
-    onSpeak: () -> Unit,
+    onSpeakSlow: () -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
     onSkip: () -> Unit,
 ) {
@@ -912,21 +870,23 @@ private fun SayTheWordFigmaArena(
     }
 
     fun startAsrCheck() {
-        val localeTag = speechLocaleTagFor(targetLanguage)
+        val localeTag = WordwayDisplayLabels.speechLocaleTag(targetLanguage)
         val started =
             speechRecognizer.startListening(localeTag = localeTag) { result ->
                 val transcript = result.transcript?.trim().orEmpty()
                 if (transcript.isEmpty()) {
                     feedbackIsError = true
                     feedbackNotice = "Chưa nghe rõ từ bạn đọc. Hãy chạm micro và đọc rõ '${question.targetTerm}'."
-                } else if (transcriptMatchesTargetTerm(transcript, question.targetTerm)) {
+                } else if (
+                    WordCheckEvaluator.evaluate(question.targetTerm, transcript, targetLanguage).matched
+                ) {
                     feedbackIsError = false
-                    feedbackNotice = "Chuẩn rồi! Hệ thống nghe được: \"$transcript\""
+                    feedbackNotice = "Chuẩn rồi! Bạn vừa đọc: \"$transcript\""
                     onAnswer(question, true)
                 } else {
                     feedbackIsError = true
                     feedbackNotice =
-                        "Hệ thống nghe được: \"$transcript\" — chưa khớp '${question.targetTerm}'. Hãy thử đọc lại!"
+                        "Bạn vừa đọc: \"$transcript\", chưa khớp '${question.targetTerm}'. Hãy thử đọc lại!"
                 }
             }
         if (!started) {
@@ -1109,7 +1069,7 @@ private fun SayTheWordFigmaArena(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            WordwayTurtleSlowButton(compact = true, onClick = onSpeak)
+            WordwayTurtleSlowButton(compact = true, onClick = onSpeakSlow)
             Box(
                 modifier = Modifier.scale(if (isListeningAny) 1f + liveLevel * 0.14f else 1f),
                 contentAlignment = Alignment.Center,
@@ -1414,192 +1374,8 @@ private fun LetterScrambleArena(
     }
 }
 
-private fun speechLocaleTagFor(language: TargetLanguage): String =
-    when (language) {
-        TargetLanguage.EN -> "en-US"
-        TargetLanguage.JA -> "ja-JP"
-        TargetLanguage.KO -> "ko-KR"
-        TargetLanguage.ZH -> "zh-CN"
-        TargetLanguage.FR -> "fr-FR"
-    }
-
-private fun transcriptMatchesTargetTerm(
-    transcript: String,
-    targetTerm: String,
-): Boolean {
-    val normalize: (String) -> String = { raw ->
-        raw
-            .lowercase()
-            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-    }
-    val spoken = normalize(transcript)
-    val expected = normalize(targetTerm)
-    if (spoken.isEmpty() || expected.isEmpty()) return false
-    if (spoken == expected) return true
-    if (spoken.replace(" ", "") == expected.replace(" ", "")) return true
-    val spokenWords = spoken.split(" ")
-    return expected in spokenWords || spoken.contains(expected)
-}
-
-/**
- * Figma `384:685` Object Hunt arena with unified orange top bar (`🔊 | Tìm: ...`)
- * and bottom sunny yellow circular `Gợi ý` & `Đổi từ` actions.
- */
 @Composable
-private fun ObjectHuntFigmaArena(
-    question: MinigameQuestion,
-    showHint: Boolean,
-    onToggleHint: () -> Unit,
-    onSpeak: () -> Unit,
-    onAnswer: (MinigameQuestion, Boolean) -> Unit,
-    onSkip: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Unified Figma orange hunt pill
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(WordwayColors.BrandTangerine)
-                    .border(2.dp, WordwayColors.SurfaceElevated, RoundedCornerShape(999.dp))
-                    .clickable(onClick = onSpeak)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            WordwayIcon(
-                glyph = WordwayIconGlyph.SPEAKER,
-                tint = WordwayColors.InkWarmBrown,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Box(
-                modifier =
-                    Modifier
-                        .width(
-                            1.5.dp,
-                        ).height(18.dp)
-                        .background(WordwayColors.InkWarmBrown.copy(alpha = 0.3f)),
-            )
-            Spacer(Modifier.width(10.dp))
-            WordwayText(
-                text = "Tìm: ${question.targetTerm.uppercase()}",
-                style = WordwayDesign.typography.titleSmall,
-                fontWeight = FontWeight.ExtraBold,
-                color = WordwayColors.InkWarmBrown,
-            )
-        }
-
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(312.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(WordwayColors.CameraDark)
-                    .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val arm = 26.dp.toPx()
-                    val stroke = 2.5.dp.toPx()
-                    val c = WordwayColors.InkOnDark.copy(alpha = 0.65f)
-                    drawLine(c, Offset(0f, 0f), Offset(arm, 0f), stroke, StrokeCap.Round)
-                    drawLine(c, Offset(0f, 0f), Offset(0f, arm), stroke, StrokeCap.Round)
-                    drawLine(c, Offset(size.width - arm, 0f), Offset(size.width, 0f), stroke, StrokeCap.Round)
-                    drawLine(c, Offset(size.width, 0f), Offset(size.width, arm), stroke, StrokeCap.Round)
-                    drawLine(c, Offset(0f, size.height), Offset(arm, size.height), stroke, StrokeCap.Round)
-                    drawLine(c, Offset(0f, size.height - arm), Offset(0f, size.height), stroke, StrokeCap.Round)
-                    drawLine(
-                        c,
-                        Offset(size.width - arm, size.height),
-                        Offset(size.width, size.height),
-                        stroke,
-                        StrokeCap.Round,
-                    )
-                    drawLine(
-                        c,
-                        Offset(size.width, size.height - arm),
-                        Offset(size.width, size.height),
-                        stroke,
-                        StrokeCap.Round,
-                    )
-                }
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(18.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    WordwayMascotView(
-                        pose = WordwayMascotPose.CAMERA,
-                        height = 104.dp,
-                        animated = true,
-                        showShadow = false,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    WordwayText(
-                        text =
-                            if (showHint) {
-                                "Gợi ý: ${question.targetSense}"
-                            } else {
-                                "Hướng camera vào vật thật khớp với từ trên"
-                            },
-                        style = WordwayDesign.typography.bodySmall,
-                        color = WordwayColors.InkOnDark,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                WordwayPillTag(
-                    text = "Gợi ý",
-                    icon = WordwayIconGlyph.HINT,
-                    background = WordwayColors.SunGoldSoft,
-                    contentColor = WordwayColors.InkWarmBrown,
-                    borderColor = WordwayColors.SunGold,
-                    onClick = onToggleHint,
-                )
-                WordwayPillTag(
-                    text = "Đổi từ",
-                    icon = WordwayIconGlyph.REFRESH,
-                    background = WordwayColors.SunGoldSoft,
-                    contentColor = WordwayColors.InkWarmBrown,
-                    borderColor = WordwayColors.SunGold,
-                    onClick = onSkip,
-                )
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            WordwayPrimaryButton(
-                text = "Đã tìm thấy",
-                icon = WordwayIconGlyph.CHECK,
-                onClick = { onAnswer(question, true) },
-                tone = WordwayButtonTone.SUCCESS,
-                compact = true,
-                modifier = Modifier.weight(1f),
-            )
-            WordwaySecondaryButton(
-                text = "Chưa thấy",
-                onClick = { onAnswer(question, false) },
-                compact = true,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun StandardQuestionArena(
+private fun FillInTheBlankArena(
     question: MinigameQuestion,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
 ) {
@@ -1630,74 +1406,30 @@ private fun StandardQuestionArena(
                 )
             }
         }
-        if (question.scrambledLetters.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                question.scrambledLetters.take(10).forEach { letter ->
-                    Box(
-                        modifier =
-                            Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(WordwayColors.BrandTangerine)
-                                .border(1.5.dp, WordwayColors.BrandTangerineBorder, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                    ) {
-                        WordwayText(
-                            text = letter.uppercase(),
-                            style = WordwayDesign.typography.labelButton,
+        val rows = question.choices.chunked(2)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            rows.forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    pair.forEach { choice ->
+                        WordwaySecondaryButton(
+                            text = choice.term,
+                            onClick = { onAnswer(question, choice.cardId == question.targetCardId) },
+                            modifier = Modifier.weight(1f),
                         )
                     }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
-            }
-        }
-        if (question.choices.isNotEmpty()) {
-            val rows = question.choices.chunked(2)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                rows.forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        pair.forEach { choice ->
-                            WordwaySecondaryButton(
-                                text = choice.term,
-                                onClick = { onAnswer(question, choice.cardId == question.targetCardId) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                WordwayPrimaryButton(
-                    text = "Trả lời đúng",
-                    icon = WordwayIconGlyph.CHECK,
-                    onClick = { onAnswer(question, true) },
-                    tone = WordwayButtonTone.SUCCESS,
-                    compact = true,
-                    modifier = Modifier.weight(1f),
-                )
-                WordwaySecondaryButton(
-                    text = "Cần ôn thêm",
-                    onClick = { onAnswer(question, false) },
-                    compact = true,
-                    modifier = Modifier.weight(1f),
-                )
             }
         }
     }
 }
 
-/**
- * Figma `330:39` bottom `Combo x2!` pill bar + circular glowing lightbulb Hint button.
- */
 @Composable
-private fun ComboStreakBanner(
-    comboCount: Int,
+private fun RoundStreakBanner(
+    streakCount: Int,
     showHint: Boolean,
     onToggleHint: () -> Unit,
 ) {
@@ -1719,15 +1451,15 @@ private fun ComboStreakBanner(
         ) {
             WordwayText(
                 text =
-                    if (comboCount >= 2) {
-                        "Combo x$comboCount!"
+                    if (streakCount >= 2) {
+                        "Chuỗi $streakCount câu đúng"
                     } else {
                         "Chạm thẻ để ghép cặp đúng"
                     },
                 style = WordwayDesign.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.ExtraBold,
                 color =
-                    if (comboCount >= 2) {
+                    if (streakCount >= 2) {
                         WordwayColors.ActionOrangePrimary
                     } else {
                         WordwayColors.InkSecondary
@@ -1807,7 +1539,7 @@ private fun gameCardTheme(kind: MinigameKind): GameCardTheme =
                 lipColor = Color(0xFFE0D7FF),
                 badgeBg = WordwayColors.SurfaceElevated,
                 badgeInk = WordwayColors.LavenderInk,
-                glyph = WordwayIconGlyph.SPARKLE,
+                glyph = WordwayIconGlyph.EDIT,
                 mascotPose = WordwayMascotPose.BOOK,
             )
         MinigameKind.FILL_IN_THE_BLANK ->
@@ -1830,27 +1562,6 @@ private fun gameCardTheme(kind: MinigameKind): GameCardTheme =
                 glyph = WordwayIconGlyph.CAMERA,
                 mascotPose = WordwayMascotPose.CAMERA,
             )
-    }
-
-private fun gameMascotPose(kind: MinigameKind): WordwayMascotPose =
-    when (kind) {
-        MinigameKind.ARCADE_BLITZ -> WordwayMascotPose.ARCADE
-        MinigameKind.LISTEN_AND_PICK -> WordwayMascotPose.HEADPHONES
-        MinigameKind.SAY_THE_WORD -> WordwayMascotPose.MIC
-        MinigameKind.OBJECT_HUNT -> WordwayMascotPose.CAMERA
-        MinigameKind.MEMORY_FLIP -> WordwayMascotPose.THINKING
-        MinigameKind.LETTER_SCRAMBLE -> WordwayMascotPose.BOOK
-        MinigameKind.FILL_IN_THE_BLANK -> WordwayMascotPose.EXPLORE
-        MinigameKind.MATCH_PHOTO_TERM -> WordwayMascotPose.CARDS
-    }
-
-private fun loadingLabelVi(kind: MinigameKind): String =
-    when (kind) {
-        MinigameKind.ARCADE_BLITZ -> "Đang bật đồng hồ 60 giây..."
-        MinigameKind.LISTEN_AND_PICK -> "Đang chuẩn bị âm thanh..."
-        MinigameKind.SAY_THE_WORD -> "Đang bật micro luyện nói..."
-        MinigameKind.OBJECT_HUNT -> "Đang mở khung săn đồ vật..."
-        else -> "Đang xáo thẻ trò chơi..."
     }
 
 private fun cleanMinigameTitle(kind: MinigameKind): String =

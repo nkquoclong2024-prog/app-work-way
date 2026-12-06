@@ -2,15 +2,6 @@ import Foundation
 import SwiftUI
 import WordwayShared
 
-struct AskChatTurnItem: Identifiable {
-    let id: Int
-    let question: String
-    let photoLabel: String?
-    let segments: [ResponseSegment]
-    let response: Response?
-    let candidates: [CardCandidate]
-}
-
 /// Thin SwiftUI state bridge subscribing to KMP `WordwayViewModel.uiState` via SKIE (ADR-0001).
 @MainActor
 final class WordwayStore: ObservableObject {
@@ -35,12 +26,10 @@ final class WordwayStore: ObservableObject {
     @Published var streamedSegments: [ResponseSegment] = []
     @Published var completedResponse: Response?
     @Published var candidates: [CardCandidate] = []
-    @Published var chatTurns: [AskChatTurnItem] = []
     @Published var lastAskedQuestion: String?
     @Published var statusNotice: String?
     @Published var isStreaming: Bool = false
     @Published var isProcessingPrivacyBlur: Bool = false
-    private var nextChatTurnId: Int = 1
     @Published var latestInviteCode: String?
     @Published var sentMoments: [SentMomentItem] = []
     @Published var missingTrackMomentId: String?
@@ -147,6 +136,8 @@ final class WordwayStore: ObservableObject {
             activeScenarioCode = scenario.code
             activeScenarioSessionId = ok.value?.id
             statusNotice = "Đã mở tình huống '\(scenario.titleVi)'."
+        } else if let fail = res as? CoreResultFailure {
+            statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
         }
     }
 
@@ -166,7 +157,6 @@ final class WordwayStore: ObservableObject {
 
     func clearChat() {
         backendHandle.resetFollowUpSessions()
-        chatTurns = []
         streamedSegments = []
         completedResponse = nil
         candidates = []
@@ -179,8 +169,7 @@ final class WordwayStore: ObservableObject {
         usePhoto: Bool = true,
         photoUriOverride: String? = nil,
         photoLabel: String? = nil,
-        audioUri: String? = nil,
-        recordChatTurn: Bool = false
+        audioUri: String? = nil
     ) {
         let cleaned = questionText.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
@@ -231,24 +220,10 @@ final class WordwayStore: ObservableObject {
                     completedResponse = finalResponse
                     candidates = finalCandidates
                 case .queued:
-                    statusNotice = "Đang ngoại tuyến — câu hỏi sẽ tự gửi khi có mạng."
+                    statusNotice = "Đang ngoại tuyến. Câu hỏi sẽ tự gửi khi có mạng."
                 case .failed(let failEvent):
                     statusNotice = CoreErrorFormatter.shared.formatVi(error: failEvent.error)
                 }
-            }
-
-            if recordChatTurn {
-                chatTurns.append(
-                    AskChatTurnItem(
-                        id: nextChatTurnId,
-                        question: cleaned,
-                        photoLabel: resolvedPhoto != nil ? photoLabel : nil,
-                        segments: finalSegments,
-                        response: finalResponse,
-                        candidates: finalCandidates
-                    )
-                )
-                nextChatTurnId += 1
             }
 
             isStreaming = false
@@ -264,12 +239,18 @@ final class WordwayStore: ObservableObject {
             sourceSender: nil,
             resolution: DuplicateResolutionPromptOnSenseMismatch.shared
         )
-        if result is CoreResultSuccess<SaveCardOutcome> {
-            statusNotice = "Đã lưu thẻ '\(candidate.term)'."
+        if let ok = result as? CoreResultSuccess<SaveCardOutcome>, let outcome = ok.value {
+            if outcome is SaveCardOutcomeSaved {
+                statusNotice = "Đã lưu thẻ '\(candidate.term)'."
+            } else if outcome is SaveCardOutcomeDuplicateMatch {
+                statusNotice = "Thẻ '\(candidate.term)' đã có trong Bộ sưu tập."
+            } else {
+                statusNotice = "Thẻ '\(candidate.term)' đã có nghĩa khác trong Bộ sưu tập."
+            }
+        } else if let fail = result as? CoreResultFailure {
+            statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
         }
     }
-
-    // MARK: - M9 XR Language Teacher Alignment (Persona, E2B/E4B, Benchmark, Arcade)
 
     func setPersona(_ persona: Persona) {
         viewModel.setPersona(persona: persona)
@@ -278,7 +259,7 @@ final class WordwayStore: ObservableObject {
     func selectActiveCorePack(packId: String) {
         let res = viewModel.selectActiveCorePack(packId: packId)
         if res is CoreResultSuccess<Learner> {
-            statusNotice = "Đã chuyển mô hình lõi đang hoạt động."
+            statusNotice = "Đã chuyển gói AI đang dùng."
         } else if let fail = res as? CoreResultFailure {
             statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
         }
@@ -301,10 +282,10 @@ final class WordwayStore: ObservableObject {
                 capabilities: updatedCaps,
                 thresholds: DeviceTierThresholds.companion.DEFAULT
             )
-            statusNotice = "Đã đo xong hiệu năng mô hình ngoại tuyến."
+            statusNotice = "Đã đo xong hiệu năng ngoại tuyến."
             return metrics
         }
-        statusNotice = "Cần chạy trên thiết bị thật đã cài gói mô hình để đo Benchmark."
+        statusNotice = "Cần chạy trên thiết bị thật đã cài gói AI để kiểm tra hiệu năng."
         return nil
     }
 
@@ -358,9 +339,11 @@ final class WordwayStore: ObservableObject {
                 ageAttested16Plus: ageAttested16Plus
             )
             if let ok = res as? CoreResultSuccess<MomentsAccountState>, let value = ok.value {
-                statusNotice = "Đã mở Wordway Moments cho \(value.displayName ?? displayName)."
+                statusNotice = "Đã mở Moments cho \(value.displayName ?? displayName)."
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
             } else {
-                statusNotice = "Không thể kích hoạt Moments — kiểm tra điều kiện 16+."
+                statusNotice = "Không thể bật Moments. Vui lòng kiểm tra thông tin và thử lại."
             }
         }
     }
@@ -370,9 +353,11 @@ final class WordwayStore: ObservableObject {
             let res = try? await viewModel.createFriendInvite()
             if let ok = res as? CoreResultSuccess<FriendInvite>, let invite = ok.value {
                 latestInviteCode = invite.inviteCode
-                statusNotice = "Mã mời Circle: \(invite.inviteCode)"
+                statusNotice = "Mã mời của bạn: \(invite.inviteCode)"
             } else if let fail = res as? CoreResultFailure {
                 statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không tạo được mã mời. Vui lòng thử lại."
             }
         }
     }
@@ -382,28 +367,42 @@ final class WordwayStore: ObservableObject {
             let res = try? await viewModel.acceptFriendInvite(inviteCode: code)
             if let ok = res as? CoreResultSuccess<CircleFriend>, let friend = ok.value {
                 _ = try? await viewModel.refreshMomentsInbox()
-                statusNotice = "Đã kết bạn 2 chiều với \(friend.displayName)."
+                statusNotice = "Đã kết bạn với \(friend.displayName)."
             } else if let fail = res as? CoreResultFailure {
                 statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không thể chấp nhận mã mời. Vui lòng thử lại."
             }
         }
     }
 
     func removeCircleFriend(accountId: String) {
         Task {
-            _ = try? await viewModel.removeCircleFriend(friendAccountId: accountId)
-            statusNotice = "Đã hủy kết bạn 2 chiều."
+            let res = try? await viewModel.removeCircleFriend(friendAccountId: accountId)
+            if res is CoreResultSuccess<KotlinUnit> {
+                statusNotice = "Đã hủy kết bạn."
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không thể hủy kết bạn lúc này."
+            }
         }
     }
 
     func refreshMoments() {
         Task {
-            _ = try? await viewModel.refreshMomentsInbox()
+            let inboxRes = try? await viewModel.refreshMomentsInbox()
             let sentRes = try? await viewModel.listSentMoments()
             if let ok = sentRes as? CoreResultSuccess<NSArray>, let items = ok.value as? [SentMomentItem] {
                 sentMoments = items
             }
-            statusNotice = "Đã đồng bộ hộp thư & widget Moments."
+            if inboxRes is CoreResultSuccess<NSArray> {
+                statusNotice = "Đã đồng bộ khoảnh khắc mới nhất."
+            } else if let fail = inboxRes as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không thể đồng bộ lúc này. Vui lòng thử lại."
+            }
         }
     }
 
@@ -419,6 +418,8 @@ final class WordwayStore: ObservableObject {
         )
         if let ok = res as? CoreResultSuccess<PronunciationFeedback> {
             return ok.value
+        } else if let fail = res as? CoreResultFailure {
+            statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
         }
         return nil
     }
@@ -449,20 +450,34 @@ final class WordwayStore: ObservableObject {
                 ttl: ttl,
                 isOffline: false
             )
-            if res is CoreResultSuccess<SendMomentOutcome> {
+            if let ok = res as? CoreResultSuccess<SendMomentOutcome>, let outcome = ok.value {
                 let blurNote = (applyBlur && blurResult.totalRegionsBlurred > 0)
                     ? " (đã làm mờ \(blurResult.facesDetected) khuôn mặt, \(blurResult.platesDetected) biển số)"
                     : ""
-                statusNotice = "Đã gửi thẻ tới bạn thân\(blurNote)."
+                if outcome is SendMomentOutcomeQueuedOffline {
+                    statusNotice = "Đang ngoại tuyến. Thẻ sẽ tự gửi khi có mạng."
+                } else {
+                    statusNotice = "Đã gửi thẻ tới bạn thân\(blurNote)."
+                }
                 refreshMoments()
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không thể gửi thẻ lúc này. Vui lòng thử lại."
             }
         }
     }
 
     func retryPendingMoments() {
         Task {
-            _ = try? await viewModel.retryPendingMoments()
-            statusNotice = "Đã thử gửi lại các Moment đang chờ."
+            let res = try? await viewModel.retryPendingMoments()
+            if let ok = res as? CoreResultSuccess<RetryMomentsOutcome>, let out = ok.value {
+                statusNotice = "Đã gửi lại \(out.sentCount) thẻ."
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không thể gửi lại lúc này. Vui lòng kiểm tra mạng."
+            }
         }
     }
 
@@ -476,25 +491,37 @@ final class WordwayStore: ObservableObject {
             )
             if let ok = res as? CoreResultSuccess<SaveMomentOutcome>, let outcome = ok.value {
                 if let saved = outcome as? SaveMomentOutcomeSaved {
-                    statusNotice = "Đã lưu thẻ độc lập '\(saved.card.term)'."
+                    statusNotice = "Đã lưu thẻ '\(saved.card.term)'."
                     missingTrackMomentId = nil
                     missingTrackLanguage = nil
+                } else if outcome is SaveMomentOutcomeDuplicateFound {
+                    statusNotice = "Thẻ đã có trong Bộ sưu tập."
                 } else if let required = outcome as? SaveMomentOutcomeTrackRequired {
                     missingTrackMomentId = required.momentId
                     missingTrackLanguage = required.targetLanguage
                 }
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không thể lưu thẻ lúc này."
             }
         }
     }
 
     func reportMoment(momentId: String) {
         Task {
-            _ = try? await viewModel.reportMoment(
+            let res = try? await viewModel.reportMoment(
                 momentId: momentId,
                 reason: MomentReportReason.nonLearningContent,
                 details: nil
             )
-            statusNotice = "Đã gửi báo cáo tới hàng đợi MODERATOR."
+            if res is CoreResultSuccess<KotlinUnit> {
+                statusNotice = "Đã gửi báo cáo."
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không gửi được báo cáo lúc này."
+            }
         }
     }
 
@@ -505,47 +532,77 @@ final class WordwayStore: ObservableObject {
                 senderDisplayName: displayName
             )
             if let ok = res as? CoreResultSuccess<BlockSenderOutcome>, let out = ok.value {
-                statusNotice = "Đã chặn \(displayName), gỡ widget và ẩn danh \(out.savedCardsAnonymized) thẻ đã lưu."
+                statusNotice = "Đã chặn \(displayName) và ẩn danh \(out.savedCardsAnonymized) thẻ đã lưu."
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không thể chặn lúc này."
             }
         }
     }
 
     func withdrawMoment(momentId: String) {
         Task {
-            _ = try? await viewModel.withdrawMoment(momentId: momentId)
-            statusNotice = "Đã thu hồi Moment (ảnh sẽ xóa cứng trong 24h)."
-            refreshMoments()
+            let res = try? await viewModel.withdrawMoment(momentId: momentId)
+            if res is CoreResultSuccess<KotlinUnit> {
+                statusNotice = "Đã thu hồi thẻ đã gửi."
+                refreshMoments()
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không thể thu hồi thẻ lúc này."
+            }
         }
     }
 
     func deleteMomentsAccount() {
         Task {
-            _ = try? await viewModel.deleteMomentsAccount()
-            sentMoments = []
-            statusNotice = "Đã xóa hồ sơ Moments. Thẻ học ngoại tuyến của bạn vẫn giữ nguyên."
+            let res = try? await viewModel.deleteMomentsAccount()
+            if res is CoreResultSuccess<KotlinUnit> {
+                sentMoments = []
+                statusNotice = "Đã xóa hồ sơ Moments. Bộ thẻ học ngoại tuyến của bạn vẫn giữ nguyên."
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không thể xóa hồ sơ lúc này."
+            }
         }
     }
-
-    // MARK: - M5 Discover & PublicMoments (EPIC-08)
 
     func setDiscoverEnabled(_ enabled: Bool) {
         Task {
             let res = try? await viewModel.setDiscoverEnabled(enabled: enabled)
-            if let ok = res as? CoreResultSuccess<KotlinBoolean>, ok.value?.boolValue == true {
-                _ = try? await viewModel.refreshDiscoverFeed(cursor: nil, limit: 50)
-                statusNotice = "Đã bật Discover và xếp hạng cục bộ trên thiết bị."
+            if let ok = res as? CoreResultSuccess<KotlinBoolean> {
+                if ok.value?.boolValue == true {
+                    let feedRes = try? await viewModel.refreshDiscoverFeed(cursor: nil, limit: 50)
+                    if let feedOk = feedRes as? CoreResultSuccess<DiscoverFeedPage>, let page = feedOk.value {
+                        statusNotice = "Đã bật Khám phá (\(page.items.count) thẻ)."
+                    } else if let feedFail = feedRes as? CoreResultFailure {
+                        statusNotice = CoreErrorFormatter.shared.formatVi(error: feedFail.error)
+                    } else {
+                        statusNotice = "Đã bật Khám phá cộng đồng."
+                    }
+                } else {
+                    statusNotice = "Đã tắt Khám phá cộng đồng."
+                }
             } else if let fail = res as? CoreResultFailure {
                 statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
-            } else if !enabled {
-                statusNotice = "Đã tắt Discover."
+            } else {
+                statusNotice = "Không thể cập nhật Khám phá lúc này."
             }
         }
     }
 
     func refreshDiscoverFeed() {
         Task {
-            _ = try? await viewModel.refreshDiscoverFeed(cursor: nil, limit: 50)
-            statusNotice = "Đã tải lô Discover (tối đa 50 thẻ) và xếp hạng cục bộ."
+            let res = try? await viewModel.refreshDiscoverFeed(cursor: nil, limit: 50)
+            if let ok = res as? CoreResultSuccess<DiscoverFeedPage>, let page = ok.value {
+                statusNotice = "Đã tải \(page.items.count) thẻ mới."
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không thể tải thẻ mới lúc này."
+            }
         }
     }
 
@@ -569,15 +626,17 @@ final class WordwayStore: ObservableObject {
                     ? " (đã làm mờ \(blurResult.facesDetected) khuôn mặt, \(blurResult.platesDetected) biển số)"
                     : ""
                 if moment.moderationStatus == MomentModerationStatus.approved {
-                    statusNotice = "Đã đăng thẻ lên Discover\(blurNote)."
+                    statusNotice = "Đã đăng thẻ lên Khám phá\(blurNote)."
                 } else if moment.moderationStatus == MomentModerationStatus.pending {
                     statusNotice = "Thẻ đang chờ kiểm duyệt tự động\(blurNote)."
                 } else {
                     statusNotice = "Chưa được duyệt: \(moment.rejectionReason ?? "")"
                 }
                 refreshMoments()
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
             } else {
-                statusNotice = "Thẻ tự tạo chỉ lưu riêng tư, chưa hỗ trợ đăng lên Discover."
+                statusNotice = "Chỉ thẻ chụp từ Camera mới đăng được lên Khám phá."
             }
         }
     }
@@ -590,24 +649,34 @@ final class WordwayStore: ObservableObject {
             )
             if let ok = res as? CoreResultSuccess<SaveDiscoverMomentOutcome>, let out = ok.value {
                 if let saved = out as? SaveDiscoverMomentOutcomeSaved {
-                    statusNotice = "Đã lưu thẻ '\(saved.card.term)' từ Discover."
+                    statusNotice = "Đã lưu thẻ '\(saved.card.term)'."
                 } else if let gone = out as? SaveDiscoverMomentOutcomeMomentGone {
                     statusNotice = gone.noticeVi
                 } else {
                     statusNotice = "Thẻ đã có trong Bộ sưu tập."
                 }
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không thể lưu thẻ lúc này."
             }
         }
     }
 
     func reportDiscoverMoment(momentId: String) {
         Task {
-            _ = try? await viewModel.reportDiscoverMoment(
+            let res = try? await viewModel.reportDiscoverMoment(
                 momentId: momentId,
                 reason: MomentReportReason.nonLearningContent,
                 details: nil
             )
-            statusNotice = "Đã báo cáo và ẩn Moment khỏi Discover."
+            if res is CoreResultSuccess<KotlinUnit> {
+                statusNotice = "Đã báo cáo và ẩn thẻ khỏi Khám phá."
+            } else if let fail = res as? CoreResultFailure {
+                statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            } else {
+                statusNotice = "Không gửi được báo cáo lúc này."
+            }
         }
     }
 

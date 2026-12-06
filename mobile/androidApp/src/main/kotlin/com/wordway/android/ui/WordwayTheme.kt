@@ -59,16 +59,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -1238,7 +1235,7 @@ fun WordwaySheetCloseButton(
     Box(
         modifier =
             modifier
-                .size(width = 36.dp, height = 38.dp)
+                .size(44.dp)
                 .semantics { contentDescription = "Đóng" }
                 .clickable(
                     interactionSource = interactionSource,
@@ -1248,30 +1245,33 @@ fun WordwaySheetCloseButton(
                         onClick()
                     },
                 ),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .size(36.dp)
-                    .align(Alignment.BottomCenter)
-                    .clip(CircleShape)
-                    .background(WordwayColors.LipNeutral),
-        )
-        Box(
-            modifier =
-                Modifier
-                    .size(36.dp)
-                    .offset(y = pressOffset)
-                    .clip(CircleShape)
-                    .background(WordwayColors.SurfaceElevated)
-                    .border(1.5.dp, WordwayColors.BorderCrisp, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            WordwayIcon(
-                glyph = WordwayIconGlyph.CLOSE,
-                tint = WordwayColors.InkSecondary,
-                modifier = Modifier.size(16.dp),
+        Box(modifier = Modifier.size(width = 36.dp, height = 38.dp)) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(36.dp)
+                        .align(Alignment.BottomCenter)
+                        .clip(CircleShape)
+                        .background(WordwayColors.LipNeutral),
             )
+            Box(
+                modifier =
+                    Modifier
+                        .size(36.dp)
+                        .offset(y = pressOffset)
+                        .clip(CircleShape)
+                        .background(WordwayColors.SurfaceElevated)
+                        .border(1.5.dp, WordwayColors.BorderCrisp, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                WordwayIcon(
+                    glyph = WordwayIconGlyph.CLOSE,
+                    tint = WordwayColors.InkSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
@@ -1289,7 +1289,7 @@ fun WordwayDialog(
     confirmTone: WordwayButtonTone = WordwayButtonTone.BURNT_ORANGE,
     dismissText: String? = "Hủy",
     onDismissAction: (() -> Unit)? = onDismissRequest,
-    badgeIcon: WordwayIconGlyph? = WordwayIconGlyph.SPARKLE,
+    badgeIcon: WordwayIconGlyph? = null,
     badgePose: WordwayMascotPose? = null,
     headerTint: Color = WordwayColors.HeroPeachBg,
     badgeTint: Color = WordwayColors.ActionOrangePrimary,
@@ -1782,93 +1782,6 @@ fun WordwayNoticeBanner(
     }
 }
 
-@Composable
-fun WordwayMascotBadge(modifier: Modifier = Modifier.size(64.dp)) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        drawCircle(
-            color = WordwayColors.SurfaceTonal,
-            radius = w * 0.48f,
-            center = Offset(w * 0.5f, h * 0.52f),
-        )
-        drawRoundRect(
-            color = WordwayColors.SurfaceElevated,
-            topLeft = Offset(w * 0.2f, h * 0.18f),
-            size = Size(w * 0.6f, h * 0.6f),
-            cornerRadius = CornerRadius(w * 0.3f, w * 0.3f),
-        )
-        drawRoundRect(
-            color = WordwayColors.InkPrimary.copy(alpha = 0.22f),
-            topLeft = Offset(w * 0.2f, h * 0.18f),
-            size = Size(w * 0.6f, h * 0.6f),
-            cornerRadius = CornerRadius(w * 0.3f, w * 0.3f),
-            style = Stroke(width = 1.8.dp.toPx()),
-        )
-        drawCircle(color = WordwayColors.InkPrimary, radius = w * 0.036f, center = Offset(w * 0.4f, h * 0.41f))
-        drawCircle(color = WordwayColors.InkPrimary, radius = w * 0.036f, center = Offset(w * 0.6f, h * 0.41f))
-        drawCircle(
-            color = WordwayColors.BrandTangerine.copy(alpha = 0.55f),
-            radius = w * 0.05f,
-            center = Offset(w * 0.31f, h * 0.48f),
-        )
-        drawCircle(
-            color = WordwayColors.BrandTangerine.copy(alpha = 0.55f),
-            radius = w * 0.05f,
-            center = Offset(w * 0.69f, h * 0.48f),
-        )
-        drawRoundRect(
-            color = WordwayColors.ActionGreenPrimary,
-            topLeft = Offset(w * 0.25f, h * 0.55f),
-            size = Size(w * 0.5f, h * 0.27f),
-            cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
-        )
-        drawLine(
-            color = WordwayColors.SurfaceElevated,
-            start = Offset(w * 0.5f, h * 0.57f),
-            end = Offset(w * 0.5f, h * 0.8f),
-            strokeWidth = 2.dp.toPx(),
-        )
-        drawCircle(color = WordwayColors.BrandTangerine, radius = w * 0.034f, center = Offset(w * 0.23f, h * 0.16f))
-        drawCircle(color = WordwayColors.BrandGreen, radius = w * 0.038f, center = Offset(w * 0.78f, h * 0.14f))
-    }
-}
-
-@Composable
-fun WordwayTileMascot(modifier: Modifier = Modifier.size(44.dp)) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        drawOval(
-            color = WordwayColors.BrandGreen,
-            topLeft = Offset(w * 0.46f, h * 0.08f),
-            size = Size(w * 0.24f, h * 0.16f),
-        )
-        drawCircle(
-            color = WordwayColors.BrandTangerine,
-            radius = w * 0.34f,
-            center = Offset(w * 0.5f, h * 0.56f),
-        )
-        drawCircle(
-            color = WordwayColors.BrandTangerineLip.copy(alpha = 0.55f),
-            radius = w * 0.34f,
-            center = Offset(w * 0.5f, h * 0.56f),
-            style = Stroke(width = 1.8.dp.toPx()),
-        )
-        drawCircle(color = WordwayColors.InkPrimary, radius = w * 0.04f, center = Offset(w * 0.38f, h * 0.54f))
-        drawCircle(color = WordwayColors.InkPrimary, radius = w * 0.04f, center = Offset(w * 0.62f, h * 0.54f))
-        drawArc(
-            color = WordwayColors.InkPrimary,
-            startAngle = 15f,
-            sweepAngle = 150f,
-            useCenter = false,
-            topLeft = Offset(w * 0.43f, h * 0.56f),
-            size = Size(w * 0.14f, h * 0.1f),
-            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
-        )
-    }
-}
-
 private object WordwayRemotePhotoCache {
     private val cache = LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(24)
 
@@ -1932,7 +1845,7 @@ fun WordwayPhotoVisual(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 WordwayIcon(
-                    glyph = if (isStarterVirtualUri) WordwayIconGlyph.SPARKLE else WordwayIconGlyph.PHOTO,
+                    glyph = WordwayIconGlyph.PHOTO,
                     tint =
                         if (isStarterVirtualUri) {
                             WordwayColors.ActionOrangePrimary
@@ -2116,7 +2029,7 @@ fun WordwayPillBottomBar(
                                 WordwayNavTab.CARDS -> WordwayIconGlyph.LIBRARY
                                 WordwayNavTab.CAMERA -> WordwayIconGlyph.CAMERA
                                 WordwayNavTab.PLAY -> WordwayIconGlyph.GAMEPAD
-                                WordwayNavTab.MOMENTS -> WordwayIconGlyph.SPARKLE
+                                WordwayNavTab.MOMENTS -> WordwayIconGlyph.HEART
                                 WordwayNavTab.SETTINGS -> WordwayIconGlyph.SETTINGS
                             }
                         Box(

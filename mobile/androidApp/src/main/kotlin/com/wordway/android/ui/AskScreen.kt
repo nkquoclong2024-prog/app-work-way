@@ -81,6 +81,8 @@ import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.Persona
 import com.wordway.shared.core.ProcessingMode
+import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.cards.AutoSaveOutcome
@@ -247,15 +249,12 @@ fun AskScreen(
 
     val isListening = speechState.isListening || isRecordingAudioFallback
     val liveWaveformLevel = if (speechState.isListening) speechState.normalizedRmsLevel else fallbackMicAmplitude
-    val targetLangCode =
-        uiState.activeTrack
-            ?.targetLanguage
-            ?.isoCode
-            ?.uppercase() ?: "EN"
+    val targetLanguage = uiState.activeTrack?.targetLanguage ?: TargetLanguage.EN
+    val targetLanguageName = WordwayDisplayLabels.targetLanguageNameVi(targetLanguage)
 
     fun defaultQuestionForObject(): String =
         activeScenario?.starterQuestionVi
-            ?: "Vật trong ảnh này tiếng $targetLangCode gọi là gì?"
+            ?: "Vật trong ảnh này $targetLanguageName gọi là gì?"
 
     suspend fun captureAndCropCurrentFrameIfLive(): String? {
         if (activeScenarioSession != null) return null
@@ -359,7 +358,7 @@ fun AskScreen(
                                 }
                         }
                         is AskStreamEvent.Queued -> {
-                            statusNotice = "Đang ngoại tuyến — câu hỏi sẽ tự gửi khi có mạng."
+                            statusNotice = "Đang ngoại tuyến. Câu hỏi sẽ tự gửi khi có mạng."
                         }
                         is AskStreamEvent.Failed -> {
                             statusNotice = CoreErrorFormatter.formatVi(event.error)
@@ -462,7 +461,7 @@ fun AskScreen(
                         // ADR-0007 automatic fallback to WAV + Gemma 4 Content.AudioBytes
                         startMultimodalAudioFallback(isFollowUp = pendingFollowUpVoice)
                     } else {
-                        statusNotice = "Chưa nghe rõ câu hỏi — hãy thử nói lại hoặc bấm nút chụp."
+                        statusNotice = "Chưa nghe rõ câu hỏi. Hãy thử nói lại hoặc bấm nút chụp."
                     }
                 }
             }
@@ -550,7 +549,7 @@ fun AskScreen(
                 }
             }
             is CoreResult.Failure -> {
-                statusNotice = "Chưa thể lưu thẻ: ${result.error}"
+                statusNotice = CoreErrorFormatter.formatVi(result.error)
             }
         }
     }
@@ -761,7 +760,7 @@ fun AskScreen(
                 onDismissRuntimeFallback = onDismissRuntimeFallbackNotice,
                 onDismissTtsWarning = { ttsOrchestrator.clearWarnings() },
                 onReplay = { resp, slow -> scope.launch { ttsOrchestrator.replayResponse(resp, slow = slow) } },
-                onSpeakWord = { text, lang -> scope.launch { ttsOrchestrator.speakWordByWord(text, lang) } },
+                onSpeakWord = { text, lang -> scope.launch { ttsOrchestrator.speakText(text, lang, slow = false) } },
                 onStopTts = { ttsOrchestrator.stop() },
                 onSaveCandidate = { candidate ->
                     saveCandidate(candidate = candidate, photoUri = activeDisplayPhotoUri)
@@ -807,7 +806,7 @@ fun AskScreen(
         WordwayCelebrationBurst(triggerKey = saveBurstNonce)
     }
 
-    // Persona Picker Bottom Sheet (Buddy / Coach / Traveler)
+    // Persona Picker Bottom Sheet
     if (showPersonaSheet) {
         val personaBadgePose =
             when (uiState.learner.persona) {
@@ -816,8 +815,8 @@ fun AskScreen(
                 Persona.TRAVELER -> WordwayMascotPose.EXPLORE
             }
         WordwayBottomSheet(
-            title = "Phong cách gia sư (Persona)",
-            subtitle = "Áp dụng cho toàn bộ phản hồi AI ở mọi lộ trình học",
+            title = "Phong cách gia sư",
+            subtitle = "Chọn giọng điệu giải thích cho mọi lộ trình học",
             onDismissRequest = { showPersonaSheet = false },
             badgePose = personaBadgePose,
             headerTint = WordwayColors.HeroPeachBg,
@@ -851,14 +850,14 @@ fun AskScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         WordwayIcon(
-                            glyph = if (selected) WordwayIconGlyph.CHECK else WordwayIconGlyph.SPARKLE,
+                            glyph = if (selected) WordwayIconGlyph.CHECK else WordwayIconGlyph.SCENARIOS,
                             tint = if (selected) WordwayColors.InkOnDark else WordwayColors.ActionOrangePrimary,
                             modifier = Modifier.size(18.dp),
                         )
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         WordwayText(
-                            text = "${option.displayNameVi} · ${option.badgeEn}",
+                            text = option.displayNameVi,
                             style = WordwayDesign.typography.titleSmall,
                             color = WordwayColors.InkPrimary,
                         )
@@ -873,18 +872,18 @@ fun AskScreen(
         }
     }
 
-    // Keyboard Composer Bottom Sheet (for typing a question with or without current photo)
+    // Keyboard Composer Bottom Sheet
     if (showKeyboardSheet) {
         WordwayBottomSheet(
             title = if (showResultOverlay) "Hỏi tiếp bằng bàn phím" else "Gõ câu hỏi song ngữ",
-            subtitle = "Gõ câu hỏi tiếng Việt hoặc từ vựng cần tra — chạy trực tiếp trên Gemma 4",
+            subtitle = "Nhập câu hỏi tiếng Việt hoặc từ vựng cần tra cứu",
             onDismissRequest = { showKeyboardSheet = false },
             badgePose = WordwayMascotPose.BOOK,
             headerTint = WordwayColors.HeroMintBg,
             footer = {
                 WordwayPrimaryButton(
                     text = "Gửi câu hỏi",
-                    icon = WordwayIconGlyph.SPARKLE,
+                    icon = WordwayIconGlyph.FORWARD,
                     tone = WordwayButtonTone.BURNT_ORANGE,
                     enabled = keyboardQuestion.isNotBlank() && !isStreaming,
                     modifier = Modifier.fillMaxWidth(),
@@ -916,7 +915,7 @@ fun AskScreen(
                 value = keyboardQuestion,
                 onValueChange = { keyboardQuestion = it },
                 label = "Câu hỏi của bạn",
-                placeholder = "Ví dụ: Cái cốc này tiếng Anh gọi là gì?",
+                placeholder = "Ví dụ: Vật này $targetLanguageName gọi là gì?",
             )
             if (activeScenario == null) {
                 Row(
@@ -940,7 +939,7 @@ fun AskScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 listOf(
-                    "Vật trong ảnh tiếng Anh gọi là gì?",
+                    "Vật trong ảnh $targetLanguageName gọi là gì?",
                     "Đặt 1 câu giao tiếp tự nhiên với từ này",
                     "Từ này đọc và dùng khác gì với từ gần nghĩa?",
                 ).forEach { suggestion ->
@@ -1025,10 +1024,10 @@ fun AskScreen(
                                         activeScenarioSession = started.value
                                         showScenarioSheet = false
                                         statusNotice =
-                                            "Đã mở tình huống '${scenario.titleVi}' — bấm Mic để bắt đầu nói."
+                                            "Đã mở tình huống '${scenario.titleVi}'. Bấm micro để bắt đầu nói."
                                     }
                                     is CoreResult.Failure -> {
-                                        statusNotice = "Không mở được tình huống: ${started.error}"
+                                        statusNotice = CoreErrorFormatter.formatVi(started.error)
                                         showScenarioSheet = false
                                     }
                                 }
@@ -1144,7 +1143,7 @@ private fun PointAndSpeakTopBar(
                 )
             }
 
-            // Center: 1-tap Persona selector pill (Buddy / Coach / Traveler)
+            // Center: 1-tap Persona selector pill
             Row(
                 modifier =
                     Modifier
@@ -1156,13 +1155,8 @@ private fun PointAndSpeakTopBar(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                WordwayIcon(
-                    glyph = WordwayIconGlyph.SPARKLE,
-                    tint = WordwayColors.InkOnDark,
-                    modifier = Modifier.size(14.dp),
-                )
                 WordwayText(
-                    text = uiState.learner.persona.badgeEn,
+                    text = WordwayDisplayLabels.personaShortLabelVi(uiState.learner.persona),
                     style = WordwayDesign.typography.labelChip,
                     color = WordwayColors.InkOnDark,
                 )
@@ -1268,7 +1262,7 @@ private fun PointAndSpeakBottomDock(
             }
         }
 
-        // Live ASR Transcript + Waveform bar while speaking (exact Shot 2 feel!)
+        // Live ASR transcript & voice level bar while listening
         if (isListening) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1495,7 +1489,7 @@ private fun PointAndSpeakResultOverlay(
                 .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 1. Floating Inline-Highlighted Bilingual Response Bubble (matching Shot 2)
+        // 1. Floating inline-highlighted bilingual response bubble
         Box(
             modifier =
                 Modifier
@@ -1516,7 +1510,7 @@ private fun PointAndSpeakResultOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         WordwayPillTag(
-                            text = uiState.learner.persona.badgeEn,
+                            text = WordwayDisplayLabels.personaShortLabelVi(uiState.learner.persona),
                             background = WordwayColors.HeroPeachBg,
                             contentColor = WordwayColors.ActionOrangeInk,
                         )
@@ -1526,12 +1520,15 @@ private fun PointAndSpeakResultOverlay(
                             contentColor = WordwayColors.PamGoodInk,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         completedResponse?.let { resp ->
                             Box(
                                 modifier =
                                     Modifier
-                                        .size(34.dp)
+                                        .size(44.dp)
                                         .clip(CircleShape)
                                         .background(WordwayColors.ActionOrangePrimary)
                                         .clickable { onReplay(resp, false) },
@@ -1540,17 +1537,19 @@ private fun PointAndSpeakResultOverlay(
                                 WordwayIcon(
                                     glyph = WordwayIconGlyph.SPEAKER,
                                     tint = WordwayColors.InkOnDark,
-                                    modifier = Modifier.size(17.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                             Box(
                                 modifier =
                                     Modifier
+                                        .height(44.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(WordwayColors.SurfaceTonal)
                                         .border(1.dp, WordwayColors.BorderTonal, RoundedCornerShape(14.dp))
                                         .clickable { onReplay(resp, true) }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
                                 WordwayText(
                                     text = "0.75x",
@@ -1561,7 +1560,7 @@ private fun PointAndSpeakResultOverlay(
                             Box(
                                 modifier =
                                     Modifier
-                                        .size(34.dp)
+                                        .size(44.dp)
                                         .clip(CircleShape)
                                         .background(WordwayColors.SurfaceTonal)
                                         .clickable(onClick = onStopTts),
@@ -1570,7 +1569,7 @@ private fun PointAndSpeakResultOverlay(
                                 WordwayIcon(
                                     glyph = WordwayIconGlyph.CLOSE,
                                     tint = WordwayColors.InkSecondary,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
                             }
                         }
@@ -1589,12 +1588,12 @@ private fun PointAndSpeakResultOverlay(
 
                 if (isStreaming && segments.isEmpty()) {
                     WordwayText(
-                        text = "Gemma 4 đang quan sát ảnh và chuẩn bị câu trả lời song ngữ...",
+                        text = "Đang quan sát ảnh và chuẩn bị giải thích song ngữ...",
                         style = WordwayDesign.typography.bodyMedium,
                         color = WordwayColors.InkSecondary,
                     )
                 } else {
-                    // Single cohesive inline-highlighted bilingual paragraph (Shot 2 style)
+                    // Single cohesive inline-highlighted bilingual paragraph
                     val inlineText =
                         buildAnnotatedString {
                             segments.forEachIndexed { idx, seg ->
@@ -1666,7 +1665,7 @@ private fun PointAndSpeakResultOverlay(
             }
         }
 
-        // 2. Compact `Vocab found` Card (matching Shot 2)
+        // 2. Compact vocabulary card
         WordwayCard(
             cornerRadius = 26.dp,
             contentPadding =
@@ -1692,7 +1691,7 @@ private fun PointAndSpeakResultOverlay(
                 Box(
                     modifier =
                         Modifier
-                            .size(32.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(WordwayColors.SurfaceTonal)
                             .clickable(onClick = onAskSomethingElse),
@@ -1706,7 +1705,7 @@ private fun PointAndSpeakResultOverlay(
                 }
             }
 
-            // Multi-candidate chip switcher when Gemma 4 returns >= 2 CardCandidates (Q7)
+            // Multi-candidate chip switcher when multiple CardCandidates are returned
             if (candidates.size > 1) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1763,19 +1762,26 @@ private fun PointAndSpeakResultOverlay(
                             Box(
                                 modifier =
                                     Modifier
-                                        .size(28.dp)
+                                        .size(44.dp)
                                         .align(Alignment.BottomEnd)
-                                        .clip(CircleShape)
-                                        .background(WordwayColors.SurfaceElevated)
-                                        .border(1.5.dp, WordwayColors.ActionOrangePrimary, CircleShape)
                                         .clickable(onClick = onEditCrop),
-                                contentAlignment = Alignment.Center,
+                                contentAlignment = Alignment.BottomEnd,
                             ) {
-                                WordwayIcon(
-                                    glyph = WordwayIconGlyph.EDIT,
-                                    tint = WordwayColors.ActionOrangePrimary,
-                                    modifier = Modifier.size(14.dp),
-                                )
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(WordwayColors.SurfaceElevated)
+                                            .border(1.5.dp, WordwayColors.ActionOrangePrimary, CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WordwayIcon(
+                                        glyph = WordwayIconGlyph.EDIT,
+                                        tint = WordwayColors.ActionOrangePrimary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1840,7 +1846,7 @@ private fun PointAndSpeakResultOverlay(
                     Box(
                         modifier =
                             Modifier
-                                .size(34.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .background(WordwayColors.SurfaceElevated)
                                 .clickable { onSpeakWord(activeCandidate.example.target, targetLang) },
@@ -1849,7 +1855,7 @@ private fun PointAndSpeakResultOverlay(
                         WordwayIcon(
                             glyph = WordwayIconGlyph.SPEAKER,
                             tint = WordwayColors.ActionGreenPrimary,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                 }
@@ -1865,13 +1871,13 @@ private fun PointAndSpeakResultOverlay(
                 )
             } else if (!isStreaming) {
                 WordwayText(
-                    text = "Chưa trích xuất được thẻ từ vựng mới — bạn có thể hỏi tiếp hoặc chụp lại gần vật thể hơn.",
+                    text = "Chưa tách được từ vựng mới. Bạn có thể hỏi tiếp hoặc chụp gần vật thể hơn.",
                     style = WordwayDesign.typography.bodySmall,
                     color = WordwayColors.InkSecondary,
                 )
             }
 
-            // Follow-up row (Mic + Keyboard) & Ask about something else (exact Shot 2 cadence!)
+            // Follow-up row (Mic + Keyboard) & next object CTA
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2022,15 +2028,15 @@ private fun FirstRunOfflineModelOnboardingCard(
             showShadow = false,
         )
         WordwayText(
-            text = "Tải Gemma 4 để học ngoại tuyến",
+            text = "Tải gói AI để học ngoại tuyến",
             style = WordwayDesign.typography.titleMedium,
             color = WordwayColors.InkPrimary,
             textAlign = TextAlign.Center,
         )
         WordwayText(
             text =
-                "Tải gói Gemma 4 E2B (~${String.format(java.util.Locale.US, "%.1f", sizeGb)} GB qua Wi-Fi) " +
-                    "một lần duy nhất để chỉ camera hỏi từ và học mọi lúc không cần mạng.",
+                "Tải một lần qua Wi-Fi (~${String.format(java.util.Locale.US, "%.1f", sizeGb)} GB) " +
+                    "để chỉ camera hỏi từ và học mọi lúc không cần mạng.",
             style = WordwayDesign.typography.bodySmall,
             color = WordwayColors.InkSecondary,
             textAlign = TextAlign.Center,
@@ -2074,11 +2080,11 @@ private fun FirstRunOfflineModelOnboardingCard(
             WordwayPrimaryButton(
                 text =
                     when {
-                        isPaused -> "Tiếp tục tải Gemma 4 E2B"
-                        status == ModelPackStatus.FAILED -> "Thử tải lại Gemma 4 E2B"
-                        else -> "Tải Gemma 4 E2B (~${String.format(java.util.Locale.US, "%.1f", sizeGb)} GB)"
+                        isPaused -> "Tiếp tục tải gói AI"
+                        status == ModelPackStatus.FAILED -> "Thử tải lại gói AI"
+                        else -> "Tải gói AI (~${String.format(java.util.Locale.US, "%.1f", sizeGb)} GB)"
                     },
-                icon = WordwayIconGlyph.SPARKLE,
+                icon = WordwayIconGlyph.FORWARD,
                 tone = WordwayButtonTone.TANGERINE,
                 compact = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -2096,7 +2102,7 @@ private fun FirstRunOfflineModelOnboardingCard(
         }
 
         WordwayGhostButton(
-            text = "Quản lý gói mô hình trong Cài đặt",
+            text = "Quản lý gói AI trong Cài đặt",
             onClick = onOpenSettings,
         )
     }

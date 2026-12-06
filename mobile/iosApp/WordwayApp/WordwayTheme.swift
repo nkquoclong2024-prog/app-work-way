@@ -140,7 +140,7 @@ enum WordwayNavTab: String, CaseIterable, Identifiable {
         case .cards: return .library
         case .camera: return .camera
         case .play: return .gamepad
-        case .moments: return .sparkle
+        case .moments: return .heart
         case .settings: return .settings
         }
     }
@@ -622,7 +622,8 @@ struct WordwaySheetCloseButton: View {
                     .overlay(Circle().stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
                 WordwayIcon(glyph: .close, tint: WordwayColors.inkSecondary, size: 15)
             }
-            .frame(width: 36, height: 38)
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
     }
@@ -754,7 +755,7 @@ struct WordwayDialogOverlay: View {
     let confirmText: String
     var confirmTone: WordwayButtonTone = .burntOrange
     var dismissText: String = "Hủy"
-    var badgeIcon: WordwayIconGlyph? = .sparkle
+    var badgeIcon: WordwayIconGlyph? = nil
     var badgePose: WordwayMascotPose? = nil
     var headerTint: Color = WordwayColors.heroPeachBg
     var badgeTint: Color = WordwayColors.actionOrangePrimary
@@ -1048,30 +1049,6 @@ struct WordwayMascotBadge: View {
     }
 }
 
-struct WordwayTileMascot: View {
-    var size: CGFloat = 40
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(WordwayColors.brandTangerine)
-                .frame(width: size * 0.72, height: size * 0.72)
-                .overlay(Circle().stroke(WordwayColors.brandTangerineLip.opacity(0.55), lineWidth: 1.5))
-                .offset(y: size * 0.07)
-            Ellipse()
-                .fill(WordwayColors.brandGreen)
-                .frame(width: size * 0.28, height: size * 0.16)
-                .offset(x: size * 0.06, y: -size * 0.32)
-            HStack(spacing: size * 0.18) {
-                Circle().fill(WordwayColors.inkPrimary).frame(width: size * 0.08, height: size * 0.08)
-                Circle().fill(WordwayColors.inkPrimary).frame(width: size * 0.08, height: size * 0.08)
-            }
-            .offset(y: size * 0.06)
-        }
-        .frame(width: size, height: size)
-    }
-}
-
 struct WordwayPhotoVisual: View {
     let photoUri: String?
     let label: String
@@ -1115,7 +1092,7 @@ struct WordwayPhotoVisual: View {
     private var placeholderVisual: some View {
         VStack(spacing: 6) {
             WordwayIcon(
-                glyph: isStarterVirtualUri ? .sparkle : .photo,
+                glyph: .photo,
                 tint: isStarterVirtualUri
                     ? WordwayColors.actionOrangePrimary
                     : WordwayColors.actionGreenPrimary.opacity(0.72),

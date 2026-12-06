@@ -66,6 +66,7 @@ fun WordwayPhotoCropSheet(
     var centerY by remember(sourcePhotoUri) { mutableFloatStateOf(initialCrop.centerY) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var isSaving by remember { mutableStateOf(false) }
+    var cropError by remember { mutableStateOf<String?>(null) }
 
     val decodedBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = sourcePhotoUri) {
         value =
@@ -116,6 +117,7 @@ fun WordwayPhotoCropSheet(
                         val targetRect = NormalizedCropRect(centerX = centerX, centerY = centerY, zoom = zoom)
                         scope.launch {
                             isSaving = true
+                            cropError = null
                             val croppedUri =
                                 withContext(Dispatchers.IO) {
                                     photoCompressor.cropSquareObjectPhoto(
@@ -128,7 +130,7 @@ fun WordwayPhotoCropSheet(
                             if (croppedUri != null) {
                                 onCropApplied(croppedUri, targetRect)
                             } else {
-                                onDismiss()
+                                cropError = "Không thể cắt ảnh này. Hãy thử chỉnh lại vùng chọn hoặc đóng hộp thoại."
                             }
                         }
                     },
@@ -217,11 +219,19 @@ fun WordwayPhotoCropSheet(
                 }
             }
 
+            cropError?.let { msg ->
+                WordwayNoticeBanner(text = msg, isError = true)
+            }
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                listOf(1.0f to "Toàn ảnh 1x", 1.45f to "Cận vật 1.5x", 2.3f to "Zoom 2.3x").forEach { (preset, label) ->
+                listOf(
+                    1.0f to "Toàn ảnh 1x",
+                    1.45f to "Cận vật 1.5x",
+                    2.3f to "Phóng to 2.3x",
+                ).forEach { (preset, label) ->
                     val selected = kotlin.math.abs(zoom - preset) < 0.18f
                     WordwayTonalChip(
                         text = label,

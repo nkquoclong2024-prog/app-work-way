@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.wordway.android.BuildConfig
 import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.shared.contracts.ModelPackTier
@@ -40,6 +40,7 @@ import com.wordway.shared.core.Level
 import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.packs.DeviceLimitation
@@ -70,8 +71,10 @@ fun PacksAndSettingsScreen(
     val allowCellularDownload by modelPackDownloader.allowCellularDownload.collectAsState()
     var showCloudConsentDialog by remember { mutableStateOf(false) }
     var showOssLicensesSheet by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     var benchmarkingPackId by remember { mutableStateOf<String?>(null) }
     var benchmarkNotice by remember { mutableStateOf<String?>(null) }
+    var legalLinkNotice by remember { mutableStateOf<String?>(null) }
     val activeCoreDescriptor = viewModel.activeCoreModelPackDescriptor()
     val visibleModelPacks =
         remember(uiState.modelPackCatalog) {
@@ -93,9 +96,16 @@ fun PacksAndSettingsScreen(
     fun openExternalUrl(url: String) {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
-            context.startActivity(intent)
+        val opened =
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+        if (!opened) {
+            legalLinkNotice = "Không mở được trình duyệt cho liên kết $trimmed."
+        } else {
+            legalLinkNotice = null
         }
     }
 
@@ -110,25 +120,20 @@ fun PacksAndSettingsScreen(
                 if (metrics != null) {
                     val statusVi =
                         if (metrics.passedLatencyThreshold()) {
-                            "đạt chuẩn ngoại tuyến"
+                            "chạy mượt ngoại tuyến"
                         } else {
-                            "nên bật AI đám mây khi cần nhanh"
+                            "phản hồi hơi chậm trên máy này"
                         }
-                    "Đo xong: TTFT ${metrics.ttftMs} ms · ${
+                    "Đo xong: phản hồi đầu ${metrics.ttftMs} ms · ${
                         String.format(Locale.US, "%.1f", metrics.decodeTokensPerSec)
                     } tok/s ($statusVi)."
                 } else {
-                    "Chưa thể đo Benchmark — đảm bảo mô hình lõi đã tải hoàn chỉnh trên thiết bị."
+                    "Chưa thể đo tốc độ. Hãy đảm bảo gói AI ngoại tuyến đã tải xong."
                 }
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
-        WordwaySceneryBackdrop(
-            showCornerBlobs = true,
-            showSparkles = true,
-            showMeadowHills = false,
-        )
+    Box(modifier = Modifier.fillMaxSize().background(WordwayColors.CanvasCream)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding =
@@ -143,7 +148,7 @@ fun PacksAndSettingsScreen(
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (showBackButton) {
@@ -153,132 +158,11 @@ fun PacksAndSettingsScreen(
                             onClick = onNavigateBack,
                         )
                     }
-                    WordwayWordmark(fontSize = 22.sp, showRays = true)
-                    WordwayPillTag(
-                        text = "Cài đặt",
-                        background = WordwayColors.ActionGreenSoft,
-                        contentColor = WordwayColors.PamGoodInk,
-                        borderColor = null,
-                    )
-                }
-            }
-
-            item {
-                WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp)) {
-                    val assessment = uiState.deviceAssessment
-                    val tierLabel = uiState.deviceTier?.name ?: "Chưa đo"
-                    val recLabel =
-                        if (uiState.recommendedProcessingMode == ProcessingMode.OFFLINE) "Ngoại tuyến" else "AI đám mây"
                     WordwayText(
-                        text = "Thiết bị nhóm $tierLabel · Đề xuất $recLabel",
-                        style = WordwayDesign.typography.titleMedium,
+                        text = "Cài đặt",
+                        style = WordwayDesign.typography.headlineLarge,
+                        color = WordwayColors.InkPrimary,
                     )
-                    if (assessment != null) {
-                        val caps = assessment.capabilities
-                        WordwayText(
-                            text =
-                                "RAM ${caps.totalRamMb} MB · Trống ${caps.freeStorageMb} MB · " +
-                                    if (caps.hasNpuOrNeuralEngine) "Có NPU" else "CPU chuẩn",
-                            style = WordwayDesign.typography.labelChip,
-                            color = WordwayColors.InkSecondary,
-                        )
-                        if (assessment.limitations.isNotEmpty()) {
-                            val friendlyLimitations =
-                                assessment.limitations.joinToString(" · ") { deviceLimitationVi(it) }
-                            WordwayText(
-                                text = "Lưu ý cho máy của bạn: $friendlyLimitations",
-                                style = WordwayDesign.typography.bodySmall,
-                                color = WordwayColors.DangerInk,
-                            )
-                        }
-                    }
-
-                    // M9-T6: Real persisted LiteRT-LM Benchmark readout + trigger
-                    val lastBench = uiState.learner.lastBenchmark
-                    if (lastBench != null) {
-                        val passed = lastBench.passedLatencyThreshold()
-                        WordwayDivider()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            WordwayText(
-                                text = "Kết quả Benchmark thực tế",
-                                style = WordwayDesign.typography.titleSmall,
-                            )
-                            WordwayPillTag(
-                                text = if (passed) "Đạt chuẩn" else "Hơi chậm",
-                                background =
-                                    if (passed) {
-                                        WordwayColors.ActionGreenSoft
-                                    } else {
-                                        WordwayColors.SurfaceTonal
-                                    },
-                                contentColor =
-                                    if (passed) {
-                                        WordwayColors.PamGoodInk
-                                    } else {
-                                        WordwayColors.ActionOrangeInk
-                                    },
-                                borderColor = null,
-                            )
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            WordwayPillTag(
-                                text = "TTFT ${lastBench.ttftMs} ms",
-                                background = WordwayColors.CanvasCream,
-                                contentColor = WordwayColors.InkPrimary,
-                                borderColor = WordwayColors.BorderCrisp,
-                            )
-                            WordwayPillTag(
-                                text = "Decode ${String.format(Locale.US, "%.1f", lastBench.decodeTokensPerSec)} tok/s",
-                                background = WordwayColors.CanvasCream,
-                                contentColor = WordwayColors.InkPrimary,
-                                borderColor = WordwayColors.BorderCrisp,
-                            )
-                            WordwayPillTag(
-                                text = "Prefill ${String.format(
-                                    Locale.US,
-                                    "%.1f",
-                                    lastBench.prefillTokensPerSec,
-                                )} tok/s",
-                                background = WordwayColors.CanvasCream,
-                                contentColor = WordwayColors.InkPrimary,
-                                borderColor = WordwayColors.BorderCrisp,
-                            )
-                            WordwayPillTag(
-                                text = "RAM ~${lastBench.ramUsedMb} MB",
-                                background = WordwayColors.CanvasCream,
-                                contentColor = WordwayColors.InkSecondary,
-                                borderColor = WordwayColors.BorderCrisp,
-                            )
-                        }
-                    }
-
-                    benchmarkNotice?.let { notice ->
-                        WordwayNoticeBanner(text = notice)
-                    }
-
-                    if (activeCoreDescriptor != null) {
-                        val isBenchRunning = benchmarkingPackId != null
-                        WordwaySecondaryButton(
-                            text =
-                                if (isBenchRunning) {
-                                    "Đang đo hiệu năng LiteRT-LM..."
-                                } else {
-                                    "Chạy Benchmark (${activeCoreDescriptor.displayName})"
-                                },
-                            icon = WordwayIconGlyph.SPARKLE,
-                            compact = true,
-                            enabled = !isBenchRunning,
-                            onClick = { triggerBenchmark(activeCoreDescriptor.id) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
                 }
             }
 
@@ -300,7 +184,7 @@ fun PacksAndSettingsScreen(
                         TargetLanguage.entries.forEach { lang ->
                             val existing = uiState.tracks.firstOrNull { it.targetLanguage == lang }
                             WordwayTonalChip(
-                                text = targetLanguageNameVi(lang),
+                                text = WordwayDisplayLabels.targetLanguageNameVi(lang),
                                 selected = uiState.activeTrack?.targetLanguage == lang,
                                 onClick = {
                                     if (existing != null) {
@@ -386,7 +270,7 @@ fun PacksAndSettingsScreen(
                     )
                     WordwayDivider()
                     ToggleRow(
-                        label = "Cho phép tải gói model qua 4G/5G",
+                        label = "Cho phép tải gói AI qua 4G/5G",
                         checked = allowCellularDownload,
                         onCheckedChange = { modelPackDownloader.setAllowCellularDownload(it) },
                     )
@@ -395,7 +279,7 @@ fun PacksAndSettingsScreen(
 
             item {
                 WordwayText(
-                    text = "Mô hình AI ngoại tuyến (Gemma 4)",
+                    text = "Gói AI ngoại tuyến",
                     style = WordwayDesign.typography.titleLarge,
                 )
             }
@@ -440,29 +324,30 @@ fun PacksAndSettingsScreen(
                                 text = desc.displayName,
                                 style = WordwayDesign.typography.titleSmall,
                             )
-                            WordwayText(
-                                text = "$sizeMb MB · ${modelPackTierVi(desc.tier)}",
-                                style = WordwayDesign.typography.labelNav,
-                                color = WordwayColors.InkSecondary,
-                            )
                             if (desc.id == ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID) {
                                 WordwayText(
-                                    text = "Bản chất lượng cao · Khuyến nghị máy nhóm A (RAM ≥ 8 GB)",
+                                    text = "$sizeMb MB · Phù hợp máy cấu hình mạnh (từ 8 GB RAM)",
                                     style = WordwayDesign.typography.labelNav,
-                                    color = WordwayColors.ActionOrangeInk,
+                                    color = WordwayColors.InkSecondary,
                                 )
                             } else if (desc.id == ModelPackCatalog.CORE_OFFLINE_PACK_ID) {
                                 WordwayText(
-                                    text = "Mặc định nhẹ & nhanh · Hỗ trợ Ảnh + Giọng nói + Văn bản",
+                                    text = "$sizeMb MB · Nhẹ và nhanh, hỗ trợ ảnh, giọng nói và chữ",
                                     style = WordwayDesign.typography.labelNav,
-                                    color = WordwayColors.PamGoodInk,
+                                    color = WordwayColors.InkSecondary,
+                                )
+                            } else {
+                                WordwayText(
+                                    text = "$sizeMb MB · ${modelPackTierVi(desc.tier)}",
+                                    style = WordwayDesign.typography.labelNav,
+                                    color = WordwayColors.InkSecondary,
                                 )
                             }
                         }
                         val statusVi =
                             when {
-                                entry.status == ModelPackStatus.INSTALLED -> "Đã cài · $sizeMb MB"
-                                isVerifying -> "Kiểm tra SHA-256"
+                                entry.status == ModelPackStatus.INSTALLED -> "Đã cài"
+                                isVerifying -> "Đang xác minh"
                                 entry.status == ModelPackStatus.DOWNLOADING -> "Đang tải"
                                 entry.status == ModelPackStatus.PAUSED -> "Tạm dừng"
                                 entry.status == ModelPackStatus.FAILED -> "Lỗi tải"
@@ -501,7 +386,7 @@ fun PacksAndSettingsScreen(
                         )
                         val telemetryText =
                             if (isVerifying) {
-                                "Đang kiểm tra toàn vẹn SHA-256..."
+                                "Đang xác minh tệp tải về..."
                             } else {
                                 "$percent% · ${formatMb(downloadedBytes)} / ${formatMb(totalBytes)} MB · " +
                                     formatSpeed(metrics?.bytesPerSecond ?: 0L)
@@ -595,7 +480,6 @@ fun PacksAndSettingsScreen(
                                 ) {
                                     if (desc.tier == ModelPackTier.CORE_OFFLINE) {
                                         val isActiveCore = activeCoreDescriptor?.id == desc.id
-                                        val isRunningThis = benchmarkingPackId == desc.id
                                         if (isActiveCore) {
                                             WordwayPillTag(
                                                 text = "Đang dùng",
@@ -612,12 +496,6 @@ fun PacksAndSettingsScreen(
                                                 onClick = { viewModel.selectActiveCorePack(desc.id) },
                                             )
                                         }
-                                        WordwaySecondaryButton(
-                                            text = if (isRunningThis) "Đang đo..." else "Benchmark",
-                                            compact = true,
-                                            enabled = benchmarkingPackId == null,
-                                            onClick = { triggerBenchmark(desc.id) },
-                                        )
                                     }
                                     WordwayGhostButton(
                                         text = "Gỡ gói",
@@ -657,6 +535,90 @@ fun PacksAndSettingsScreen(
             item {
                 WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp)) {
                     Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { showDiagnostics = !showDiagnostics },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            WordwayText(
+                                text = "Chẩn đoán thiết bị",
+                                style = WordwayDesign.typography.titleMedium,
+                            )
+                            WordwayText(
+                                text = "Kiểm tra tốc độ xử lý AI trên máy (nâng cao)",
+                                style = WordwayDesign.typography.bodySmall,
+                                color = WordwayColors.InkSecondary,
+                            )
+                        }
+                        WordwayIcon(
+                            glyph = if (showDiagnostics) WordwayIconGlyph.CHEVRON_UP else WordwayIconGlyph.CHEVRON_DOWN,
+                            tint = WordwayColors.InkSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+
+                    if (showDiagnostics) {
+                        val assessment = uiState.deviceAssessment
+                        val lastBench = uiState.learner.lastBenchmark
+                        WordwayDivider()
+                        if (assessment != null) {
+                            val caps = assessment.capabilities
+                            WordwayText(
+                                text =
+                                    "RAM ${caps.totalRamMb} MB · Trống ${caps.freeStorageMb} MB · " +
+                                        if (caps.hasNpuOrNeuralEngine) "Có tăng tốc phần cứng" else "CPU chuẩn",
+                                style = WordwayDesign.typography.labelChip,
+                                color = WordwayColors.InkSecondary,
+                            )
+                            if (assessment.limitations.isNotEmpty()) {
+                                val friendlyLimitations =
+                                    assessment.limitations.joinToString(", ") { deviceLimitationVi(it) }
+                                WordwayText(
+                                    text = "Lưu ý: $friendlyLimitations.",
+                                    style = WordwayDesign.typography.bodySmall,
+                                    color = WordwayColors.ActionOrangeInk,
+                                )
+                            }
+                        }
+                        if (lastBench != null) {
+                            val passed = lastBench.passedLatencyThreshold()
+                            WordwayText(
+                                text =
+                                    "Lần đo gần nhất: ${lastBench.ttftMs} ms · " +
+                                        "${String.format(Locale.US, "%.1f", lastBench.decodeTokensPerSec)} tok/s · " +
+                                        "RAM ~${lastBench.ramUsedMb} MB (${if (passed) "mượt" else "hơi chậm"})",
+                                style = WordwayDesign.typography.bodySmall,
+                                color = WordwayColors.InkPrimary,
+                            )
+                        }
+                        benchmarkNotice?.let { notice ->
+                            WordwayNoticeBanner(text = notice)
+                        }
+                        if (activeCoreDescriptor != null) {
+                            val isBenchRunning = benchmarkingPackId != null
+                            WordwaySecondaryButton(
+                                text =
+                                    if (isBenchRunning) {
+                                        "Đang đo tốc độ AI trên máy..."
+                                    } else {
+                                        "Đo tốc độ (${activeCoreDescriptor.displayName})"
+                                    },
+                                compact = true,
+                                enabled = !isBenchRunning,
+                                onClick = { triggerBenchmark(activeCoreDescriptor.id) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp)) {
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -679,6 +641,9 @@ fun PacksAndSettingsScreen(
                         style = WordwayDesign.typography.bodySmall,
                         color = WordwayColors.InkSecondary,
                     )
+                    legalLinkNotice?.let { notice ->
+                        WordwayNoticeBanner(text = notice, isError = true)
+                    }
                     WordwaySecondaryButton(
                         text = "Giấy phép mã nguồn mở & Mô hình",
                         compact = true,
@@ -742,7 +707,6 @@ fun PacksAndSettingsScreen(
                 showCloudConsentDialog = false
             },
             dismissText = "Giữ ngoại tuyến",
-            badgeIcon = WordwayIconGlyph.SPARKLE,
             headerTint = WordwayColors.HeroPeachBg,
         ) {
             WordwayText(
@@ -769,7 +733,7 @@ fun PacksAndSettingsScreen(
                     modifier = Modifier.size(16.dp),
                 )
                 WordwayText(
-                    text = "Ảnh xóa ngay sau khi xử lý · Có thể đổi lại bất kỳ lúc nào",
+                    text = "Ảnh xóa ngay sau khi xử lý. Có thể tắt bất kỳ lúc nào.",
                     style = WordwayDesign.typography.labelChip,
                     color = WordwayColors.PamGoodInk,
                 )
@@ -797,15 +761,6 @@ private fun ToggleRow(
         WordwayToggle(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
-
-private fun targetLanguageNameVi(lang: TargetLanguage): String =
-    when (lang) {
-        TargetLanguage.EN -> "Tiếng Anh"
-        TargetLanguage.JA -> "Tiếng Nhật"
-        TargetLanguage.KO -> "Tiếng Hàn"
-        TargetLanguage.ZH -> "Tiếng Trung"
-        TargetLanguage.FR -> "Tiếng Pháp"
-    }
 
 private fun deviceLimitationVi(limitation: DeviceLimitation): String =
     when (limitation) {

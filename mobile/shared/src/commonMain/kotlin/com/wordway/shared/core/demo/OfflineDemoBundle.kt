@@ -78,7 +78,7 @@ object OfflineDemoBundle {
             ),
             DemoPromptFixture(
                 id = "demo-menu",
-                title = "Thực đơn quán ăn (3 món — nhiều ứng viên)",
+                title = "Thực đơn quán ăn (3 món)",
                 questionText = "Thực đơn này có những món gì?",
                 photoUri = "demo://photos/menu.jpg",
                 keywords = listOf("thực đơn", "menu", "món", "phở", "bánh mì"),
@@ -157,7 +157,7 @@ object OfflineDemoBundle {
             ),
             DemoPromptFixture(
                 id = "demo-blurry",
-                title = "Ảnh mờ/thiếu sáng (EC-02 tự tin thấp)",
+                title = "Ảnh mờ, thiếu sáng",
                 questionText = "Cái vật bị mờ này là gì vậy?",
                 photoUri = "demo://photos/blurry.jpg",
                 keywords = listOf("mờ", "tối", "blurry", "không rõ"),

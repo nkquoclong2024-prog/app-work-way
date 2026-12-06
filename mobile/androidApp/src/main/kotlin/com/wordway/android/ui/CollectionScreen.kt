@@ -67,12 +67,7 @@ fun CollectionScreen(
             viewModel.collection(filter)
         }
 
-    Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
-        WordwaySceneryBackdrop(
-            showCornerBlobs = true,
-            showSparkles = false,
-            showMeadowHills = false,
-        )
+    Box(modifier = Modifier.fillMaxSize().background(WordwayColors.CanvasCream)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 116.dp),
@@ -130,56 +125,59 @@ fun CollectionScreen(
                 }
             }
 
-            item {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    WordwayTonalChip(
-                        text = "Tất cả",
-                        selected = selectedMastery == null && !onlyIncomplete && !filterByActiveTrip,
-                        onClick = {
-                            selectedMastery = null
-                            onlyIncomplete = false
-                            filterByActiveTrip = false
-                        },
-                    )
-                    Mastery.entries.forEach { mastery ->
-                        val labelVi =
-                            when (mastery) {
-                                Mastery.NEW -> "Mới"
-                                Mastery.LEARNING -> "Đang học"
-                                Mastery.MASTERED -> "Đã nhớ"
-                            }
+            if (uiState.savedCardCount > 0) {
+                item {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         WordwayTonalChip(
-                            text = labelVi,
-                            selected = selectedMastery == mastery,
+                            text = "Tất cả",
+                            selected = selectedMastery == null && !onlyIncomplete && !filterByActiveTrip,
                             onClick = {
-                                selectedMastery = if (selectedMastery == mastery) null else mastery
+                                selectedMastery = null
                                 onlyIncomplete = false
+                                filterByActiveTrip = false
                             },
                         )
-                    }
-                    WordwayTonalChip(
-                        text = "Thiếu dữ liệu",
-                        selected = onlyIncomplete,
-                        onClick = {
-                            onlyIncomplete = !onlyIncomplete
-                            if (onlyIncomplete) selectedMastery = null
-                        },
-                    )
-                    if (activeTrip != null) {
+                        Mastery.entries.forEach { mastery ->
+                            val labelVi =
+                                when (mastery) {
+                                    Mastery.NEW -> "Mới"
+                                    Mastery.LEARNING -> "Đang học"
+                                    Mastery.MASTERED -> "Đã nhớ"
+                                }
+                            WordwayTonalChip(
+                                text = labelVi,
+                                selected = selectedMastery == mastery,
+                                onClick = {
+                                    selectedMastery = if (selectedMastery == mastery) null else mastery
+                                    onlyIncomplete = false
+                                },
+                            )
+                        }
                         WordwayTonalChip(
-                            text = "Chuyến đi: ${activeTrip.name}",
-                            selected = filterByActiveTrip,
-                            onClick = { filterByActiveTrip = !filterByActiveTrip },
+                            text = "Chưa đủ nghĩa",
+                            selected = onlyIncomplete,
+                            onClick = {
+                                onlyIncomplete = !onlyIncomplete
+                                if (onlyIncomplete) selectedMastery = null
+                            },
                         )
+                        if (activeTrip != null) {
+                            WordwayTonalChip(
+                                text = "Chuyến đi: ${activeTrip.name}",
+                                selected = filterByActiveTrip,
+                                onClick = { filterByActiveTrip = !filterByActiveTrip },
+                            )
+                        }
                     }
                 }
             }
 
             if (cards.isEmpty()) {
+                val hasActiveFilter = selectedMastery != null || onlyIncomplete || filterByActiveTrip
                 item {
                     WordwayCard(
                         cornerRadius = 24.dp,
@@ -199,16 +197,19 @@ fun CollectionScreen(
                                 height = 104.dp,
                                 animated = true,
                                 showShadow = true,
-                                showSparkles = true,
+                                showSparkles = false,
                             )
                             WordwayText(
-                                text = "Chưa có thẻ phù hợp",
+                                text = if (hasActiveFilter) "Không có thẻ khớp bộ lọc" else "Chưa có thẻ từ vựng nào",
                                 style = WordwayDesign.typography.titleMedium,
                             )
                             WordwayText(
                                 text =
-                                    "Chụp vật thể quanh bạn bằng nút Camera giữa " +
-                                        "hoặc tự tạo thẻ mới ở phía trên nhé!",
+                                    if (hasActiveFilter) {
+                                        "Thử chọn bộ lọc khác hoặc quay lại Tất cả để xem toàn bộ thẻ."
+                                    } else {
+                                        "Chụp đồ vật bằng nút Camera ở giữa hoặc bấm Tạo thẻ để bắt đầu."
+                                    },
                                 style = WordwayDesign.typography.bodyMedium,
                                 color = WordwayColors.InkSecondary,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -263,7 +264,7 @@ fun CollectionScreen(
                                                 uiState.activeTrack?.targetLanguage?.isoCode?.let {
                                                     LanguageCode.fromIsoCode(it)
                                                 } ?: LanguageCode.EN
-                                            scope.launch { ttsOrchestrator.speakWordByWord(card.term, lang) }
+                                            scope.launch { ttsOrchestrator.speakText(card.term, lang, slow = false) }
                                         },
                                     )
                                 }
@@ -300,7 +301,7 @@ fun CollectionScreen(
                                 val (masteryLabel, masteryBg, masteryInk) =
                                     when {
                                         card.isIncomplete ->
-                                            Triple("Thiếu dữ liệu", WordwayColors.DangerSoft, WordwayColors.DangerInk)
+                                            Triple("Chưa đủ nghĩa", WordwayColors.DangerSoft, WordwayColors.DangerInk)
                                         card.mastery == Mastery.MASTERED ->
                                             Triple("Đã nhớ", WordwayColors.ActionGreenSoft, WordwayColors.PamGoodInk)
                                         card.mastery == Mastery.LEARNING ->
@@ -454,7 +455,7 @@ fun CollectionScreen(
                     )
                     WordwayPrimaryButton(
                         text = "Bắt đầu chuyến đi",
-                        icon = WordwayIconGlyph.SPARKLE,
+                        icon = WordwayIconGlyph.FLAG,
                         tone = WordwayButtonTone.BURNT_ORANGE,
                         enabled = name.isNotBlank(),
                         onClick = {
@@ -481,7 +482,7 @@ fun CollectionScreen(
             WordwayTextField(
                 value = startDate,
                 onValueChange = { startDate = it },
-                label = "Ngày bắt đầu (YYYY-MM-DD)",
+                label = "Ngày bắt đầu",
                 placeholder = todayIso,
             )
         }

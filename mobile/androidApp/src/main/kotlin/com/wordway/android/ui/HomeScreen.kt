@@ -37,7 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.shared.contracts.Mastery
-import com.wordway.shared.core.ProcessingMode
+import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.cards.Card
@@ -57,6 +57,7 @@ private enum class ProgressWindow(
 fun HomeScreen(
     uiState: WordwayUiState,
     viewModel: WordwayViewModel,
+    showSettingsButton: Boolean = true,
     onOpenSettings: () -> Unit,
     onOpenReview: () -> Unit,
     onOpenCollection: () -> Unit,
@@ -99,7 +100,7 @@ fun HomeScreen(
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
         WordwaySceneryBackdrop(
             showCornerBlobs = true,
-            showSparkles = true,
+            showSparkles = false,
             showMeadowHills = false,
         )
 
@@ -118,31 +119,33 @@ fun HomeScreen(
                         WordwayWordmark(
                             fontSize = 27.sp,
                             showOrangeEmblem = true,
-                            showRays = true,
+                            showRays = false,
                         )
                         val trackLabel =
                             uiState.activeTrack?.let {
-                                "${it.targetLanguage.isoCode.uppercase()} · Trình độ ${it.level.name}"
+                                "${WordwayDisplayLabels.targetLanguageNameVi(
+                                    it.targetLanguage,
+                                )} · Trình độ ${it.level.name}"
                             } ?: "Chưa chọn ngôn ngữ học"
-                        val aiLabel =
-                            if (uiState.processingMode == ProcessingMode.OFFLINE) "Ngoại tuyến" else "AI đám mây"
                         WordwayText(
-                            text = "Học từ từ thế giới quanh bạn · $trackLabel · $aiLabel",
-                            style = WordwayDesign.typography.labelNav,
+                            text = trackLabel,
+                            style = WordwayDesign.typography.labelChip,
                             color = WordwayColors.InkSecondary,
                         )
                     }
-                    WordwayIconButton(
-                        glyph = WordwayIconGlyph.SETTINGS,
-                        onClick = onOpenSettings,
-                        size = 46.dp,
-                        cornerRadius = 15.dp,
-                        contentDescription = "Cài đặt",
-                    )
+                    if (showSettingsButton) {
+                        WordwayIconButton(
+                            glyph = WordwayIconGlyph.SETTINGS,
+                            onClick = onOpenSettings,
+                            size = 46.dp,
+                            cornerRadius = 15.dp,
+                            contentDescription = "Cài đặt",
+                        )
+                    }
                 }
             }
 
-            // Storybook Warm-Peach Hero Progress Card faithful to Figma Home `298:165`
+            // Warm-peach hero progress card
             item {
                 WordwayCard(
                     cornerRadius = 26.dp,
@@ -187,15 +190,28 @@ fun HomeScreen(
                         )
                     }
 
+                    // Clean unified 3-stat strip (avoids nested bordered boxes inside the hero card)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(WordwayColors.SurfaceElevated)
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ProgressStatWell(
                             value = snapshot.savedCardsTotal.toString(),
                             label = "Từ đã lưu",
                             accent = WordwayColors.InkPrimary,
                             modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier =
+                                Modifier
+                                    .width(1.dp)
+                                    .height(34.dp)
+                                    .background(WordwayColors.BorderCrisp),
                         )
                         ProgressStatWell(
                             value = snapshot.masteredCardsCount.toString(),
@@ -205,7 +221,7 @@ fun HomeScreen(
                                 Box(
                                     modifier =
                                         Modifier
-                                            .size(20.dp)
+                                            .size(18.dp)
                                             .clip(CircleShape)
                                             .background(WordwayColors.BrandGreen),
                                     contentAlignment = Alignment.Center,
@@ -213,30 +229,36 @@ fun HomeScreen(
                                     WordwayIcon(
                                         glyph = WordwayIconGlyph.CHECK,
                                         tint = WordwayColors.InkOnDark,
-                                        modifier = Modifier.size(12.dp),
+                                        modifier = Modifier.size(11.dp),
                                         strokeWidth = 2.6.dp,
                                     )
                                 }
                             },
                             modifier = Modifier.weight(1f),
                         )
+                        Box(
+                            modifier =
+                                Modifier
+                                    .width(1.dp)
+                                    .height(34.dp)
+                                    .background(WordwayColors.BorderCrisp),
+                        )
                         ProgressStatWell(
                             value = (snapshot.learningCardsCount + snapshot.newCardsCount).toString(),
                             label = "Đang học",
                             accent = WordwayColors.ActionOrangePrimary,
-                            badge = { WordwaySproutBadge(modifier = Modifier.size(20.dp)) },
+                            badge = { WordwaySproutBadge(modifier = Modifier.size(18.dp)) },
                             modifier = Modifier.weight(1f),
                         )
                     }
 
-                    // Split Weekly Chart + Retention % & Cute Book Reader Mascot (Figma `298:165`)
+                    // Split Weekly Chart + Retention %
                     Row(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(WordwayColors.SurfaceElevated)
-                                .border(1.5.dp, WordwayColors.BorderCrisp, RoundedCornerShape(18.dp))
                                 .padding(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -246,7 +268,7 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             WordwayText(
-                                text = "Thẻ đã ôn mỗi ngày",
+                                text = "Hoạt động 7 ngày qua",
                                 style = WordwayDesign.typography.labelChip,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -405,7 +427,7 @@ fun HomeScreen(
                                 height = 108.dp,
                                 animated = true,
                                 showShadow = true,
-                                showSparkles = true,
+                                showSparkles = false,
                             )
                             WordwayText(
                                 text = "Chụp vật đầu tiên quanh bạn nhé!",
@@ -476,35 +498,22 @@ fun HomeScreen(
                         style = WordwayDesign.typography.bodySmall,
                         color = WordwayColors.InkSecondary,
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        snapshot.milestones.forEach { m ->
-                            val rowBg = if (m.unlocked) WordwayColors.ActionGreenSoft else WordwayColors.CanvasCream
+                    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        snapshot.milestones.forEachIndexed { idx, m ->
                             val statusColor =
                                 if (m.unlocked) WordwayColors.PamGoodInk else WordwayColors.InkSecondary
                             Row(
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(rowBg)
-                                        .border(
-                                            1.dp,
-                                            if (m.unlocked) {
-                                                WordwayColors.PamGoodInk.copy(
-                                                    alpha = 0.2f,
-                                                )
-                                            } else {
-                                                WordwayColors.BorderCrisp
-                                            },
-                                            RoundedCornerShape(12.dp),
-                                        ).padding(horizontal = 12.dp, vertical = 10.dp),
+                                        .padding(vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Row(
                                     modifier = Modifier.weight(1f),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     if (m.unlocked) {
                                         WordwayIcon(
@@ -535,6 +544,9 @@ fun HomeScreen(
                                     color = statusColor,
                                 )
                             }
+                            if (idx < snapshot.milestones.lastIndex) {
+                                WordwayDivider()
+                            }
                         }
                     }
                 }
@@ -551,14 +563,8 @@ private fun ProgressStatWell(
     modifier: Modifier = Modifier,
     badge: (@Composable () -> Unit)? = null,
 ) {
-    val shape = RoundedCornerShape(16.dp)
     Column(
-        modifier =
-            modifier
-                .clip(shape)
-                .background(WordwayColors.SurfaceElevated)
-                .border(1.5.dp, WordwayColors.BorderCrisp, shape)
-                .padding(vertical = 10.dp, horizontal = 8.dp),
+        modifier = modifier.padding(horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -587,34 +593,50 @@ private fun WeeklyBarsChart(
     cells: List<HeatmapCell>,
     animateIn: Boolean = true,
 ) {
-    val dayLabels = listOf("T2", "T3", "T4", "T5", "T6", "T7", "CN")
-    val counts =
-        if (cells.size >= 7) {
-            cells.takeLast(7).map { it.recallsCompleted + it.cardsSaved }
+    val last7Cells = cells.takeLast(7)
+    val fallbackLabels = listOf("T2", "T3", "T4", "T5", "T6", "T7", "CN")
+    val entries =
+        if (last7Cells.size == 7) {
+            last7Cells.mapIndexed { idx, cell ->
+                val label =
+                    WordwayDisplayLabels
+                        .weekdayLabelVi(cell.localDay)
+                        .ifEmpty { fallbackLabels[idx] }
+                label to (cell.recallsCompleted + cell.cardsSaved)
+            }
         } else {
-            List(7 - cells.size) { 0 } + cells.map { it.recallsCompleted + it.cardsSaved }
+            val padCount = 7 - last7Cells.size
+            val padded = List(padCount) { i -> fallbackLabels[i] to 0 }
+            val actual =
+                last7Cells.mapIndexed { idx, cell ->
+                    val label =
+                        WordwayDisplayLabels
+                            .weekdayLabelVi(cell.localDay)
+                            .ifEmpty { fallbackLabels[(padCount + idx).coerceAtMost(6)] }
+                    label to (cell.recallsCompleted + cell.cardsSaved)
+                }
+            padded + actual
         }
-    val maxVal = (counts.maxOrNull() ?: 1).coerceAtLeast(1)
+    val maxVal = (entries.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)
 
     Row(
         modifier = Modifier.fillMaxWidth().height(74.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.Bottom,
     ) {
-        dayLabels.forEachIndexed { index, label ->
-            val value = counts.getOrElse(index) { 0 }
-            val targetFraction = if (value == 0) 0.22f else (0.34f + 0.66f * (value.toFloat() / maxVal.toFloat()))
+        entries.forEachIndexed { index, (label, value) ->
+            val targetFraction = if (value == 0) 0.16f else (0.32f + 0.68f * (value.toFloat() / maxVal.toFloat()))
             val animFraction by animateFloatAsState(
                 targetValue = if (animateIn) targetFraction else 0.12f,
                 animationSpec = tween(durationMillis = 480 + index * 55, easing = FastOutSlowInEasing),
                 label = "bar$index",
             )
-            val isSunday = index == 6
+            val isToday = index == entries.lastIndex
             val barColor =
                 when {
-                    value > 0 && isSunday -> WordwayColors.BrandTangerine
+                    value > 0 && isToday -> WordwayColors.BrandTangerine
                     value > 0 -> WordwayColors.ActionGreenPrimary
-                    isSunday -> WordwayColors.BlobPeach
+                    isToday -> WordwayColors.BlobPeach
                     else -> WordwayColors.BorderCrisp
                 }
             Column(
@@ -633,7 +655,7 @@ private fun WeeklyBarsChart(
                 WordwayText(
                     text = label,
                     style = WordwayDesign.typography.labelNav,
-                    color = if (isSunday) WordwayColors.ActionOrangeInk else WordwayColors.InkSecondary,
+                    color = if (isToday) WordwayColors.ActionOrangeInk else WordwayColors.InkSecondary,
                 )
             }
         }

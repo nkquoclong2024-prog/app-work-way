@@ -123,7 +123,7 @@ object ModelPackCatalog {
     const val CORE_OFFLINE_E4B_PACK_ID = "core-offline-e4b-v1"
     const val PRONUNCIATION_PAM_EN_PACK_ID = "pam-en-v1"
     const val PAM_CUSTOM_MIRROR_NOTICE_VI =
-        "Gói PAM Offline cần máy chủ mirror nội bộ hoặc dùng AI đám mây"
+        "Gói chấm phát âm ngoại tuyến chưa khả dụng; bạn có thể bật AI đám mây."
 
     private const val MEGABYTE = 1024L * 1024L
 
@@ -140,7 +140,7 @@ object ModelPackCatalog {
                 id = CORE_OFFLINE_PACK_ID,
                 tier = ModelPackTier.CORE_OFFLINE,
                 targetLanguage = null,
-                displayName = "Gemma 4 E2B — Gói lõi tiêu chuẩn (VLM + Audio)",
+                displayName = "Gói AI Tiêu chuẩn (Gemma 4 E2B)",
                 version = "1.0.0",
                 sizeBytes = 2_588_147_712L,
                 checksumSha256 = "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
@@ -156,7 +156,7 @@ object ModelPackCatalog {
                 id = CORE_OFFLINE_E4B_PACK_ID,
                 tier = ModelPackTier.CORE_OFFLINE,
                 targetLanguage = null,
-                displayName = "Gemma 4 E4B — Chất lượng cao (khuyên dùng RAM ≥ 8 GB)",
+                displayName = "Gói AI Cao cấp (Gemma 4 E4B)",
                 version = "1.0.0",
                 sizeBytes = 3_659_530_240L,
                 checksumSha256 = "0b2a8980ce155fd97673d8e820b4d29d9c7d99b8fa6806f425d969b145bd52e0",

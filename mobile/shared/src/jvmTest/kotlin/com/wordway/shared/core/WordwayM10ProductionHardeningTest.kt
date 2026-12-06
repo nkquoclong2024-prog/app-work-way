@@ -37,13 +37,28 @@ class WordwayM10ProductionHardeningTest {
                 CoreError.EngineRequestFailed(EngineFailure.AttestationFailed()),
                 CoreError.EngineRequestFailed(EngineFailure.NetworkUnavailable()),
                 CoreError.InsufficientStorageForModelPack("core-offline-v1", 2_500_000_000L, 500_000_000L),
+                CoreError.InvalidCardInput("canonical_term must not be blank"),
+                CoreError.ModelPackChecksumMismatch("core-offline-v1"),
             )
         sampleErrors.forEach { err ->
             val formatted = CoreErrorFormatter.formatVi(err)
             assertTrue(formatted.isNotBlank(), "Formatted message must not be blank for $err")
             assertFalse(formatted.contains("CoreError"), "Must not leak raw Kotlin class name: $formatted")
             assertFalse(formatted.contains("EngineFailure"), "Must not leak raw EngineFailure class name: $formatted")
+            assertFalse(formatted.contains("canonical_term"), "Must not leak raw English validation text: $formatted")
+            assertFalse(formatted.contains("SHA-256"), "Must not leak SHA-256 jargon: $formatted")
+            assertFalse(formatted.contains("Google Play Services"), "Must be platform-neutral: $formatted")
         }
+    }
+
+    @Test
+    fun weekdayLabelViComputesAccurateVietnameseWeekdayFromIsoDate() {
+        assertEquals("CN", WordwayDisplayLabels.weekdayLabelVi("2026-12-06"))
+        assertEquals("T7", WordwayDisplayLabels.weekdayLabelVi("2026-12-05"))
+        assertEquals("T2", WordwayDisplayLabels.weekdayLabelVi("2026-12-07"))
+        assertEquals("T4", WordwayDisplayLabels.weekdayLabelVi("2026-12-09"))
+        assertEquals("Tiếng Nhật", WordwayDisplayLabels.targetLanguageNameVi(TargetLanguage.JA))
+        assertEquals("danh từ", WordwayDisplayLabels.partOfSpeechVi(com.wordway.shared.contracts.PartOfSpeech.NOUN))
     }
 
     @Test

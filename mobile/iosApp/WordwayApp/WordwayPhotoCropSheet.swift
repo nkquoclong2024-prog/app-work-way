@@ -3,8 +3,7 @@ import SwiftUI
 import UIKit
 #endif
 
-/// Interactive circular-spotlight 1:1 crop sheet for adjusting a Card's cropped object Photo
-/// before saving into Collection or Arcade Blitz (M9-T3/T4).
+/// Interactive circular-spotlight 1:1 crop sheet for adjusting a Card's cropped object Photo.
 struct WordwayPhotoCropSheet: View {
     let sourcePhotoUri: String
     let batterySaver: Bool
@@ -16,6 +15,7 @@ struct WordwayPhotoCropSheet: View {
     @State private var panOffset: CGSize = .zero
     @State private var lastPanOffset: CGSize = .zero
     @State private var isSaving: Bool = false
+    @State private var cropError: String? = nil
 
     #if canImport(UIKit)
     private var loadedImage: UIImage? {
@@ -49,7 +49,7 @@ struct WordwayPhotoCropSheet: View {
                     Spacer()
                     Button(action: onDismiss) {
                         WordwayIcon(glyph: .close, tint: WordwayColors.inkOnDark, size: 16)
-                            .frame(width: 36, height: 36)
+                            .frame(width: 44, height: 44)
                             .background(WordwayColors.cameraGlass)
                             .clipShape(Circle())
                             .overlay(Circle().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1))
@@ -70,6 +70,10 @@ struct WordwayPhotoCropSheet: View {
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.brandTangerine)
                         .frame(width: 40, alignment: .trailing)
+                }
+
+                if let err = cropError {
+                    WordwayNoticeBanner(text: err, isError: true)
                 }
 
                 HStack(spacing: 12) {
@@ -175,10 +179,11 @@ struct WordwayPhotoCropSheet: View {
             return nil
         }()
         guard let url = sourceUrl else {
-            onApplyCroppedUri(sourcePhotoUri)
+            cropError = "Không tìm thấy ảnh gốc để cắt."
             return
         }
         isSaving = true
+        cropError = nil
         let boxSize: CGFloat = 264
         let centerX = max(0.05, min(0.95, 0.5 - (panOffset.width / max(1, boxSize * zoom))))
         let centerY = max(0.05, min(0.95, 0.5 - (panOffset.height / max(1, boxSize * zoom))))
@@ -193,7 +198,7 @@ struct WordwayPhotoCropSheet: View {
             onApplyCroppedUri(croppedUrl.absoluteString)
         } else {
             isSaving = false
-            onApplyCroppedUri(sourcePhotoUri)
+            cropError = "Không thể cắt ảnh này. Hãy thử chỉnh lại vùng chọn hoặc đóng hộp thoại."
         }
         #else
         onApplyCroppedUri(sourcePhotoUri)

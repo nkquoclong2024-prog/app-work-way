@@ -121,7 +121,10 @@ class TtsOrchestrator(
             warnings.add(
                 TtsWarning(
                     language = segment.lang,
-                    message = "Thiếu gói giọng đọc cho ngôn ngữ '${segment.lang.isoCode}'; đang dùng giọng mặc định.",
+                    message =
+                        "Thiết bị chưa cài giọng đọc ${
+                            com.wordway.shared.core.WordwayDisplayLabels.languageNameVi(segment.lang)
+                        }. Đang dùng giọng mặc định.",
                 ),
             )
         }
@@ -159,6 +162,25 @@ class TtsOrchestrator(
         for (segment in response.segments.sortedBy { it.seq }) {
             speakSegment(segment = segment, rateOverride = rate)
         }
+    }
+
+    suspend fun speakText(
+        text: String,
+        language: LanguageCode,
+        slow: Boolean = false,
+    ) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        val rate = if (slow) TtsPreferences.SLOW_SPEECH_RATE else _preferences.value.speechRate
+        speakSegment(
+            segment =
+                ResponseSegmentContract(
+                    seq = 0,
+                    lang = language,
+                    text = cleaned,
+                ),
+            rateOverride = rate,
+        )
     }
 
     suspend fun speakWordByWord(

@@ -213,177 +213,7 @@ struct WordwaySceneryBackdrop: View {
     }
 }
 
-/// Full-screen Figma `Play • Learn • Grow` splash & minigame loading experience.
-struct WordwayLoadingScreen: View {
-    let pose: WordwayMascotPose
-    var subtitle: String = "Play • Learn • Grow"
-    var statusText: String = "Đang chuẩn bị..."
-    var durationSeconds: Double = 0.90
-    var allowTapSkip: Bool = true
-    var showFloatingLetters: Bool = false
-    var showViewfinderBrackets: Bool = false
-    let onFinished: () -> Void
-
-    @State private var progress: Double = 0.08
-    @State private var tileFloat: Bool = false
-    @State private var completed: Bool = false
-
-    private func finishOnce() {
-        guard !completed else { return }
-        completed = true
-        onFinished()
-    }
-
-    var body: some View {
-        ZStack {
-            WordwayColors.sunlitCream.ignoresSafeArea()
-            WordwaySceneryBackdrop(showMeadowHills: true, showCornerBlobs: true, showSparkles: true)
-
-            VStack(spacing: 0) {
-                Spacer()
-
-                WordwayWordmark(fontSize: 40, showRays: true)
-                Text(subtitle)
-                    .font(WordwayFonts.titleMedium)
-                    .foregroundColor(WordwayColors.inkWarmBrown)
-                    .padding(.top, 8)
-
-                Canvas { ctx, size in
-                    var p = Path()
-                    p.move(to: CGPoint(x: 4, y: size.height * 0.78))
-                    p.addQuadCurve(
-                        to: CGPoint(x: size.width - 4, y: size.height * 0.72),
-                        control: CGPoint(x: size.width * 0.5, y: size.height * 0.05)
-                    )
-                    ctx.stroke(p, with: .color(WordwayColors.sunGold.opacity(0.75)), style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                }
-                .frame(width: 176, height: 14)
-
-                ZStack {
-                    if showViewfinderBrackets {
-                        Canvas { ctx, size in
-                            let arm: CGFloat = 28
-                            var p = Path()
-                            p.move(to: CGPoint(x: 0, y: arm)); p.addLine(to: .zero); p.addLine(to: CGPoint(x: arm, y: 0))
-                            p.move(to: CGPoint(x: size.width - arm, y: 0)); p.addLine(to: CGPoint(x: size.width, y: 0)); p.addLine(to: CGPoint(x: size.width, y: arm))
-                            p.move(to: CGPoint(x: 0, y: size.height - arm)); p.addLine(to: CGPoint(x: 0, y: size.height)); p.addLine(to: CGPoint(x: arm, y: size.height))
-                            p.move(to: CGPoint(x: size.width - arm, y: size.height)); p.addLine(to: CGPoint(x: size.width, y: size.height)); p.addLine(to: CGPoint(x: size.width, y: size.height - arm))
-                            ctx.stroke(p, with: .color(WordwayColors.sunGold.opacity(0.55)), style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
-                        }
-                        .frame(width: 256, height: 200)
-                    }
-
-                    if showFloatingLetters {
-                        HStack {
-                            Text("A")
-                                .font(WordwayFonts.headlineSmall)
-                                .foregroundColor(WordwayColors.actionOrangePrimary)
-                                .frame(width: 52, height: 52)
-                                .background(WordwayColors.surfaceTonal)
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(WordwayColors.sunGold.opacity(0.65), lineWidth: 2))
-                                .rotationEffect(.degrees(-12))
-                                .offset(y: tileFloat ? -6 : 6)
-                            Spacer()
-                            Text("B")
-                                .font(WordwayFonts.headlineSmall)
-                                .foregroundColor(WordwayColors.actionGreenPrimary)
-                                .frame(width: 52, height: 52)
-                                .background(WordwayColors.surfaceTonal)
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(WordwayColors.sunGold.opacity(0.65), lineWidth: 2))
-                                .rotationEffect(.degrees(11))
-                                .offset(y: tileFloat ? 6 : -6)
-                        }
-                        .padding(.horizontal, 12)
-                    }
-
-                    WordwayMascotView(
-                        pose: pose,
-                        height: pose == .cards ? 168 : 188,
-                        animated: true,
-                        showShadow: true
-                    )
-                }
-                .frame(height: 220)
-                .padding(.top, 26)
-
-                Text(statusText)
-                    .font(WordwayFonts.titleMedium)
-                    .foregroundColor(WordwayColors.inkWarmBrown)
-                    .padding(.top, 24)
-
-                HStack(spacing: 12) {
-                    WordwayProgressBar(progress: progress, fillColor: WordwayColors.brandTangerine, height: 20)
-                    Text("\(Int(progress * 100))%")
-                        .font(WordwayFonts.titleSmall)
-                        .monospacedDigit()
-                        .foregroundColor(WordwayColors.inkWarmBrown)
-                        .frame(width: 46, alignment: .trailing)
-                }
-                .padding(.top, 12)
-
-                if allowTapSkip {
-                    Text("Chạm bất kỳ đâu để vào ngay")
-                        .font(WordwayFonts.labelNav)
-                        .foregroundColor(WordwayColors.inkTertiary)
-                        .padding(.top, 12)
-                }
-
-                Spacer()
-                Spacer()
-            }
-            .padding(.horizontal, 28)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if allowTapSkip { finishOnce() }
-        }
-        .task {
-            withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
-                tileFloat = true
-            }
-            withAnimation(.easeInOut(duration: durationSeconds)) {
-                progress = 1.0
-            }
-            try? await Task.sleep(nanoseconds: UInt64(durationSeconds * 1_000_000_000))
-            finishOnce()
-        }
-    }
-}
-
-/// Full-screen sunlit hills `Thoát game?` overlay faithful to Figma `344:224`.
-struct WordwayExitGameOverlay: View {
-    let onStay: () -> Void
-    let onExit: () -> Void
-
-    var body: some View {
-        ZStack {
-            WordwayColors.sunlitCream.ignoresSafeArea()
-            WordwaySceneryBackdrop(showMeadowHills: true, showCornerBlobs: true, showSparkles: true)
-
-            VStack(spacing: 16) {
-                WordwayWordmark(fontSize: 36, showRays: true)
-                WordwayMascotView(pose: .waveBye, height: 122, animated: true, showShadow: true)
-                Text("Thoát ván chơi?")
-                    .font(WordwayFonts.headlineLarge)
-                    .foregroundColor(WordwayColors.inkWarmBrown)
-                Text("Các câu bạn đã trả lời vẫn được lưu vào lịch ôn tập.")
-                    .font(WordwayFonts.bodyMedium)
-                    .foregroundColor(WordwayColors.inkSecondary)
-                    .multilineTextAlignment(.center)
-                VStack(spacing: 12) {
-                    WordwayPrimaryButton(text: "Không, chơi tiếp", tone: .success, action: onStay)
-                    WordwayPrimaryButton(text: "Có, thoát ván", tone: .tangerine, action: onExit)
-                }
-                .padding(.top, 10)
-            }
-            .padding(.horizontal, 28)
-        }
-    }
-}
-
-/// Concentric pulsing tangerine orb (Speaker / Mic) from Figma `337:41` & `346:561`.
+/// Concentric pulsing tangerine orb (Speaker / Mic).
 struct WordwayPulsingOrb: View {
     let glyph: WordwayIconGlyph
     var orbSize: CGFloat = 84
@@ -444,7 +274,7 @@ struct WordwayPulsingOrb: View {
     }
 }
 
-/// Cute custom vector turtle `0.75x` slow-playback circular button (Figma `337:41`).
+/// Turtle `0.75x` slow-playback circular button.
 struct WordwayTurtleSlowButton: View {
     var compact: Bool = false
     let action: () -> Void
@@ -505,7 +335,7 @@ struct WordwayTurtleSlowButton: View {
     }
 }
 
-/// Playful winking orange memory/match card back straight from Figma `330:39`.
+/// Orange memory/match card back.
 struct WordwayOrangeCardBack: View {
     let winkingVariant: Int
     let action: () -> Void

@@ -1,7 +1,7 @@
 import SwiftUI
 import WordwayShared
 
-/// Pinned hero card at the top of the Play tab launching the 60-second Arcade Blitz minigame (M9-T5).
+/// Pinned hero card at the top of the Play tab launching the 60-second Arcade Blitz minigame.
 struct ArcadeBlitzHeroCard: View {
     let bestScore: Int
     let savedCardCount: Int
@@ -40,8 +40,8 @@ struct ArcadeBlitzHeroCard: View {
                         .foregroundColor(WordwayColors.inkPrimary)
                     Text(
                         savedCardCount > 0
-                            ? "Nhìn ảnh vật thể quanh bạn và chọn đúng từ trước khi hết 60 giây!"
-                            : "Chưa có thẻ vẫn chơi ngay bằng bộ từ mẫu · 60 giây phản xạ cực nhanh!"
+                            ? "Nhìn ảnh vật thể quanh bạn và chọn đúng từ trước khi hết 60 giây."
+                            : "Chơi ngay với bộ từ khởi động trong 60 giây."
                     )
                     .font(WordwayFonts.bodySmall)
                     .foregroundColor(WordwayColors.inkSecondary)
@@ -57,7 +57,7 @@ struct ArcadeBlitzHeroCard: View {
     }
 }
 
-/// Immersive 60-second Arcade Blitz gameplay view (M9-T5) matching Android `ArcadeBlitzPlayStage`.
+/// Immersive 60-second Arcade Blitz gameplay view matching Android `ArcadeBlitzPlayStage`.
 struct ArcadeBlitzPlayView: View {
     let initialRound: MinigameRound
     let initialBestScore: Int
@@ -181,7 +181,7 @@ struct ArcadeBlitzPlayView: View {
                 Spacer()
 
                 let urgent = remainingSeconds <= 10 && !isFinished
-                Text(String(format: "0:%02d", remainingSeconds))
+                Text(String(format: "%d:%02d", remainingSeconds / 60, remainingSeconds % 60))
                     .font(WordwayFonts.titleLarge)
                     .monospacedDigit()
                     .foregroundColor(urgent ? WordwayColors.dangerInk : WordwayColors.inkPrimary)
@@ -228,7 +228,7 @@ struct ArcadeBlitzPlayView: View {
             // 2. Scoreboard Strip
             HStack(spacing: 8) {
                 arcadeStatCell(label: "Điểm", value: "\(score)", accent: WordwayColors.actionOrangePrimary)
-                arcadeStatCell(label: "Từ mới", value: "\(uniqueCorrectIds.count)", accent: WordwayColors.actionGreenPrimary)
+                arcadeStatCell(label: "Từ đúng", value: "\(uniqueCorrectIds.count)", accent: WordwayColors.actionGreenPrimary)
                 arcadeStatCell(label: "Kỷ lục", value: "\(liveBest)", accent: WordwayColors.inkWarmBrown)
                 arcadeStatCell(label: "Chuỗi", value: "\(multiplier)x", accent: multiplier >= 2 ? WordwayColors.actionOrangePrimary : WordwayColors.inkSecondary)
             }
@@ -249,7 +249,7 @@ struct ArcadeBlitzPlayView: View {
                             height: 136,
                             animated: true,
                             showShadow: true,
-                            showSparkles: score > 0
+                            showSparkles: false
                         )
                         if beatRecord {
                             WordwayPillTag(

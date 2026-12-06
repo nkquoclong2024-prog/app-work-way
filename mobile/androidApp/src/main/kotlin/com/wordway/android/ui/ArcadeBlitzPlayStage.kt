@@ -41,7 +41,7 @@ private const val ARCADE_DURATION_SECONDS = 60
 private const val ARCADE_MAX_HEARTS = 3
 
 /**
- * Pinned hero card at the top of the Play tab launching the 60-second Arcade Blitz minigame (M9-T5).
+ * Pinned hero card at the top of the Play tab launching the 60-second Arcade Blitz minigame.
  */
 @Composable
 fun ArcadeBlitzHeroCard(
@@ -98,9 +98,9 @@ fun ArcadeBlitzHeroCard(
                 WordwayText(
                     text =
                         if (savedCardCount > 0) {
-                            "Nhìn ảnh vật thể quanh bạn và chọn đúng từ trước khi hết 60 giây!"
+                            "Nhìn ảnh vật thể quanh bạn và chọn đúng từ trước khi hết 60 giây."
                         } else {
-                            "Chưa có thẻ vẫn chơi ngay bằng bộ từ mẫu · 60 giây phản xạ cực nhanh!"
+                            "Chơi ngay với bộ từ khởi động trong 60 giây."
                         },
                     style = WordwayDesign.typography.bodySmall,
                     color = WordwayColors.InkSecondary,
@@ -155,8 +155,8 @@ fun ArcadeBlitzPlayStage(
     val multiplier = (1 + (streak / 3)).coerceAtMost(4)
     val liveBest = maxOf(initialBestScore, score)
 
-    // 1-second live countdown while game is active
-    LaunchedEffect(isFinished, round) {
+    // 1-second live countdown while game is active (do not depend on `round` so batch reloads keep smooth cadence)
+    LaunchedEffect(isFinished) {
         while (!isFinished && remainingSeconds > 0 && hearts > 0) {
             delay(1000L)
             if (remainingSeconds > 0 && hearts > 0) {
@@ -249,9 +249,11 @@ fun ArcadeBlitzPlayStage(
                 contentDescription = "Thoát",
             )
 
-            // Live 0:59 Countdown Pill
+            // Live countdown pill formatted as m:ss (1:00 -> 0:59)
             val urgent = remainingSeconds <= 10 && !isFinished
-            val formattedClock = "0:${remainingSeconds.toString().padStart(2, '0')}"
+            val minutes = remainingSeconds / 60
+            val secs = remainingSeconds % 60
+            val formattedClock = "$minutes:${secs.toString().padStart(2, '0')}"
             Box(
                 modifier =
                     Modifier
@@ -317,7 +319,7 @@ fun ArcadeBlitzPlayStage(
                 modifier = Modifier.weight(1f),
             )
             ArcadeStatTile(
-                label = "Từ mới",
+                label = "Từ đúng",
                 value = "${uniqueCorrectIds.size}",
                 accent = WordwayColors.ActionGreenPrimary,
                 modifier = Modifier.weight(1f),

@@ -103,25 +103,25 @@ sealed interface PronunciationFeedback {
 
     data class WrongWordSpoken(
         val expectedTerm: String,
-        val messageVi: String = "Chưa nhận ra đúng từ cần luyện — hãy nghe mẫu rồi đọc lại đúng từ nhé.",
+        val messageVi: String = "Chưa nhận ra đúng từ cần luyện. Hãy nghe mẫu rồi đọc lại nhé.",
     ) : PronunciationFeedback
 
     data class AudioQualityRejected(
-        val messageVi: String = "Âm thanh quá nhỏ, quá ngắn hoặc quá ồn — vui lòng thu âm lại.",
+        val messageVi: String = "Âm thanh quá nhỏ, quá ngắn hoặc quá ồn. Vui lòng thử thu âm lại.",
     ) : PronunciationFeedback
 
     data class OutOfLexicon(
-        val messageVi: String = "Từ này nằm ngoài từ điển phiên âm chuẩn — chỉ hỗ trợ nghe mẫu và nhắc lại.",
+        val messageVi: String = "Từ này chưa có phiên âm chuẩn. Bạn có thể nghe mẫu và đọc theo.",
     ) : PronunciationFeedback
 
     data class LanguageNotCalibrated(
         val targetLanguage: TargetLanguage,
-        val messageVi: String = "Chấm điểm phát âm v1.0 chỉ bật cho tiếng Anh; bạn vẫn có thể nghe mẫu và nhắc lại.",
+        val messageVi: String = "Chấm phát âm hiện hỗ trợ Tiếng Anh. Bạn vẫn có thể nghe mẫu và đọc theo.",
     ) : PronunciationFeedback
 
     data class OfflinePamUnavailable(
         val messageVi: String =
-            "Chưa cài gói PAM ngoại tuyến — Chế độ Offline giữ thuần khiết (dùng WordCheck hoặc đổi sang Cloud).",
+            "Chế độ ngoại tuyến đang hỗ trợ kiểm tra từ theo giọng đọc. Bật AI đám mây trong Cài đặt để chấm chi tiết từng âm.",
     ) : PronunciationFeedback
 }
 

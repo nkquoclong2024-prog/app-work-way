@@ -61,7 +61,6 @@ struct MomentsTabView: View {
 
         ZStack {
             WordwayColors.sunlitCream.ignoresSafeArea()
-            WordwaySceneryBackdrop(showMeadowHills: false, showCornerBlobs: true, showSparkles: true)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -94,7 +93,7 @@ struct MomentsTabView: View {
 
                                 WordwayIconButton(
                                     glyph: .settings,
-                                    size: 40,
+                                    size: 44,
                                     cornerRadius: 14,
                                     accessibilityLabelText: "Cài đặt Moments"
                                 ) {
@@ -155,7 +154,7 @@ struct MomentsTabView: View {
                                 }
                                 WordwayIconButton(
                                     glyph: .refresh,
-                                    size: 38,
+                                    size: 44,
                                     cornerRadius: 12,
                                     accessibilityLabelText: "Làm mới"
                                 ) {
@@ -261,9 +260,12 @@ struct MomentsTabView: View {
                 )
             }
             if let missingId = store.missingTrackMomentId {
+                let langName = store.missingTrackLanguage.map {
+                    WordwayDisplayLabels.shared.targetLanguageNameVi(language: $0)
+                } ?? "ngôn ngữ mới"
                 WordwayDialogOverlay(
-                    title: "Thêm ngôn ngữ \(store.missingTrackLanguage?.isoCode.uppercased() ?? "")?",
-                    message: "Thẻ này thuộc ngôn ngữ \(store.missingTrackLanguage?.isoCode.uppercased() ?? "") mà bạn chưa bật học. Wordway sẽ tạo bộ thẻ riêng và lưu thẻ ngay.",
+                    title: "Thêm \(langName)?",
+                    message: "Thẻ này thuộc \(langName) mà bạn chưa bật học. Wordway sẽ tạo bộ thẻ riêng và lưu thẻ ngay.",
                     confirmText: "Thêm & lưu",
                     confirmTone: .success,
                     dismissText: "Để sau",
@@ -303,8 +305,8 @@ struct MomentsTabView: View {
                             .clipShape(Capsule())
                         Spacer()
                         Button { safetyActionMoment = moment } label: {
-                            WordwayIcon(glyph: .flag, tint: WordwayColors.inkOnDark.opacity(0.86), size: 15)
-                                .frame(width: 36, height: 36)
+                            WordwayIcon(glyph: .flag, tint: WordwayColors.inkOnDark.opacity(0.86), size: 17)
+                                .frame(width: 44, height: 44)
                                 .background(WordwayColors.cameraGlass)
                                 .clipShape(Circle())
                         }
@@ -362,13 +364,13 @@ struct MomentsTabView: View {
             lipColor: WordwayColors.blobPeach
         ) {
             VStack(spacing: 12) {
-                WordwayMascotView(pose: .friends, height: 116, animated: true, showShadow: true, showSparkles: true)
+                WordwayMascotView(pose: .friends, height: 116, animated: true, showShadow: true, showSparkles: false)
                 if filterFriendId != nil {
                     Text("Bạn này chưa gửi thẻ nào").font(WordwayFonts.titleLarge)
                     WordwaySecondaryButton(text: "Xem tất cả bạn bè", compact: true) { filterFriendId = nil }
                 } else if store.uiState.circleFriends.isEmpty {
                     Text("Học từ cùng nhóm bạn thân").font(WordwayFonts.titleLarge)
-                    Text("Mời tối đa 20 người bạn để gửi ảnh từ vựng qua widget — không bình luận, không xao nhãng.")
+                    Text("Mời tối đa 20 người bạn để chia sẻ ảnh từ vựng ngay trên màn hình chính.")
                         .font(WordwayFonts.bodySmall)
                         .foregroundColor(WordwayColors.inkSecondary)
                         .multilineTextAlignment(.center)
@@ -407,13 +409,13 @@ struct MomentsTabView: View {
             lipColor: WordwayColors.blobSage
         ) {
             VStack(spacing: 12) {
-                WordwayMascotView(pose: .explore, height: 116, animated: true, showShadow: true, showSparkles: true)
+                WordwayMascotView(pose: .explore, height: 116, animated: true, showShadow: true, showSparkles: false)
                 Text("Khám phá từ vựng đời thực").font(WordwayFonts.titleLarge)
                 Text("Lướt xem thẻ ảnh từ cộng đồng Wordway, nghe phát âm và lưu về bộ thẻ. Bộ thẻ của bạn luôn riêng tư trên máy.")
                     .font(WordwayFonts.bodySmall)
                     .foregroundColor(WordwayColors.inkSecondary)
                     .multilineTextAlignment(.center)
-                WordwayPrimaryButton(text: "Bật Khám phá", icon: .sparkle, tone: .success) {
+                WordwayPrimaryButton(text: "Bật Khám phá", icon: .heart, tone: .success) {
                     store.setDiscoverEnabled(true)
                 }
             }
@@ -498,7 +500,7 @@ struct MomentsTabView: View {
                     }
                 }
 
-                let ttlVi = selectedTtl == .hours24 ? "24 giờ" : (selectedTtl == .days7 ? "7 ngày" : "30 ngày")
+                let ttlVi = WordwayDisplayLabels.shared.directMomentTtlVi(ttl: selectedTtl)
                 let blurVi = applyPrivacyBlur ? "Làm mờ mặt/biển số" : "Không làm mờ"
                 Button { showAdvancedSendOptions.toggle() } label: {
                     HStack {
@@ -518,9 +520,18 @@ struct MomentsTabView: View {
 
                 if showAdvancedSendOptions {
                     HStack(spacing: 8) {
-                        WordwayTonalChip(text: "24h", selected: selectedTtl == .hours24) { selectedTtl = .hours24 }
-                        WordwayTonalChip(text: "7d", selected: selectedTtl == .days7) { selectedTtl = .days7 }
-                        WordwayTonalChip(text: "30d", selected: selectedTtl == .days30) { selectedTtl = .days30 }
+                        WordwayTonalChip(
+                            text: WordwayDisplayLabels.shared.directMomentTtlVi(ttl: .hours24),
+                            selected: selectedTtl == .hours24
+                        ) { selectedTtl = .hours24 }
+                        WordwayTonalChip(
+                            text: WordwayDisplayLabels.shared.directMomentTtlVi(ttl: .days7),
+                            selected: selectedTtl == .days7
+                        ) { selectedTtl = .days7 }
+                        WordwayTonalChip(
+                            text: WordwayDisplayLabels.shared.directMomentTtlVi(ttl: .days30),
+                            selected: selectedTtl == .days30
+                        ) { selectedTtl = .days30 }
                     }
                     HStack {
                         Text("Làm mờ khuôn mặt & biển số").font(WordwayFonts.bodySmall)
@@ -567,7 +578,7 @@ struct MomentsTabView: View {
     private func circleFriendsSheet(account: MomentsAccountState) -> some View {
         WordwayBottomSheetOverlay(
             title: "Vòng bạn bè (\(account.circleCount)/\(account.circleLimit))",
-            subtitle: "Kết bạn 2 chiều bằng mã mời · Không nhắn tin, không bình luận",
+            subtitle: "Kết nối bằng mã mời để chia sẻ ảnh từ vựng",
             badgeIcon: .plus,
             headerTint: WordwayColors.heroMintBg,
             onDismiss: { activeSheet = .none }
@@ -622,8 +633,8 @@ struct MomentsTabView: View {
         ) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Khám phá cộng đồng (Discover)").font(WordwayFonts.titleSmall)
-                    Text("Tắt mặc định · Bộ thẻ cá nhân luôn ở trên máy")
+                    Text("Khám phá cộng đồng").font(WordwayFonts.titleSmall)
+                    Text("Tắt mặc định. Bộ thẻ cá nhân luôn ở trên máy.")
                         .font(WordwayFonts.labelNav)
                         .foregroundColor(WordwayColors.inkSecondary)
                 }
@@ -740,7 +751,7 @@ struct MomentsTabView: View {
             HStack(spacing: 12) {
                 WordwayMascotView(pose: .friends, height: 72, animated: true, showShadow: false)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Bật Moments (16+)").font(WordwayFonts.titleLarge)
+                    Text("Bật Moments").font(WordwayFonts.titleLarge)
                     Text("Gửi ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn).")
                         .font(WordwayFonts.bodySmall)
                         .foregroundColor(WordwayColors.inkSecondary)
@@ -753,7 +764,7 @@ struct MomentsTabView: View {
             }
             WordwayTextField(label: "Tên hiển thị", placeholder: "Minh", text: $displayName)
             WordwayTextField(label: "Email hoặc mã xác thực", placeholder: "name@example.com", text: $providerToken)
-            WordwayTextField(label: "Ngày sinh (YYYY-MM-DD)", placeholder: "2003-05-15", text: $dateOfBirth)
+            WordwayTextField(label: "Ngày sinh", placeholder: "VD: 2004-08-15", text: $dateOfBirth)
             WordwayCheckboxRow(label: "Tôi xác nhận mình từ đủ 16 tuổi trở lên.", isChecked: $attested16Plus)
             WordwayPrimaryButton(
                 text: "Bật Wordway Moments",
@@ -824,15 +835,15 @@ private struct DiscoverCardStackView: View {
                             Spacer()
                             HStack(spacing: 8) {
                                 Button(action: onRefresh) {
-                                    WordwayIcon(glyph: .refresh, tint: WordwayColors.inkOnDark, size: 16)
-                                        .frame(width: 36, height: 36)
+                                    WordwayIcon(glyph: .refresh, tint: WordwayColors.inkOnDark, size: 17)
+                                        .frame(width: 44, height: 44)
                                         .background(WordwayColors.cameraGlass)
                                         .clipShape(Circle())
                                 }
                                 .buttonStyle(.plain)
                                 Button(action: onReport) {
-                                    WordwayIcon(glyph: .flag, tint: WordwayColors.inkOnDark, size: 16)
-                                        .frame(width: 36, height: 36)
+                                    WordwayIcon(glyph: .flag, tint: WordwayColors.inkOnDark, size: 17)
+                                        .frame(width: 44, height: 44)
                                         .background(WordwayColors.cameraGlass)
                                         .clipShape(Circle())
                                 }

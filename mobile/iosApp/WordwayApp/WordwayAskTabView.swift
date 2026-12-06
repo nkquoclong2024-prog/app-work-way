@@ -5,15 +5,7 @@ import UIKit
 #endif
 import WordwayShared
 
-/// Unified Point & Speak camera stage (M9-T4):
-/// - Replaces the 3 split tabs (Nói | Ảnh | Gõ) with ONE unified live viewfinder.
-/// - Top bar: Online/Offline pill + 1-tap Persona pill (`Bạn thân` / `Giáo viên` / `Du lịch`) + Track badge.
-/// - Controls: Tap-to-Speak Mic (live on-device ASR via `IosSpeechRecognizerAdapter` + automatic
-///   `IosAudioRecorderAdapter` audio-bytes fallback), Silent Quick Shutter, Keyboard sheet,
-///   Gallery/Demo picker, and 12 Scenarios sheet.
-/// - Result overlay: Floating inline-highlighted bilingual response bubble + compact `Vocab found`
-///   card with circular cropped object Photo + pencil crop editor (`WordwayPhotoCropSheet`) +
-///   multi-candidate chip switcher + `Hỏi tiếp` / `Gõ` / `Hỏi vật khác`.
+/// Unified Point & Speak camera stage.
 struct AskTabView: View {
     @ObservedObject var store: WordwayStore
     @ObservedObject var cameraController: IosCameraController
@@ -33,6 +25,7 @@ struct AskTabView: View {
     @State private var flashActive: Bool = false
     @State private var showKeyboardSheet: Bool = false
     @State private var showScenarioSheet: Bool = false
+    @State private var showPersonaSheet: Bool = false
     @State private var showCropSheet: Bool = false
     @State private var pickedPhotoItem: PhotosPickerItem? = nil
     @State private var keyboardDraft: String = ""
@@ -45,22 +38,9 @@ struct AskTabView: View {
         speechRecognizer.isListening ? speechRecognizer.normalizedRmsLevel : audioRecorder.normalizedLevel
     }
 
-    private func personaLabel(_ persona: Persona) -> String {
-        switch persona {
-        case .buddy: return "Bạn thân"
-        case .coach: return "Giáo viên"
-        case .traveler: return "Du lịch"
-        default: return "Bạn thân"
-        }
-    }
-
-    private func nextPersona(_ persona: Persona) -> Persona {
-        switch persona {
-        case .buddy: return .coach
-        case .coach: return .traveler
-        case .traveler: return .buddy
-        default: return .buddy
-        }
+    private var targetLanguageName: String {
+        let lang = store.uiState.activeTrack?.targetLanguage ?? TargetLanguageCode.en
+        return WordwayDisplayLabels.shared.targetLanguageNameVi(language: lang)
     }
 
     private func defaultPointAndSpeakQuestion() -> String {
@@ -68,8 +48,7 @@ struct AskTabView: View {
            let sc = store.viewModel.curatedScenarios().first(where: { $0.code == code }) {
             return sc.starterQuestionVi
         }
-        let targetCode = store.uiState.activeTrack?.targetLanguage.isoCode.uppercased() ?? "EN"
-        return "Vật trong ảnh này tiếng \(targetCode) gọi là gì?"
+        return "Vật trong ảnh này \(targetLanguageName.lowercased()) gọi là gì?"
     }
 
     private func autoCropObjectPhoto(from rawPhotoUri: String?) -> String? {
@@ -125,8 +104,7 @@ struct AskTabView: View {
             usePhoto: store.activeScenarioSessionId == nil,
             photoUriOverride: rawUri,
             photoLabel: nil,
-            audioUri: audioUri,
-            recordChatTurn: false
+            audioUri: audioUri
         )
     }
 
@@ -275,7 +253,7 @@ struct AskTabView: View {
 
     var body: some View {
         let showLive = !showResultOverlay && cameraController.availability == .liveReady && useLiveViewfinder
-        let anyModal = showKeyboardSheet || showScenarioSheet || showCropSheet
+        let anyModal = showKeyboardSheet || showScenarioSheet || showPersonaSheet || showCropSheet
         let needsOfflineCoreSetup =
             store.uiState.processingMode == ProcessingMode.offline && !store.uiState.isOfflineCoreReady
 
@@ -314,6 +292,9 @@ struct AskTabView: View {
             if showScenarioSheet {
                 scenariosBottomSheet()
             }
+            if showPersonaSheet {
+                personaPickerSheet()
+            }
             if showCropSheet, let srcUri = activeSourcePhotoUri ?? store.selectedPhotoUri {
                 WordwayPhotoCropSheet(
                     sourcePhotoUri: srcUri,
@@ -351,6 +332,7 @@ struct AskTabView: View {
         .onChange(of: pickedPhotoItem) { newItem in
             guard let newItem else { return }
             Task {
+                var loaded = false
                 if let data = try? await newItem.loadTransferable(type: Data.self) {
                     #if canImport(UIKit)
                     if let uiImage = UIImage(data: data),
@@ -358,6 +340,7 @@ struct AskTabView: View {
                            image: uiImage,
                            batterySaver: store.uiState.learner.batterySaver
                        ) {
+                        loaded = true
                         await MainActor.run {
                             store.endScenario()
                             useLiveViewfinder = false
@@ -370,6 +353,9 @@ struct AskTabView: View {
                     #endif
                 }
                 await MainActor.run {
+                    if !loaded {
+                        store.statusNotice = "Không đọc được ảnh vừa chọn. Hãy thử ảnh khác."
+                    }
                     pickedPhotoItem = nil
                 }
             }
@@ -454,17 +440,17 @@ struct AskTabView: View {
                 }
                 .buttonStyle(.plain)
 
-                // 1-tap Persona switcher pill
+                // Persona picker pill
                 let currentPersona = store.uiState.learner.persona
                 Button {
                     WordwayHaptics.selection()
-                    store.setPersona(nextPersona(currentPersona))
+                    showPersonaSheet = true
                 } label: {
                     HStack(spacing: 5) {
-                        WordwayIcon(glyph: .sparkle, tint: WordwayColors.brandTangerine, size: 13)
-                        Text(personaLabel(currentPersona))
+                        Text(WordwayDisplayLabels.shared.personaShortLabelVi(persona: currentPersona))
                             .font(WordwayFonts.labelChip)
                             .foregroundColor(WordwayColors.inkOnDark)
+                        WordwayIcon(glyph: .chevronDown, tint: WordwayColors.brandTangerine, size: 12)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
@@ -527,7 +513,7 @@ struct AskTabView: View {
                 if !showLive {
                     VStack(spacing: 10) {
                         WordwayMascotView(pose: .camera, height: 84, animated: true, showShadow: false)
-                        Text(matchedDemoFixture?.title.components(separatedBy: " (").first ?? "Đưa vật vào khung")
+                        Text("Đưa vật vào khung")
                             .font(WordwayFonts.titleSmall)
                             .foregroundColor(WordwayColors.inkOnDark)
                             .padding(.horizontal, 14)
@@ -613,12 +599,8 @@ struct AskTabView: View {
                 .buttonStyle(.plain)
             }
 
-            // Main unified Point & Speak control dock
+            // Main unified Point & Speak control dock (aligned with Android: Ảnh · Tình huống · Mic · Chụp · Gõ)
             HStack(spacing: 16) {
-                dockSecondaryButton(glyph: .keyboard, label: "Gõ") {
-                    showKeyboardSheet = true
-                }
-
                 PhotosPicker(selection: $pickedPhotoItem, matching: .images, photoLibrary: .shared()) {
                     VStack(spacing: 4) {
                         ZStack {
@@ -636,6 +618,14 @@ struct AskTabView: View {
                     }
                 }
                 .buttonStyle(.plain)
+
+                dockSecondaryButton(
+                    glyph: .scenarios,
+                    label: "Tình huống",
+                    highlighted: store.activeScenarioCode != nil
+                ) {
+                    showScenarioSheet = true
+                }
 
                 // Hero Tap-to-Speak Mic button
                 VStack(spacing: 4) {
@@ -658,12 +648,8 @@ struct AskTabView: View {
                     triggerSilentShutter()
                 }
 
-                dockSecondaryButton(
-                    glyph: .scenarios,
-                    label: "Tình huống",
-                    highlighted: store.activeScenarioCode != nil
-                ) {
-                    showScenarioSheet = true
+                dockSecondaryButton(glyph: .keyboard, label: "Gõ") {
+                    showKeyboardSheet = true
                 }
             }
             .padding(.horizontal, 12)
@@ -726,7 +712,7 @@ struct AskTabView: View {
 
                     if store.isStreaming && store.streamedSegments.isEmpty {
                         WordwayMascotThinkingBanner(
-                            text: "Bé Cam đang nhìn ảnh & soạn giải thích song ngữ...",
+                            text: "Đang quan sát ảnh...",
                             pose: .thinking,
                             progress: 0.72
                         )
@@ -883,12 +869,13 @@ struct AskTabView: View {
             HStack {
                 WordwayPillTag(
                     text: "Từ vựng phát hiện",
-                    icon: .sparkle,
                     background: WordwayColors.heroPeachBg,
                     foreground: WordwayColors.actionOrangeInk
                 )
                 Spacer()
-                WordwayPillTag(text: "\(candidate.partOfSpeech.name.lowercased()) · \(candidate.difficulty.name)")
+                WordwayPillTag(
+                    text: "\(WordwayDisplayLabels.shared.partOfSpeechVi(partOfSpeech: candidate.partOfSpeech)) · \(candidate.difficulty.name)"
+                )
             }
 
             if allCandidates.count > 1 {
@@ -904,7 +891,7 @@ struct AskTabView: View {
             }
 
             HStack(spacing: 14) {
-                // Circular cropped object photo + pencil edit button
+                // Circular cropped object photo + pencil edit button (44pt hit target)
                 ZStack(alignment: .bottomTrailing) {
                     circularObjectThumbnail(photoUri: displayPhotoUri, label: candidate.term)
 
@@ -912,13 +899,18 @@ struct AskTabView: View {
                         WordwayHaptics.selection()
                         showCropSheet = true
                     } label: {
-                        WordwayIcon(glyph: .edit, tint: WordwayColors.inkOnDark, size: 13)
-                            .frame(width: 28, height: 28)
-                            .background(WordwayColors.actionOrangePrimary)
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(WordwayColors.surfaceElevated, lineWidth: 2))
+                        ZStack {
+                            Color.clear.frame(width: 44, height: 44)
+                            WordwayIcon(glyph: .edit, tint: WordwayColors.inkOnDark, size: 13)
+                                .frame(width: 28, height: 28)
+                                .background(WordwayColors.actionOrangePrimary)
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(WordwayColors.surfaceElevated, lineWidth: 2))
+                        }
+                        .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .offset(x: 8, y: 8)
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -941,7 +933,7 @@ struct AskTabView: View {
                     store.tts.speak(text: candidate.term, language: lang)
                 } label: {
                     WordwayIcon(glyph: .speaker, tint: WordwayColors.actionOrangePrimary, size: 18)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .background(WordwayColors.heroPeachBg)
                         .clipShape(Circle())
                         .overlay(Circle().stroke(WordwayColors.borderTonal, lineWidth: 1.5))
@@ -993,10 +985,16 @@ struct AskTabView: View {
         #endif
     }
 
-    // MARK: - Auxiliary Sheets (Keyboard, Scenarios, Demo Photos)
+    // MARK: - Auxiliary Sheets (Keyboard, Scenarios, Persona)
 
     @ViewBuilder
     private func keyboardAskSheet() -> some View {
+        let langLower = targetLanguageName.lowercased()
+        let suggestions = [
+            "Vật trong ảnh này \(langLower) gọi là gì?",
+            "Đặt 1 câu giao tiếp ngắn với vật này bằng \(langLower)",
+            "Phân biệt các cách gọi tự nhiên của vật này",
+        ]
         WordwayBottomSheetOverlay(
             title: "Nhập câu hỏi nhanh",
             subtitle: "Gõ câu hỏi tiếng Việt hoặc từ vựng gắn với khung hình hiện tại",
@@ -1006,21 +1004,21 @@ struct AskTabView: View {
         ) {
             WordwayTextField(
                 label: "Câu hỏi của bạn",
-                placeholder: "Ví dụ: Vật này tiếng Anh nói sao cho tự nhiên?",
+                placeholder: "Ví dụ: Vật này \(langLower) nói sao cho tự nhiên?",
                 text: $keyboardDraft
             )
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(Array(OfflineDemoBundle.shared.demoPrompts.prefix(3)), id: \.id) { fixture in
-                        WordwayTonalChip(text: fixture.questionText, selected: false) {
-                            keyboardDraft = fixture.questionText
+                    ForEach(suggestions, id: \.self) { prompt in
+                        WordwayTonalChip(text: prompt, selected: false) {
+                            keyboardDraft = prompt
                         }
                     }
                 }
             }
             WordwayPrimaryButton(
                 text: "Gửi câu hỏi",
-                icon: .sparkle,
+                icon: .forward,
                 tone: .burntOrange,
                 enabled: !keyboardDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ) {
@@ -1035,10 +1033,57 @@ struct AskTabView: View {
     }
 
     @ViewBuilder
+    private func personaPickerSheet() -> some View {
+        let currentPersona = store.uiState.learner.persona
+        let personas: [Persona] = [.buddy, .coach, .traveler]
+        WordwayBottomSheetOverlay(
+            title: "Phong cách giải thích",
+            subtitle: "Chọn giọng điệu phù hợp khi Wordway giải thích từ vựng",
+            badgePose: .thinking,
+            headerTint: WordwayColors.heroPeachBg,
+            onDismiss: { showPersonaSheet = false }
+        ) {
+            ForEach(personas, id: \.name) { persona in
+                let selected = persona == currentPersona
+                Button {
+                    WordwayHaptics.selection()
+                    store.setPersona(persona)
+                    showPersonaSheet = false
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(persona.displayNameVi)
+                                .font(WordwayFonts.titleSmall)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                            Text(persona.descriptionVi)
+                                .font(WordwayFonts.bodySmall)
+                                .foregroundColor(WordwayColors.inkSecondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        if selected {
+                            WordwayIcon(glyph: .check, tint: WordwayColors.actionGreenPrimary, size: 18)
+                        }
+                    }
+                    .padding(14)
+                    .background(selected ? WordwayColors.heroPeachBg : WordwayColors.canvasCream)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(selected ? WordwayColors.actionOrangePrimary : WordwayColors.borderCrisp, lineWidth: selected ? 2 : 1.5)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        } footerContent: {
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
     private func scenariosBottomSheet() -> some View {
         WordwayBottomSheetOverlay(
             title: "Hội thoại tình huống",
-            subtitle: "12 kịch bản thực tế không cần ảnh — luyện nói cùng Wordway",
+            subtitle: "12 kịch bản thực tế không cần ảnh để luyện nói",
             badgePose: .mic,
             headerTint: WordwayColors.heroPeachBg,
             onDismiss: { showScenarioSheet = false }
@@ -1123,13 +1168,13 @@ struct AskTabView: View {
             Spacer()
             VStack(spacing: 10) {
                 WordwayMascotView(pose: .camera, height: 78, animated: true, showShadow: false)
-                Text("Tải Gemma 4 để học ngoại tuyến")
+                Text("Tải gói AI để học ngoại tuyến")
                     .font(WordwayFonts.titleMedium)
                     .foregroundColor(WordwayColors.inkPrimary)
                     .multilineTextAlignment(.center)
                 Text(
                     String(
-                        format: "Tải gói Gemma 4 E2B (~%.1f GB qua Wi-Fi) một lần duy nhất để chỉ camera hỏi từ và học mọi lúc không cần mạng.",
+                        format: "Tải gói AI Tiêu chuẩn (~%.1f GB qua Wi-Fi) một lần để chỉ camera hỏi từ mọi lúc không cần mạng.",
                         sizeGb
                     )
                 )
@@ -1162,11 +1207,11 @@ struct AskTabView: View {
                     }
                 } else {
                     let ctaLabel: String = {
-                        if isPaused { return "Tiếp tục tải Gemma 4 E2B" }
-                        if status == ModelPackStatus.failed { return "Thử tải lại Gemma 4 E2B" }
-                        return String(format: "Tải Gemma 4 E2B (~%.1f GB)", sizeGb)
+                        if isPaused { return "Tiếp tục tải gói AI" }
+                        if status == ModelPackStatus.failed { return "Thử tải lại gói AI" }
+                        return String(format: "Tải gói AI ngoại tuyến (~%.1f GB)", sizeGb)
                     }()
-                    WordwayPrimaryButton(text: ctaLabel, icon: .sparkle, tone: .tangerine, compact: true) {
+                    WordwayPrimaryButton(text: ctaLabel, tone: .tangerine, compact: true) {
                         if let desc = descriptor {
                             store.modelPackDownloader.startOrResume(
                                 descriptor: desc,
@@ -1189,7 +1234,7 @@ struct AskTabView: View {
                     }
                 }
 
-                WordwayGhostButton(text: "Quản lý gói mô hình trong Cài đặt") {
+                WordwayGhostButton(text: "Quản lý gói AI trong Cài đặt") {
                     onOpenSettings()
                 }
             }

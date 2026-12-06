@@ -25,7 +25,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.android.platform.AndroidCameraController
@@ -86,8 +85,7 @@ fun WordwayAppShell(
     val runtimeFallbackNotice by runtimeFallbackNoticeFlow.collectAsState()
     val context = LocalContext.current
 
-    // Camera is the default launch screen for < 5s visual Ask, preceded by an instant-skip 0.9s brand Splash.
-    var showSplash by remember { mutableStateOf(true) }
+    // Camera is the default launch screen for instant Point & Speak without artificial splash delays.
     var activeTab by remember { mutableStateOf(WordwayNavTab.CAMERA) }
     var cardsSubSection by remember { mutableStateOf(CardsSubSection.COLLECTION) }
     var showSettings by remember { mutableStateOf(false) }
@@ -122,26 +120,13 @@ fun WordwayAppShell(
     }
 
     WordwayTheme {
-        val isDarkTop = !showSplash && !showSettings && activeTab == WordwayNavTab.CAMERA && isCameraDarkStage
+        val isDarkTop = !showSettings && activeTab == WordwayNavTab.CAMERA && isCameraDarkStage
         val view = LocalView.current
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             val insetsController = WindowCompat.getInsetsController(window, view)
             insetsController.isAppearanceLightStatusBars = !isDarkTop
             insetsController.isAppearanceLightNavigationBars = !isDarkTop
-        }
-
-        if (showSplash) {
-            WordwayLoadingScreen(
-                pose = WordwayMascotPose.CAMERA,
-                subtitle = "Học từ từ thế giới quanh bạn",
-                statusText = "Đang khởi động Wordway...",
-                durationMs = 900,
-                allowTapSkip = true,
-                showViewfinderBrackets = true,
-                onFinished = { showSplash = false },
-            )
-            return@WordwayTheme
         }
 
         Box(
@@ -188,6 +173,7 @@ fun WordwayAppShell(
                                     HomeScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
+                                        showSettingsButton = enableMoments,
                                         onOpenSettings = openSettings,
                                         onOpenReview = {
                                             cardsSubSection = CardsSubSection.REVIEW
@@ -355,7 +341,11 @@ private fun CardsSegmentedHeader(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        WordwayWordmark(fontSize = 24.sp, showRays = true)
+        WordwayText(
+            text = "Bộ thẻ",
+            style = WordwayDesign.typography.headlineLarge,
+            color = WordwayColors.InkPrimary,
+        )
         val options =
             listOf(
                 CardsSubSection.COLLECTION.labelVi,

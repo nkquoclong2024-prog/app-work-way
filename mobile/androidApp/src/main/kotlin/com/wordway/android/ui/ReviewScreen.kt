@@ -214,12 +214,7 @@ fun ReviewScreen(
 
     var celebrationNonce by remember { mutableIntStateOf(0) }
 
-    Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
-        WordwaySceneryBackdrop(
-            showCornerBlobs = true,
-            showSparkles = true,
-            showMeadowHills = false,
-        )
+    Box(modifier = Modifier.fillMaxSize().background(WordwayColors.CanvasCream)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 116.dp),
@@ -227,15 +222,17 @@ fun ReviewScreen(
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    WordwayProgressBar(
-                        progress =
-                            if (currentCard == null) {
-                                1f
-                            } else {
-                                reviewedInSession.toFloat() / totalInSession.toFloat()
-                            },
-                        fillColor = WordwayColors.ActionGreenPrimary,
-                    )
+                    if (currentCard != null || reviewedInSession > 0) {
+                        WordwayProgressBar(
+                            progress =
+                                if (currentCard == null) {
+                                    1f
+                                } else {
+                                    reviewedInSession.toFloat() / totalInSession.toFloat()
+                                },
+                            fillColor = WordwayColors.ActionGreenPrimary,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -277,7 +274,7 @@ fun ReviewScreen(
                                 height = 122.dp,
                                 animated = true,
                                 showShadow = true,
-                                showSparkles = true,
+                                showSparkles = false,
                             )
                             WordwayText(
                                 text = "Bạn đã ôn xong thẻ hôm nay!",
@@ -416,7 +413,7 @@ fun ReviewScreen(
                                             uiState.activeTrack?.targetLanguage?.isoCode?.let {
                                                 LanguageCode.fromIsoCode(it)
                                             } ?: LanguageCode.EN
-                                        scope.launch { ttsOrchestrator.speakWordByWord(currentCard.term, lang) }
+                                        scope.launch { ttsOrchestrator.speakText(currentCard.term, lang, slow = false) }
                                     },
                                     compact = true,
                                     modifier = Modifier.weight(1f),
@@ -429,7 +426,7 @@ fun ReviewScreen(
                                             uiState.activeTrack?.targetLanguage?.isoCode?.let {
                                                 LanguageCode.fromIsoCode(it)
                                             } ?: LanguageCode.EN
-                                        scope.launch { ttsOrchestrator.speakWordByWord(currentCard.term, lang) }
+                                        scope.launch { ttsOrchestrator.speakText(currentCard.term, lang, slow = true) }
                                     },
                                 )
 
@@ -516,7 +513,7 @@ fun ReviewScreen(
                                                     refreshNonce += 1
                                                 }
                                                 is CoreResult.Failure -> {
-                                                    pronunciationNotice = "Không kiểm tra được từ: ${wc.error}"
+                                                    pronunciationNotice = CoreErrorFormatter.formatVi(wc.error)
                                                 }
                                             }
                                         },
@@ -525,7 +522,7 @@ fun ReviewScreen(
                                 }
                             } else if (pronunciationCapability == PronunciationCapability.LISTEN_AND_REPEAT_ONLY) {
                                 WordwayText(
-                                    text = "Chấm phát âm hiện hỗ trợ tiếng Anh — hãy nghe mẫu và nhắc lại nhé.",
+                                    text = "Chấm phát âm hiện hỗ trợ Tiếng Anh. Bạn hãy nghe mẫu và đọc theo nhé.",
                                     style = WordwayDesign.typography.bodySmall,
                                     color = WordwayColors.InkSecondary,
                                 )
@@ -543,7 +540,7 @@ fun ReviewScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             WordwaySecondaryButton(
-                                text = "Quên — Ôn lại",
+                                text = "Chưa nhớ",
                                 icon = WordwayIconGlyph.REFRESH,
                                 onClick = {
                                     viewModel.recordRecall(
@@ -600,7 +597,7 @@ fun PamThreeBandFeedbackCard(
     val (bg, ink, glyph) =
         when (band) {
             Band.GOOD -> Triple(WordwayColors.PamGoodSoft, WordwayColors.PamGoodInk, WordwayIconGlyph.CHECK)
-            Band.CLOSE -> Triple(WordwayColors.PamCloseSoft, WordwayColors.PamCloseInk, WordwayIconGlyph.SPARKLE)
+            Band.CLOSE -> Triple(WordwayColors.PamCloseSoft, WordwayColors.PamCloseInk, WordwayIconGlyph.CHECK)
             Band.NEEDS_PRACTICE ->
                 Triple(
                     WordwayColors.PamRetrySoft,

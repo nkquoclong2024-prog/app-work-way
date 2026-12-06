@@ -83,7 +83,8 @@ final class IosTextToSpeechAdapter: NSObject {
 
         let tag = bcp47Tag(for: language)
         if AVSpeechSynthesisVoice(language: tag) == nil {
-            let warning = "Thiếu gói giọng đọc iOS cho '\(language.isoCode)'; đang dùng giọng mặc định."
+            let langName = WordwayDisplayLabels.shared.languageNameVi(language: language)
+            let warning = "Thiết bị chưa có giọng đọc cho \(langName); đang dùng giọng mặc định."
             if !missingVoiceWarnings.contains(warning) {
                 missingVoiceWarnings.append(warning)
             }
@@ -1652,7 +1653,7 @@ final class IosModelPackDownloader: ObservableObject {
                         throw URLError(.dataLengthExceedsMaximum)
                     }
                 default:
-                    let msg = "Máy chủ trả về lỗi HTTP \(statusCode) — nhấn thử lại."
+                    let msg = "Máy chủ tạm thời không phản hồi (mã \(statusCode)). Nhấn thử lại."
                     await recordFailure(
                         descriptor: descriptor,
                         partUrl: partUrl,
@@ -1815,7 +1816,7 @@ final class IosModelPackDownloader: ObservableObject {
                 }
             } else {
                 try? FileManager.default.removeItem(at: partUrl)
-                let mismatchMsg = "Tệp tải về bị lỗi kiểm tra SHA-256 — nhấn thử lại."
+                let mismatchMsg = "Tệp tải về chưa toàn vẹn. Nhấn thử lại để tải lại gói."
                 await MainActor.run {
                     guard self.isCurrentToken(transferToken, for: packId), !self.isShuttingDown() else { return }
                     _ = viewModel.updateModelPackProgress(packId: packId, downloadedBytes: 0)
@@ -1848,7 +1849,7 @@ final class IosModelPackDownloader: ObservableObject {
                     viewModel: viewModel
                 )
             } else {
-                let reason = "Mất kết nối khi tải (\(error.localizedDescription)) — nhấn tiếp tục tải."
+                let reason = "Mất kết nối khi tải. Nhấn tiếp tục tải khi có mạng ổn định."
                 await recordFailure(
                     descriptor: descriptor,
                     partUrl: partUrl,

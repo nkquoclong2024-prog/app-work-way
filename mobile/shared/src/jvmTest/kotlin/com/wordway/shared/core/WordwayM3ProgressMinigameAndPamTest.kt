@@ -229,7 +229,8 @@ class WordwayM3ProgressMinigameAndPamTest {
                     assertIs<PronunciationFeedback.OfflinePamUnavailable>(
                         vm.evaluateCardPronunciation(threeCard.id, "file:///tmp/rec.wav").getOrThrow(),
                     )
-                assertTrue(offlineBlocked.messageVi.contains("WordCheck"))
+                assertTrue(offlineBlocked.messageVi.contains("kiểm tra từ"))
+                assertTrue(offlineBlocked.messageVi.contains("AI đám mây"))
 
                 // WordCheck evaluates boolean lexical match (never emits Band) and strips EN articles.
                 val wcPass = vm.evaluateWordCheck(threeCard.id, "the three!").getOrThrow()

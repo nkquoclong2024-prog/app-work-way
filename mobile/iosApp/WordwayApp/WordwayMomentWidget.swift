@@ -4,7 +4,7 @@ import SwiftUI
 import WidgetKit
 #endif
 
-/// Shared snapshot written exclusively from KMP `moments_cache` (Circle friends only — F-74, EC-39).
+/// Shared snapshot written exclusively from KMP `moments_cache`.
 struct WordwayWidgetMomentPayload: Codable, Equatable {
     let momentId: String
     let senderDisplayName: String
@@ -92,7 +92,7 @@ struct WordwayMomentWidgetView: View {
                     .foregroundStyle(.secondary)
                 Text("Chưa có Moment mới")
                     .font(.headline)
-                Text("Kết bạn trong Circle (tối đa 20 bạn) để nhận thẻ.")
+                Text("Kết nối bạn thân (tối đa 20 bạn) để nhận thẻ.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -110,7 +110,7 @@ struct WordwayMomentWidget: Widget {
             WordwayMomentWidgetView(entry: entry)
         }
         .configurationDisplayName("Wordway Moments")
-        .description("Hiển thị thẻ từ vựng mới nhất từ nhóm bạn thân đối xứng (tối đa 20 bạn).")
+        .description("Hiển thị thẻ từ vựng mới nhất từ nhóm bạn thân (tối đa 20 bạn).")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
