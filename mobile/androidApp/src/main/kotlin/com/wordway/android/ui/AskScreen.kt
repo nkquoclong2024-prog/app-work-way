@@ -734,11 +734,17 @@ fun AskScreen(
 
     // Persona Picker Bottom Sheet (Buddy / Coach / Traveler)
     if (showPersonaSheet) {
+        val personaBadgePose =
+            when (uiState.learner.persona) {
+                Persona.BUDDY -> WordwayMascotPose.FRIENDS
+                Persona.COACH -> WordwayMascotPose.BOOK
+                Persona.TRAVELER -> WordwayMascotPose.EXPLORE
+            }
         WordwayBottomSheet(
             title = "Phong cách gia sư (Persona)",
             subtitle = "Áp dụng cho toàn bộ phản hồi AI ở mọi lộ trình học",
             onDismissRequest = { showPersonaSheet = false },
-            badgePose = WordwayMascotPose.CARDS,
+            badgePose = personaBadgePose,
             headerTint = WordwayColors.HeroPeachBg,
         ) {
             Persona.entries.forEach { option ->

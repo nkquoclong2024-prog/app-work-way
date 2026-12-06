@@ -9,6 +9,12 @@ enum WordwayMascotPose: String, CaseIterable {
     case mic = "mascot_mic"
     case camera = "mascot_camera"
     case book = "mascot_book"
+    case arcade = "mascot_arcade"
+    case celebrate = "mascot_celebrate"
+    case friends = "mascot_friends"
+    case explore = "mascot_explore"
+    case thinking = "mascot_thinking"
+    case waveBye = "mascot_wave_bye"
 }
 
 /// Loads bundled Figma Bé Cam transparent PNG from app bundle or Asset Catalog, with crisp vector fallback.
@@ -358,7 +364,7 @@ struct WordwayExitGameOverlay: View {
 
             VStack(spacing: 16) {
                 WordwayWordmark(fontSize: 36, showRays: true)
-                WordwayMascotView(pose: .cards, height: 112, animated: true, showShadow: true)
+                WordwayMascotView(pose: .waveBye, height: 122, animated: true, showShadow: true)
                 Text("Thoát ván chơi?")
                     .font(WordwayFonts.headlineLarge)
                     .foregroundColor(WordwayColors.inkWarmBrown)
@@ -690,7 +696,7 @@ struct WordwaySectionStarBadge: View {
 
 struct WordwayMascotThinkingBanner: View {
     let text: String
-    var pose: WordwayMascotPose = .camera
+    var pose: WordwayMascotPose = .thinking
     var progress: Double = 0.72
 
     var body: some View {

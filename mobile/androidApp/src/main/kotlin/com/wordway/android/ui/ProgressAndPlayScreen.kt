@@ -510,7 +510,7 @@ private fun MinigameArenaStage(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     WordwayMascotView(
-                        pose = gameMascotPose(round.kind),
+                        pose = WordwayMascotPose.CELEBRATE,
                         height = 148.dp,
                         animated = true,
                         showShadow = true,
@@ -1316,7 +1316,7 @@ private fun gameCardTheme(kind: MinigameKind): GameCardTheme =
                 badgeBg = WordwayColors.SurfaceElevated,
                 badgeInk = WordwayColors.ActionOrangePrimary,
                 glyph = WordwayIconGlyph.GAMEPAD,
-                mascotPose = WordwayMascotPose.CARDS,
+                mascotPose = WordwayMascotPose.ARCADE,
             )
         MinigameKind.MATCH_PHOTO_TERM ->
             GameCardTheme(
@@ -1356,7 +1356,7 @@ private fun gameCardTheme(kind: MinigameKind): GameCardTheme =
                 badgeBg = WordwayColors.SurfaceElevated,
                 badgeInk = WordwayColors.ActionOrangeInk,
                 glyph = WordwayIconGlyph.LIBRARY,
-                mascotPose = WordwayMascotPose.CARDS,
+                mascotPose = WordwayMascotPose.THINKING,
             )
         MinigameKind.LETTER_SCRAMBLE ->
             GameCardTheme(
@@ -1376,7 +1376,7 @@ private fun gameCardTheme(kind: MinigameKind): GameCardTheme =
                 badgeBg = WordwayColors.SurfaceElevated,
                 badgeInk = WordwayColors.PamGoodInk,
                 glyph = WordwayIconGlyph.SCENARIOS,
-                mascotPose = WordwayMascotPose.BOOK,
+                mascotPose = WordwayMascotPose.EXPLORE,
             )
         MinigameKind.OBJECT_HUNT ->
             GameCardTheme(
@@ -1392,14 +1392,14 @@ private fun gameCardTheme(kind: MinigameKind): GameCardTheme =
 
 private fun gameMascotPose(kind: MinigameKind): WordwayMascotPose =
     when (kind) {
+        MinigameKind.ARCADE_BLITZ -> WordwayMascotPose.ARCADE
         MinigameKind.LISTEN_AND_PICK -> WordwayMascotPose.HEADPHONES
         MinigameKind.SAY_THE_WORD -> WordwayMascotPose.MIC
         MinigameKind.OBJECT_HUNT -> WordwayMascotPose.CAMERA
-        MinigameKind.LETTER_SCRAMBLE, MinigameKind.FILL_IN_THE_BLANK -> WordwayMascotPose.BOOK
-        MinigameKind.ARCADE_BLITZ,
-        MinigameKind.MATCH_PHOTO_TERM,
-        MinigameKind.MEMORY_FLIP,
-        -> WordwayMascotPose.CARDS
+        MinigameKind.MEMORY_FLIP -> WordwayMascotPose.THINKING
+        MinigameKind.LETTER_SCRAMBLE -> WordwayMascotPose.BOOK
+        MinigameKind.FILL_IN_THE_BLANK -> WordwayMascotPose.EXPLORE
+        MinigameKind.MATCH_PHOTO_TERM -> WordwayMascotPose.CARDS
     }
 
 private fun loadingLabelVi(kind: MinigameKind): String =

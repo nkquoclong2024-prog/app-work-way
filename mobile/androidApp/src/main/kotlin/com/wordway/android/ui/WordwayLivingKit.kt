@@ -70,6 +70,12 @@ enum class WordwayMascotPose {
     MIC,
     CAMERA,
     BOOK,
+    ARCADE,
+    CELEBRATE,
+    FRIENDS,
+    EXPLORE,
+    THINKING,
+    WAVE_BYE,
 }
 
 @Composable
@@ -88,6 +94,12 @@ fun WordwayMascotView(
             WordwayMascotPose.MIC -> R.drawable.mascot_mic
             WordwayMascotPose.CAMERA -> R.drawable.mascot_camera
             WordwayMascotPose.BOOK -> R.drawable.mascot_book
+            WordwayMascotPose.ARCADE -> R.drawable.mascot_arcade
+            WordwayMascotPose.CELEBRATE -> R.drawable.mascot_celebrate
+            WordwayMascotPose.FRIENDS -> R.drawable.mascot_friends
+            WordwayMascotPose.EXPLORE -> R.drawable.mascot_explore
+            WordwayMascotPose.THINKING -> R.drawable.mascot_thinking
+            WordwayMascotPose.WAVE_BYE -> R.drawable.mascot_wave_bye
         }
 
     val infinite = rememberInfiniteTransition(label = "mascotLife")
@@ -688,8 +700,8 @@ fun WordwayExitGameOverlay(
             WordwayWordmark(fontSize = 36.sp, showRays = true)
             Spacer(Modifier.height(22.dp))
             WordwayMascotView(
-                pose = WordwayMascotPose.CARDS,
-                height = 112.dp,
+                pose = WordwayMascotPose.WAVE_BYE,
+                height = 122.dp,
                 animated = true,
                 showShadow = true,
             )
@@ -1268,7 +1280,7 @@ fun WordwaySectionStarBadge(modifier: Modifier = Modifier) {
 @Composable
 fun WordwayMascotThinkingBanner(
     text: String,
-    pose: WordwayMascotPose = WordwayMascotPose.CAMERA,
+    pose: WordwayMascotPose = WordwayMascotPose.THINKING,
     progress: Float = 0.65f,
     modifier: Modifier = Modifier,
 ) {

@@ -17,7 +17,7 @@ struct ArcadeBlitzHeroCard: View {
             lipColor: WordwayColors.brandTangerineLip
         ) {
             HStack(spacing: 12) {
-                WordwayMascotView(pose: .cards, height: 76, animated: true, showShadow: false)
+                WordwayMascotView(pose: .arcade, height: 80, animated: true, showShadow: false)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         WordwayPillTag(
@@ -244,7 +244,13 @@ struct ArcadeBlitzPlayView: View {
                     lipColor: WordwayColors.blobPeach
                 ) {
                     VStack(spacing: 12) {
-                        WordwayMascotView(pose: .cards, height: 132, animated: true, showShadow: true, showSparkles: true)
+                        WordwayMascotView(
+                            pose: score > 0 ? .celebrate : .waveBye,
+                            height: 136,
+                            animated: true,
+                            showShadow: true,
+                            showSparkles: score > 0
+                        )
                         if beatRecord {
                             WordwayPillTag(
                                 text: "Kỷ lục mới!",
@@ -306,7 +312,7 @@ struct ArcadeBlitzPlayView: View {
                             .clipShape(Circle())
                             .overlay(Circle().stroke(WordwayColors.brandTangerine, lineWidth: 3.5))
 
-                            WordwayMascotView(pose: .cards, height: 42, animated: true, showShadow: false)
+                            WordwayMascotView(pose: .arcade, height: 42, animated: true, showShadow: false)
                                 .frame(width: 54, height: 54)
                                 .background(WordwayColors.sunlitCream)
                                 .clipShape(Circle())

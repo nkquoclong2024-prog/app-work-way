@@ -447,8 +447,8 @@ fun MomentsScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     WordwayMascotView(
-                                        pose = WordwayMascotPose.BOOK,
-                                        height = 96.dp,
+                                        pose = WordwayMascotPose.EXPLORE,
+                                        height = 104.dp,
                                         animated = true,
                                         showShadow = false,
                                     )
@@ -829,7 +829,7 @@ fun MomentsScreen(
                 }
             },
             dismissText = "Giữ lại",
-            badgePose = WordwayMascotPose.CARDS,
+            badgePose = WordwayMascotPose.WAVE_BYE,
             headerTint = WordwayColors.DangerSoft,
         ) {
             WordwayText(
@@ -1071,8 +1071,8 @@ private fun MomentsEmptyFeedCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             WordwayMascotView(
-                pose = WordwayMascotPose.CARDS,
-                height = 112.dp,
+                pose = WordwayMascotPose.FRIENDS,
+                height = 116.dp,
                 animated = true,
                 showShadow = true,
                 showSparkles = true,
@@ -1165,8 +1165,8 @@ private fun DiscoverOptInEmptyCard(onEnableDiscover: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             WordwayMascotView(
-                pose = WordwayMascotPose.CAMERA,
-                height = 112.dp,
+                pose = WordwayMascotPose.EXPLORE,
+                height = 116.dp,
                 animated = true,
                 showShadow = true,
                 showSparkles = true,
@@ -1629,11 +1629,11 @@ private fun MomentsUnder16Card(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             WordwayMascotView(
-                pose = WordwayMascotPose.BOOK,
+                pose = WordwayMascotPose.WAVE_BYE,
                 height = 116.dp,
                 animated = true,
                 showShadow = true,
-                showSparkles = true,
+                showSparkles = false,
             )
             WordwayPillTag(
                 text = "Bảo vệ người học dưới 16 tuổi",
@@ -1704,8 +1704,8 @@ private fun MomentsOnboardingCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             WordwayMascotView(
-                pose = WordwayMascotPose.CARDS,
-                height = 68.dp,
+                pose = WordwayMascotPose.FRIENDS,
+                height = 72.dp,
                 animated = true,
                 showShadow = false,
             )

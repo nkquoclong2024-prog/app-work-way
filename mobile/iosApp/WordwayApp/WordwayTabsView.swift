@@ -991,7 +991,7 @@ struct ReviewTabView: View {
                         lipColor: WordwayColors.blobPeach
                     ) {
                         VStack(spacing: 10) {
-                            WordwayMascotView(pose: .book, height: 116, animated: true, showShadow: true, showSparkles: true)
+                            WordwayMascotView(pose: .celebrate, height: 122, animated: true, showShadow: true, showSparkles: true)
                             Text("Bạn đã ôn xong thẻ hôm nay!").font(WordwayFonts.headlineSmall)
                             Text("Chụp thêm đồ vật bằng camera hoặc chơi minigame để giữ nhịp học nhé.")
                                 .font(WordwayFonts.bodyMedium)
@@ -1097,10 +1097,13 @@ struct ProgressPlayTabView: View {
 
     private func gamePose(_ kind: MinigameKind) -> WordwayMascotPose {
         switch kind {
+        case .arcadeBlitz: return .arcade
         case .listenAndPick: return .headphones
         case .sayTheWord: return .mic
         case .objectHunt: return .camera
-        case .letterScramble, .fillInTheBlank: return .book
+        case .memoryFlip: return .thinking
+        case .letterScramble: return .book
+        case .fillInTheBlank: return .explore
         default: return .cards
         }
     }
@@ -1439,7 +1442,7 @@ struct ProgressPlayTabView: View {
                             } else {
                                 WordwayCard(cornerRadius: 28, padding: 24, background: WordwayColors.heroPeachBg, borderColor: WordwayColors.borderTonal, showBottomLip: true, lipColor: WordwayColors.blobPeach) {
                                     VStack(spacing: 12) {
-                                        WordwayMascotView(pose: gamePose(round.kind), height: 148, animated: true, showShadow: true, showSparkles: true)
+                                        WordwayMascotView(pose: .celebrate, height: 148, animated: true, showShadow: true, showSparkles: true)
                                         Text("Xuất sắc! Hoàn thành \(cleanTitle(round.kind))").font(WordwayFonts.headlineSmall).multilineTextAlignment(.center)
                                         WordwayPrimaryButton(text: "Quay lại danh sách trò chơi", icon: .check, tone: .success) {
                                             activeRound = nil

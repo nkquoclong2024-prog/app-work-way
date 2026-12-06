@@ -190,7 +190,7 @@ struct MomentsTabView: View {
                             } else {
                                 WordwayCard(cornerRadius: 24, padding: 20, showBottomLip: true) {
                                     VStack(spacing: 10) {
-                                        WordwayMascotView(pose: .book, height: 96, animated: true, showShadow: false)
+                                        WordwayMascotView(pose: .explore, height: 104, animated: true, showShadow: false)
                                         Text(store.uiState.discoverExhaustedNoticeVi ?? "Bạn đã xem hết thẻ mới hôm nay")
                                             .font(WordwayFonts.titleMedium)
                                             .multilineTextAlignment(.center)
@@ -251,7 +251,7 @@ struct MomentsTabView: View {
                     confirmText: "Xóa hồ sơ",
                     confirmTone: .burntOrange,
                     dismissText: "Giữ lại",
-                    badgePose: .cards,
+                    badgePose: .waveBye,
                     headerTint: WordwayColors.dangerSoft,
                     onConfirm: {
                         showDeleteAccountConfirm = false
@@ -362,7 +362,7 @@ struct MomentsTabView: View {
             lipColor: WordwayColors.blobPeach
         ) {
             VStack(spacing: 12) {
-                WordwayMascotView(pose: .cards, height: 112, animated: true, showShadow: true, showSparkles: true)
+                WordwayMascotView(pose: .friends, height: 116, animated: true, showShadow: true, showSparkles: true)
                 if filterFriendId != nil {
                     Text("Bạn này chưa gửi thẻ nào").font(WordwayFonts.titleLarge)
                     WordwaySecondaryButton(text: "Xem tất cả bạn bè", compact: true) { filterFriendId = nil }
@@ -407,7 +407,7 @@ struct MomentsTabView: View {
             lipColor: WordwayColors.blobSage
         ) {
             VStack(spacing: 12) {
-                WordwayMascotView(pose: .camera, height: 112, animated: true, showShadow: true, showSparkles: true)
+                WordwayMascotView(pose: .explore, height: 116, animated: true, showShadow: true, showSparkles: true)
                 Text("Khám phá từ vựng đời thực").font(WordwayFonts.titleLarge)
                 Text("Lướt xem thẻ ảnh từ cộng đồng Wordway, nghe phát âm và lưu về bộ thẻ. Bộ thẻ của bạn luôn riêng tư trên máy.")
                     .font(WordwayFonts.bodySmall)
@@ -711,7 +711,7 @@ struct MomentsTabView: View {
             lipColor: WordwayColors.blobPeach
         ) {
             VStack(spacing: 12) {
-                WordwayMascotView(pose: .book, height: 116, animated: true, showShadow: true, showSparkles: true)
+                WordwayMascotView(pose: .waveBye, height: 116, animated: true, showShadow: true, showSparkles: false)
                 WordwayPillTag(
                     text: "Bảo vệ người học dưới 16 tuổi",
                     background: WordwayColors.dangerSoft,
@@ -738,7 +738,7 @@ struct MomentsTabView: View {
     private func onboardingCard() -> some View {
         WordwayCard(cornerRadius: 24, padding: 20, showBottomLip: true) {
             HStack(spacing: 12) {
-                WordwayMascotView(pose: .cards, height: 68, animated: true, showShadow: false)
+                WordwayMascotView(pose: .friends, height: 72, animated: true, showShadow: false)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Bật Moments (16+)").font(WordwayFonts.titleLarge)
                     Text("Gửi ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn).")

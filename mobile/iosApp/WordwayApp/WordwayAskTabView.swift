@@ -716,7 +716,7 @@ struct AskTabView: View {
                     if store.isStreaming && store.streamedSegments.isEmpty {
                         WordwayMascotThinkingBanner(
                             text: "Bé Cam đang nhìn ảnh & soạn giải thích song ngữ...",
-                            pose: .camera,
+                            pose: .thinking,
                             progress: 0.72
                         )
                     }

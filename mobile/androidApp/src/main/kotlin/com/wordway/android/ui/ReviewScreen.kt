@@ -264,8 +264,8 @@ fun ReviewScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             WordwayMascotView(
-                                pose = WordwayMascotPose.BOOK,
-                                height = 116.dp,
+                                pose = WordwayMascotPose.CELEBRATE,
+                                height = 122.dp,
                                 animated = true,
                                 showShadow = true,
                                 showSparkles = true,

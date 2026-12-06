@@ -63,8 +63,8 @@ fun ArcadeBlitzHeroCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             WordwayMascotView(
-                pose = WordwayMascotPose.CARDS,
-                height = 76.dp,
+                pose = WordwayMascotPose.ARCADE,
+                height = 80.dp,
                 animated = true,
                 showShadow = false,
             )
@@ -353,11 +353,11 @@ fun ArcadeBlitzPlayStage(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     WordwayMascotView(
-                        pose = WordwayMascotPose.CARDS,
-                        height = 132.dp,
+                        pose = if (score > 0) WordwayMascotPose.CELEBRATE else WordwayMascotPose.WAVE_BYE,
+                        height = 136.dp,
                         animated = true,
                         showShadow = true,
-                        showSparkles = true,
+                        showSparkles = score > 0,
                     )
                     if (beatRecord) {
                         WordwayPillTag(
@@ -464,7 +464,7 @@ fun ArcadeBlitzPlayStage(
                             contentAlignment = Alignment.Center,
                         ) {
                             WordwayMascotView(
-                                pose = WordwayMascotPose.CARDS,
+                                pose = WordwayMascotPose.ARCADE,
                                 height = 42.dp,
                                 animated = true,
                                 showShadow = false,
