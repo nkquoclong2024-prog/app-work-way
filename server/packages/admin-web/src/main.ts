@@ -5,6 +5,7 @@ import {
   assertProductionCloudEnv,
   buildCloudServiceFromEnv,
   isPlaceholderEnvValue,
+  isProductionRuntimeEnv,
 } from "@wordway/cloud";
 import { initializeMomentsServiceFromEnv } from "@wordway/moments";
 import { createOidcStaffAuthVerifierFromEnv } from "@wordway/server-auth";
@@ -63,8 +64,7 @@ function validateProductionDatabaseUrl(raw: string | undefined): string | null {
  * `dev-...` / `minioadmin` placeholder values.
  */
 export function assertProductionAdminWebEnv(env: NodeJS.ProcessEnv = process.env): void {
-  const nodeEnv = (env["NODE_ENV"] ?? "").trim().toLowerCase();
-  if (nodeEnv !== "production") {
+  if (!isProductionRuntimeEnv(env)) {
     return;
   }
 
@@ -113,7 +113,7 @@ export function assertProductionAdminWebEnv(env: NodeJS.ProcessEnv = process.env
 
   if (errors.length > 0) {
     throw new Error(
-      `Production startup guard failed for @wordway/admin-web (NODE_ENV=production): ${errors.join("; ")}`,
+      `Production startup guard failed for @wordway/admin-web (NODE_ENV=production or WORDWAY_ENV=production): ${errors.join("; ")}`,
     );
   }
 }
@@ -129,6 +129,22 @@ export function parseAdminWebEnv(env: NodeJS.ProcessEnv = process.env): AdminWeb
     port,
     host: env["HOST"]?.trim() || "127.0.0.1",
   };
+}
+
+function listenServer(server: Server, port: number, host: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const onError = (err: Error): void => {
+      server.off("listening", onListening);
+      reject(err);
+    };
+    const onListening = (): void => {
+      server.off("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(port, host);
+  });
 }
 
 export async function startAdminWebServerFromEnv(
@@ -150,7 +166,12 @@ export async function startAdminWebServerFromEnv(
     void cloudService.close();
     void momentsRuntime.close();
   });
-  server.listen(cfg.port, cfg.host);
+  try {
+    await listenServer(server, cfg.port, cfg.host);
+  } catch (err: unknown) {
+    await Promise.allSettled([cloudService.close(), momentsRuntime.close()]);
+    throw err;
+  }
   return server;
 }
 

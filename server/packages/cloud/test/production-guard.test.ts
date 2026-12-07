@@ -1,4 +1,5 @@
 import { generateKeyPairSync, sign } from "node:crypto";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -8,6 +9,7 @@ import {
   InMemoryCloudStateStore,
   parseCloudEnv,
   signTestAttestationToken,
+  startCloudServerFromEnv,
   type CloudErrorResponse,
 } from "../src/index.js";
 
@@ -214,5 +216,99 @@ describe("@wordway/cloud fail-fast production boot guards (NODE_ENV=production)"
       { headers: { authorization: `Bearer ${header}.${payload}.${sig}` } },
     );
     expect(oidcAdminRes.status).toBe(200);
+  });
+
+  it("treats WORDWAY_ENV=production alone as production (ADR-0006) and rejects wordway-local-* and replace-with-* placeholders", () => {
+    const { publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const jwksJson = JSON.stringify({
+      keys: [
+        {
+          ...(publicKey.export({ format: "jwk" }) as Record<string, unknown>),
+          kid: "prod-k2",
+          use: "sig",
+          alg: "ES256",
+        },
+      ],
+    });
+    const base = makeValidProdEnv(jwksJson);
+    const wordwayEnvOnly: NodeJS.ProcessEnv = {
+      ...base,
+      NODE_ENV: "development",
+      WORDWAY_ENV: "production",
+    };
+
+    // Valid env under WORDWAY_ENV=production passes and normalizes cfg.nodeEnv to production.
+    expect(() => assertProductionCloudEnv(wordwayEnvOnly)).not.toThrow();
+    expect(parseCloudEnv(wordwayEnvOnly).nodeEnv).toBe("production");
+
+    // Missing required production env fails fast when only WORDWAY_ENV=production is set.
+    const missingRedis = { ...wordwayEnvOnly };
+    delete missingRedis["REDIS_URL"];
+    expect(() => assertProductionCloudEnv(missingRedis)).toThrow(/REDIS_URL/i);
+    expect(() => parseCloudEnv(missingRedis)).toThrow(/REDIS_URL/i);
+
+    // Rejects wordway-local-* and replace-with-* placeholders across credentials and URLs.
+    expect(() =>
+      assertProductionCloudEnv({
+        ...wordwayEnvOnly,
+        WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN: "replace-with-play-integrity-token",
+      }),
+    ).toThrow(/WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN/i);
+
+    expect(() =>
+      assertProductionCloudEnv({
+        ...wordwayEnvOnly,
+        WORDWAY_ATTESTATION_SECRET: "wordway-local-pg-pass",
+      }),
+    ).toThrow(/WORDWAY_ATTESTATION_SECRET/i);
+
+    expect(() =>
+      assertProductionCloudEnv({
+        ...wordwayEnvOnly,
+        REDIS_URL: "redis://:wordway-local-redis-pass@redis.internal:6379/0",
+      }),
+    ).toThrow(/REDIS_URL/i);
+
+    expect(() =>
+      assertProductionCloudEnv({
+        ...wordwayEnvOnly,
+        WORDWAY_ADMIN_SSO_TOKEN: "replace_with_admin_token",
+      }),
+    ).toThrow(/WORDWAY_ADMIN_SSO_TOKEN/i);
+  });
+
+  it("startCloudServerFromEnv awaits listening and rejects immediately on bind failure (EADDRINUSE)", async () => {
+    const devEnv: NodeJS.ProcessEnv = {
+      NODE_ENV: "development",
+      HOST: "127.0.0.1",
+      PORT: "0",
+      WORDWAY_ATTESTATION_SECRET: "test-attest-secret",
+      WORDWAY_ADMIN_SSO_TOKEN: "test-admin-token",
+    };
+
+    const started = await startCloudServerFromEnv(devEnv);
+    try {
+      expect(started.listening).toBe(true);
+      const addr = started.address() as AddressInfo | null;
+      expect(addr).not.toBeNull();
+      expect(addr?.port).toBeGreaterThan(0);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        started.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+
+    const blocker = createServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const occupiedPort = (blocker.address() as AddressInfo).port;
+    try {
+      await expect(
+        startCloudServerFromEnv({ ...devEnv, PORT: String(occupiedPort) }),
+      ).rejects.toMatchObject({ code: "EADDRINUSE" });
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        blocker.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
   });
 });

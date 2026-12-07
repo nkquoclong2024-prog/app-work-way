@@ -364,6 +364,28 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
     expect(defaultInProd.verify("EMAIL_OTP", "dev-alice-token")).toBeNull();
     expect(defaultInProd.verify("GOOGLE", "any-synthetic-token")).toBeNull();
 
+    // WORDWAY_ENV=production alone also refuses synthetic dev tokens unconditionally
+    const prevWordwayEnv = process.env["WORDWAY_ENV"];
+    process.env["WORDWAY_ENV"] = "production";
+    try {
+      const defaultUnderWordwayProd = createDefaultProviderTokenVerifier();
+      expect(defaultUnderWordwayProd.verify("EMAIL_OTP", "dev-alice-token")).toBeNull();
+      expect(defaultUnderWordwayProd.verify("GOOGLE", "any-synthetic-token")).toBeNull();
+
+      const combinedUnderWordwayProd = new ProductionProviderTokenVerifier({
+        emailOtpProvider,
+        googleVerifier,
+        appleVerifier,
+      });
+      expect(await combinedUnderWordwayProd.verify("EMAIL_OTP", "dev-alice-token")).toBeNull();
+    } finally {
+      if (prevWordwayEnv === undefined) {
+        delete process.env["WORDWAY_ENV"];
+      } else {
+        process.env["WORDWAY_ENV"] = prevWordwayEnv;
+      }
+    }
+
     // Valid tokens work through ProductionProviderTokenVerifier
     await emailOtpProvider.requestOtp("prod@wordway.app");
     expect(await combined.verify("EMAIL_OTP", `prod@wordway.app:${otpCodes[0] ?? ""}`)).toEqual({

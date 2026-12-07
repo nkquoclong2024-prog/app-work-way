@@ -95,7 +95,10 @@ export interface MomentsEnvConfig {
 }
 
 function isProductionEnv(env: NodeJS.ProcessEnv): boolean {
-  return (env["NODE_ENV"] ?? "").trim().toLowerCase() === "production";
+  return (
+    (env["NODE_ENV"] ?? "").trim().toLowerCase() === "production" ||
+    (env["WORDWAY_ENV"] ?? "").trim().toLowerCase() === "production"
+  );
 }
 
 function isDevPlaceholderValue(raw: string): boolean {
@@ -106,9 +109,13 @@ function isDevPlaceholderValue(raw: string): boolean {
   return (
     lower.startsWith("dev-") ||
     lower.startsWith("dev_") ||
+    /^wordway[-_]dev[-_]/.test(lower) ||
+    /wordway[-_]local[-_]/.test(lower) ||
+    /replace[-_]with[-_]/.test(lower) ||
+    /^(?:placeholder|replace[-_]me)/.test(lower) ||
     lower.includes("change-in-prod") ||
+    lower.includes("change_in_prod") ||
     lower.includes("changeme") ||
-    lower === "placeholder" ||
     lower === "minioadmin"
   );
 }
@@ -318,7 +325,7 @@ export function assertProductionMomentsEnv(
 
   if (errors.length > 0) {
     throw new Error(
-      `Refusing to start @wordway/moments with NODE_ENV=production:\n- ${errors.join("\n- ")}`,
+      `Refusing to start @wordway/moments with NODE_ENV=production or WORDWAY_ENV=production:\n- ${errors.join("\n- ")}`,
     );
   }
 }
@@ -329,7 +336,7 @@ export function parseMomentsEnv(
 ): MomentsEnvConfig {
   assertProductionMomentsEnv(env, options);
 
-  const nodeEnv = (env["NODE_ENV"] ?? "development").trim();
+  const nodeEnv = isProductionEnv(env) ? "production" : (env["NODE_ENV"] ?? "development").trim();
   const port = Number.parseInt(env["PORT"] ?? "8082", 10);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`Invalid Moments PORT: ${env["PORT"] ?? ""}`);
@@ -641,11 +648,66 @@ export async function initializeMomentsServiceFromEnv(
   };
 }
 
-export function startMomentsServerFromEnv(env: NodeJS.ProcessEnv = process.env): Server {
+export interface MomentsMaintenanceTarget {
+  purgeInactivePublicMoments(): Promise<unknown>;
+  drainMediaHardDeleteQueue(): Promise<unknown>;
+}
+
+const DEFAULT_MAINTENANCE_INTERVAL_MS = 15 * 60 * 1000;
+
+function logSanitizedMaintenanceFailure(
+  operation: "purgeInactivePublicMoments" | "drainMediaHardDeleteQueue",
+  err: unknown,
+): void {
+  const errorName = err instanceof Error ? err.name : "UnknownError";
+  process.stderr.write(`[wordway-moments] maintenance sweep failed (${operation}): ${errorName}\n`);
+}
+
+export function startMomentsMaintenanceInterval(
+  service: MomentsMaintenanceTarget,
+  intervalMs: number = DEFAULT_MAINTENANCE_INTERVAL_MS,
+): NodeJS.Timeout {
+  const timer = setInterval(() => {
+    void (async () => {
+      try {
+        await service.purgeInactivePublicMoments();
+      } catch (err: unknown) {
+        logSanitizedMaintenanceFailure("purgeInactivePublicMoments", err);
+      }
+      try {
+        await service.drainMediaHardDeleteQueue();
+      } catch (err: unknown) {
+        logSanitizedMaintenanceFailure("drainMediaHardDeleteQueue", err);
+      }
+    })();
+  }, intervalMs);
+  timer.unref();
+  return timer;
+}
+
+function listenServer(server: Server, port: number, host: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const onError = (err: Error): void => {
+      server.off("listening", onListening);
+      reject(err);
+    };
+    const onListening = (): void => {
+      server.off("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(port, host);
+  });
+}
+
+export async function startMomentsServerFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Server> {
   const cfg = parseMomentsEnv(env);
   const service = buildMomentsServiceFromEnv(env);
   const server = createMomentsHttpServer(service);
-  server.listen(cfg.port, cfg.host);
+  await listenServer(server, cfg.port, cfg.host);
   return server;
 }
 
@@ -657,15 +719,14 @@ if (isDirectRun) {
   void (async () => {
     const { config, service, close } = await initializeMomentsServiceFromEnv(process.env);
     const server = createMomentsHttpServer(service);
-    server.listen(config.port, config.host);
+    try {
+      await listenServer(server, config.port, config.host);
+    } catch (err: unknown) {
+      await close().catch(() => {});
+      throw err;
+    }
 
-    const maintenanceTimer = setInterval(() => {
-      service.purgeInactivePublicMoments();
-      void service.drainMediaHardDeleteQueue().catch(() => {
-        // Retry due deletions on next maintenance sweep.
-      });
-    }, 15 * 60 * 1000);
-    maintenanceTimer.unref();
+    const maintenanceTimer = startMomentsMaintenanceInterval(service);
 
     const shutdown = (): void => {
       clearInterval(maintenanceTimer);

@@ -604,5 +604,50 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
         WORDWAY_RESEND_API_KEY: "dev-resend-api-key",
       }),
     ).toThrow(/WORDWAY_RESEND_API_KEY/);
+
+    // WORDWAY_ENV=production alone activates production guards (ADR-0006)
+    const wordwayEnvOnly: NodeJS.ProcessEnv = {
+      ...validProdEnv,
+      NODE_ENV: "development",
+      WORDWAY_ENV: "production",
+    };
+    expect(() => assertProductionMomentsEnv(wordwayEnvOnly)).not.toThrow();
+    expect(parseMomentsEnv(wordwayEnvOnly).nodeEnv).toBe("production");
+    expect(() =>
+      assertProductionMomentsEnv({ WORDWAY_ENV: "production" }),
+    ).toThrow(/DATABASE_URL/);
+
+    // Rejects wordway-local-* and replace-with-* placeholders in DB URL, S3, and auth secrets
+    expect(() =>
+      assertProductionMomentsEnv({
+        ...wordwayEnvOnly,
+        DATABASE_URL: "postgresql://wordway:wordway-local-pg-pass@postgres:5432/wordway_moments",
+      }),
+    ).toThrow(/DATABASE_URL/);
+    expect(() =>
+      assertProductionMomentsEnv({
+        ...wordwayEnvOnly,
+        DATABASE_URL:
+          "postgresql://wordway:replace-with-strong-postgres-password@postgres:5432/wordway_moments",
+      }),
+    ).toThrow(/DATABASE_URL/);
+    expect(() =>
+      assertProductionMomentsEnv({
+        ...wordwayEnvOnly,
+        WORDWAY_S3_ACCESS_KEY_ID: "replace-with-r2-access-key-id",
+      }),
+    ).toThrow(/WORDWAY_S3_ACCESS_KEY_ID/);
+    expect(() =>
+      assertProductionMomentsEnv({
+        ...wordwayEnvOnly,
+        WORDWAY_S3_SECRET_ACCESS_KEY: "replace-with-r2-secret-access-key",
+      }),
+    ).toThrow(/WORDWAY_S3_SECRET_ACCESS_KEY/);
+    expect(() =>
+      assertProductionMomentsEnv({
+        ...wordwayEnvOnly,
+        WORDWAY_MODERATOR_SSO_TOKEN: "wordway-local-moderator-token-1234",
+      }),
+    ).toThrow(/WORDWAY_MODERATOR_SSO_TOKEN/);
   });
 });

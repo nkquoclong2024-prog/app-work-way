@@ -19,6 +19,7 @@ import com.wordway.shared.core.cards.CardOrigin
 import com.wordway.shared.core.cards.CollectionFilter
 import com.wordway.shared.core.cards.DuplicateResolution
 import com.wordway.shared.core.cards.SaveCardOutcome
+import com.wordway.shared.core.cards.TermNormalizer
 import com.wordway.shared.db.Circle_friends
 import com.wordway.shared.db.Moments_account
 import com.wordway.shared.db.Moments_cache
@@ -766,14 +767,19 @@ internal class MomentsManager(
                     )
                 }
 
+        val trimmedTerm = cached.term.trim()
+        val normalizedCanonicalTerm =
+            TermNormalizer
+                .normalizeCanonicalTerm(cached.term, cached.targetLanguage)
+                .ifBlank { trimmedTerm.lowercase() }
         val candidate =
             CardCandidate(
-                term = cached.term,
-                canonicalTerm = cached.term,
+                term = trimmedTerm,
+                canonicalTerm = normalizedCanonicalTerm,
                 partOfSpeech = cached.partOfSpeech,
                 sense = cached.sense,
                 phonetic = cached.phonetic,
-                example = CardExample(target = cached.term, native = cached.sense),
+                example = CardExample(target = trimmedTerm, native = cached.sense.trim()),
                 topic = cached.topic,
                 difficulty = cached.difficulty,
                 targetLanguage = cached.targetLanguage,
@@ -1180,14 +1186,19 @@ internal class MomentsManager(
             is MomentsTransportResult.Success -> Unit
         }
 
+        val trimmedTerm = item.term.trim()
+        val normalizedCanonicalTerm =
+            TermNormalizer
+                .normalizeCanonicalTerm(item.term, item.targetLanguage)
+                .ifBlank { trimmedTerm.lowercase() }
         val candidate =
             CardCandidate(
-                term = item.term,
-                canonicalTerm = item.term,
+                term = trimmedTerm,
+                canonicalTerm = normalizedCanonicalTerm,
                 partOfSpeech = item.partOfSpeech,
                 sense = item.sense,
                 phonetic = item.phonetic,
-                example = CardExample(target = item.term, native = item.sense),
+                example = CardExample(target = trimmedTerm, native = item.sense.trim()),
                 topic = item.topic,
                 difficulty = item.difficulty,
                 targetLanguage = item.targetLanguage,
