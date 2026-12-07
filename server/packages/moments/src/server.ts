@@ -15,7 +15,10 @@ function headerValue(req: IncomingMessage, name: string): string | undefined {
 
 async function readJsonBody(
   req: IncomingMessage,
-): Promise<{ readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: MomentsErrorResponse }> {
+): Promise<
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: MomentsErrorResponse }
+> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -56,15 +59,6 @@ function sendResult<T>(res: ServerResponse, result: ServiceResult<T>): void {
   res.end(JSON.stringify(result.body));
 }
 
-async function sendFlushedResult<T>(
-  res: ServerResponse,
-  service: MomentsService,
-  result: ServiceResult<T>,
-): Promise<void> {
-  await service.flush();
-  sendResult(res, result);
-}
-
 function parseOptionalInt(value: string | null): number | undefined {
   if (value === null) {
     return undefined;
@@ -86,284 +80,272 @@ export function createMomentsHttpServer(service: MomentsService): Server {
         const url = new URL(req.url ?? "/", "http://localhost");
         const auth = headerValue(req, "authorization");
 
-      if (method === "GET" && (url.pathname === "/healthz" || url.pathname === "/readyz")) {
-        res.writeHead(200, {
-          "content-type": "application/json; charset=utf-8",
-          "cache-control": "no-store",
-        });
-        res.end(
-          JSON.stringify({
-            status: url.pathname === "/healthz" ? "ok" : "ready",
-            service: "wordway-moments",
-            api_prefix: API_PREFIX,
-          }),
-        );
-        return;
-      }
-
-      if (!url.pathname.startsWith(API_PREFIX)) {
-        sendResult(res, {
-          statusCode: 404,
-          body: { code: "NOT_FOUND", message: "Route not found" },
-        });
-        return;
-      }
-
-      const subPath = url.pathname.slice(API_PREFIX.length) || "/";
-
-      if (method === "POST" && subPath === "/auth/email-otp") {
-        const parsed = await readJsonBody(req);
-        if (!parsed.ok) {
-          sendResult(res, { statusCode: 400, body: parsed.error });
+        if (method === "GET" && (url.pathname === "/healthz" || url.pathname === "/readyz")) {
+          res.writeHead(200, {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          res.end(
+            JSON.stringify({
+              status: url.pathname === "/healthz" ? "ok" : "ready",
+              service: "wordway-moments",
+              api_prefix: API_PREFIX,
+            }),
+          );
           return;
         }
-        sendResult(res, await service.requestEmailOtpAsync(parsed.value));
-        return;
-      }
 
-      if (method === "POST" && subPath === "/accounts") {
-        const parsed = await readJsonBody(req);
-        if (!parsed.ok) {
-          sendResult(res, { statusCode: 400, body: parsed.error });
+        if (!url.pathname.startsWith(API_PREFIX)) {
+          sendResult(res, {
+            statusCode: 404,
+            body: { code: "NOT_FOUND", message: "Route not found" },
+          });
           return;
         }
-        sendResult(res, await service.createAccountAsync(parsed.value));
-        return;
-      }
 
-      if (method === "DELETE" && subPath === "/accounts/me") {
-        await sendFlushedResult(res, service, service.deleteMyAccount(auth));
-        return;
-      }
+        const subPath = url.pathname.slice(API_PREFIX.length) || "/";
 
-      if (method === "POST" && subPath === "/sessions") {
-        const parsed = await readJsonBody(req);
-        if (!parsed.ok) {
-          sendResult(res, { statusCode: 400, body: parsed.error });
-          return;
-        }
-        sendResult(res, await service.createSessionAsync(parsed.value));
-        return;
-      }
-
-      if (method === "GET" && subPath === "/friends") {
-        sendResult(res, service.listFriends(auth));
-        return;
-      }
-
-      if (method === "POST" && subPath === "/friends/invites") {
-        await sendFlushedResult(res, service, service.createFriendInvite(auth));
-        return;
-      }
-
-      const acceptInviteMatch = /^\/friends\/invites\/([^/]+)\/accept$/.exec(subPath);
-      if (method === "POST" && acceptInviteMatch?.[1]) {
-        await sendFlushedResult(
-          res,
-          service,
-          service.acceptFriendInvite(auth, decodeURIComponent(acceptInviteMatch[1])),
-        );
-        return;
-      }
-
-      const removeFriendMatch = /^\/friends\/([^/]+)$/.exec(subPath);
-      if (method === "DELETE" && removeFriendMatch?.[1]) {
-        await sendFlushedResult(
-          res,
-          service,
-          service.removeFriend(auth, decodeURIComponent(removeFriendMatch[1])),
-        );
-        return;
-      }
-
-      if (method === "POST" && subPath === "/media/uploads") {
-        const parsed = await readJsonBody(req);
-        if (!parsed.ok) {
-          sendResult(res, { statusCode: 400, body: parsed.error });
-          return;
-        }
-        await sendFlushedResult(res, service, service.requestMediaUpload(auth, parsed.value));
-        return;
-      }
-
-      if (method === "POST" && subPath === "/moments") {
-        const parsed = await readJsonBody(req);
-        if (!parsed.ok) {
-          sendResult(res, { statusCode: 400, body: parsed.error });
-          return;
-        }
-        sendResult(res, await service.createMomentAsync(auth, parsed.value));
-        return;
-      }
-
-      if (method === "GET" && subPath === "/moments/inbox") {
-        const cursor = url.searchParams.get("cursor");
-        const limit = parseOptionalInt(url.searchParams.get("limit"));
-        sendResult(
-          res,
-          service.listInboxMoments(auth, {
-            ...(cursor !== null ? { cursor } : {}),
-            ...(limit !== undefined ? { limit } : {}),
-          }),
-        );
-        return;
-      }
-
-      if (method === "GET" && subPath === "/moments/sent") {
-        const cursor = url.searchParams.get("cursor");
-        const limit = parseOptionalInt(url.searchParams.get("limit"));
-        sendResult(
-          res,
-          service.listSentMoments(auth, {
-            ...(cursor !== null ? { cursor } : {}),
-            ...(limit !== undefined ? { limit } : {}),
-          }),
-        );
-        return;
-      }
-
-      const saveMomentMatch = /^\/moments\/([^/]+)\/saves$/.exec(subPath);
-      if (method === "POST" && saveMomentMatch?.[1]) {
-        await sendFlushedResult(
-          res,
-          service,
-          service.recordMomentSave(auth, decodeURIComponent(saveMomentMatch[1])),
-        );
-        return;
-      }
-
-      const momentByIdMatch = /^\/moments\/([^/]+)$/.exec(subPath);
-      if (momentByIdMatch?.[1]) {
-        const momentId = decodeURIComponent(momentByIdMatch[1]);
-        if (method === "PATCH") {
+        if (method === "POST" && subPath === "/auth/email-otp") {
           const parsed = await readJsonBody(req);
           if (!parsed.ok) {
             sendResult(res, { statusCode: 400, body: parsed.error });
             return;
           }
-          await sendFlushedResult(res, service, service.updateMomentTtl(auth, momentId, parsed.value));
+          sendResult(res, await service.requestEmailOtp(parsed.value));
           return;
         }
-        if (method === "DELETE") {
-          await sendFlushedResult(res, service, service.withdrawMoment(auth, momentId));
-          return;
-        }
-      }
 
-      if (method === "PUT" && subPath === "/settings/discover") {
-        const parsed = await readJsonBody(req);
-        if (!parsed.ok) {
-          sendResult(res, { statusCode: 400, body: parsed.error });
-          return;
-        }
-        await sendFlushedResult(res, service, service.updateDiscoverSetting(auth, parsed.value));
-        return;
-      }
-
-      if (method === "GET" && subPath === "/discover") {
-        const targetLanguage = url.searchParams.get("targetLanguage");
-        const cursor = url.searchParams.get("cursor");
-        const limit = parseOptionalInt(url.searchParams.get("limit"));
-        sendResult(
-          res,
-          service.fetchDiscoverBatch(auth, {
-            targetLanguage,
-            ...(cursor !== null ? { cursor } : {}),
-            ...(limit !== undefined ? { limit } : {}),
-          }),
-        );
-        return;
-      }
-
-      if (method === "POST" && subPath === "/reports") {
-        const parsed = await readJsonBody(req);
-        if (!parsed.ok) {
-          sendResult(res, { statusCode: 400, body: parsed.error });
-          return;
-        }
-        await sendFlushedResult(res, service, service.createReport(auth, parsed.value));
-        return;
-      }
-
-      if (method === "POST" && subPath === "/blocks") {
-        const parsed = await readJsonBody(req);
-        if (!parsed.ok) {
-          sendResult(res, { statusCode: 400, body: parsed.error });
-          return;
-        }
-        await sendFlushedResult(res, service, service.blockAccount(auth, parsed.value));
-        return;
-      }
-
-      if (method === "POST" && subPath === "/push-tokens") {
-        const parsed = await readJsonBody(req);
-        if (!parsed.ok) {
-          sendResult(res, { statusCode: 400, body: parsed.error });
-          return;
-        }
-        await sendFlushedResult(res, service, service.registerPushToken(auth, parsed.value));
-        return;
-      }
-
-      if (method === "GET" && subPath === "/admin/moderation-cases") {
-        const statusParam = url.searchParams.get("status");
-        const cursor = url.searchParams.get("cursor");
-        const limit = parseOptionalInt(url.searchParams.get("limit"));
-        sendResult(
-          res,
-          await service.listModerationCasesAsync(auth, {
-            ...(statusParam !== null ? { status: statusParam as ModerationCaseStatus } : {}),
-            ...(cursor !== null ? { cursor } : {}),
-            ...(limit !== undefined ? { limit } : {}),
-          }),
-        );
-        return;
-      }
-
-      const modDecisionMatch = /^\/admin\/moderation-cases\/([^/]+)\/decision$/.exec(subPath);
-      if (method === "POST" && modDecisionMatch?.[1]) {
-        const parsed = await readJsonBody(req);
-        if (!parsed.ok) {
-          sendResult(res, { statusCode: 400, body: parsed.error });
-          return;
-        }
-        await sendFlushedResult(
-          res,
-          service,
-          await service.submitModerationDecisionAsync(
-            auth,
-            decodeURIComponent(modDecisionMatch[1]),
-            parsed.value,
-          ),
-        );
-        return;
-      }
-
-      const suspendMatch = /^\/admin\/accounts\/([^/]+)\/suspend$/.exec(subPath);
-      if (suspendMatch?.[1]) {
-        const accountId = decodeURIComponent(suspendMatch[1]);
-        if (method === "POST") {
+        if (method === "POST" && subPath === "/accounts") {
           const parsed = await readJsonBody(req);
           if (!parsed.ok) {
             sendResult(res, { statusCode: 400, body: parsed.error });
             return;
           }
-          await sendFlushedResult(
+          sendResult(res, await service.createAccount(parsed.value));
+          return;
+        }
+
+        if (method === "DELETE" && subPath === "/accounts/me") {
+          sendResult(res, await service.deleteMyAccount(auth));
+          return;
+        }
+
+        if (method === "POST" && subPath === "/sessions") {
+          const parsed = await readJsonBody(req);
+          if (!parsed.ok) {
+            sendResult(res, { statusCode: 400, body: parsed.error });
+            return;
+          }
+          sendResult(res, await service.createSession(parsed.value));
+          return;
+        }
+
+        if (method === "GET" && subPath === "/friends") {
+          sendResult(res, await service.listFriends(auth));
+          return;
+        }
+
+        if (method === "POST" && subPath === "/friends/invites") {
+          sendResult(res, await service.createFriendInvite(auth));
+          return;
+        }
+
+        const acceptInviteMatch = /^\/friends\/invites\/([^/]+)\/accept$/.exec(subPath);
+        if (method === "POST" && acceptInviteMatch?.[1]) {
+          sendResult(
             res,
-            service,
-            await service.suspendAccountAsync(auth, accountId, parsed.value),
+            await service.acceptFriendInvite(auth, decodeURIComponent(acceptInviteMatch[1])),
           );
           return;
         }
-        if (method === "DELETE") {
-          await sendFlushedResult(
+
+        const removeFriendMatch = /^\/friends\/([^/]+)$/.exec(subPath);
+        if (method === "DELETE" && removeFriendMatch?.[1]) {
+          sendResult(
             res,
-            service,
-            await service.unsuspendAccountAsync(auth, accountId),
+            await service.removeFriend(auth, decodeURIComponent(removeFriendMatch[1])),
           );
           return;
         }
-      }
+
+        if (method === "POST" && subPath === "/media/uploads") {
+          const parsed = await readJsonBody(req);
+          if (!parsed.ok) {
+            sendResult(res, { statusCode: 400, body: parsed.error });
+            return;
+          }
+          sendResult(res, await service.requestMediaUpload(auth, parsed.value));
+          return;
+        }
+
+        if (method === "POST" && subPath === "/moments") {
+          const parsed = await readJsonBody(req);
+          if (!parsed.ok) {
+            sendResult(res, { statusCode: 400, body: parsed.error });
+            return;
+          }
+          sendResult(res, await service.createMoment(auth, parsed.value));
+          return;
+        }
+
+        if (method === "GET" && subPath === "/moments/inbox") {
+          const cursor = url.searchParams.get("cursor");
+          const limit = parseOptionalInt(url.searchParams.get("limit"));
+          sendResult(
+            res,
+            await service.listInboxMoments(auth, {
+              ...(cursor !== null ? { cursor } : {}),
+              ...(limit !== undefined ? { limit } : {}),
+            }),
+          );
+          return;
+        }
+
+        if (method === "GET" && subPath === "/moments/sent") {
+          const cursor = url.searchParams.get("cursor");
+          const limit = parseOptionalInt(url.searchParams.get("limit"));
+          sendResult(
+            res,
+            await service.listSentMoments(auth, {
+              ...(cursor !== null ? { cursor } : {}),
+              ...(limit !== undefined ? { limit } : {}),
+            }),
+          );
+          return;
+        }
+
+        const saveMomentMatch = /^\/moments\/([^/]+)\/saves$/.exec(subPath);
+        if (method === "POST" && saveMomentMatch?.[1]) {
+          sendResult(
+            res,
+            await service.recordMomentSave(auth, decodeURIComponent(saveMomentMatch[1])),
+          );
+          return;
+        }
+
+        const momentByIdMatch = /^\/moments\/([^/]+)$/.exec(subPath);
+        if (momentByIdMatch?.[1]) {
+          const momentId = decodeURIComponent(momentByIdMatch[1]);
+          if (method === "PATCH") {
+            const parsed = await readJsonBody(req);
+            if (!parsed.ok) {
+              sendResult(res, { statusCode: 400, body: parsed.error });
+              return;
+            }
+            sendResult(res, await service.updateMomentTtl(auth, momentId, parsed.value));
+            return;
+          }
+          if (method === "DELETE") {
+            sendResult(res, await service.withdrawMoment(auth, momentId));
+            return;
+          }
+        }
+
+        if (method === "PUT" && subPath === "/settings/discover") {
+          const parsed = await readJsonBody(req);
+          if (!parsed.ok) {
+            sendResult(res, { statusCode: 400, body: parsed.error });
+            return;
+          }
+          sendResult(res, await service.updateDiscoverSetting(auth, parsed.value));
+          return;
+        }
+
+        if (method === "GET" && subPath === "/discover") {
+          const targetLanguage = url.searchParams.get("targetLanguage");
+          const cursor = url.searchParams.get("cursor");
+          const limit = parseOptionalInt(url.searchParams.get("limit"));
+          sendResult(
+            res,
+            await service.fetchDiscoverBatch(auth, {
+              targetLanguage,
+              ...(cursor !== null ? { cursor } : {}),
+              ...(limit !== undefined ? { limit } : {}),
+            }),
+          );
+          return;
+        }
+
+        if (method === "POST" && subPath === "/reports") {
+          const parsed = await readJsonBody(req);
+          if (!parsed.ok) {
+            sendResult(res, { statusCode: 400, body: parsed.error });
+            return;
+          }
+          sendResult(res, await service.createReport(auth, parsed.value));
+          return;
+        }
+
+        if (method === "POST" && subPath === "/blocks") {
+          const parsed = await readJsonBody(req);
+          if (!parsed.ok) {
+            sendResult(res, { statusCode: 400, body: parsed.error });
+            return;
+          }
+          sendResult(res, await service.blockAccount(auth, parsed.value));
+          return;
+        }
+
+        if (method === "POST" && subPath === "/push-tokens") {
+          const parsed = await readJsonBody(req);
+          if (!parsed.ok) {
+            sendResult(res, { statusCode: 400, body: parsed.error });
+            return;
+          }
+          sendResult(res, await service.registerPushToken(auth, parsed.value));
+          return;
+        }
+
+        if (method === "GET" && subPath === "/admin/moderation-cases") {
+          const statusParam = url.searchParams.get("status");
+          const cursor = url.searchParams.get("cursor");
+          const limit = parseOptionalInt(url.searchParams.get("limit"));
+          sendResult(
+            res,
+            await service.listModerationCases(auth, {
+              ...(statusParam !== null ? { status: statusParam as ModerationCaseStatus } : {}),
+              ...(cursor !== null ? { cursor } : {}),
+              ...(limit !== undefined ? { limit } : {}),
+            }),
+          );
+          return;
+        }
+
+        const modDecisionMatch = /^\/admin\/moderation-cases\/([^/]+)\/decision$/.exec(subPath);
+        if (method === "POST" && modDecisionMatch?.[1]) {
+          const parsed = await readJsonBody(req);
+          if (!parsed.ok) {
+            sendResult(res, { statusCode: 400, body: parsed.error });
+            return;
+          }
+          sendResult(
+            res,
+            await service.submitModerationDecision(
+              auth,
+              decodeURIComponent(modDecisionMatch[1]),
+              parsed.value,
+            ),
+          );
+          return;
+        }
+
+        const suspendMatch = /^\/admin\/accounts\/([^/]+)\/suspend$/.exec(subPath);
+        if (suspendMatch?.[1]) {
+          const accountId = decodeURIComponent(suspendMatch[1]);
+          if (method === "POST") {
+            const parsed = await readJsonBody(req);
+            if (!parsed.ok) {
+              sendResult(res, { statusCode: 400, body: parsed.error });
+              return;
+            }
+            sendResult(res, await service.suspendAccount(auth, accountId, parsed.value));
+            return;
+          }
+          if (method === "DELETE") {
+            sendResult(res, await service.unsuspendAccount(auth, accountId));
+            return;
+          }
+        }
 
         sendResult(res, {
           statusCode: 404,

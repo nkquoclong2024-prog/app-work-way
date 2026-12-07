@@ -122,9 +122,8 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
       });
     };
 
-    // --- Boot Instance A ---
+    // --- Boot Instance A (stateless: zero hydrateFromRepository) ---
     const serviceA = buildService();
-    await serviceA.hydrateFromRepository();
     const baseUrlA = await mountServer(serviceA);
 
     // Synthetic dev token is rejected in production mode
@@ -390,7 +389,6 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
 
     // --- Simulate full server restart: discard Instance A, boot Instance B on same PostgreSQL ---
     const serviceB = buildService();
-    await serviceB.hydrateFromRepository();
     const baseUrlB = await mountServer(serviceB);
 
     // Original Bearer tokens authenticate seamlessly via stored SHA-256 hashes
@@ -434,12 +432,12 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
       })
     ).json()) as ModerationCaseListResponse;
     expect(resolvedCasesB.items.map((c) => c.case_id)).toEqual([caseId]);
-    expect(serviceB.getAccountWarningCount(lan.account.account_id)).toBe(1);
-    expect(serviceB.getRegisteredPushTokens(minh.account.account_id).IOS_APNS).toBe(
+    expect(await serviceB.getAccountWarningCount(lan.account.account_id)).toBe(1);
+    expect((await serviceB.getRegisteredPushTokens(minh.account.account_id)).IOS_APNS).toBe(
       "apns-device-token-0123456789abcdef",
     );
     expect(
-      serviceB.getScheduledMediaHardDeletes().some((e) => e.media_key === upload.media_key),
+      (await serviceB.getScheduledMediaHardDeletes()).some((e) => e.media_key === upload.media_key),
     ).toBe(true);
 
     // Sign in again via POST /sessions with real Google RS256 token after restart
@@ -477,7 +475,6 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
     ).toBe(200);
 
     const serviceC = buildService();
-    await serviceC.hydrateFromRepository();
     const baseUrlC = await mountServer(serviceC);
     expect(
       (

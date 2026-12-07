@@ -142,74 +142,142 @@ function runRepositoryContractSuite(
   createRepo: () => Promise<{ repo: MomentsRepository; inspectPg?: () => ReturnType<typeof createInMemoryPostgresExecutor> }>,
 ): void {
   describe(`Seam B: MomentsRepository contract (${label})`, () => {
-    it("persists 16+ accounts, hashed sessions with revocation, canonical symmetric friendships, and atomic block+sever", async () => {
+    it("persists 16+ accounts with atomic sessions, single-use invite acceptance with canonical friendships, and atomic block+sever", async () => {
       const { repo, inspectPg } = await createRepo();
       const nowMs = Date.parse("2026-12-05T09:00:00Z");
 
       // Deliberately choose UUIDs where aliceId > bobId to prove canonical ordering (account_a < account_b)
       const aliceId = "ffffffff-0000-4000-8000-000000000002";
       const bobId = "00000000-0000-4000-8000-000000000001";
+      const aliceAccessHash = "a".repeat(64);
+      const bobAccessHash = "1".repeat(64);
 
-      await repo.upsertAccount({
-        accountId: aliceId,
-        provider: "GOOGLE",
-        providerSubject: "google:alice-sub",
-        displayName: "Alice",
-        dateOfBirth: "2002-05-10",
-        discoverEnabled: true,
-        status: "ACTIVE",
-        warningCount: 0,
-        publicPostingSuspendedUntilMs: null,
-        rejectionTimestampsMs: [],
-        createdAtMs: nowMs,
-        updatedAtMs: nowMs,
-        deletedAtMs: null,
-      });
-      await repo.upsertAccount({
-        accountId: bobId,
-        provider: "APPLE",
-        providerSubject: "apple:bob-sub",
-        displayName: "Bob",
-        dateOfBirth: "2001-08-20",
-        discoverEnabled: false,
-        status: "ACTIVE",
-        warningCount: 0,
-        publicPostingSuspendedUntilMs: null,
-        rejectionTimestampsMs: [],
-        createdAtMs: nowMs,
-        updatedAtMs: nowMs,
-        deletedAtMs: null,
-      });
+      const aliceCreated = await repo.createAccountWithSession(
+        {
+          accountId: aliceId,
+          provider: "GOOGLE",
+          providerSubject: "google:alice-sub",
+          displayName: "Alice",
+          dateOfBirth: "2002-05-10",
+          discoverEnabled: true,
+          status: "ACTIVE",
+          warningCount: 0,
+          publicPostingSuspendedUntilMs: null,
+          rejectionTimestampsMs: [],
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+          deletedAtMs: null,
+        },
+        {
+          sessionId: randomUUID(),
+          accountId: aliceId,
+          accessTokenHash: aliceAccessHash,
+          refreshTokenHash: "b".repeat(64),
+          expiresAtMs: nowMs + 86_400_000,
+          createdAtMs: nowMs,
+          revokedAtMs: null,
+        },
+      );
+      expect(aliceCreated).toEqual({ ok: true });
+
+      // Duplicate provider identity is rejected atomically
+      const dupAlice = await repo.createAccountWithSession(
+        {
+          accountId: randomUUID(),
+          provider: "GOOGLE",
+          providerSubject: "google:alice-sub",
+          displayName: "Alice Dup",
+          dateOfBirth: "2002-05-10",
+          discoverEnabled: false,
+          status: "ACTIVE",
+          warningCount: 0,
+          publicPostingSuspendedUntilMs: null,
+          rejectionTimestampsMs: [],
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+          deletedAtMs: null,
+        },
+        {
+          sessionId: randomUUID(),
+          accountId: randomUUID(),
+          accessTokenHash: "9".repeat(64),
+          refreshTokenHash: "8".repeat(64),
+          expiresAtMs: nowMs + 86_400_000,
+          createdAtMs: nowMs,
+          revokedAtMs: null,
+        },
+      );
+      expect(dupAlice).toEqual({ ok: false, reason: "DUPLICATE_PROVIDER_IDENTITY" });
+
+      expect(
+        await repo.createAccountWithSession(
+          {
+            accountId: bobId,
+            provider: "APPLE",
+            providerSubject: "apple:bob-sub",
+            displayName: "Bob",
+            dateOfBirth: "2001-08-20",
+            discoverEnabled: false,
+            status: "ACTIVE",
+            warningCount: 0,
+            publicPostingSuspendedUntilMs: null,
+            rejectionTimestampsMs: [],
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs,
+            deletedAtMs: null,
+          },
+          {
+            sessionId: randomUUID(),
+            accountId: bobId,
+            accessTokenHash: bobAccessHash,
+            refreshTokenHash: "2".repeat(64),
+            expiresAtMs: nowMs + 86_400_000,
+            createdAtMs: nowMs,
+            revokedAtMs: null,
+          },
+        ),
+      ).toEqual({ ok: true });
 
       const foundAlice = await repo.findActiveAccountByProvider("GOOGLE", "google:alice-sub");
       expect(foundAlice?.accountId).toBe(aliceId);
       expect(foundAlice?.discoverEnabled).toBe(true);
+      expect((await repo.findActiveSessionWithAccount(aliceAccessHash, nowMs))?.account.accountId).toBe(
+        aliceId,
+      );
 
-      // Hashed session persistence + revocation
-      const accessHash = "a".repeat(64);
-      const refreshHash = "b".repeat(64);
-      await repo.saveSession({
-        sessionId: randomUUID(),
-        accountId: aliceId,
-        accessTokenHash: accessHash,
-        refreshTokenHash: refreshHash,
+      // Atomic invite creation & acceptance with canonical symmetric friendship ordering (bobId < aliceId)
+      const inviteCode = "wwinvite1234";
+      await repo.saveFriendInvite({
+        code: inviteCode,
+        inviterAccountId: aliceId,
         expiresAtMs: nowMs + 86_400_000,
-        createdAtMs: nowMs,
-        revokedAtMs: null,
-      });
-      expect((await repo.findSessionByAccessTokenHash(accessHash))?.accountId).toBe(aliceId);
-
-      await repo.revokeSessionsForAccount(aliceId, nowMs + 1000);
-      expect(await repo.findSessionByAccessTokenHash(accessHash)).toBeNull();
-
-      // Symmetric friendship canonicalization: passing (aliceId, bobId) where aliceId > bobId stores (bobId, aliceId)
-      const friendshipId = randomUUID();
-      await repo.createFriendship({
-        friendshipId,
-        accountA: aliceId,
-        accountB: bobId,
+        usedByAccountId: null,
+        usedAtMs: null,
         createdAtMs: nowMs,
       });
+      const accepted = await repo.acceptFriendInviteAtomic({
+        code: inviteCode,
+        accepterAccountId: bobId,
+        friendshipId: randomUUID(),
+        nowMs: nowMs + 500,
+        circleLimit: 20,
+      });
+      expect(accepted.status).toBe("OK");
+      if (accepted.status === "OK") {
+        expect(accepted.friendship.accountA).toBe(bobId);
+        expect(accepted.friendship.accountB).toBe(aliceId);
+        expect(accepted.accepterCircleCount).toBe(1);
+      }
+
+      // Single-use invite cannot be redeemed twice
+      const reuse = await repo.acceptFriendInviteAtomic({
+        code: inviteCode,
+        accepterAccountId: bobId,
+        friendshipId: randomUUID(),
+        nowMs: nowMs + 600,
+        circleLimit: 20,
+      });
+      expect(reuse.status).toBe("INVITE_INVALID");
 
       const aliceFriends = await repo.listFriendsForAccount(aliceId);
       const bobFriends = await repo.listFriendsForAccount(bobId);
@@ -217,6 +285,7 @@ function runRepositoryContractSuite(
       expect(bobFriends).toHaveLength(1);
       expect(aliceFriends[0]?.accountA).toBe(bobId);
       expect(aliceFriends[0]?.accountB).toBe(aliceId);
+      expect(await repo.areFriends(aliceId, bobId)).toBe(true);
 
       if (inspectPg) {
         const pgRow = [...inspectPg().store().friendships.values()][0];
@@ -229,50 +298,77 @@ function runRepositoryContractSuite(
       expect(severed).toBe(true);
       expect(await repo.listFriendsForAccount(aliceId)).toHaveLength(0);
       expect(await repo.listFriendsForAccount(bobId)).toHaveLength(0);
+      expect(await repo.isBlockedEitherWay(bobId, aliceId)).toBe(true);
 
-      const snapshot = await repo.loadSnapshot();
-      expect(snapshot.blocks).toEqual([
-        { blockerId: aliceId, blockedId: bobId, createdAtMs: nowMs + 2000 },
-      ]);
-      expect(snapshot.friendships).toHaveLength(0);
+      // Atomic account deletion revokes sessions cleanly
+      expect(
+        await repo.deleteAccountCascade({
+          accountId: aliceId,
+          deletedAtMs: nowMs + 3000,
+          hardDeleteWindowMs: 24 * 3600_000,
+        }),
+      ).toBe(true);
+      expect(await repo.findActiveSessionWithAccount(aliceAccessHash, nowMs + 3500)).toBeNull();
     });
 
-    it("persists Email OTP challenges (attempts + consume), Moments + recipients + saves, push tokens, moderation audit, and due hard-delete queue", async () => {
+    it("persists Email OTP challenges, Moments + saves + withdrawal, push tokens, moderation resolution, and due hard-delete queue", async () => {
       const { repo } = await createRepo();
       const nowMs = Date.parse("2026-12-05T10:00:00Z");
       const senderId = randomUUID();
       const friendId = randomUUID();
 
-      await repo.upsertAccount({
-        accountId: senderId,
-        provider: "EMAIL_OTP",
-        providerSubject: "email:lan@wordway.app",
-        displayName: "Lan",
-        dateOfBirth: "2000-01-15",
-        discoverEnabled: true,
-        status: "ACTIVE",
-        warningCount: 0,
-        publicPostingSuspendedUntilMs: null,
-        rejectionTimestampsMs: [],
-        createdAtMs: nowMs,
-        updatedAtMs: nowMs,
-        deletedAtMs: null,
-      });
-      await repo.upsertAccount({
-        accountId: friendId,
-        provider: "EMAIL_OTP",
-        providerSubject: "email:minh@wordway.app",
-        displayName: "Minh",
-        dateOfBirth: "1999-03-22",
-        discoverEnabled: false,
-        status: "ACTIVE",
-        warningCount: 0,
-        publicPostingSuspendedUntilMs: null,
-        rejectionTimestampsMs: [],
-        createdAtMs: nowMs,
-        updatedAtMs: nowMs,
-        deletedAtMs: null,
-      });
+      await repo.createAccountWithSession(
+        {
+          accountId: senderId,
+          provider: "EMAIL_OTP",
+          providerSubject: "email:lan@wordway.app",
+          displayName: "Lan",
+          dateOfBirth: "2000-01-15",
+          discoverEnabled: true,
+          status: "ACTIVE",
+          warningCount: 0,
+          publicPostingSuspendedUntilMs: null,
+          rejectionTimestampsMs: [],
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+          deletedAtMs: null,
+        },
+        {
+          sessionId: randomUUID(),
+          accountId: senderId,
+          accessTokenHash: "5".repeat(64),
+          refreshTokenHash: "6".repeat(64),
+          expiresAtMs: nowMs + 86_400_000,
+          createdAtMs: nowMs,
+          revokedAtMs: null,
+        },
+      );
+      await repo.createAccountWithSession(
+        {
+          accountId: friendId,
+          provider: "EMAIL_OTP",
+          providerSubject: "email:minh@wordway.app",
+          displayName: "Minh",
+          dateOfBirth: "1999-03-22",
+          discoverEnabled: false,
+          status: "ACTIVE",
+          warningCount: 0,
+          publicPostingSuspendedUntilMs: null,
+          rejectionTimestampsMs: [],
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+          deletedAtMs: null,
+        },
+        {
+          sessionId: randomUUID(),
+          accountId: friendId,
+          accessTokenHash: "7".repeat(64),
+          refreshTokenHash: "4".repeat(64),
+          expiresAtMs: nowMs + 86_400_000,
+          createdAtMs: nowMs,
+          revokedAtMs: null,
+        },
+      );
 
       // Email OTP challenge lifecycle
       const challengeId = randomUUID();
@@ -293,7 +389,7 @@ function runRepositoryContractSuite(
       await repo.consumeEmailOtpChallenge(challengeId, nowMs + 5000);
       expect(await repo.findLatestActiveEmailOtpChallenge("lan@wordway.app")).toBeNull();
 
-      // Square media + Moment + recipients + save + hard-delete queue
+      // Square media + Moment + recipients + save + atomic withdrawal + hard-delete queue
       const mediaKey = `moments/${senderId}/photo.webp`;
       await repo.saveMediaUpload({
         uploadId: randomUUID(),
@@ -312,74 +408,112 @@ function runRepositoryContractSuite(
       });
 
       const momentId = randomUUID();
-      await repo.saveMoment({
-        momentId,
-        senderAccountId: senderId,
-        senderDisplayName: "Lan",
-        visibility: "DIRECT",
-        cardOrigin: "AI",
-        isLearnerEdited: false,
-        term: "bánh mì",
-        sense: "Vietnamese baguette sandwich",
-        partOfSpeech: "noun",
-        phonetic: "/bɑːn miː/",
-        topic: "food",
-        difficulty: "A1",
-        targetLanguage: "en",
-        nativeLanguage: "vi",
-        mediaKey,
-        photoUrl: `https://cdn.wordway.app/${mediaKey}`,
-        recipientAccountIds: [friendId],
-        isOfficialSeed: false,
-        createdAtMs: nowMs,
-        expiresAtMs: nowMs + 7 * 86_400_000,
-        approvedAtMs: nowMs,
-        lastActivityAtMs: nowMs,
-        moderationStatus: "APPROVED",
-        rejectionReason: null,
-        withdrawnAtMs: null,
-        savesByAccount: {},
+      await repo.createMomentWithModerationOutcome({
+        moment: {
+          momentId,
+          senderAccountId: senderId,
+          senderDisplayName: "Lan",
+          visibility: "DIRECT",
+          cardOrigin: "AI",
+          isLearnerEdited: false,
+          term: "bánh mì",
+          sense: "Vietnamese baguette sandwich",
+          partOfSpeech: "noun",
+          phonetic: "/bɑːn miː/",
+          topic: "food",
+          difficulty: "A1",
+          targetLanguage: "en",
+          nativeLanguage: "vi",
+          mediaKey,
+          photoUrl: `https://cdn.wordway.app/${mediaKey}`,
+          recipientAccountIds: [friendId],
+          isOfficialSeed: false,
+          createdAtMs: nowMs,
+          expiresAtMs: nowMs + 7 * 86_400_000,
+          approvedAtMs: nowMs,
+          lastActivityAtMs: nowMs,
+          moderationStatus: "APPROVED",
+          rejectionReason: null,
+          withdrawnAtMs: null,
+          savesByAccount: {},
+        },
       });
 
-      await repo.saveMomentSave(momentId, friendId, nowMs + 30_000, false);
+      await repo.recordMomentSave({
+        momentId,
+        saverAccountId: friendId,
+        nowMs: nowMs + 30_000,
+        refreshLastActive: false,
+      });
       await repo.upsertPushToken(friendId, "ANDROID_FCM", "fcm-token-0123456789abcdef", nowMs);
 
-      const dueEarlyId = randomUUID();
-      const dueLaterId = randomUUID();
-      await repo.enqueueMediaHardDelete({
-        queueId: dueLaterId,
-        media_key: "moments/later.webp",
-        scheduled_at_utc: new Date(nowMs).toISOString(),
-        purge_deadline_utc: new Date(nowMs + 48 * 3600_000).toISOString(),
-        reason: "MOMENT_WITHDRAWN",
-      });
-      await repo.enqueueMediaHardDelete({
-        queueId: dueEarlyId,
-        media_key: mediaKey,
-        scheduled_at_utc: new Date(nowMs).toISOString(),
-        purge_deadline_utc: new Date(nowMs + 24 * 3600_000).toISOString(),
-        reason: "MOMENT_WITHDRAWN",
-      });
-
-      const dueAt24h = await repo.listDueMediaHardDeletes(nowMs + 24 * 3600_000);
-      expect(dueAt24h.map((d) => d.queueId)).toEqual([dueEarlyId]);
-
-      await repo.markMediaHardDeleteCompleted(dueEarlyId, nowMs + 24 * 3600_000 + 1000);
-      expect(await repo.listDueMediaHardDeletes(nowMs + 24 * 3600_000)).toEqual([]);
-
-      const snapshot = await repo.loadSnapshot();
-      const loadedMoment = snapshot.moments.find((m) => m.momentId === momentId);
+      const loadedMoment = await repo.findMomentById(momentId);
       expect(loadedMoment?.recipientAccountIds).toEqual([friendId]);
       expect(loadedMoment?.savesByAccount[friendId]).toBe(nowMs + 30_000);
-      expect(snapshot.pushTokens).toEqual([
+      expect(await repo.listPushTokensForAccounts([friendId])).toEqual([
         {
           accountId: friendId,
           platform: "ANDROID_FCM",
           token: "fcm-token-0123456789abcdef",
-          updatedAtMs: nowMs,
         },
       ]);
-      expect(snapshot.mediaHardDeleteQueue.map((e) => e.queueId)).toEqual([dueLaterId]);
+
+      // Atomic withdrawal queues 24h media hard-delete
+      const queueId = randomUUID();
+      expect(
+        await repo.withdrawMomentAndScheduleMediaDelete({
+          momentId,
+          senderAccountId: senderId,
+          nowMs: nowMs + 60_000,
+          hardDeleteWindowMs: 24 * 3600_000,
+          queueId,
+        }),
+      ).toBe("WITHDRAWN");
+
+      const dueAt24h = await repo.listDueMediaHardDeletes(nowMs + 60_000 + 24 * 3600_000);
+      expect(dueAt24h.map((d) => d.queueId)).toEqual([queueId]);
+      await repo.markMediaHardDeleteCompleted(queueId, nowMs + 60_000 + 24 * 3600_000 + 1000);
+      expect(await repo.listDueMediaHardDeletes(nowMs + 60_000 + 24 * 3600_000)).toEqual([]);
+      expect(await repo.listPendingMediaHardDeletes()).toEqual([]);
+
+      // Atomic moderation case open + resolve with audit trail
+      const caseId = randomUUID();
+      const opened = await repo.openOrIncrementModerationCase({
+        caseId,
+        momentId,
+        senderAccountId: senderId,
+        nowMs: nowMs + 70_000,
+      });
+      expect(opened.reportCount).toBe(1);
+      const incremented = await repo.openOrIncrementModerationCase({
+        caseId: randomUUID(),
+        momentId,
+        senderAccountId: senderId,
+        nowMs: nowMs + 71_000,
+      });
+      expect(incremented.caseId).toBe(caseId);
+      expect(incremented.reportCount).toBe(2);
+
+      const resolved = await repo.resolveModerationCaseAtomic({
+        caseId,
+        decision: "WARN_ACCOUNT",
+        publicReason: null,
+        nowMs: nowMs + 75_000,
+        hardDeleteWindowMs: 24 * 3600_000,
+        queueId: randomUUID(),
+        auditEntry: {
+          audit_id: randomUUID(),
+          moderator_subject: "mod@wordway.app",
+          action: "MODERATION_DECISION",
+          target_id: caseId,
+          detail: "WARN_ACCOUNT",
+          audit_notes: "First warning",
+          recorded_at_utc: new Date(nowMs + 75_000).toISOString(),
+        },
+      });
+      expect(resolved?.status).toBe("RESOLVED");
+      expect((await repo.findAccountById(senderId))?.warningCount).toBe(1);
+      expect((await repo.listModerationAuditLog())[0]?.audit_notes).toBe("First warning");
     });
   });
 }

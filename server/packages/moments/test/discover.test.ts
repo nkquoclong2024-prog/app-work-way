@@ -271,14 +271,14 @@ describe("@wordway/moments M5 Discover, Official Seeds & PublicMoments (EPIC-08)
 
     // Still active at day 100 (only 40 days since last save), then purged after 90 more inactive days (F-92)
     advanceDays(40);
-    expect(service.purgeInactivePublicMoments()).toBe(0);
+    expect(await service.purgeInactivePublicMoments()).toBe(0);
 
     advanceDays(91);
-    expect(service.purgeInactivePublicMoments()).toBe(1);
+    expect(await service.purgeInactivePublicMoments()).toBe(1);
     expect(
-      service
-        .getScheduledMediaHardDeletes()
-        .some((entry) => entry.media_key === blurred.media_key && entry.reason === "PUBLIC_INACTIVE_90D"),
+      (await service.getScheduledMediaHardDeletes()).some(
+        (entry) => entry.media_key === blurred.media_key && entry.reason === "PUBLIC_INACTIVE_90D",
+      ),
     ).toBe(true);
 
     // Subsequent save attempt with fresh session returns 410 MOMENT_GONE (EC-42)

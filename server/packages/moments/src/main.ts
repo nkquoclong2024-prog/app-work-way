@@ -629,13 +629,11 @@ export async function initializeMomentsServiceFromEnv(
   const { service, sql } = buildMomentsRuntimeFromConfig(config, options);
   if (sql) {
     await runMomentsMigrations(sql);
-    await service.hydrateFromRepository();
   }
   return {
     config,
     service,
     close: async () => {
-      await service.flush();
       if (sql?.close) {
         await sql.close();
       }

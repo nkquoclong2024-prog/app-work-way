@@ -325,43 +325,6 @@ describe("Slice 3: Pluggable automated safety/NSFW moderation hook layered with 
       expect.arrayContaining([pendingByTimeout.moment_id, pendingBy503.moment_id]),
     );
   });
-
-  it("keeps synchronous MomentsService.createMoment working with sync moderators and rejects async moderators cleanly", () => {
-    const syncService = new MomentsService();
-    const account = syncService.createAccount({
-      auth_provider: "EMAIL_OTP",
-      provider_token: "sync-compat-user",
-      display_name: "SyncUser",
-      date_of_birth: "2000-01-01",
-      age_attested_16_plus: true,
-    }).body as AuthSessionResponse;
-    const upload = syncService.requestMediaUpload(`Bearer ${account.access_token}`, {
-      content_type: "image/webp",
-      width_px: 512,
-      height_px: 512,
-      is_square: true,
-      byte_size: 16384,
-      sha256: SAMPLE_SHA,
-      exif_stripped: true,
-      face_plate_blur_applied: true,
-    }).body as MediaUploadResponse;
-
-    const created = syncService.createMoment(`Bearer ${account.access_token}`, {
-      visibility: "PUBLIC",
-      card_origin: "AI",
-      is_learner_edited: false,
-      term: "notebook",
-      sense: "sổ tay",
-      part_of_speech: "noun",
-      phonetic: "/ˈnəʊt.bʊk/",
-      topic: "study",
-      difficulty: "A1",
-      target_language: "en",
-      native_language: "vi",
-      media_key: upload.media_key,
-    });
-    expect(created.statusCode).toBe(201);
-  });
 });
 
 describe("Slice 4: Real FCM HTTP v1 & APNs ES256 PushDispatcher wired to DirectMoments", () => {

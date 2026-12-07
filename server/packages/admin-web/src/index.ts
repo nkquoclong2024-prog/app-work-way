@@ -10,6 +10,7 @@ import type {
   ModerationCaseListResponse,
   ModerationCaseStatus,
   MomentsService,
+  MomentSummary,
 } from "@wordway/moments";
 
 export type AdminRole = "ADMIN" | "MODERATOR";
@@ -122,7 +123,7 @@ export function renderAdminDashboardHtml(
 export function renderModerationDashboardHtml(
   cases: ModerationCaseListResponse,
   auditEntries: readonly ModerationAuditEntry[],
-  momentsService: MomentsService,
+  momentSnapshots: ReadonlyMap<string, MomentSummary>,
   statusFilter: ModerationCaseStatus = "OPEN",
 ): string {
   const caseRows =
@@ -130,7 +131,7 @@ export function renderModerationDashboardHtml(
       ? `<tr><td colspan="7">No ${escapeHtml(statusFilter)} moderation cases in queue.</td></tr>`
       : cases.items
           .map((item) => {
-            const snapshot = momentsService.getMomentSnapshot(item.moment_id);
+            const snapshot = momentSnapshots.get(item.moment_id);
             const contentSummary = snapshot
               ? `${escapeHtml(snapshot.term)} — ${escapeHtml(snapshot.sense)} (${escapeHtml(snapshot.visibility)})`
               : "(account-level case)";
@@ -287,26 +288,27 @@ export function createAdminWebServer(
 
       if (momentsService && url.pathname.startsWith("/moderation")) {
         if (method === "GET" && url.pathname === "/moderation") {
-          if (momentsService.hasDurableRepository()) {
-            await momentsService.hydrateFromRepository();
-          }
           const statusParam = (url.searchParams.get("status") ?? "OPEN") as ModerationCaseStatus;
-          const casesResult = await momentsService.listModerationCasesAsync(auth, {
+          const casesResult = await momentsService.listModerationCases(auth, {
             status: statusParam,
           });
           if (casesResult.statusCode !== 200) {
             writeJson(res, casesResult.statusCode, casesResult.body);
             return;
           }
-          const auditResult = await momentsService.getModerationAuditLogAsync(auth);
+          const casesBody = casesResult.body as ModerationCaseListResponse;
+          const [auditResult, momentSnapshots] = await Promise.all([
+            momentsService.getModerationAuditLog(auth),
+            momentsService.getMomentSnapshots(casesBody.items.map((item) => item.moment_id)),
+          ]);
           const auditEntries =
             auditResult.statusCode === 200
               ? (auditResult.body as { readonly entries: readonly ModerationAuditEntry[] }).entries
               : [];
           const html = renderModerationDashboardHtml(
-            casesResult.body as ModerationCaseListResponse,
+            casesBody,
             auditEntries,
-            momentsService,
+            momentSnapshots,
             statusParam,
           );
           res.writeHead(200, {
@@ -327,15 +329,11 @@ export function createAdminWebServer(
             writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
             return;
           }
-          if (momentsService.hasDurableRepository()) {
-            await momentsService.hydrateFromRepository();
-          }
-          const result = await momentsService.submitModerationDecisionAsync(
+          const result = await momentsService.submitModerationDecision(
             auth,
             decodeURIComponent(decisionMatch[1]),
             payload,
           );
-          await momentsService.flush();
           writeJson(res, result.statusCode, result.body);
           return;
         }
@@ -352,20 +350,12 @@ export function createAdminWebServer(
               writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
               return;
             }
-            if (momentsService.hasDurableRepository()) {
-              await momentsService.hydrateFromRepository();
-            }
-            const result = await momentsService.suspendAccountAsync(auth, accountId, payload);
-            await momentsService.flush();
+            const result = await momentsService.suspendAccount(auth, accountId, payload);
             writeJson(res, result.statusCode, result.body);
             return;
           }
           if (method === "DELETE") {
-            if (momentsService.hasDurableRepository()) {
-              await momentsService.hydrateFromRepository();
-            }
-            const result = await momentsService.unsuspendAccountAsync(auth, accountId);
-            await momentsService.flush();
+            const result = await momentsService.unsuspendAccount(auth, accountId);
             writeJson(res, result.statusCode, result.body);
             return;
           }

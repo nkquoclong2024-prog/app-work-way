@@ -70,50 +70,58 @@ describe("@wordway/admin-web OIDC/JWKS RBAC separation (ADMIN vs MODERATOR)", ()
     });
 
     // Seed a reported Moment so /moderation renders and accepts a decision.
-    const sender = momentsService.createAccount({
-      auth_provider: "EMAIL_OTP",
-      provider_token: "oidc-sender-seed",
-      display_name: "Minh",
-      date_of_birth: "2000-02-02",
-      age_attested_16_plus: true,
-    }).body as AuthSessionResponse;
-    const reporter = momentsService.createAccount({
-      auth_provider: "GOOGLE",
-      provider_token: "oidc-reporter-seed",
-      display_name: "Lan",
-      date_of_birth: "2001-03-03",
-      age_attested_16_plus: true,
-    }).body as AuthSessionResponse;
-    const invite = momentsService.createFriendInvite(`Bearer ${sender.access_token}`).body as {
+    const sender = (
+      await momentsService.createAccount({
+        auth_provider: "EMAIL_OTP",
+        provider_token: "oidc-sender-seed",
+        display_name: "Minh",
+        date_of_birth: "2000-02-02",
+        age_attested_16_plus: true,
+      })
+    ).body as AuthSessionResponse;
+    const reporter = (
+      await momentsService.createAccount({
+        auth_provider: "GOOGLE",
+        provider_token: "oidc-reporter-seed",
+        display_name: "Lan",
+        date_of_birth: "2001-03-03",
+        age_attested_16_plus: true,
+      })
+    ).body as AuthSessionResponse;
+    const invite = (await momentsService.createFriendInvite(`Bearer ${sender.access_token}`)).body as {
       invite_code: string;
     };
-    momentsService.acceptFriendInvite(`Bearer ${reporter.access_token}`, invite.invite_code);
-    const media = momentsService.requestMediaUpload(`Bearer ${sender.access_token}`, {
-      content_type: "image/webp",
-      width_px: 512,
-      height_px: 512,
-      is_square: true,
-      byte_size: 16384,
-      sha256: "c".repeat(64),
-      exif_stripped: true,
-      face_plate_blur_applied: true,
-    }).body as MediaUploadResponse;
-    const moment = momentsService.createMoment(`Bearer ${sender.access_token}`, {
-      visibility: "DIRECT",
-      card_origin: "AI",
-      is_learner_edited: false,
-      term: "passport",
-      sense: "hộ chiếu",
-      part_of_speech: "noun",
-      phonetic: "/ˈpæspɔːrt/",
-      topic: "airport",
-      difficulty: "A2",
-      target_language: "en",
-      native_language: "vi",
-      media_key: media.media_key,
-      recipient_account_ids: [reporter.account.account_id],
-    }).body as MomentSummary;
-    momentsService.createReport(`Bearer ${reporter.access_token}`, {
+    await momentsService.acceptFriendInvite(`Bearer ${reporter.access_token}`, invite.invite_code);
+    const media = (
+      await momentsService.requestMediaUpload(`Bearer ${sender.access_token}`, {
+        content_type: "image/webp",
+        width_px: 512,
+        height_px: 512,
+        is_square: true,
+        byte_size: 16384,
+        sha256: "c".repeat(64),
+        exif_stripped: true,
+        face_plate_blur_applied: true,
+      })
+    ).body as MediaUploadResponse;
+    const moment = (
+      await momentsService.createMoment(`Bearer ${sender.access_token}`, {
+        visibility: "DIRECT",
+        card_origin: "AI",
+        is_learner_edited: false,
+        term: "passport",
+        sense: "hộ chiếu",
+        part_of_speech: "noun",
+        phonetic: "/ˈpæspɔːrt/",
+        topic: "airport",
+        difficulty: "A2",
+        target_language: "en",
+        native_language: "vi",
+        media_key: media.media_key,
+        recipient_account_ids: [reporter.account.account_id],
+      })
+    ).body as MomentSummary;
+    await momentsService.createReport(`Bearer ${reporter.access_token}`, {
       target_type: "MOMENT",
       target_id: moment.moment_id,
       reason_code: "PERSONAL_DATA_EXPOSURE",

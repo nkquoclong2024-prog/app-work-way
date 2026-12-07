@@ -395,16 +395,16 @@ describe("Slice 2: HTTP S3/R2 presigned uploads, 24h hard-delete draining, 90d c
       failed: 0,
       deleted_keys: [upload1.media_key],
     });
-    expect(service.getScheduledMediaHardDeletes()).toHaveLength(0);
+    expect(await service.getScheduledMediaHardDeletes()).toHaveLength(0);
     expect(await repo.listDueMediaHardDeletes(dueMs + 60_000)).toHaveLength(0);
 
     // 90-day inactivity purge for m3 using explicit nowMs argument
     const day90Ms = now.getTime() + 90 * 24 * 60 * 60 * 1000;
-    expect(service.purgeInactivePublicMoments(day90Ms)).toBe(1);
+    expect(await service.purgeInactivePublicMoments(day90Ms)).toBe(1);
     expect(
-      service
-        .getScheduledMediaHardDeletes()
-        .some((e) => e.media_key === upload3.media_key && e.reason === "PUBLIC_INACTIVE_90D"),
+      (await service.getScheduledMediaHardDeletes()).some(
+        (e) => e.media_key === upload3.media_key && e.reason === "PUBLIC_INACTIVE_90D",
+      ),
     ).toBe(true);
 
     // Drain 24h after 90d retirement -> deletes m3 media from S3/R2
@@ -419,7 +419,7 @@ describe("Slice 2: HTTP S3/R2 presigned uploads, 24h hard-delete draining, 90d c
     expect(m3.moment_id).toBeTruthy();
   });
 
-  it("assertProductionMomentsEnv fails fast when NODE_ENV=production lacks S3/R2 config or uses dev/minioadmin placeholders, and buildMomentsServiceFromEnv wires S3 storage", () => {
+  it("assertProductionMomentsEnv fails fast when NODE_ENV=production lacks S3/R2 config or uses dev/minioadmin placeholders, and buildMomentsServiceFromEnv wires S3 storage", async () => {
     const validProdEnv: NodeJS.ProcessEnv = {
       NODE_ENV: "production",
       PORT: "8082",
@@ -476,23 +476,27 @@ describe("Slice 2: HTTP S3/R2 presigned uploads, 24h hard-delete draining, 90d c
       WORDWAY_S3_SECRET_ACCESS_KEY: "minioadmin",
       WORDWAY_PUBLIC_BASE_URL: "http://localhost:9000/wordway-moments",
     });
-    const session = devMinioService.createAccount({
-      auth_provider: "EMAIL_OTP",
-      provider_token: "dev-minio-learner",
-      display_name: "Minh",
-      date_of_birth: "2000-01-01",
-      age_attested_16_plus: true,
-    }).body as AuthSessionResponse;
-    const upload = devMinioService.requestMediaUpload(`Bearer ${session.access_token}`, {
-      content_type: "image/jpeg",
-      width_px: 512,
-      height_px: 512,
-      is_square: true,
-      byte_size: 20480,
-      sha256: SAMPLE_SHA,
-      exif_stripped: true,
-      face_plate_blur_applied: true,
-    }).body as MediaUploadResponse;
+    const session = (
+      await devMinioService.createAccount({
+        auth_provider: "EMAIL_OTP",
+        provider_token: "dev-minio-learner",
+        display_name: "Minh",
+        date_of_birth: "2000-01-01",
+        age_attested_16_plus: true,
+      })
+    ).body as AuthSessionResponse;
+    const upload = (
+      await devMinioService.requestMediaUpload(`Bearer ${session.access_token}`, {
+        content_type: "image/jpeg",
+        width_px: 512,
+        height_px: 512,
+        is_square: true,
+        byte_size: 20480,
+        sha256: SAMPLE_SHA,
+        exif_stripped: true,
+        face_plate_blur_applied: true,
+      })
+    ).body as MediaUploadResponse;
     expect(upload.upload_url).toContain("http://minio:9000/wordway-moments/");
     expect(upload.upload_url).toContain("X-Amz-Algorithm=AWS4-HMAC-SHA256");
     expect(upload.upload_url).toContain("X-Amz-SignedHeaders=content-type%3Bhost");

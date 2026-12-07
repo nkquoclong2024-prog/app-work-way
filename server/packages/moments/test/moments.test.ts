@@ -175,7 +175,7 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
       media_hard_delete_within_hours: 24,
     });
     expect(
-      service.getScheduledMediaHardDeletes().some((entry) => entry.media_key === upload.media_key),
+      (await service.getScheduledMediaHardDeletes()).some((entry) => entry.media_key === upload.media_key),
     ).toBe(true);
 
     const postDeleteInbox = await fetch(`${baseUrl}/moments/inbox`, {
@@ -371,7 +371,7 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
     });
     expect(withdrawRes.status).toBe(204);
     expect(
-      service.getScheduledMediaHardDeletes().some((e) => e.media_key === upload.media_key),
+      (await service.getScheduledMediaHardDeletes()).some((e) => e.media_key === upload.media_key),
     ).toBe(true);
 
     const postWithdrawSave = await fetch(`${baseUrl}/moments/${created.moment_id}/saves`, {
@@ -547,7 +547,7 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
       }),
     });
     expect(pushRes.status).toBe(201);
-    expect(service.getRegisteredPushTokens(receiver.account.account_id).ANDROID_FCM).toBe(
+    expect((await service.getRegisteredPushTokens(receiver.account.account_id)).ANDROID_FCM).toBe(
       "fcm-token-0123456789abcdef",
     );
 
