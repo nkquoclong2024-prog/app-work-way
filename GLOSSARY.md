@@ -26,6 +26,10 @@ _Avoid_: TutorMode, Character, VoiceStyle
 A single spoken or typed question submitted by a Learner—typically accompanied by a photo—to receive a bilingual Response. Each turn in a Scenario is also an Ask.
 _Avoid_: Query, Prompt, Request
 
+**AskSession (Phiên hỏi)**:
+A live interactive session anchoring a Learner's captured Photo, optional ObjectSticker, follow-up Ask turns, streaming Response playback, and pending CardCandidate or duplicate confirmation until the Learner starts a new capture or switches Track.
+_Avoid_: ChatThread, AskState, CaptureFlow
+
 **QueuedAsk (Lượt hỏi chờ xử lý)**:
 An Ask captured while offline in Cloud Mode that waits in a bounded local queue with an expiration window until connectivity returns.
 _Avoid_: PendingJob, DraftAsk
@@ -57,6 +61,10 @@ _Avoid_: Translation, Definition
 **Photo (Ảnh)**:
 A real-world photograph captured by the Learner and attached to a Card; a Card may accumulate multiple Photos across captures, rotating them during reviews and minigames while keeping one cover Photo in the Collection.
 _Avoid_: Image, Snapshot, Picture
+
+**ObjectSticker (Nhãn dán vật thể)**:
+A background-removed cutout of the main subject isolated from a captured Photo, used as the default cover Photo of a newly saved Card when available.
+_Avoid_: Cutout, StickerAsset, MaskImage
 
 **Difficulty (Độ khó)**:
 The estimated CEFR complexity (`A1`–`C2`) of a Card's Term, editable by the Learner and compared against the Track's Level.
@@ -107,6 +115,10 @@ _Avoid_: Mode (for any other setting such as BatterySaver, HandsFree, or Scenari
 **DeviceTier (Nhóm thiết bị)**:
 Hardware capability classification (`A`, `B`, or `C`) used solely to recommend a ProcessingMode, never to override the Learner's choice.
 _Avoid_: DeviceClass, PerformanceProfile
+
+**ModelPack (Gói mô hình)**:
+An installable bundle of on-device AI weights (core offline language-vision model, per-language speech pack, or optional pronunciation model) downloaded, checksum-verified, and activated on the Learner's device.
+_Avoid_: ModelBundle, AssetPack, WeightsFile
 
 **PronunciationAttempt (Đọc thử)**:
 A single recording of the Learner speaking a Card's Term for evaluation.
