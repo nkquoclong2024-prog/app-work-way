@@ -10,6 +10,7 @@ import struct
 import sys
 from pathlib import Path
 from typing import Any
+from xml.parsers.expat import ExpatError
 
 import yaml
 
@@ -23,8 +24,11 @@ REQUIRED_RELEASE_DOCS = (
 )
 
 REQUIRED_CONTAINERS = (
-    "server/Dockerfile",
-    "inference/Dockerfile",
+    ".dockerignore",
+    "infra/docker/server.Dockerfile",
+    "infra/docker/server-entrypoint.sh",
+    "infra/docker/inference.Dockerfile",
+    "inference/requirements.lock",
     "compose.yaml",
     ".env.example",
     "server/migrations/001_moments_init.sql",
@@ -36,6 +40,14 @@ REQUIRED_CONTAINERS = (
     "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt",
 )
 
+THIRD_PARTY_NOTICE_PATHS = (
+    "THIRD_PARTY_NOTICE.txt",
+    "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt",
+    "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt",
+)
+
+DOCKERFILE_SCAN_IGNORED_PARTS = frozenset({".git", "node_modules", ".venv", "build", ".gradle"})
+
 
 def verify_privacy_manifest(repo_root: Path = REPO_ROOT) -> list[str]:
     errors: list[str] = []
@@ -45,7 +57,7 @@ def verify_privacy_manifest(repo_root: Path = REPO_ROOT) -> list[str]:
 
     try:
         data: dict[str, Any] = plistlib.loads(plist_path.read_bytes())
-    except Exception as exc:
+    except (plistlib.InvalidFileException, ExpatError, ValueError, TypeError, OSError) as exc:
         return [f"Malformed PrivacyInfo.xcprivacy plist XML: {exc}"]
 
     if data.get("NSPrivacyTracking") is not False:
@@ -77,6 +89,158 @@ def verify_privacy_manifest(repo_root: Path = REPO_ROOT) -> list[str]:
     return errors
 
 
+REQUIRED_DOCKERIGNORE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (".git", (".git", ".git/")),
+    (".env", (".env",)),
+    (".env.*", (".env.*",)),
+    ("!.env.example", ("!.env.example",)),
+    ("mobile/", ("mobile", "mobile/")),
+    ("**/node_modules/", ("**/node_modules/", "**/node_modules", "node_modules/", "node_modules")),
+    ("**/.venv/", ("**/.venv/", "**/.venv", ".venv/", ".venv")),
+    ("**/build/", ("**/build/", "**/build", "build/", "build")),
+    ("docs/", ("docs", "docs/")),
+    (".agents/", (".agents", ".agents/")),
+    ("*.jks", ("*.jks", "**/*.jks")),
+    ("*.keystore", ("*.keystore", "**/*.keystore")),
+    ("*.p8", ("*.p8", "**/*.p8")),
+    ("*.p12", ("*.p12", "**/*.p12")),
+)
+
+
+def verify_dockerignore(repo_root: Path = REPO_ROOT) -> list[str]:
+    dockerignore_path = repo_root / ".dockerignore"
+    if not dockerignore_path.is_file() or dockerignore_path.stat().st_size == 0:
+        return ["Missing or empty root .dockerignore (rules/github-vps-deploy.md #9)"]
+
+    entries = {
+        line.strip()
+        for line in dockerignore_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    errors: list[str] = []
+    for label, accepted in REQUIRED_DOCKERIGNORE_RULES:
+        if not any(rule in entries for rule in accepted):
+            errors.append(f".dockerignore missing required exclusion rule: {label}")
+    return errors
+
+
+def _validate_dockerfile_content(rel_path: str, text: str) -> list[str]:
+    errors: list[str] = []
+    if re.search(r"\bcorepack\b", text, flags=re.IGNORECASE):
+        errors.append(f"{rel_path} must not use banned corepack (rules/general.md #18)")
+
+    non_root_users = re.findall(r"^\s*USER\s+(\S+)", text, flags=re.MULTILINE)
+    if not non_root_users or non_root_users[-1].lower() in {"root", "0", "0:0"}:
+        errors.append(f"{rel_path} must run as a non-root USER (rules/github-vps-deploy.md #10)")
+
+    if "--chown=" not in text:
+        errors.append(f"{rel_path} must set --chown on runtime COPY instructions")
+
+    cmd_lines = re.findall(r"^\s*CMD\s+(.+)$", text, flags=re.MULTILINE)
+    if not cmd_lines:
+        errors.append(f"{rel_path} must declare an exec-form CMD")
+    else:
+        final_cmd = cmd_lines[-1].strip()
+        if not final_cmd.startswith("["):
+            errors.append(f"{rel_path} must use exec-form CMD [...] (found: {final_cmd})")
+        elif re.search(r'"(?:/bin/)?(?:sh|bash)"\s*,\s*"-c"', final_cmd):
+            errors.append(f"{rel_path} must not wrap CMD in sh -c (found: {final_cmd})")
+
+    return errors
+
+
+def verify_docker_hygiene(repo_root: Path = REPO_ROOT) -> list[str]:
+    errors: list[str] = []
+
+    for candidate in sorted(repo_root.rglob("*Dockerfile*")):
+        if not candidate.is_file():
+            continue
+        rel = candidate.relative_to(repo_root)
+        if any(part in DOCKERFILE_SCAN_IGNORED_PARTS for part in rel.parts):
+            continue
+        is_dockerfile = candidate.name == "Dockerfile" or candidate.name.endswith(".Dockerfile")
+        if is_dockerfile and rel.parts[:2] != ("infra", "docker"):
+            errors.append(
+                f"Scattered Dockerfile outside infra/docker/: {rel.as_posix()} "
+                "(rules/github-vps-deploy.md #9)"
+            )
+
+    server_df = repo_root / "infra/docker/server.Dockerfile"
+    inference_df = repo_root / "infra/docker/inference.Dockerfile"
+
+    for rel_str, path in (
+        ("infra/docker/server.Dockerfile", server_df),
+        ("infra/docker/inference.Dockerfile", inference_df),
+    ):
+        if not path.is_file() or path.stat().st_size == 0:
+            errors.append(f"Missing or empty centralized Dockerfile: {rel_str}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        errors.extend(_validate_dockerfile_content(rel_str, text))
+        if rel_str.endswith("server.Dockerfile") and "packageManager" not in text:
+            errors.append(
+                f"{rel_str} must derive pnpm version from server/package.json#packageManager"
+            )
+        if rel_str.endswith("inference.Dockerfile") and "requirements.lock" not in text:
+            errors.append(f"{rel_str} must install pinned dependencies from requirements.lock")
+
+    lock_path = repo_root / "inference/requirements.lock"
+    if not lock_path.is_file() or lock_path.stat().st_size == 0:
+        errors.append("Missing or empty pinned Python lockfile: inference/requirements.lock")
+    else:
+        pinned_count = 0
+        for lineno, raw_line in enumerate(
+            lock_path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            pinned_count += 1
+            if "==" not in line:
+                errors.append(
+                    f"inference/requirements.lock:{lineno} must pin an exact == version: {line}"
+                )
+        if pinned_count == 0:
+            errors.append("inference/requirements.lock contains zero pinned dependencies")
+
+    return errors
+
+
+SHARED_THIRD_PARTY_NOTICE_MARKERS = (
+    "AI LEARNING DISCLAIMER",
+    "Gemma 4 E2B IT & Gemma 4 E4B IT",
+    "Apache License, Version 2.0",
+    "kotlinx.coroutines, kotlinx.serialization",
+    "SQLDelight",
+)
+
+
+def verify_third_party_notice_parity(repo_root: Path = REPO_ROOT) -> list[str]:
+    errors: list[str] = []
+    texts: dict[str, str] = {}
+    for rel in THIRD_PARTY_NOTICE_PATHS:
+        path = repo_root / rel
+        if not path.is_file() or path.stat().st_size == 0:
+            errors.append(f"Missing or empty third-party notice file: {rel}")
+            continue
+        texts[rel] = path.read_text(encoding="utf-8")
+
+    for rel, text in texts.items():
+        for marker in SHARED_THIRD_PARTY_NOTICE_MARKERS:
+            if marker not in text:
+                errors.append(
+                    f"THIRD_PARTY_NOTICE.txt missing shared attribution '{marker}': {rel}"
+                )
+
+    root_text = texts.get("THIRD_PARTY_NOTICE.txt")
+    if root_text is not None:
+        for rel in THIRD_PARTY_NOTICE_PATHS[1:]:
+            if rel not in root_text:
+                errors.append(f"Root THIRD_PARTY_NOTICE.txt must reference platform notice: {rel}")
+
+    return errors
+
+
 def verify_deployables(repo_root: Path = REPO_ROOT) -> list[str]:
     errors: list[str] = []
     for rel in REQUIRED_CONTAINERS:
@@ -94,6 +258,22 @@ def verify_deployables(repo_root: Path = REPO_ROOT) -> list[str]:
             for svc in ("inference-worker", "cloud-api", "moments-api", "admin-web"):
                 if svc not in services:
                     errors.append(f"compose.yaml missing service: {svc}")
+            for svc_name, svc_cfg in services.items():
+                if not isinstance(svc_cfg, dict):
+                    continue
+                image = svc_cfg.get("image")
+                if isinstance(image, str) and image.endswith(":latest"):
+                    errors.append(
+                        f"compose.yaml service '{svc_name}' uses mutable :latest image tag: {image}"
+                    )
+                build = svc_cfg.get("build")
+                if isinstance(build, dict):
+                    dockerfile = build.get("dockerfile")
+                    if isinstance(dockerfile, str) and not dockerfile.startswith("infra/docker/"):
+                        errors.append(
+                            f"compose.yaml service '{svc_name}' must build from infra/docker/ "
+                            f"(found: {dockerfile})"
+                        )
             worker = services.get("inference-worker", {})
             if isinstance(worker, dict):
                 if "ports" in worker:
@@ -599,7 +779,10 @@ def check_ios_bundle_and_store_metadata(repo_root: Path = REPO_ROOT) -> list[str
 def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
     return [
         *verify_privacy_manifest(repo_root),
+        *verify_dockerignore(repo_root),
+        *verify_docker_hygiene(repo_root),
         *verify_deployables(repo_root),
+        *verify_third_party_notice_parity(repo_root),
         *verify_release_docs(repo_root),
         *check_ios_bundle_and_store_metadata(repo_root),
     ]

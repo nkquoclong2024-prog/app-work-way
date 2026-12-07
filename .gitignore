@@ -42,3 +42,9 @@ __pycache__/
 .env
 .env.*
 !.env.example
+
+# Mobile release signing keys
+*.jks
+*.keystore
+*.p8
+*.p12

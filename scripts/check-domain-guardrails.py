@@ -6,9 +6,11 @@ Enforces mechanical invariants that linters alone cannot express:
    TypeScript @wordway/contracts types.ts, Python inference contracts.py,
    and SQLDelight CHECK constraints.
 2. GLOSSARY.md mechanical bans (_Avoid_ identifiers, non-ProcessingMode "*Mode"
-   names, and WordCheck strictly excluded from Band).
+   names, and WordCheck strictly excluded from Band) across KMP, Android, iOS
+   Swift, contracts, TypeScript server, and Python inference.
 3. Single canonical enum source of truth inside mobile/shared (GlossaryTypes.kt).
-4. Seam 1 discipline: no *Test.kt file calls internal functions on WordwayCore.
+4. Seam 1 discipline: no *Test.kt file calls internal functions/properties on
+   WordwayCore or its 5 scoped core modules (fail closed on missing paths).
 """
 
 from __future__ import annotations
@@ -20,18 +22,32 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-GLOSSARY_KT = (
-    ROOT
-    / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/contracts/GlossaryTypes.kt"
+GLOSSARY_KT_REL = (
+    "mobile/shared/src/commonMain/kotlin/com/wordway/shared/contracts/GlossaryTypes.kt"
 )
-TS_TYPES = ROOT / "server/packages/contracts/src/types.ts"
-PY_CONTRACTS = ROOT / "inference/src/wordway_inference/contracts.py"
-CLOUD_OPENAPI = ROOT / "contracts/openapi/cloud-v1.yaml"
-MOMENTS_OPENAPI = ROOT / "contracts/openapi/moments-v1.yaml"
-SQL_DIR = ROOT / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db"
-WORDWAY_CORE_KT = (
-    ROOT / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/WordwayCore.kt"
+TS_TYPES_REL = "server/packages/contracts/src/types.ts"
+PY_CONTRACTS_REL = "inference/src/wordway_inference/contracts.py"
+CLOUD_OPENAPI_REL = "contracts/openapi/cloud-v1.yaml"
+MOMENTS_OPENAPI_REL = "contracts/openapi/moments-v1.yaml"
+SQL_DIR_REL = "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db"
+WORDWAY_CORE_KT_REL = "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/WordwayCore.kt"
+
+CORE_PUBLIC_MODULE_FILES = (
+    WORDWAY_CORE_KT_REL,
+    "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/LearnerModule.kt",
+    "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/ModelPacksModule.kt",
+    "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/ask/AskSession.kt",
+    "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/CardsModule.kt",
+    "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/MomentsModule.kt",
 )
+
+GLOSSARY_KT = ROOT / GLOSSARY_KT_REL
+TS_TYPES = ROOT / TS_TYPES_REL
+PY_CONTRACTS = ROOT / PY_CONTRACTS_REL
+CLOUD_OPENAPI = ROOT / CLOUD_OPENAPI_REL
+MOMENTS_OPENAPI = ROOT / MOMENTS_OPENAPI_REL
+SQL_DIR = ROOT / SQL_DIR_REL
+WORDWAY_CORE_KT = ROOT / WORDWAY_CORE_KT_REL
 
 CANONICAL_ENUMS = (
     "LanguageCode",
@@ -113,12 +129,35 @@ def parse_sqldelight_check_in(path: Path, column: str) -> list[str]:
     return re.findall(r"'([^']+)'", match.group(1))
 
 
-def check_enum_parity(errors: list[str]) -> None:
-    kt_enums = parse_kotlin_enums(GLOSSARY_KT)
-    ts_unions = parse_ts_unions(TS_TYPES)
-    py_literals = parse_python_literals(PY_CONTRACTS)
-    cloud_enums = parse_openapi_enums(CLOUD_OPENAPI)
-    moments_enums = parse_openapi_enums(MOMENTS_OPENAPI)
+def check_enum_parity(errors: list[str], repo_root: Path = ROOT) -> None:
+    glossary_kt = repo_root / GLOSSARY_KT_REL
+    ts_types = repo_root / TS_TYPES_REL
+    py_contracts = repo_root / PY_CONTRACTS_REL
+    cloud_openapi = repo_root / CLOUD_OPENAPI_REL
+    moments_openapi = repo_root / MOMENTS_OPENAPI_REL
+    sql_dir = repo_root / SQL_DIR_REL
+
+    missing = [
+        rel
+        for rel, p in (
+            (GLOSSARY_KT_REL, glossary_kt),
+            (TS_TYPES_REL, ts_types),
+            (PY_CONTRACTS_REL, py_contracts),
+            (CLOUD_OPENAPI_REL, cloud_openapi),
+            (MOMENTS_OPENAPI_REL, moments_openapi),
+        )
+        if not p.is_file()
+    ]
+    if missing:
+        for rel in missing:
+            errors.append(f"[enum-parity] Missing required contract source file: {rel}")
+        return
+
+    kt_enums = parse_kotlin_enums(glossary_kt)
+    ts_unions = parse_ts_unions(ts_types)
+    py_literals = parse_python_literals(py_contracts)
+    cloud_enums = parse_openapi_enums(cloud_openapi)
+    moments_enums = parse_openapi_enums(moments_openapi)
 
     for name in CANONICAL_ENUMS:
         if name not in kt_enums:
@@ -163,7 +202,10 @@ def check_enum_parity(errors: list[str]) -> None:
         ("PronunciationAttempts.sq", "band", "Band", False),
     ]
     for filename, column, enum_name, uppercase_sql in sql_checks:
-        sql_path = SQL_DIR / filename
+        sql_path = sql_dir / filename
+        if not sql_path.is_file():
+            errors.append(f"[enum-parity] Missing SQLDelight schema file: {SQL_DIR_REL}/{filename}")
+            continue
         actual = parse_sqldelight_check_in(sql_path, column)
         expected = kt_enums.get(enum_name, [])
         compare_expected = [v.upper() for v in expected] if uppercase_sql else expected
@@ -174,38 +216,66 @@ def check_enum_parity(errors: list[str]) -> None:
             )
 
 
-def check_single_enum_source_in_kmp(errors: list[str]) -> None:
-    common_main = ROOT / "mobile/shared/src/commonMain/kotlin"
+def check_single_enum_source_in_kmp(errors: list[str], repo_root: Path = ROOT) -> None:
+    common_main = repo_root / "mobile/shared/src/commonMain/kotlin"
+    glossary_kt = repo_root / GLOSSARY_KT_REL
+    if not common_main.is_dir():
+        errors.append(
+            "[single-enum-source] Expected KMP source directory missing: "
+            "mobile/shared/src/commonMain/kotlin"
+        )
+        return
+
+    kt_files = sorted(common_main.rglob("*.kt"))
+    if not kt_files:
+        errors.append(
+            "[single-enum-source] Expected KMP source directory contains 0 .kt files: "
+            "mobile/shared/src/commonMain/kotlin"
+        )
+        return
+
     banned_decl = re.compile(
         r"\benum\s+class\s+("
-        + "|".join(list(CANONICAL_ENUMS) + ["TargetLanguage"])
+        + "|".join([*CANONICAL_ENUMS, "TargetLanguage"])
         + r")\b"
     )
-    for kt_file in sorted(common_main.rglob("*.kt")):
-        if kt_file.resolve() == GLOSSARY_KT.resolve():
+    for kt_file in kt_files:
+        if kt_file.resolve() == glossary_kt.resolve():
             continue
         text = kt_file.read_text(encoding="utf-8")
         for m in banned_decl.finditer(text):
-            rel = kt_file.relative_to(ROOT)
+            rel = kt_file.relative_to(repo_root)
             errors.append(
                 f"[single-enum-source] Duplicate `enum class {m.group(1)}` in {rel}; "
                 "import or typealias from com.wordway.shared.contracts.GlossaryTypes"
             )
 
 
-def check_glossary_bans(errors: list[str]) -> None:
+def check_glossary_bans(errors: list[str], repo_root: Path = ROOT) -> None:
+    server_packages_root = repo_root / "server/packages"
+    server_src_dirs = (
+        sorted(p for p in server_packages_root.glob("*/src") if p.is_dir())
+        if server_packages_root.is_dir()
+        else []
+    )
+    if not server_src_dirs:
+        errors.append(
+            "[glossary-ban] Expected server/packages/*/src directories missing or empty"
+        )
+
     scan_roots = [
-        ROOT / "mobile/shared/src/commonMain",
-        ROOT / "mobile/shared/src/jvmMain",
-        ROOT / "mobile/shared/src/androidMain",
-        ROOT / "mobile/shared/src/iosMain",
-        ROOT / "mobile/androidApp/src/main",
-        ROOT / "contracts/schemas",
-        ROOT / "contracts/openapi",
-        *(sorted((ROOT / "server/packages").glob("*/src"))),
-        ROOT / "inference/src",
+        repo_root / "mobile/shared/src/commonMain",
+        repo_root / "mobile/shared/src/jvmMain",
+        repo_root / "mobile/shared/src/androidMain",
+        repo_root / "mobile/shared/src/iosMain",
+        repo_root / "mobile/androidApp/src/main",
+        repo_root / "mobile/iosApp/WordwayApp",
+        repo_root / "contracts/schemas",
+        repo_root / "contracts/openapi",
+        *server_src_dirs,
+        repo_root / "inference/src",
     ]
-    allowed_exts = {".kt", ".sq", ".ts", ".py", ".yaml", ".yml", ".json"}
+    allowed_exts = {".kt", ".sq", ".swift", ".ts", ".py", ".yaml", ".yml", ".json"}
     banned_literals = [
         (
             re.compile(r"\b(?:LanguagePair|languagePair|language_pair)\b"),
@@ -235,14 +305,26 @@ def check_glossary_bans(errors: list[str]) -> None:
     allowed_snake_modes = {"processing_mode", "journal_mode"}
 
     for base in scan_roots:
-        if not base.exists():
+        rel_base = base.relative_to(repo_root).as_posix()
+        if not base.is_dir():
+            errors.append(f"[glossary-ban] Expected scan directory missing: {rel_base}")
             continue
-        for path in sorted(base.rglob("*")):
-            if not path.is_file() or path.suffix not in allowed_exts:
-                continue
-            if "node_modules" in path.parts or "build" in path.parts or ".venv" in path.parts:
-                continue
-            rel = path.relative_to(ROOT)
+        matched_files = [
+            path
+            for path in sorted(base.rglob("*"))
+            if path.is_file()
+            and path.suffix in allowed_exts
+            and "node_modules" not in path.parts
+            and "build" not in path.parts
+            and ".venv" not in path.parts
+        ]
+        if not matched_files:
+            errors.append(
+                f"[glossary-ban] Expected scan directory contains 0 source files: {rel_base}"
+            )
+            continue
+        for path in matched_files:
+            rel = path.relative_to(repo_root)
             lines = path.read_text(encoding="utf-8").splitlines()
             for lineno, line in enumerate(lines, start=1):
                 for pat, reason in banned_literals:
@@ -264,56 +346,103 @@ def check_glossary_bans(errors: list[str]) -> None:
                         )
 
 
-def check_seam1_no_internal_core_test_calls(errors: list[str]) -> None:
-    core_text = WORDWAY_CORE_KT.read_text(encoding="utf-8")
-    internal_funs = re.findall(r"\binternal\s+(?:suspend\s+)?fun\s+(\w+)\s*\(", core_text)
-    internal_props = re.findall(r"\binternal\s+(?:val|var)\s+(\w+)\b", core_text)
-    if not internal_funs and not internal_props:
+def check_seam1_no_internal_core_test_calls(errors: list[str], repo_root: Path = ROOT) -> None:
+    internal_fun_owners: dict[str, set[str]] = {}
+    internal_prop_owners: dict[str, set[str]] = {}
+    fun_decl = re.compile(
+        r"\binternal\s+(?:suspend\s+)?fun\s+(?:[A-Za-z0-9_<>.,\s]+\.)?(\w+)\s*\("
+    )
+    prop_decl = re.compile(
+        r"\binternal\s+(?:val|var)\s+(?:[A-Za-z0-9_<>.,\s]+\.)?(\w+)\b"
+    )
+
+    missing_modules = False
+    for rel_module in CORE_PUBLIC_MODULE_FILES:
+        module_path = repo_root / rel_module
+        if not module_path.is_file():
+            missing_modules = True
+            errors.append(
+                f"[seam1-boundary] Missing expected WordwayCore module file: {rel_module}"
+            )
+            continue
+        module_name = module_path.stem
+        text = module_path.read_text(encoding="utf-8")
+        for sym in fun_decl.findall(text):
+            internal_fun_owners.setdefault(sym, set()).add(module_name)
+        for sym in prop_decl.findall(text):
+            internal_prop_owners.setdefault(sym, set()).add(module_name)
+
+    if not internal_fun_owners and not internal_prop_owners:
+        if not missing_modules:
+            errors.append(
+                "[seam1-boundary] Found 0 internal functions/properties across WordwayCore "
+                "modules; guardrail parser may be stale (fail-closed)"
+            )
         return
-    test_dirs = [
-        ROOT / "mobile/shared/src/commonTest",
-        ROOT / "mobile/shared/src/jvmTest",
-    ]
+
+    test_dirs = (
+        repo_root / "mobile/shared/src/commonTest",
+        repo_root / "mobile/shared/src/jvmTest",
+    )
     fun_pat = (
-        re.compile(r"\.(" + "|".join(re.escape(f) for f in internal_funs) + r")\s*[\(\{]")
-        if internal_funs
+        re.compile(
+            r"\.(" + "|".join(re.escape(f) for f in sorted(internal_fun_owners)) + r")\s*[\(\{]"
+        )
+        if internal_fun_owners
         else None
     )
     prop_pat = (
-        re.compile(r"\.(" + "|".join(re.escape(p) for p in internal_props) + r")\b")
-        if internal_props
+        re.compile(
+            r"\.(" + "|".join(re.escape(p) for p in sorted(internal_prop_owners)) + r")\b"
+        )
+        if internal_prop_owners
         else None
     )
+
     for test_dir in test_dirs:
-        if not test_dir.exists():
+        rel_dir = test_dir.relative_to(repo_root).as_posix()
+        if not test_dir.is_dir():
+            errors.append(f"[seam1-boundary] Expected KMP test directory missing: {rel_dir}")
             continue
-        for kt_file in sorted(test_dir.rglob("*Test.kt")):
-            rel = kt_file.relative_to(ROOT)
+        test_files = sorted(test_dir.rglob("*Test.kt"))
+        if not test_files:
+            errors.append(
+                f"[seam1-boundary] Expected KMP test directory contains 0 *Test.kt files: {rel_dir}"
+            )
+            continue
+        for kt_file in test_files:
+            rel = kt_file.relative_to(repo_root)
             file_lines = kt_file.read_text(encoding="utf-8").splitlines()
             for lineno, line in enumerate(file_lines, start=1):
                 if fun_pat:
-                    m = fun_pat.search(line)
-                    if m:
+                    for m in fun_pat.finditer(line):
+                        sym = m.group(1)
+                        owners = "/".join(sorted(internal_fun_owners[sym]))
                         errors.append(
                             f"[seam1-boundary] {rel}:{lineno}: test calls internal "
-                            f"WordwayCore.{m.group(1)}(); drive Seam 1 tests through public APIs"
+                            f"{owners}.{sym}(); drive Seam 1 tests through public APIs"
                         )
                 if prop_pat:
-                    m = prop_pat.search(line)
-                    if m:
+                    for m in prop_pat.finditer(line):
+                        sym = m.group(1)
+                        owners = "/".join(sorted(internal_prop_owners[sym]))
                         errors.append(
                             f"[seam1-boundary] {rel}:{lineno}: test accesses internal "
-                            f"WordwayCore.{m.group(1)}; drive Seam 1 tests through public APIs"
+                            f"{owners}.{sym}; drive Seam 1 tests through public APIs"
                         )
+
+
+def run_all_checks(repo_root: Path = ROOT) -> list[str]:
+    errors: list[str] = []
+    check_enum_parity(errors, repo_root=repo_root)
+    check_single_enum_source_in_kmp(errors, repo_root=repo_root)
+    check_glossary_bans(errors, repo_root=repo_root)
+    check_seam1_no_internal_core_test_calls(errors, repo_root=repo_root)
+    return errors
 
 
 def main() -> int:
-    errors: list[str] = []
-    check_enum_parity(errors)
-    check_single_enum_source_in_kmp(errors)
-    check_glossary_bans(errors)
-    check_seam1_no_internal_core_test_calls(errors)
-
+    errors = run_all_checks(ROOT)
     if errors:
         print("Domain & contract guardrail violations found:", file=sys.stderr)
         for err in errors:
@@ -322,7 +451,8 @@ def main() -> int:
 
     print(
         f"Domain guardrails passed: {len(CANONICAL_ENUMS)} canonical enums aligned across "
-        "KMP/OpenAPI/TS/Python/SQLDelight, GLOSSARY bans clean, Seam 1 public-API boundary intact."
+        "KMP/OpenAPI/TS/Python/SQLDelight, GLOSSARY bans clean (incl. iOS Swift), "
+        "Seam 1 public-API boundary intact across all 6 core modules."
     )
     return 0
 

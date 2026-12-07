@@ -5,26 +5,55 @@ set -euo pipefail
 #   git config core.hooksPath .githooks
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
+
+# Reject staged gitlinks (mode 160000) such as accidentally nested git worktrees (rules/general.md #20).
+GITLINKS="$(git diff --cached --raw | awk '$2 == "160000" { sub(/^[^\t]*\t/, ""); print }')"
+if [[ -n "$GITLINKS" ]]; then
+  echo "ERROR: Refusing commit containing staged mode 160000 gitlink(s):" >&2
+  printf '  - %s\n' "$GITLINKS" >&2
+  echo "Keep git worktrees outside the repository tree and unstage the nested directory." >&2
+  exit 1
+fi
+
 STAGED="$(git diff --cached --name-only --diff-filter=ACMR)"
 
 if [[ -z "$STAGED" ]]; then
   exit 0
 fi
 
-if [[ -x "$ROOT_DIR/inference/.venv/bin/python" ]]; then
-  "$ROOT_DIR/inference/.venv/bin/python" "$ROOT_DIR/scripts/check-domain-guardrails.py"
+VENV_PY="$ROOT_DIR/inference/.venv/bin/python"
+VENV_RUFF="$ROOT_DIR/inference/.venv/bin/ruff"
+
+if printf '%s\n' "$STAGED" | grep -qE '^(inference/|scripts/.*\.py$|contracts/|mobile/|server/)'; then
+  if [[ ! -x "$VENV_PY" ]]; then
+    echo "ERROR: Required Python toolchain missing at $VENV_PY (fail-closed)." >&2
+    echo "Bootstrap inference/.venv via ./scripts/check.sh before committing Python/contract/domain changes." >&2
+    exit 1
+  fi
+  "$VENV_PY" "$ROOT_DIR/scripts/check-domain-guardrails.py"
 fi
 
 if printf '%s\n' "$STAGED" | grep -q '^mobile/'; then
+  if [[ ! -x "$ROOT_DIR/mobile/gradlew" ]]; then
+    echo "ERROR: Required Gradle wrapper missing at $ROOT_DIR/mobile/gradlew (fail-closed)." >&2
+    exit 1
+  fi
   (cd "$ROOT_DIR/mobile" && ./gradlew :shared:ktlintCheck :androidApp:ktlintCheck --warning-mode=summary)
 fi
 
 if printf '%s\n' "$STAGED" | grep -q '^server/'; then
+  if ! command -v pnpm >/dev/null 2>&1; then
+    echo "ERROR: Required pnpm toolchain not found in PATH (fail-closed)." >&2
+    exit 1
+  fi
   pnpm --dir "$ROOT_DIR/server" run lint
 fi
 
-if printf '%s\n' "$STAGED" | grep -q '^inference/'; then
-  if [[ -x "$ROOT_DIR/inference/.venv/bin/ruff" ]]; then
-    (cd "$ROOT_DIR/inference" && .venv/bin/ruff check .)
+if printf '%s\n' "$STAGED" | grep -qE '^(inference/|scripts/.*\.py$)'; then
+  if [[ ! -x "$VENV_RUFF" ]]; then
+    echo "ERROR: Required Ruff linter missing at $VENV_RUFF (fail-closed)." >&2
+    echo "Bootstrap inference/.venv via ./scripts/check.sh before committing Python changes." >&2
+    exit 1
   fi
+  (cd "$ROOT_DIR/inference" && "$VENV_RUFF" check . "$ROOT_DIR/scripts")
 fi
