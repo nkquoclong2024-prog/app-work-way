@@ -3,7 +3,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
 import { CloudService } from "@wordway/cloud";
 import { MomentsService } from "@wordway/moments";
-import { createAdminWebServer } from "../src/index.js";
+import {
+  createAdminWebServer,
+  renderAdminDashboardHtml,
+  renderModerationDashboardHtml,
+} from "../src/index.js";
 
 const ADMIN_TOKEN = "internal-admin-sso-token";
 const MODERATOR_TOKEN = "internal-mod-sso-token";
@@ -21,6 +25,7 @@ describe("@wordway/admin-web internal Cloud Ops console (F-42)", () => {
   async function startAdminServer(options?: {
     cloudService?: CloudService;
     momentsService?: MomentsService;
+    clock?: () => Date;
   }): Promise<{ baseUrl: string; cloudService: CloudService }> {
     const cloudService =
       options?.cloudService ??
@@ -31,7 +36,11 @@ describe("@wordway/admin-web internal Cloud Ops console (F-42)", () => {
         }),
         clock: () => new Date("2026-12-05T09:00:00Z"),
       });
-    const server = createAdminWebServer(cloudService, options?.momentsService);
+    const server = createAdminWebServer(
+      cloudService,
+      options?.momentsService,
+      options?.clock ? { clock: options.clock } : undefined,
+    );
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const addr = server.address() as AddressInfo;
     openServers.push({
@@ -214,5 +223,161 @@ describe("@wordway/admin-web internal Cloud Ops console (F-42)", () => {
     expect(suspendRes.status).toBe(413);
     const suspendBody = (await suspendRes.json()) as { code: string; message: string };
     expect(suspendBody.code).toBe("PAYLOAD_TOO_LARGE");
+  });
+
+  it("sets strict HTML security headers, escapes single quotes, adds responsive viewport and accessible table markup, and computes ICT default date windows", async () => {
+    const seenRanges: Array<{ fromDate: string; toDate: string }> = [];
+    const cloudService = new CloudService({
+      adminAuthVerifier: createStaticStaffBearerVerifier({
+        [ADMIN_TOKEN]: { subject: "ops@wordway.app", role: "ADMIN" },
+      }),
+      clock: () => new Date("2026-12-05T18:30:00Z"),
+    });
+    const origGetMetrics = cloudService.getAdminMetrics.bind(cloudService);
+    cloudService.getAdminMetrics = async (auth, query) => {
+      seenRanges.push({ fromDate: query.fromDate, toDate: query.toDate });
+      return origGetMetrics(auth, query);
+    };
+
+    const momentsService = new MomentsService({
+      moderatorAuthVerifier: createStaticStaffBearerVerifier({
+        [MODERATOR_TOKEN]: { subject: "mod@wordway.app", role: "MODERATOR" },
+      }),
+      clock: () => new Date("2026-12-05T18:30:00Z"),
+    });
+
+    // 2026-12-05T18:30:00Z is 2026-12-06 01:30 in Asia/Ho_Chi_Minh (UTC+7)!
+    const { baseUrl } = await startAdminServer({
+      cloudService,
+      momentsService,
+      clock: () => new Date("2026-12-05T18:30:00Z"),
+    });
+
+    const adminRes = await fetch(`${baseUrl}/admin`, {
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+    });
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; frame-ancestors 'none'",
+    );
+    expect(adminRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(adminRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(seenRanges[0]?.toDate).toBe("2026-12-06");
+
+    const adminHtml = await adminRes.text();
+    expect(adminHtml).toContain('<meta name="viewport" content="width=device-width, initial-scale=1" />');
+    expect(adminHtml).toContain("<caption>");
+    expect(adminHtml).toContain('<th scope="col">Date</th>');
+    expect(adminHtml).not.toMatch(/<th>/);
+
+    const modRes = await fetch(`${baseUrl}/moderation`, {
+      headers: { authorization: `Bearer ${MODERATOR_TOKEN}` },
+    });
+    expect(modRes.status).toBe(200);
+    expect(modRes.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; frame-ancestors 'none'",
+    );
+    expect(modRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(modRes.headers.get("x-content-type-options")).toBe("nosniff");
+
+    const modHtml = await modRes.text();
+    expect(modHtml).toContain('<meta name="viewport" content="width=device-width, initial-scale=1" />');
+    expect(modHtml).toContain("<caption>");
+    expect(modHtml).toContain('<th scope="col">Case ID</th>');
+    expect(modHtml).not.toMatch(/<th>/);
+
+    // Verify single quotes are escaped as &#39; in both HTML renderers.
+    const xssAdminHtml = renderAdminDashboardHtml(
+      {
+        ...cloudService.getCurrentRuntimeConfig(),
+        config: {
+          ...cloudService.getCurrentRuntimeConfig().config,
+          min_app_version: "1.0.0' onclick='alert(1)",
+        },
+      },
+      { buckets: [] },
+    );
+    expect(xssAdminHtml).toContain("1.0.0&#39; onclick=&#39;alert(1)");
+    expect(xssAdminHtml).not.toContain("'alert(1)");
+
+    const xssModHtml = renderModerationDashboardHtml(
+      { items: [], has_more: false },
+      [
+        {
+          audit_id: "a1",
+          recorded_at_utc: "2026-12-05T18:30:00Z",
+          moderator_subject: "mod's@wordway.app",
+          action: "MODERATION_DECISION",
+          target_id: "t1",
+          detail: "l'eau",
+          audit_notes: "check 'quoted' note",
+        },
+      ],
+      new Map(),
+    );
+    expect(xssModHtml).toContain("mod&#39;s@wordway.app");
+    expect(xssModHtml).toContain("l&#39;eau");
+    expect(xssModHtml).toContain("check &#39;quoted&#39; note");
+  });
+
+  it("probes Cloud Redis and Moments DB readiness on GET /readyz (503 when either dependency is unhealthy, /healthz stays 200)", async () => {
+    let cloudHealthy = true;
+    let momentsHealthy = true;
+
+    const cloudService = new CloudService({
+      adminAuthVerifier: createStaticStaffBearerVerifier({
+        [ADMIN_TOKEN]: { subject: "ops@wordway.app", role: "ADMIN" },
+      }),
+    });
+    cloudService.pingStateStore = async () => cloudHealthy;
+
+    const momentsService = new MomentsService({
+      moderatorAuthVerifier: createStaticStaffBearerVerifier({
+        [MODERATOR_TOKEN]: { subject: "mod@wordway.app", role: "MODERATOR" },
+      }),
+    }) as MomentsService & { pingRepository?: () => Promise<boolean> };
+    momentsService.pingRepository = async () => momentsHealthy;
+
+    const { baseUrl } = await startAdminServer({ cloudService, momentsService });
+
+    // Both healthy -> 200 ready
+    const readyOk = await fetch(`${baseUrl}/readyz`);
+    expect(readyOk.status).toBe(200);
+    expect(await readyOk.json()).toMatchObject({
+      status: "ready",
+      service: "wordway-admin-web",
+      checks: { cloud_redis: true, moments_db: true },
+    });
+
+    // Cloud Redis down -> /readyz 503, /healthz still 200
+    cloudHealthy = false;
+    const cloudDown = await fetch(`${baseUrl}/readyz`);
+    expect(cloudDown.status).toBe(503);
+    expect(await cloudDown.json()).toMatchObject({
+      status: "not_ready",
+      checks: { cloud_redis: false, moments_db: true },
+    });
+    expect((await fetch(`${baseUrl}/healthz`)).status).toBe(200);
+
+    // Moments DB down -> /readyz 503
+    cloudHealthy = true;
+    momentsHealthy = false;
+    const momentsDown = await fetch(`${baseUrl}/readyz`);
+    expect(momentsDown.status).toBe(503);
+    expect(await momentsDown.json()).toMatchObject({
+      status: "not_ready",
+      checks: { cloud_redis: true, moments_db: false },
+    });
+
+    // Moments DB throws -> /readyz 503 (never 500)
+    momentsService.pingRepository = async () => {
+      throw new Error("PG connection lost");
+    };
+    const momentsThrow = await fetch(`${baseUrl}/readyz`);
+    expect(momentsThrow.status).toBe(503);
+    expect(await momentsThrow.json()).toMatchObject({
+      status: "not_ready",
+      checks: { cloud_redis: true, moments_db: false },
+    });
   });
 });

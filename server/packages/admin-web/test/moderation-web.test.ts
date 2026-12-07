@@ -2,13 +2,12 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { CloudService } from "@wordway/cloud";
 import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
-import {
-  InMemoryMomentsRepository,
-  MomentsService,
-  type AuthSessionResponse,
-  type MediaUploadResponse,
-  type ModerationCaseListResponse,
-  type MomentSummary,
+import { InMemoryMomentsRepository, MomentsService } from "@wordway/moments";
+import type {
+  AuthSessionResponse,
+  MediaUploadResponse,
+  ModerationCaseListResponse,
+  MomentSummary,
 } from "@wordway/moments";
 import { createAdminWebServer } from "../src/index.js";
 

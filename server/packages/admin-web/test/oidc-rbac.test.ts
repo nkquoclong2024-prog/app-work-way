@@ -2,11 +2,11 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { CloudService } from "@wordway/cloud";
-import {
-  MomentsService,
-  type AuthSessionResponse,
-  type MediaUploadResponse,
-  type MomentSummary,
+import { MomentsService } from "@wordway/moments";
+import type {
+  AuthSessionResponse,
+  MediaUploadResponse,
+  MomentSummary,
 } from "@wordway/moments";
 import { OidcJwksStaffAuthVerifier } from "@wordway/server-auth";
 import { createAdminWebServer } from "../src/index.js";

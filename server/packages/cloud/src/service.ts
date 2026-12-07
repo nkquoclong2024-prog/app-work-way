@@ -2,31 +2,27 @@ import { randomUUID } from "node:crypto";
 import type {
   LanguageCode,
   Level,
+  ModelPackTier,
+  ProcessingMode,
   PronunciationAssessmentContract,
   TargetLanguageCode,
 } from "@wordway/contracts";
 import {
   CloudInferenceError,
-  createDeterministicMultilingualBackend,
+  createDeterministicBackend,
   purgeMediaBuffers,
-  type CloudInferenceBackend,
 } from "./inference.js";
-import {
-  createStaticStaffBearerVerifier,
-  isValidUuid,
-  type StaffAuthVerifier,
-} from "@wordway/server-auth";
-import {
-  compareSemver,
-  createHmacAttestationVerifier,
-  isValidSemver,
-  type AppAttestationVerifier,
-  type AttestationVerificationContext,
+import type { CloudInferenceBackend } from "./inference.js";
+import { isValidUuid } from "@wordway/server-auth";
+import type { StaffAuthVerifier } from "@wordway/server-auth";
+import { compareSemver, isValidSemver } from "./security.js";
+import type {
+  AppAttestationVerifier,
+  AttestationVerificationContext,
+  AttestationVerificationResult,
 } from "./security.js";
-import {
-  InMemoryCloudStateStore,
-  type CloudStateStore,
-} from "./state-store.js";
+import { InMemoryCloudStateStore } from "./state-store.js";
+import type { CloudStateStore } from "./state-store.js";
 import type {
   AdminMetricBucket,
   AdminMetricsResponse,
@@ -40,7 +36,10 @@ import type {
   CloudErrorResponse,
   FeedbackAcceptedResponse,
   FeedbackRequest,
+  FeedbackType,
   MetricsEndpointName,
+  ModelPackManifest,
+  PlatformDeviceTierThreshold,
 } from "./types.js";
 
 export interface DeviceHeaders {
@@ -50,6 +49,11 @@ export interface DeviceHeaders {
   readonly attestationPlatform?: string;
   readonly idempotencyKey?: string;
   readonly clientIp?: string;
+}
+
+export interface AskExecutionOptions {
+  readonly signal?: AbortSignal;
+  readonly preAuthorized?: boolean;
 }
 
 export interface ServiceResult<T> {
@@ -92,6 +96,18 @@ const DEFAULT_RATE_LIMITS: CloudRateLimitConfig = {
 
 const DEFAULT_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
 const MAX_IN_MEMORY_BUFFER_ENTRIES = 2_000;
+
+const FAIL_CLOSED_ATTESTATION_VERIFIER: AppAttestationVerifier = {
+  verify(): AttestationVerificationResult {
+    return { valid: false, reason: "App attestation verifier is not configured." };
+  },
+};
+
+const FAIL_CLOSED_ADMIN_VERIFIER: StaffAuthVerifier = {
+  verify(): null {
+    return null;
+  },
+};
 
 const DEFAULT_RUNTIME_CONFIG: AdminRuntimeConfig = {
   default_daily_asks: 30,
@@ -169,14 +185,9 @@ export class CloudService {
   }> = [];
 
   constructor(options: CloudServiceOptions = {}) {
-    this.attestationVerifier =
-      options.attestationVerifier ?? createHmacAttestationVerifier("wordway-dev-attestation-secret");
-    this.adminAuthVerifier =
-      options.adminAuthVerifier ??
-      createStaticStaffBearerVerifier({
-        "admin-dev-token": { subject: "admin@wordway.local", role: "ADMIN" },
-      });
-    this.backend = options.backend ?? createDeterministicMultilingualBackend();
+    this.attestationVerifier = options.attestationVerifier ?? FAIL_CLOSED_ATTESTATION_VERIFIER;
+    this.adminAuthVerifier = options.adminAuthVerifier ?? FAIL_CLOSED_ADMIN_VERIFIER;
+    this.backend = options.backend ?? createDeterministicBackend();
     this.stateStore = options.stateStore ?? new InMemoryCloudStateStore();
     this.rateLimits = {
       perIpLimit: options.rateLimits?.perIpLimit ?? DEFAULT_RATE_LIMITS.perIpLimit,
@@ -218,10 +229,6 @@ export class CloudService {
     await this.stateStore.close();
   }
 
-  getStoredFeedbackCount(): number {
-    return this.storedFeedback.length;
-  }
-
   getStoredFeedbackSnapshot() {
     return [...this.storedFeedback];
   }
@@ -252,18 +259,35 @@ export class CloudService {
     };
   }
 
+  async authorizeDeviceRequest(
+    headers: Partial<DeviceHeaders>,
+    requireIdempotencyKey: boolean,
+    endpoint?: MetricsEndpointName,
+  ): Promise<ServiceResult<never> | null> {
+    const startMs = Date.now();
+    const activeConfig = (await this.loadRuntimeConfig()).config;
+    const authErr = await this.validateDeviceHeaders(headers, requireIdempotencyKey, activeConfig);
+    if (authErr && endpoint) {
+      this.recordMetric(endpoint, "gateway", headers.appVersion ?? null, Date.now() - startMs, true, 0);
+    }
+    return authErr;
+  }
+
   async handleAsk(
     headers: Partial<DeviceHeaders>,
     input: Omit<CloudAskJobInput, "signal">,
     payloadBytes: number,
+    options: AskExecutionOptions = {},
   ): Promise<ServiceResult<CloudAskJobResult>> {
     const startMs = Date.now();
     try {
       const activeConfig = (await this.loadRuntimeConfig()).config;
-      const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
-      if (authErr) {
-        this.recordMetric("/asks", "gateway", headers.appVersion ?? null, Date.now() - startMs, true, 0);
-        return authErr;
+      if (!options.preAuthorized) {
+        const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
+        if (authErr) {
+          this.recordMetric("/asks", "gateway", headers.appVersion ?? null, Date.now() - startMs, true, 0);
+          return authErr;
+        }
       }
 
       if (payloadBytes > activeConfig.max_request_bytes) {
@@ -299,12 +323,19 @@ export class CloudService {
         );
       }
 
+      const inFlightKey = `${deviceId}:${input.askId}`;
       const abortController = new AbortController();
-      this.inFlightAsks.set(input.askId, abortController);
+      const combinedSignal = options.signal
+        ? AbortSignal.any([abortController.signal, options.signal])
+        : abortController.signal;
+      this.inFlightAsks.set(inFlightKey, abortController);
       try {
+        if (combinedSignal.aborted) {
+          throw new CloudInferenceError(499, "SERVICE_UNAVAILABLE", "Ask cancelled before inference");
+        }
         const result = await this.backend.runAsk({
           ...input,
-          signal: abortController.signal,
+          signal: combinedSignal,
         });
         await this.stateStore.setIdempotentAsk(
           idempotencyKey,
@@ -329,7 +360,7 @@ export class CloudService {
         }
         return errorResult(503, "SERVICE_UNAVAILABLE", "GPU inference worker unavailable.", null, 15);
       } finally {
-        this.inFlightAsks.delete(input.askId);
+        this.inFlightAsks.delete(inFlightKey);
       }
     } finally {
       purgeMediaBuffers(input.photoBuffer, input.audioBuffer);
@@ -349,17 +380,35 @@ export class CloudService {
     if (!trimmedAskId) {
       return errorResult(400, "BAD_REQUEST", "askId path parameter is required.");
     }
-    const controller = this.inFlightAsks.get(trimmedAskId);
-    const wasInFlight = controller !== undefined;
+    const deviceId = (headers.deviceId ?? "").trim().toLowerCase();
+    const ownKey = `${deviceId}:${trimmedAskId}`;
+    const controller = this.inFlightAsks.get(ownKey);
     if (controller) {
       controller.abort();
-      this.inFlightAsks.delete(trimmedAskId);
+      this.inFlightAsks.delete(ownKey);
+      return {
+        statusCode: 200,
+        body: {
+          ask_id: trimmedAskId,
+          cancelled: true,
+          media_purged: true,
+          purged_at_utc: this.clock().toISOString(),
+        },
+      };
     }
+
+    const ownedByOtherDevice = [...this.inFlightAsks.keys()].some(
+      (key) => key !== ownKey && key.endsWith(`:${trimmedAskId}`),
+    );
+    if (ownedByOtherDevice) {
+      return errorResult(404, "BAD_REQUEST", "In-flight Ask not found for this device.");
+    }
+
     return {
       statusCode: 200,
       body: {
         ask_id: trimmedAskId,
-        cancelled: wasInFlight,
+        cancelled: false,
         media_purged: true,
         purged_at_utc: this.clock().toISOString(),
       },
@@ -374,21 +423,24 @@ export class CloudService {
       readonly nativeLanguage: LanguageCode;
       readonly audioBuffer: Buffer;
     },
+    options: AskExecutionOptions = {},
   ): Promise<ServiceResult<PronunciationAssessmentContract>> {
     const startMs = Date.now();
     try {
       const activeConfig = (await this.loadRuntimeConfig()).config;
-      const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
-      if (authErr) {
-        this.recordMetric(
-          "/pronunciation-assessments",
-          "gateway",
-          headers.appVersion ?? null,
-          Date.now() - startMs,
-          true,
-          0,
-        );
-        return authErr;
+      if (!options.preAuthorized) {
+        const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
+        if (authErr) {
+          this.recordMetric(
+            "/pronunciation-assessments",
+            "gateway",
+            headers.appVersion ?? null,
+            Date.now() - startMs,
+            true,
+            0,
+          );
+          return authErr;
+        }
       }
 
       if (!input.referenceTerm.trim()) {
@@ -423,7 +475,10 @@ export class CloudService {
       }
 
       try {
-        const result = await this.backend.runPronunciationAssessment(input);
+        const result = await this.backend.runPronunciationAssessment({
+          ...input,
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
         await this.stateStore.setIdempotentPam(
           idempotencyKey,
           result.assessment,
@@ -461,13 +516,26 @@ export class CloudService {
 
   async submitFeedback(
     headers: Partial<DeviceHeaders>,
-    payload: FeedbackRequest,
+    rawPayload: unknown,
   ): Promise<ServiceResult<FeedbackAcceptedResponse>> {
     const startMs = Date.now();
     const activeConfig = (await this.loadRuntimeConfig()).config;
     const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
     if (authErr) {
       return authErr;
+    }
+
+    const payload = parseFeedbackPayload(rawPayload);
+    if (!payload) {
+      return errorResult(400, "BAD_REQUEST", "Invalid FeedbackRequest payload.");
+    }
+
+    const now = this.clock();
+    const deviceId = (headers.deviceId ?? "").trim().toLowerCase();
+    const idempotencyKey = `${deviceId}:${(headers.idempotencyKey ?? "").trim()}`;
+    const cached = await this.stateStore.getIdempotentFeedback(idempotencyKey, now);
+    if (cached) {
+      return { statusCode: 202, body: cached };
     }
 
     const feedbackId = `fb-${randomUUID()}`;
@@ -491,45 +559,61 @@ export class CloudService {
       this.storedFeedback.splice(0, this.storedFeedback.length - MAX_IN_MEMORY_BUFFER_ENTRIES);
     }
 
+    const response: FeedbackAcceptedResponse = {
+      feedback_id: feedbackId,
+      accepted: true,
+    };
+    await this.stateStore.setIdempotentFeedback(
+      idempotencyKey,
+      response,
+      this.idempotencyTtlSeconds,
+      now,
+    );
+
     this.recordMetric("/feedback", payload.model_version, headers.appVersion ?? null, Date.now() - startMs, false, 0);
     return {
       statusCode: 202,
-      body: {
-        feedback_id: feedbackId,
-        accepted: true,
-      },
+      body: response,
     };
   }
 
   async updateAdminRuntimeConfig(
     authorizationHeader: string | undefined,
     idempotencyKey: string | undefined,
-    update: AdminRuntimeConfig,
+    rawUpdate: unknown,
   ): Promise<ServiceResult<AdminRuntimeConfigResponse>> {
     const adminErr = await this.validateAdminAuth(authorizationHeader);
     if (adminErr) return adminErr;
 
-    if (!idempotencyKey || idempotencyKey.trim().length < 8) {
-      return errorResult(400, "BAD_REQUEST", "Valid Idempotency-Key header (>= 8 chars) is required.");
+    const trimmedKey = idempotencyKey?.trim() ?? "";
+    if (trimmedKey.length < 8 || trimmedKey.length > 128) {
+      return errorResult(400, "BAD_REQUEST", "Valid Idempotency-Key header (8..128 chars) is required.");
     }
-    if (
-      update.default_daily_asks < 1 ||
-      update.first_day_bonus_asks < 0 ||
-      update.default_daily_pam < 1 ||
-      update.max_request_bytes < 1024 ||
-      !isValidSemver(update.min_app_version) ||
-      !isValidSemver(update.min_api_version)
-    ) {
+
+    const update = parseAdminRuntimeConfig(rawUpdate);
+    if (!update) {
       return errorResult(400, "BAD_REQUEST", "Invalid AdminRuntimeConfigUpdateRequest values.");
     }
 
+    const now = this.clock();
+    const cached = await this.stateStore.getIdempotentAdminConfig(trimmedKey, now);
+    if (cached) {
+      return { statusCode: 200, body: cached };
+    }
+
     const updated: AdminRuntimeConfigResponse = {
-      updated_at_utc: this.clock().toISOString(),
+      updated_at_utc: now.toISOString(),
       config: update,
     };
     this.runtimeConfig = updated.config;
     this.configUpdatedAtUtc = updated.updated_at_utc;
     await this.stateStore.setRuntimeConfig(updated);
+    await this.stateStore.setIdempotentAdminConfig(
+      trimmedKey,
+      updated,
+      this.idempotencyTtlSeconds,
+      now,
+    );
     return {
       statusCode: 200,
       body: updated,
@@ -755,4 +839,267 @@ export function isValidLanguageCode(value: string): value is LanguageCode {
 
 export function isValidLevel(value: string): value is Level {
   return value === "A1" || value === "A2" || value === "B1" || value === "B2" || value === "C1";
+}
+
+const FEEDBACK_ALLOWED_KEYS = new Set([
+  "feedback_type",
+  "helpful",
+  "reason_code",
+  "model_version",
+  "target_language",
+  "processing_mode",
+  "include_content_consent",
+  "optional_comment",
+]);
+
+const ADMIN_CONFIG_ALLOWED_KEYS = new Set([
+  "default_daily_asks",
+  "first_day_bonus_asks",
+  "default_daily_pam",
+  "min_api_version",
+  "min_app_version",
+  "max_request_bytes",
+  "device_tier_thresholds",
+  "model_packs",
+]);
+
+const PLATFORM_THRESHOLD_KEYS = new Set([
+  "tier_a_min_ram_gb",
+  "tier_b_min_ram_gb",
+  "min_free_storage_mb",
+]);
+
+const MODEL_PACK_KEYS = new Set([
+  "id",
+  "tier",
+  "target_language",
+  "version",
+  "size_bytes",
+  "checksum_sha256",
+  "download_url",
+]);
+
+const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasOnlyAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  return Object.keys(obj).every((k) => allowed.has(k));
+}
+
+function isValidHttpUri(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function parseFeedbackType(value: unknown): FeedbackType | null {
+  return value === "RESPONSE_HELPFUL" ||
+    value === "RESPONSE_REPORT" ||
+    value === "PRONUNCIATION_DISPUTE"
+    ? value
+    : null;
+}
+
+function parseProcessingMode(value: unknown): ProcessingMode | null {
+  return value === "OFFLINE" || value === "CLOUD" ? value : null;
+}
+
+function parseModelPackTier(value: unknown): ModelPackTier | null {
+  return value === "CORE_OFFLINE" ||
+    value === "TARGET_LANGUAGE" ||
+    value === "PRONUNCIATION_PAM"
+    ? value
+    : null;
+}
+
+function parseFeedbackPayload(raw: unknown): FeedbackRequest | null {
+  if (!isPlainRecord(raw) || !hasOnlyAllowedKeys(raw, FEEDBACK_ALLOWED_KEYS)) {
+    return null;
+  }
+  const feedbackType = parseFeedbackType(raw["feedback_type"]);
+  const modelVersion = raw["model_version"];
+  const targetLanguage = raw["target_language"];
+  const processingMode = parseProcessingMode(raw["processing_mode"]);
+  const includeContentConsent = raw["include_content_consent"];
+  const helpful = raw["helpful"];
+  const reasonCode = raw["reason_code"];
+  const optionalComment = raw["optional_comment"];
+
+  if (
+    !feedbackType ||
+    typeof modelVersion !== "string" ||
+    modelVersion.trim().length === 0 ||
+    typeof targetLanguage !== "string" ||
+    !isValidTargetLanguage(targetLanguage) ||
+    !processingMode ||
+    typeof includeContentConsent !== "boolean"
+  ) {
+    return null;
+  }
+  if (helpful !== undefined && helpful !== null && typeof helpful !== "boolean") {
+    return null;
+  }
+  if (reasonCode !== undefined && reasonCode !== null && typeof reasonCode !== "string") {
+    return null;
+  }
+  if (
+    optionalComment !== undefined &&
+    optionalComment !== null &&
+    (typeof optionalComment !== "string" || optionalComment.length > 500)
+  ) {
+    return null;
+  }
+
+  return {
+    feedback_type: feedbackType,
+    model_version: modelVersion,
+    target_language: targetLanguage,
+    processing_mode: processingMode,
+    include_content_consent: includeContentConsent,
+    ...(helpful !== undefined ? { helpful } : {}),
+    ...(reasonCode !== undefined ? { reason_code: reasonCode } : {}),
+    ...(optionalComment !== undefined ? { optional_comment: optionalComment } : {}),
+  };
+}
+
+function parsePlatformThreshold(raw: unknown): PlatformDeviceTierThreshold | null {
+  if (!isPlainRecord(raw) || !hasOnlyAllowedKeys(raw, PLATFORM_THRESHOLD_KEYS)) {
+    return null;
+  }
+  const tierA = raw["tier_a_min_ram_gb"];
+  const tierB = raw["tier_b_min_ram_gb"];
+  const minStorage = raw["min_free_storage_mb"];
+  if (
+    typeof tierA !== "number" ||
+    !Number.isFinite(tierA) ||
+    tierA <= 0 ||
+    typeof tierB !== "number" ||
+    !Number.isFinite(tierB) ||
+    tierB <= 0 ||
+    typeof minStorage !== "number" ||
+    !Number.isInteger(minStorage) ||
+    minStorage < 512
+  ) {
+    return null;
+  }
+  return {
+    tier_a_min_ram_gb: tierA,
+    tier_b_min_ram_gb: tierB,
+    min_free_storage_mb: minStorage,
+  };
+}
+
+function parseModelPackManifest(raw: unknown): ModelPackManifest | null {
+  if (!isPlainRecord(raw) || !hasOnlyAllowedKeys(raw, MODEL_PACK_KEYS)) {
+    return null;
+  }
+  const id = raw["id"];
+  const tier = parseModelPackTier(raw["tier"]);
+  const targetLangRaw = raw["target_language"];
+  const version = raw["version"];
+  const sizeBytes = raw["size_bytes"];
+  const checksum = raw["checksum_sha256"];
+  const downloadUrl = raw["download_url"];
+  if (
+    typeof id !== "string" ||
+    id.trim().length === 0 ||
+    !tier ||
+    typeof version !== "string" ||
+    version.trim().length === 0 ||
+    typeof sizeBytes !== "number" ||
+    !Number.isInteger(sizeBytes) ||
+    sizeBytes < 1 ||
+    typeof checksum !== "string" ||
+    !SHA256_HEX_REGEX.test(checksum) ||
+    typeof downloadUrl !== "string" ||
+    !isValidHttpUri(downloadUrl)
+  ) {
+    return null;
+  }
+  let targetLanguage: TargetLanguageCode | null = null;
+  if (targetLangRaw !== undefined && targetLangRaw !== null) {
+    if (typeof targetLangRaw !== "string" || !isValidTargetLanguage(targetLangRaw)) {
+      return null;
+    }
+    targetLanguage = targetLangRaw;
+  }
+  return {
+    id,
+    tier,
+    target_language: targetLanguage,
+    version,
+    size_bytes: sizeBytes,
+    checksum_sha256: checksum,
+    download_url: downloadUrl,
+  };
+}
+
+function parseAdminRuntimeConfig(raw: unknown): AdminRuntimeConfig | null {
+  if (!isPlainRecord(raw) || !hasOnlyAllowedKeys(raw, ADMIN_CONFIG_ALLOWED_KEYS)) {
+    return null;
+  }
+  const dailyAsks = raw["default_daily_asks"];
+  const bonusAsks = raw["first_day_bonus_asks"];
+  const dailyPam = raw["default_daily_pam"];
+  const minApi = raw["min_api_version"];
+  const minApp = raw["min_app_version"];
+  const maxBytes = raw["max_request_bytes"];
+  const thresholds = raw["device_tier_thresholds"];
+  const packsRaw = raw["model_packs"];
+
+  if (
+    typeof dailyAsks !== "number" ||
+    !Number.isInteger(dailyAsks) ||
+    dailyAsks < 1 ||
+    typeof bonusAsks !== "number" ||
+    !Number.isInteger(bonusAsks) ||
+    bonusAsks < 0 ||
+    typeof dailyPam !== "number" ||
+    !Number.isInteger(dailyPam) ||
+    dailyPam < 1 ||
+    typeof minApi !== "string" ||
+    !isValidSemver(minApi) ||
+    typeof minApp !== "string" ||
+    !isValidSemver(minApp) ||
+    typeof maxBytes !== "number" ||
+    !Number.isInteger(maxBytes) ||
+    maxBytes < 1024 ||
+    !isPlainRecord(thresholds) ||
+    Object.keys(thresholds).length !== 2 ||
+    !Array.isArray(packsRaw)
+  ) {
+    return null;
+  }
+
+  const android = parsePlatformThreshold(thresholds["android"]);
+  const ios = parsePlatformThreshold(thresholds["ios"]);
+  if (!android || !ios) {
+    return null;
+  }
+
+  const modelPacks: ModelPackManifest[] = [];
+  for (const item of packsRaw) {
+    const parsedPack = parseModelPackManifest(item);
+    if (!parsedPack) {
+      return null;
+    }
+    modelPacks.push(parsedPack);
+  }
+
+  return {
+    default_daily_asks: dailyAsks,
+    first_day_bonus_asks: bonusAsks,
+    default_daily_pam: dailyPam,
+    min_api_version: minApi,
+    min_app_version: minApp,
+    max_request_bytes: maxBytes,
+    device_tier_thresholds: { android, ios },
+    model_packs: modelPacks,
+  };
 }

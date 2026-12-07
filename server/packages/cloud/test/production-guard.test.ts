@@ -10,8 +10,8 @@ import {
   parseCloudEnv,
   signTestAttestationToken,
   startCloudServerFromEnv,
-  type CloudErrorResponse,
 } from "../src/index.js";
+import type { CloudErrorResponse } from "../src/index.js";
 
 const DEVICE_ID = "44444444-4444-4444-8444-444444444444";
 
@@ -144,7 +144,7 @@ describe("@wordway/cloud fail-fast production boot guards (NODE_ENV=production)"
     ).toThrow(/WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON/i);
   });
 
-  it("wires production CompositeProductionAttestationVerifier and OidcJwksAdminAuthVerifier from env and rejects ww-attest.* over HTTP", async () => {
+  it("wires production CompositeAttestationVerifier and OidcJwksStaffAuthVerifier from env and rejects ww-attest.* over HTTP", async () => {
     const now = new Date("2026-12-05T17:00:00Z");
     const nowSec = Math.floor(now.getTime() / 1000);
     const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });

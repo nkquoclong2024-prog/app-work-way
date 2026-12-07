@@ -1,12 +1,13 @@
-import {
-  createContractValidator,
-  type CardCandidateContract,
-  type ContractValidator,
-  type LanguageCode,
-  type PronunciationAssessmentContract,
-  type ResponseContract,
-  type TargetLanguageCode,
+import { createContractValidator } from "@wordway/contracts";
+import type {
+  CardCandidateContract,
+  ContractValidator,
+  LanguageCode,
+  PronunciationAssessmentContract,
+  ResponseContract,
+  TargetLanguageCode,
 } from "@wordway/contracts";
+import type { FetchLike } from "@wordway/server-auth";
 import type {
   CloudAskJobInput,
   CloudAskJobResult,
@@ -114,7 +115,7 @@ export function purgeMediaBuffers(...buffers: ReadonlyArray<Buffer | undefined>)
  * (en/ja/ko/zh/fr), Scenarios (F-14), safety rejection (EC-26), and calibrated English PAM (F-65).
  * Validates every emitted contract through @wordway/contracts before returning.
  */
-export function createDeterministicMultilingualBackend(
+export function createDeterministicBackend(
   validator: ContractValidator = createContractValidator(),
 ): CloudInferenceBackend {
   return {
@@ -232,22 +233,40 @@ export function createDeterministicMultilingualBackend(
   };
 }
 
+export interface HttpWorkerBackendOptions {
+  readonly timeoutMs?: number;
+  readonly fetchImpl?: FetchLike;
+}
+
+const DEFAULT_WORKER_TIMEOUT_MS = 30_000;
+
+function buildWorkerSignal(callerSignal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
+}
+
 /**
  * HTTP bridge forwarding stateless inference jobs to the internal Python GPU worker (ADR-0001).
  */
 export function createHttpWorkerBackend(
   workerBaseUrl: string,
   validator: ContractValidator = createContractValidator(),
+  options: HttpWorkerBackendOptions = {},
 ): CloudInferenceBackend {
   const base = workerBaseUrl.replace(/\/+$/, "");
+  const fetchImpl: FetchLike = options.fetchImpl ?? ((input, init) => fetch(input, init));
+  const timeoutMs =
+    options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_WORKER_TIMEOUT_MS;
 
   return {
     async runAsk(input: CloudAskJobInput): Promise<CloudAskJobResult> {
       try {
-        const res = await fetch(`${base}/internal/v1/infer/ask`, {
+        const res = await fetchImpl(`${base}/internal/v1/infer/ask`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          signal: input.signal ?? null,
+          signal: buildWorkerSignal(input.signal, timeoutMs),
           body: JSON.stringify({
             ask_id: input.askId,
             native_language: input.nativeLanguage,
@@ -289,10 +308,10 @@ export function createHttpWorkerBackend(
 
     async runPronunciationAssessment(input: CloudPamJobInput): Promise<CloudPamJobResult> {
       try {
-        const res = await fetch(`${base}/internal/v1/infer/pronunciation`, {
+        const res = await fetchImpl(`${base}/internal/v1/infer/pronunciation`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          signal: input.signal ?? null,
+          signal: buildWorkerSignal(input.signal, timeoutMs),
           body: JSON.stringify({
             reference_term: input.referenceTerm,
             target_language: input.targetLanguage,

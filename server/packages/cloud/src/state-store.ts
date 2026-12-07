@@ -6,6 +6,7 @@ import type {
   AdminRuntimeConfigResponse,
   CloudAskJobResult,
   DailyQuotaStatus,
+  FeedbackAcceptedResponse,
 } from "./types.js";
 
 export interface QuotaConsumeResult {
@@ -63,6 +64,20 @@ export interface CloudStateStore {
     ttlSeconds: number,
     now: Date,
   ): Promise<void>;
+  getIdempotentFeedback(key: string, now: Date): Promise<FeedbackAcceptedResponse | null>;
+  setIdempotentFeedback(
+    key: string,
+    value: FeedbackAcceptedResponse,
+    ttlSeconds: number,
+    now: Date,
+  ): Promise<void>;
+  getIdempotentAdminConfig(key: string, now: Date): Promise<AdminRuntimeConfigResponse | null>;
+  setIdempotentAdminConfig(
+    key: string,
+    value: AdminRuntimeConfigResponse,
+    ttlSeconds: number,
+    now: Date,
+  ): Promise<void>;
   getRuntimeConfig(): Promise<AdminRuntimeConfigResponse | null>;
   setRuntimeConfig(value: AdminRuntimeConfigResponse): Promise<void>;
   ping(): Promise<boolean>;
@@ -94,7 +109,7 @@ export interface RedisCommandClient {
     start: number,
     stop: number,
   ): Promise<readonly { readonly member: string; readonly score: number }[]>;
-  eval?(
+  eval(
     script: string,
     keys: readonly string[],
     args: readonly string[],
@@ -231,15 +246,47 @@ interface TimedEntry<T> {
   readonly expiresAtMs: number;
 }
 
+export interface InMemoryStoreOptions {
+  readonly maxEntries?: number;
+}
+
+const DEFAULT_MAX_IN_MEMORY_ENTRIES = 10_000;
+
+function resolveMaxEntries(maxEntries: number | undefined): number {
+  return maxEntries !== undefined && Number.isInteger(maxEntries) && maxEntries > 0
+    ? maxEntries
+    : DEFAULT_MAX_IN_MEMORY_ENTRIES;
+}
+
+function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else {
+    while (map.size >= maxEntries) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
+
 /**
  * Fast in-memory CloudStateStore implementation for unit tests and local non-production dev.
  */
 export class InMemoryCloudStateStore implements CloudStateStore {
+  private readonly maxEntries: number;
   private readonly deviceUsage = new Map<string, DeviceQuotaRecord>();
   private readonly rateWindows = new Map<string, number[]>();
   private readonly idempotentAsks = new Map<string, TimedEntry<CloudAskJobResult>>();
   private readonly idempotentPams = new Map<string, TimedEntry<PronunciationAssessmentContract>>();
+  private readonly idempotentFeedback = new Map<string, TimedEntry<FeedbackAcceptedResponse>>();
+  private readonly idempotentConfigs = new Map<string, TimedEntry<AdminRuntimeConfigResponse>>();
   private runtimeConfig: AdminRuntimeConfigResponse | null = null;
+
+  constructor(options: InMemoryStoreOptions = {}) {
+    this.maxEntries = resolveMaxEntries(options.maxEntries);
+  }
 
   private getOrInitUsage(deviceId: string, now: Date): DeviceQuotaRecord {
     const normalized = deviceId.trim().toLowerCase();
@@ -252,7 +299,7 @@ export class InMemoryCloudStateStore implements CloudStateStore {
         asksUsed: 0,
         pamUsed: 0,
       };
-      this.deviceUsage.set(normalized, created);
+      setBoundedEntry(this.deviceUsage, normalized, created, this.maxEntries);
       return created;
     }
     if (existing.dayUtc !== today) {
@@ -260,6 +307,7 @@ export class InMemoryCloudStateStore implements CloudStateStore {
       existing.asksUsed = 0;
       existing.pamUsed = 0;
     }
+    setBoundedEntry(this.deviceUsage, normalized, existing, this.maxEntries);
     return existing;
   }
 
@@ -358,7 +406,7 @@ export class InMemoryCloudStateStore implements CloudStateStore {
     const active = existing.filter((ts) => ts > cutoff);
 
     if (active.length >= limit) {
-      this.rateWindows.set(key, active);
+      setBoundedEntry(this.rateWindows, key, active, this.maxEntries);
       const oldest = active[0] ?? nowMs;
       const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - nowMs) / 1000));
       return {
@@ -370,7 +418,7 @@ export class InMemoryCloudStateStore implements CloudStateStore {
     }
 
     active.push(nowMs);
-    this.rateWindows.set(key, active);
+    setBoundedEntry(this.rateWindows, key, active, this.maxEntries);
     return {
       allowed: true,
       limit,
@@ -379,14 +427,36 @@ export class InMemoryCloudStateStore implements CloudStateStore {
     };
   }
 
-  async getIdempotentAsk(key: string, now: Date): Promise<CloudAskJobResult | null> {
-    const entry = this.idempotentAsks.get(key);
+  private getTimedEntry<T>(map: Map<string, TimedEntry<T>>, key: string, now: Date): T | null {
+    const entry = map.get(key);
     if (!entry) return null;
     if (now.getTime() >= entry.expiresAtMs) {
-      this.idempotentAsks.delete(key);
+      map.delete(key);
       return null;
     }
     return entry.value;
+  }
+
+  private setTimedEntry<T>(
+    map: Map<string, TimedEntry<T>>,
+    key: string,
+    value: T,
+    ttlSeconds: number,
+    now: Date,
+  ): void {
+    const nowMs = now.getTime();
+    if (map.size >= this.maxEntries) {
+      for (const [k, existing] of map.entries()) {
+        if (nowMs >= existing.expiresAtMs) {
+          map.delete(k);
+        }
+      }
+    }
+    setBoundedEntry(map, key, { value, expiresAtMs: nowMs + ttlSeconds * 1000 }, this.maxEntries);
+  }
+
+  async getIdempotentAsk(key: string, now: Date): Promise<CloudAskJobResult | null> {
+    return this.getTimedEntry(this.idempotentAsks, key, now);
   }
 
   async setIdempotentAsk(
@@ -395,20 +465,11 @@ export class InMemoryCloudStateStore implements CloudStateStore {
     ttlSeconds: number,
     now: Date,
   ): Promise<void> {
-    this.idempotentAsks.set(key, {
-      value,
-      expiresAtMs: now.getTime() + ttlSeconds * 1000,
-    });
+    this.setTimedEntry(this.idempotentAsks, key, value, ttlSeconds, now);
   }
 
   async getIdempotentPam(key: string, now: Date): Promise<PronunciationAssessmentContract | null> {
-    const entry = this.idempotentPams.get(key);
-    if (!entry) return null;
-    if (now.getTime() >= entry.expiresAtMs) {
-      this.idempotentPams.delete(key);
-      return null;
-    }
-    return entry.value;
+    return this.getTimedEntry(this.idempotentPams, key, now);
   }
 
   async setIdempotentPam(
@@ -417,10 +478,36 @@ export class InMemoryCloudStateStore implements CloudStateStore {
     ttlSeconds: number,
     now: Date,
   ): Promise<void> {
-    this.idempotentPams.set(key, {
-      value,
-      expiresAtMs: now.getTime() + ttlSeconds * 1000,
-    });
+    this.setTimedEntry(this.idempotentPams, key, value, ttlSeconds, now);
+  }
+
+  async getIdempotentFeedback(key: string, now: Date): Promise<FeedbackAcceptedResponse | null> {
+    return this.getTimedEntry(this.idempotentFeedback, key, now);
+  }
+
+  async setIdempotentFeedback(
+    key: string,
+    value: FeedbackAcceptedResponse,
+    ttlSeconds: number,
+    now: Date,
+  ): Promise<void> {
+    this.setTimedEntry(this.idempotentFeedback, key, value, ttlSeconds, now);
+  }
+
+  async getIdempotentAdminConfig(
+    key: string,
+    now: Date,
+  ): Promise<AdminRuntimeConfigResponse | null> {
+    return this.getTimedEntry(this.idempotentConfigs, key, now);
+  }
+
+  async setIdempotentAdminConfig(
+    key: string,
+    value: AdminRuntimeConfigResponse,
+    ttlSeconds: number,
+    now: Date,
+  ): Promise<void> {
+    this.setTimedEntry(this.idempotentConfigs, key, value, ttlSeconds, now);
   }
 
   async getRuntimeConfig(): Promise<AdminRuntimeConfigResponse | null> {
@@ -435,19 +522,86 @@ export class InMemoryCloudStateStore implements CloudStateStore {
     return true;
   }
 
-  async close(): Promise<void> {
-    // Nothing to close for in-memory store.
-  }
+  async close(): Promise<void> {}
 }
 
 export interface RedisCloudStateStoreOptions {
   readonly keyPrefix?: string;
 }
 
+const REDIS_CONSUME_DAILY_QUOTA_LUA = `
+local firstSeen = redis.call('GET', KEYS[1])
+if not firstSeen then
+  redis.call('SET', KEYS[1], ARGV[1])
+  firstSeen = ARGV[1]
+end
+local bonus = 0
+if firstSeen == ARGV[1] then
+  bonus = tonumber(ARGV[3]) or 0
+end
+local asksLimit = (tonumber(ARGV[2]) or 0) + bonus
+local pamLimit = tonumber(ARGV[4]) or 0
+local ttl = tonumber(ARGV[5]) or 86400
+local kind = ARGV[6]
+local targetKey = KEYS[2]
+local targetLimit = asksLimit
+if kind == 'pam' then
+  targetKey = KEYS[3]
+  targetLimit = pamLimit
+end
+local current = tonumber(redis.call('GET', targetKey) or '0') or 0
+local allowed = 0
+if current < targetLimit then
+  current = redis.call('INCR', targetKey)
+  if current == 1 then
+    redis.call('EXPIRE', targetKey, ttl)
+  end
+  allowed = 1
+end
+local asksUsed = tonumber(redis.call('GET', KEYS[2]) or '0') or 0
+local pamUsed = tonumber(redis.call('GET', KEYS[3]) or '0') or 0
+return { allowed, asksUsed, pamUsed, bonus }
+`;
+
+const REDIS_REFUND_DAILY_QUOTA_LUA = `
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0') or 0
+if cur > 0 then
+  local nextVal = redis.call('DECR', KEYS[1])
+  if nextVal < 0 then
+    redis.call('SET', KEYS[1], '0', 'EX', tonumber(ARGV[1]) or 86400)
+    return 0
+  end
+  return nextVal
+end
+return 0
+`;
+
+const REDIS_SLIDING_RATE_LIMIT_LUA = `
+local zkey = KEYS[1]
+local nowMs = tonumber(ARGV[1])
+local windowMs = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local member = ARGV[4]
+local cutoff = nowMs - windowMs
+redis.call('ZREMRANGEBYSCORE', zkey, '-inf', cutoff)
+local count = redis.call('ZCARD', zkey)
+if count >= limit then
+  local oldest = redis.call('ZRANGE', zkey, 0, 0, 'WITHSCORES')
+  local oldestScore = nowMs
+  if oldest and oldest[2] then
+    oldestScore = tonumber(oldest[2]) or nowMs
+  end
+  redis.call('PEXPIRE', zkey, windowMs)
+  return { 0, count, oldestScore }
+end
+redis.call('ZADD', zkey, nowMs, member)
+redis.call('PEXPIRE', zkey, windowMs)
+return { 1, count + 1, nowMs }
+`;
+
 /**
- * Production Redis-backed CloudStateStore using atomic INCR/DECR daily quotas,
- * ZSET sliding-window IP/device rate limiting, TTL-bounded idempotency caches,
- * and durable shared runtime configuration overrides across Cloud replicas.
+ * Production Redis-backed CloudStateStore executing daily quotas, refunds, and sliding-window
+ * IP/device rate limits atomically via Lua EVAL scripts (UTC rollover per resets_at_utc).
  */
 export class RedisCloudStateStore implements CloudStateStore {
   private readonly client: RedisCommandClient;
@@ -481,6 +635,14 @@ export class RedisCloudStateStore implements CloudStateStore {
 
   private idempotentPamKey(key: string): string {
     return `${this.keyPrefix}idem:pam:${key}`;
+  }
+
+  private idempotentFeedbackKey(key: string): string {
+    return `${this.keyPrefix}idem:feedback:${key}`;
+  }
+
+  private idempotentAdminConfigKey(key: string): string {
+    return `${this.keyPrefix}idem:admin_config:${key}`;
   }
 
   private runtimeConfigKey(): string {
@@ -520,62 +682,66 @@ export class RedisCloudStateStore implements CloudStateStore {
     };
   }
 
-  async consumeDailyAskQuota(
+  private async consumeDailyQuotaAtomic(
     deviceId: string,
     config: AdminRuntimeConfig,
     now: Date,
+    kind: "asks" | "pam",
   ): Promise<QuotaConsumeResult> {
     const today = utcDateKey(now);
-    const firstSeen = await this.resolveFirstSeenDay(deviceId, today);
-    const bonus = firstSeen === today ? config.first_day_bonus_asks : 0;
+    const raw = (await this.client.eval(
+      REDIS_CONSUME_DAILY_QUOTA_LUA,
+      [
+        this.firstSeenKey(deviceId),
+        this.asksUsageKey(deviceId, today),
+        this.pamUsageKey(deviceId, today),
+      ],
+      [
+        today,
+        String(config.default_daily_asks),
+        String(config.first_day_bonus_asks),
+        String(config.default_daily_pam),
+        String(dailyKeyTtlSeconds(now)),
+        kind,
+      ],
+    )) as readonly unknown[];
+
+    const allowed = Number(raw[0] ?? 0) === 1;
+    const asksUsed = Math.max(0, Number(raw[1] ?? 0));
+    const pamUsed = Math.max(0, Number(raw[2] ?? 0));
+    const bonus = Math.max(0, Number(raw[3] ?? 0));
     const asksLimit = config.default_daily_asks + bonus;
     const pamLimit = config.default_daily_pam;
 
-    const asksKey = this.asksUsageKey(deviceId, today);
-    const usedAfter = await this.client.incr(asksKey);
-    if (usedAfter === 1) {
-      await this.client.expire(asksKey, dailyKeyTtlSeconds(now));
-    }
-
-    if (usedAfter > asksLimit) {
-      await this.client.decr(asksKey);
-      const pamUsed = parseCounter(await this.client.get(this.pamUsageKey(deviceId, today)));
-      return {
-        allowed: false,
-        status: {
-          asks_limit: asksLimit,
-          asks_remaining: 0,
-          first_day_bonus_asks: bonus,
-          pam_limit: pamLimit,
-          pam_remaining: Math.max(0, pamLimit - pamUsed),
-          resets_at_utc: nextUtcMidnightIso(now),
-        },
-        retryAfterSeconds: secondsUntilNextUtcMidnight(now),
-      };
-    }
-
-    const pamUsed = parseCounter(await this.client.get(this.pamUsageKey(deviceId, today)));
     return {
-      allowed: true,
+      allowed,
       status: {
         asks_limit: asksLimit,
-        asks_remaining: Math.max(0, asksLimit - usedAfter),
+        asks_remaining: Math.max(0, asksLimit - asksUsed),
         first_day_bonus_asks: bonus,
         pam_limit: pamLimit,
         pam_remaining: Math.max(0, pamLimit - pamUsed),
         resets_at_utc: nextUtcMidnightIso(now),
       },
-      retryAfterSeconds: 0,
+      retryAfterSeconds: allowed ? 0 : secondsUntilNextUtcMidnight(now),
     };
+  }
+
+  async consumeDailyAskQuota(
+    deviceId: string,
+    config: AdminRuntimeConfig,
+    now: Date,
+  ): Promise<QuotaConsumeResult> {
+    return this.consumeDailyQuotaAtomic(deviceId, config, now, "asks");
   }
 
   async refundDailyAskQuota(deviceId: string, now: Date): Promise<void> {
     const today = utcDateKey(now);
-    const asksKey = this.asksUsageKey(deviceId, today);
-    const next = await this.client.decr(asksKey);
-    if (next < 0) {
-      await this.client.set(asksKey, "0", { exSeconds: dailyKeyTtlSeconds(now) });
-    }
+    await this.client.eval(
+      REDIS_REFUND_DAILY_QUOTA_LUA,
+      [this.asksUsageKey(deviceId, today)],
+      [String(dailyKeyTtlSeconds(now))],
+    );
   }
 
   async consumeDailyPamQuota(
@@ -583,57 +749,16 @@ export class RedisCloudStateStore implements CloudStateStore {
     config: AdminRuntimeConfig,
     now: Date,
   ): Promise<QuotaConsumeResult> {
-    const today = utcDateKey(now);
-    const firstSeen = await this.resolveFirstSeenDay(deviceId, today);
-    const bonus = firstSeen === today ? config.first_day_bonus_asks : 0;
-    const asksLimit = config.default_daily_asks + bonus;
-    const pamLimit = config.default_daily_pam;
-
-    const pamKey = this.pamUsageKey(deviceId, today);
-    const usedAfter = await this.client.incr(pamKey);
-    if (usedAfter === 1) {
-      await this.client.expire(pamKey, dailyKeyTtlSeconds(now));
-    }
-
-    if (usedAfter > pamLimit) {
-      await this.client.decr(pamKey);
-      const asksUsed = parseCounter(await this.client.get(this.asksUsageKey(deviceId, today)));
-      return {
-        allowed: false,
-        status: {
-          asks_limit: asksLimit,
-          asks_remaining: Math.max(0, asksLimit - asksUsed),
-          first_day_bonus_asks: bonus,
-          pam_limit: pamLimit,
-          pam_remaining: 0,
-          resets_at_utc: nextUtcMidnightIso(now),
-        },
-        retryAfterSeconds: secondsUntilNextUtcMidnight(now),
-      };
-    }
-
-    const asksUsed = parseCounter(await this.client.get(this.asksUsageKey(deviceId, today)));
-    return {
-      allowed: true,
-      status: {
-        asks_limit: asksLimit,
-        asks_remaining: Math.max(0, asksLimit - asksUsed),
-        first_day_bonus_asks: bonus,
-        pam_limit: pamLimit,
-        pam_remaining: Math.max(0, pamLimit - usedAfter),
-        resets_at_utc: nextUtcMidnightIso(now),
-      },
-      retryAfterSeconds: 0,
-    };
+    return this.consumeDailyQuotaAtomic(deviceId, config, now, "pam");
   }
 
   async refundDailyPamQuota(deviceId: string, now: Date): Promise<void> {
     const today = utcDateKey(now);
-    const pamKey = this.pamUsageKey(deviceId, today);
-    const next = await this.client.decr(pamKey);
-    if (next < 0) {
-      await this.client.set(pamKey, "0", { exSeconds: dailyKeyTtlSeconds(now) });
-    }
+    await this.client.eval(
+      REDIS_REFUND_DAILY_QUOTA_LUA,
+      [this.pamUsageKey(deviceId, today)],
+      [String(dailyKeyTtlSeconds(now))],
+    );
   }
 
   async checkRateLimit(
@@ -644,18 +769,19 @@ export class RedisCloudStateStore implements CloudStateStore {
   ): Promise<RateLimitResult> {
     const nowMs = now.getTime();
     const zkey = this.rateLimitKey(key);
-    await this.client.zremrangebyscore(zkey, "-inf", nowMs - windowMs);
-
     this.seq += 1;
     const member = `${nowMs}:${this.seq}:${randomUUID()}`;
-    await this.client.zadd(zkey, nowMs, member);
-    const count = await this.client.zcard(zkey);
-    await this.client.pexpire(zkey, windowMs);
+    const raw = (await this.client.eval(
+      REDIS_SLIDING_RATE_LIMIT_LUA,
+      [zkey],
+      [String(nowMs), String(windowMs), String(limit), member],
+    )) as readonly unknown[];
 
-    if (count > limit) {
-      await this.client.zrem(zkey, member);
-      const oldest = await this.client.zrangeWithScores(zkey, 0, 0);
-      const oldestScore = oldest[0]?.score ?? nowMs;
+    const allowed = Number(raw[0] ?? 0) === 1;
+    const count = Math.max(0, Number(raw[1] ?? 0));
+    const oldestScore = Number(raw[2] ?? nowMs);
+
+    if (!allowed) {
       const retryAfterSeconds = Math.max(1, Math.ceil((oldestScore + windowMs - nowMs) / 1000));
       return {
         allowed: false,
@@ -713,6 +839,46 @@ export class RedisCloudStateStore implements CloudStateStore {
     });
   }
 
+  async getIdempotentFeedback(key: string): Promise<FeedbackAcceptedResponse | null> {
+    const raw = await this.client.get(this.idempotentFeedbackKey(key));
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as FeedbackAcceptedResponse;
+    } catch {
+      return null;
+    }
+  }
+
+  async setIdempotentFeedback(
+    key: string,
+    value: FeedbackAcceptedResponse,
+    ttlSeconds: number,
+  ): Promise<void> {
+    await this.client.set(this.idempotentFeedbackKey(key), JSON.stringify(value), {
+      exSeconds: ttlSeconds,
+    });
+  }
+
+  async getIdempotentAdminConfig(key: string): Promise<AdminRuntimeConfigResponse | null> {
+    const raw = await this.client.get(this.idempotentAdminConfigKey(key));
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as AdminRuntimeConfigResponse;
+    } catch {
+      return null;
+    }
+  }
+
+  async setIdempotentAdminConfig(
+    key: string,
+    value: AdminRuntimeConfigResponse,
+    ttlSeconds: number,
+  ): Promise<void> {
+    await this.client.set(this.idempotentAdminConfigKey(key), JSON.stringify(value), {
+      exSeconds: ttlSeconds,
+    });
+  }
+
   async getRuntimeConfig(): Promise<AdminRuntimeConfigResponse | null> {
     const raw = await this.client.get(this.runtimeConfigKey());
     if (!raw) return null;
@@ -760,7 +926,12 @@ export interface AppAttestKeyStore {
 }
 
 export class InMemoryAppAttestKeyStore implements AppAttestKeyStore {
+  private readonly maxEntries: number;
   private readonly bindings = new Map<string, AppAttestKeyBinding>();
+
+  constructor(options: InMemoryStoreOptions = {}) {
+    this.maxEntries = resolveMaxEntries(options.maxEntries);
+  }
 
   async getKeyBinding(keyId: string): Promise<AppAttestKeyBinding | null> {
     const existing = this.bindings.get(keyId.trim());
@@ -770,13 +941,18 @@ export class InMemoryAppAttestKeyStore implements AppAttestKeyStore {
   async saveKeyBinding(binding: AppAttestKeyBinding): Promise<void> {
     const keyId = binding.keyId.trim();
     const deviceId = binding.deviceId.trim().toLowerCase();
-    this.bindings.set(keyId, {
+    setBoundedEntry(
+      this.bindings,
       keyId,
-      deviceId,
-      lastCounter: binding.lastCounter,
-      ...(binding.publicKeyPem ? { publicKeyPem: binding.publicKeyPem } : {}),
-      ...(binding.publicKeyJwk ? { publicKeyJwk: { ...binding.publicKeyJwk } } : {}),
-    });
+      {
+        keyId,
+        deviceId,
+        lastCounter: binding.lastCounter,
+        ...(binding.publicKeyPem ? { publicKeyPem: binding.publicKeyPem } : {}),
+        ...(binding.publicKeyJwk ? { publicKeyJwk: { ...binding.publicKeyJwk } } : {}),
+      },
+      this.maxEntries,
+    );
   }
 
   async advanceCounter(keyId: string, nextCounter: number): Promise<boolean> {
@@ -788,10 +964,15 @@ export class InMemoryAppAttestKeyStore implements AppAttestKeyStore {
     if (!existing || nextCounter <= existing.lastCounter) {
       return false;
     }
-    this.bindings.set(normalizedKeyId, {
-      ...existing,
-      lastCounter: nextCounter,
-    });
+    setBoundedEntry(
+      this.bindings,
+      normalizedKeyId,
+      {
+        ...existing,
+        lastCounter: nextCounter,
+      },
+      this.maxEntries,
+    );
     return true;
   }
 }
@@ -896,28 +1077,11 @@ export class RedisAppAttestKeyStore implements AppAttestKeyStore {
     }
     const bKey = this.bindingKey(normalizedKeyId);
     const cKey = this.counterKey(normalizedKeyId);
-
-    if (typeof this.client.eval === "function") {
-      const result = await this.client.eval(
-        REDIS_ADVANCE_COUNTER_LUA,
-        [bKey, cKey],
-        [String(nextCounter)],
-      );
-      return Number(result) === 1;
-    }
-
-    const [rawBinding, rawCounter] = await Promise.all([
-      this.client.get(bKey),
-      this.client.get(cKey),
-    ]);
-    if (!rawBinding) {
-      return false;
-    }
-    const cur = rawCounter !== null ? Number.parseInt(rawCounter, 10) : -1;
-    if (!Number.isInteger(cur) || nextCounter <= cur) {
-      return false;
-    }
-    await this.client.set(cKey, String(nextCounter));
-    return true;
+    const result = await this.client.eval(
+      REDIS_ADVANCE_COUNTER_LUA,
+      [bKey, cKey],
+      [String(nextCounter)],
+    );
+    return Number(result) === 1;
   }
 }
