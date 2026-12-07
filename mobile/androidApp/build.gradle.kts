@@ -119,6 +119,10 @@ android {
         buildConfig = true
     }
 
+    androidResources {
+        noCompress += listOf("tflite", "task")
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -156,6 +160,7 @@ dependencies {
     implementation(libs.mlkit.face.detection)
     implementation(libs.play.integrity)
     implementation(libs.litertlm.android)
+    implementation(libs.mediapipe.tasks.vision)
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(kotlin("test"))

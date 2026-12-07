@@ -1083,6 +1083,10 @@ struct WordwayPhotoVisual: View {
         photoUri?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("demo://") == true
     }
 
+    private var isStickerUri: Bool {
+        IosMagicTouchStickerProcessor.isStickerPhotoUri(photoUri)
+    }
+
     private var remoteImageUrl: URL? {
         guard let raw = photoUri?.trimmingCharacters(in: .whitespacesAndNewlines),
               raw.lowercased().hasPrefix("https://") || raw.lowercased().hasPrefix("http://") else {
@@ -1133,7 +1137,7 @@ struct WordwayPhotoVisual: View {
 
     var body: some View {
         ZStack {
-            isStarterVirtualUri ? WordwayColors.heroPeachBg : background
+            (isStarterVirtualUri || isStickerUri) ? WordwayColors.heroPeachBg : background
             if let url = remoteImageUrl {
                 AsyncImage(url: url) { phase in
                     if let image = phase.image {
@@ -1150,12 +1154,21 @@ struct WordwayPhotoVisual: View {
             } else {
                 #if canImport(UIKit)
                 if let img = localImage {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(maxWidth: .infinity)
-                        .frame(height: height)
-                        .clipped()
+                    if isStickerUri {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(6)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: height)
+                    } else {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(maxWidth: .infinity)
+                            .frame(height: height)
+                            .clipped()
+                    }
                 } else {
                     placeholderVisual
                 }

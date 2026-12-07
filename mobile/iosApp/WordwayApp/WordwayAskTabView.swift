@@ -21,6 +21,9 @@ struct AskTabView: View {
     @State private var selectedCandidateIndex: Int = 0
     @State private var activeSourcePhotoUri: String? = nil
     @State private var activeCroppedPhotoUri: String? = nil
+    @State private var activeStickerPhotoUri: String? = nil
+    @State private var stickerTask: Task<Void, Never>? = nil
+    @State private var thinkingPulse: Bool = false
     @State private var isRecordingAudioFallback: Bool = false
     @State private var flashActive: Bool = false
     @State private var showKeyboardSheet: Bool = false
@@ -91,6 +94,7 @@ struct AskTabView: View {
         if !keepCurrentFrame || activeSourcePhotoUri == nil {
             activeSourcePhotoUri = rawUri
             activeCroppedPhotoUri = autoCropObjectPhoto(from: rawUri)
+            launchStickerCutout(from: rawUri)
         }
         if let rawUri {
             store.selectedPhotoUri = rawUri
@@ -221,8 +225,30 @@ struct AskTabView: View {
         )
     }
 
+    private func launchStickerCutout(from rawPhotoUri: String?) {
+        stickerTask?.cancel()
+        activeStickerPhotoUri = nil
+        guard let rawPhotoUri, !rawPhotoUri.isEmpty else { return }
+        let batterySaver = store.uiState.learner.batterySaver
+        stickerTask = Task {
+            let uri = await IosMagicTouchStickerProcessor.segmentToSticker(
+                sourceUriString: rawPhotoUri,
+                tapNormalizedX: 0.5,
+                tapNormalizedY: 0.5,
+                batterySaver: batterySaver
+            )
+            if !Task.isCancelled, let uri {
+                await MainActor.run {
+                    activeStickerPhotoUri = uri
+                }
+            }
+        }
+    }
+
     private func resetToLiveCamera() {
         WordwayHaptics.selection()
+        stickerTask?.cancel()
+        stickerTask = nil
         speechRecognizer.cancel()
         audioRecorder.cancelAndRelease()
         isRecordingAudioFallback = false
@@ -232,6 +258,7 @@ struct AskTabView: View {
         }
         activeSourcePhotoUri = nil
         activeCroppedPhotoUri = nil
+        activeStickerPhotoUri = nil
         selectedCandidateIndex = 0
         if useLiveViewfinder && cameraController.availability == .liveReady {
             cameraController.startSession()
@@ -300,6 +327,7 @@ struct AskTabView: View {
                     sourcePhotoUri: srcUri,
                     batterySaver: store.uiState.learner.batterySaver,
                     onApplyCroppedUri: { cropped in
+                        activeStickerPhotoUri = nil
                         activeCroppedPhotoUri = cropped
                         showCropSheet = false
                     },
@@ -348,6 +376,7 @@ struct AskTabView: View {
                             store.selectedPhotoUri = uri
                             activeSourcePhotoUri = uri
                             activeCroppedPhotoUri = autoCropObjectPhoto(from: uri)
+                            launchStickerCutout(from: uri)
                         }
                     }
                     #endif
@@ -710,15 +739,7 @@ struct AskTabView: View {
                         }
                     }
 
-                    if store.isStreaming && store.streamedSegments.isEmpty {
-                        WordwayMascotThinkingBanner(
-                            text: store.detectedObject != nil
-                                ? "Đã nhận diện '\(store.detectedObject!.term)', đang viết giải thích..."
-                                : "Đang nhận diện vật thể trong ảnh...",
-                            pose: .thinking,
-                            progress: store.detectedObject != nil ? 0.82 : 0.55
-                        )
-                    }
+                    let isThinkingBeforeCard = store.isStreaming && candidates.isEmpty
 
                     if let notice = store.statusNotice {
                         WordwayNoticeBanner(text: notice)
@@ -732,86 +753,72 @@ struct AskTabView: View {
                         )
                     }
 
-                    if let candidate = activeCandidate {
+                    if isThinkingBeforeCard {
+                        thinkingStageBanner(
+                            detected: store.detectedObject,
+                            stickerUri: activeStickerPhotoUri
+                        )
+                    } else if let candidate = activeCandidate {
                         vocabFoundCompactCard(
                             candidate: candidate,
                             allCandidates: candidates,
                             selectedIndex: safeIndex
                         )
-                    } else if store.isStreaming, let detected = store.detectedObject {
-                        WordwayCard(cornerRadius: 24, padding: 16, showBottomLip: true) {
-                            HStack(spacing: 12) {
-                                WordwayIcon(glyph: .check, tint: WordwayColors.actionGreenPrimary, size: 22)
-                                    .frame(width: 48, height: 48)
-                                    .background(WordwayColors.heroMintBg)
-                                    .clipShape(Circle())
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(detected.term)
-                                        .font(WordwayFonts.headlineSmall)
-                                        .foregroundColor(WordwayColors.inkPrimary)
-                                    Text([detected.senseVi, detected.phonetic].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                                        .font(WordwayFonts.bodySmall)
-                                        .foregroundColor(WordwayColors.inkSecondary)
-                                        .lineLimit(1)
-                                    WordwayPillTag(
-                                        text: "Đang tạo thẻ từ vựng...",
-                                        background: WordwayColors.heroPeachBg,
-                                        foreground: WordwayColors.actionOrangeInk
-                                    )
-                                }
-                                Spacer()
-                            }
-                        }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
             }
 
-            // Follow-up bar pinned above bottom nav bar
-            HStack(spacing: 10) {
-                Button { triggerTapToSpeak(isFollowUp: true) } label: {
-                    HStack(spacing: 6) {
-                        WordwayIcon(glyph: .mic, tint: WordwayColors.inkOnDark, size: 16)
-                        Text(isListeningAny ? "Đang nghe..." : "Hỏi tiếp")
-                            .font(WordwayFonts.labelButton)
-                            .foregroundColor(WordwayColors.inkOnDark)
+            // Follow-up bar pinned above bottom nav bar (hidden while Thinking stage is active)
+            if !(store.isStreaming && candidates.isEmpty) {
+                HStack(spacing: 10) {
+                    Button { triggerTapToSpeak(isFollowUp: true) } label: {
+                        HStack(spacing: 6) {
+                            WordwayIcon(glyph: .mic, tint: WordwayColors.inkOnDark, size: 16)
+                            Text(isListeningAny ? "Đang nghe..." : "Hỏi tiếp")
+                                .font(WordwayFonts.labelButton)
+                                .foregroundColor(WordwayColors.inkOnDark)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(isListeningAny ? WordwayColors.actionGreenPrimary : WordwayColors.actionOrangePrimary)
+                        .clipShape(Capsule())
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .background(isListeningAny ? WordwayColors.actionGreenPrimary : WordwayColors.actionOrangePrimary)
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
+                    .buttonStyle(.plain)
 
-                Button { showKeyboardSheet = true } label: {
-                    WordwayIcon(glyph: .keyboard, tint: WordwayColors.inkOnDark, size: 18)
-                        .frame(width: 44, height: 44)
-                        .background(WordwayColors.cameraGlass)
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1.5))
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                Button(action: resetToLiveCamera) {
-                    HStack(spacing: 6) {
-                        WordwayIcon(glyph: .camera, tint: WordwayColors.inkPrimary, size: 15)
-                        Text("Hỏi vật khác")
-                            .font(WordwayFonts.labelChip)
-                            .foregroundColor(WordwayColors.inkPrimary)
+                    Button { showKeyboardSheet = true } label: {
+                        WordwayIcon(glyph: .keyboard, tint: WordwayColors.inkOnDark, size: 18)
+                            .frame(width: 44, height: 44)
+                            .background(WordwayColors.cameraGlass)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1.5))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .background(WordwayColors.heroPeachBg)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(WordwayColors.brandTangerine, lineWidth: 1.5))
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Button(action: resetToLiveCamera) {
+                        HStack(spacing: 6) {
+                            WordwayIcon(glyph: .camera, tint: WordwayColors.inkPrimary, size: 15)
+                            Text("Hỏi vật khác")
+                                .font(WordwayFonts.labelChip)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .background(WordwayColors.heroPeachBg)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(WordwayColors.brandTangerine, lineWidth: 1.5))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 100)
+            } else {
+                Spacer().frame(height: 100)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 100)
         }
     }
 
@@ -890,12 +897,105 @@ struct AskTabView: View {
     }
 
     @ViewBuilder
+    private func thinkingStageBanner(
+        detected: DetectedObjectPreview?,
+        stickerUri: String?
+    ) -> some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                WordwayColors.brandTangerine.opacity(0.36),
+                                WordwayColors.actionGreenPrimary.opacity(0.14),
+                                .clear
+                            ],
+                            center: .center,
+                            startRadius: 4,
+                            endRadius: 34
+                        )
+                    )
+                    .frame(width: 66, height: 66)
+                    .scaleEffect(thinkingPulse ? 1.08 : 0.94)
+
+                #if canImport(UIKit)
+                if let img = loadLocalImage(stickerUri) {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 64, height: 64)
+                        .offset(y: thinkingPulse ? -4 : 4)
+                } else {
+                    WordwayMascotView(pose: .thinking, height: 58, animated: true, showShadow: false, showSparkles: true)
+                }
+                #else
+                WordwayMascotView(pose: .thinking, height: 58, animated: true, showShadow: false, showSparkles: true)
+                #endif
+            }
+            .frame(width: 72, height: 72)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(detected != nil ? "Đã nhận diện \(detected!.term)" : "Đang suy luận")
+                        .font(WordwayFonts.titleMedium)
+                        .foregroundColor(WordwayColors.inkOnDark)
+                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        ForEach(0..<3, id: \.self) { idx in
+                            Circle()
+                                .fill(WordwayColors.brandTangerine.opacity(thinkingPulse ? (idx == 1 ? 1.0 : 0.45) : (idx == 1 ? 0.45 : 1.0)))
+                                .frame(width: 6, height: 6)
+                                .offset(y: thinkingPulse ? (idx % 2 == 0 ? -2 : 2) : (idx % 2 == 0 ? 2 : -2))
+                        }
+                    }
+                }
+                Text(
+                    detected != nil
+                        ? "Đang tạo thẻ từ vựng cho “\(detected!.senseVi)”..."
+                        : (stickerUri != nil ? "Đã tách sticker · Đang phân tích song ngữ..." : "Đang tách vật thể thành sticker và phân tích...")
+                )
+                .font(WordwayFonts.bodySmall)
+                .foregroundColor(WordwayColors.inkOnDark.opacity(0.80))
+                .lineLimit(2)
+            }
+
+            Spacer(minLength: 4)
+
+            Button(action: resetToLiveCamera) {
+                WordwayIcon(glyph: .close, tint: WordwayColors.inkOnDark, size: 15)
+                    .frame(width: 38, height: 38)
+                    .background(Color.white.opacity(0.14))
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(WordwayColors.cameraGlass)
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .stroke(WordwayColors.brandTangerine.opacity(0.55), lineWidth: 1.5)
+        )
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                thinkingPulse = true
+            }
+        }
+        .onDisappear {
+            thinkingPulse = false
+        }
+    }
+
+    @ViewBuilder
     private func vocabFoundCompactCard(
         candidate: CardCandidate,
         allCandidates: [CardCandidate],
         selectedIndex: Int
     ) -> some View {
-        let displayPhotoUri = activeCroppedPhotoUri ?? activeSourcePhotoUri ?? store.selectedPhotoUri
+        let displayPhotoUri = activeStickerPhotoUri ?? activeCroppedPhotoUri ?? activeSourcePhotoUri ?? store.selectedPhotoUri
 
         WordwayCard(cornerRadius: 24, padding: 16, showBottomLip: true) {
             HStack {
@@ -995,14 +1095,32 @@ struct AskTabView: View {
 
     @ViewBuilder
     private func circularObjectThumbnail(photoUri: String?, label: String) -> some View {
+        let isSticker = IosMagicTouchStickerProcessor.isStickerPhotoUri(photoUri)
         #if canImport(UIKit)
         if let img = loadLocalImage(photoUri) {
-            Image(uiImage: img)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 74, height: 74)
-                .clipShape(Circle())
-                .overlay(Circle().stroke(WordwayColors.brandTangerine, lineWidth: 2.5))
+            if isSticker {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(WordwayColors.heroPeachBg)
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(4)
+                }
+                .frame(width: 78, height: 78)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(WordwayColors.borderTonal, lineWidth: 1.5)
+                )
+            } else {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 74, height: 74)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(WordwayColors.brandTangerine, lineWidth: 2.5))
+            }
         } else {
             WordwayPhotoVisual(photoUri: photoUri, label: label, height: 74, cornerRadius: 37)
                 .frame(width: 74, height: 74)

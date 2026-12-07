@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.android.platform.AndroidCameraController
+import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
 import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
@@ -79,6 +80,7 @@ fun WordwayAppShell(
     audioRecorder: AndroidAudioRecorder,
     speechRecognizer: AndroidSpeechRecognizerAdapter,
     photoCompressor: AndroidPhotoCompressor,
+    stickerProcessor: AndroidMagicTouchStickerProcessor,
     privacyBlurProcessor: AndroidPrivacyBlurProcessor,
     modelPackDownloader: AndroidModelPackDownloader,
     selectedPhotoUri: String?,
@@ -257,6 +259,7 @@ fun WordwayAppShell(
                                         audioRecorder = audioRecorder,
                                         speechRecognizer = speechRecognizer,
                                         photoCompressor = photoCompressor,
+                                        stickerProcessor = stickerProcessor,
                                         modelPackDownloader = modelPackDownloader,
                                         freeStorageBytesProvider = freeStorageBytesProvider,
                                         isCloudConfigured = isCloudConfigured,

@@ -1837,6 +1837,9 @@ fun WordwayPhotoVisual(
     withBottomScrim: Boolean = false,
 ) {
     val isStarterVirtualUri = photoUri?.trim()?.startsWith("demo://", ignoreCase = true) == true
+    val isStickerUri =
+        com.wordway.android.platform.MagicTouchStickerCompositor
+            .isStickerPhotoUri(photoUri)
     var decodedBitmap by remember(photoUri) {
         mutableStateOf(
             photoUri
@@ -1859,7 +1862,7 @@ fun WordwayPhotoVisual(
         modifier =
             modifier
                 .clip(shape)
-                .background(if (isStarterVirtualUri) WordwayColors.HeroPeachBg else containerColor)
+                .background(if (isStarterVirtualUri || isStickerUri) WordwayColors.HeroPeachBg else containerColor)
                 .border(1.5.dp, WordwayColors.BorderCrisp, shape),
     ) {
         val bmp = decodedBitmap
@@ -1867,8 +1870,11 @@ fun WordwayPhotoVisual(
             Image(
                 bitmap = bmp,
                 contentDescription = label,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                contentScale = if (isStickerUri) ContentScale.Fit else ContentScale.Crop,
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .then(if (isStickerUri) Modifier.padding(6.dp) else Modifier),
             )
         } else {
             Column(

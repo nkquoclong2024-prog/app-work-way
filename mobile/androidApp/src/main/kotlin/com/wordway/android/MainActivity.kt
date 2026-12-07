@@ -16,6 +16,7 @@ import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidDeviceCapabilityProbe
 import com.wordway.android.platform.AndroidDeviceIdStore
 import com.wordway.android.platform.AndroidLiteRtInferencePort
+import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
 import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPlayIntegrityProvider
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity() {
     private var audioRecorder: AndroidAudioRecorder? = null
     private var speechRecognizer: AndroidSpeechRecognizerAdapter? = null
     private var modelPackDownloader: AndroidModelPackDownloader? = null
+    private var stickerProcessor: AndroidMagicTouchStickerProcessor? = null
     private var prewarmJob: Job? = null
     private val selectedPhotoUriState = mutableStateOf<String?>(null)
     private val requestedTabState = mutableStateOf<WordwayNavTab?>(null)
@@ -94,6 +96,8 @@ class MainActivity : ComponentActivity() {
         audioRecorder = recorder
         val speechAdapter = AndroidSpeechRecognizerAdapter(applicationContext)
         speechRecognizer = speechAdapter
+        val magicTouchProcessor = AndroidMagicTouchStickerProcessor(applicationContext)
+        stickerProcessor = magicTouchProcessor
         val privacyBlurProcessor = AndroidPrivacyBlurProcessor(applicationContext)
         val probe = AndroidDeviceCapabilityProbe(applicationContext)
         val adapter = AndroidTextToSpeechAdapter(applicationContext)
@@ -208,6 +212,7 @@ class MainActivity : ComponentActivity() {
                 audioRecorder = recorder,
                 speechRecognizer = speechAdapter,
                 photoCompressor = photoCompressor,
+                stickerProcessor = magicTouchProcessor,
                 privacyBlurProcessor = privacyBlurProcessor,
                 modelPackDownloader = downloader,
                 onRunModelBenchmark = { packId ->
@@ -249,6 +254,8 @@ class MainActivity : ComponentActivity() {
         modelPackDownloader = null
         liteRtInferencePort?.close()
         liteRtInferencePort = null
+        stickerProcessor?.close()
+        stickerProcessor = null
         cameraController?.shutdown()
         cameraController = null
         audioRecorder?.cancelAndRelease()

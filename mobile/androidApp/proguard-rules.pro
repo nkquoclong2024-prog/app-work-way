@@ -78,6 +78,12 @@
 -dontwarn com.google.ai.edge.litert.**
 
 # ------------------------------------------------------------------------------
+# Google MediaPipe Tasks Vision (MagicTouch InteractiveSegmenterLegacy)
+# ------------------------------------------------------------------------------
+-keep class com.google.mediapipe.** { *; }
+-dontwarn com.google.mediapipe.**
+
+# ------------------------------------------------------------------------------
 # Android Activity, Jetpack Compose, and AppWidget Components
 # ------------------------------------------------------------------------------
 -keep public class com.wordway.android.MainActivity { *; }

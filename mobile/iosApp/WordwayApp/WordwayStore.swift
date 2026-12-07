@@ -24,6 +24,7 @@ final class WordwayStore: ObservableObject {
     let modelPackDownloader: IosModelPackDownloader
     private let deviceProbe = IosDeviceCapabilityProbe()
     private var stateTask: Task<Void, Never>?
+    private var activeAskTask: Task<Void, Never>?
 
     @Published var uiState: WordwayUiState
     @Published var selectedPhotoUri: String? = nil
@@ -163,6 +164,9 @@ final class WordwayStore: ObservableObject {
     }
 
     func clearChat() {
+        activeAskTask?.cancel()
+        activeAskTask = nil
+        isStreaming = false
         backendHandle.resetFollowUpSessions()
         detectedObject = nil
         streamedSegments = []
@@ -180,7 +184,8 @@ final class WordwayStore: ObservableObject {
         audioUri: String? = nil
     ) {
         let cleaned = questionText.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task {
+        activeAskTask?.cancel()
+        activeAskTask = Task {
             isStreaming = true
             detectedObject = nil
             streamedSegments = []

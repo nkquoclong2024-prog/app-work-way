@@ -2705,3 +2705,135 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
 }
 
 typealias IosLiteRtInferencePort = IosLiteRtInferenceAdapter
+
+// MARK: - On-Device Die-Cut Sticker Cutout Processor (iOS Vision Subject Lift / MagicTouch Parity)
+
+/// Extracts the primary foreground object into a transparent die-cut PNG sticker with a crisp
+/// white contour (`sticker-obj-<uuid>.png`) matching Android `AndroidMagicTouchStickerProcessor`.
+enum IosMagicTouchStickerProcessor {
+    static func isStickerPhotoUri(_ uri: String?) -> Bool {
+        guard let normalized = uri?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return false
+        }
+        return normalized.contains("sticker-obj-") && normalized.hasSuffix(".png")
+    }
+
+    static func segmentToSticker(
+        sourceUriString: String?,
+        tapNormalizedX: CGFloat = 0.5,
+        tapNormalizedY: CGFloat = 0.5,
+        batterySaver: Bool = false
+    ) async -> String? {
+        guard let raw = sourceUriString?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              !raw.lowercased().hasPrefix("demo://") else {
+            return nil
+        }
+
+        #if canImport(UIKit) && canImport(Vision) && canImport(CoreImage)
+        guard #available(iOS 17.0, *) else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            let fileUrl: URL? = {
+                if let url = URL(string: raw), url.isFileURL { return url }
+                if FileManager.default.fileExists(atPath: raw) { return URL(fileURLWithPath: raw) }
+                return nil
+            }()
+            guard let url = fileUrl,
+                  let sourceImage = UIImage(contentsOfFile: url.path),
+                  let ciSource = CIImage(image: sourceImage) else {
+                return nil
+            }
+
+            let request = VNGenerateForegroundInstanceMaskRequest()
+            let handler = VNImageRequestHandler(ciImage: ciSource, options: [:])
+            do {
+                try handler.perform([request])
+                guard let observation = request.results?.first else { return nil }
+                let allInstances = observation.allInstances
+                guard !allInstances.isEmpty else { return nil }
+
+                // Prefer the instance directly under the learner's focus tap point (0.5, 0.5 default)
+                let chosenInstances: IndexSet = {
+                    let instanceMap = observation.instanceMask
+                    CVPixelBufferLockBaseAddress(instanceMap, .readOnly)
+                    defer { CVPixelBufferUnlockBaseAddress(instanceMap, .readOnly) }
+                    let w = CVPixelBufferGetWidth(instanceMap)
+                    let h = CVPixelBufferGetHeight(instanceMap)
+                    if let base = CVPixelBufferGetBaseAddress(instanceMap), w > 0, h > 0 {
+                        let px = max(0, min(w - 1, Int(tapNormalizedX * CGFloat(w))))
+                        let py = max(0, min(h - 1, Int((1.0 - tapNormalizedY) * CGFloat(h))))
+                        let rowBytes = CVPixelBufferGetBytesPerRow(instanceMap)
+                        let label = Int(base.load(fromByteOffset: py * rowBytes + px, as: UInt8.self))
+                        if label > 0 && allInstances.contains(label) {
+                            return IndexSet(integer: label)
+                        }
+                    }
+                    return allInstances
+                }()
+
+                let maskBuffer = try observation.generateScaledMaskForImage(forInstances: chosenInstances, from: handler)
+                let ciMask = CIImage(cvPixelBuffer: maskBuffer)
+                let extent = ciSource.extent
+
+                // Isolate subject pixels with transparent background
+                guard let blend = CIFilter(name: "CIBlendWithMask") else { return nil }
+                blend.setValue(ciSource, forKey: kCIInputImageKey)
+                blend.setValue(CIImage.empty(), forKey: kCIInputBackgroundImageKey)
+                blend.setValue(ciMask, forKey: kCIInputMaskImageKey)
+                guard let cutoutCi = blend.outputImage?.cropped(to: extent) else { return nil }
+
+                // Build crisp white die-cut outline behind the cutout via morphology dilation
+                let borderRadius = max(6.0, min(18.0, min(extent.width, extent.height) * 0.028))
+                let dilatedMask: CIImage = {
+                    guard let morph = CIFilter(name: "CIMorphologyMaximum") else { return ciMask }
+                    morph.setValue(ciMask, forKey: kCIInputImageKey)
+                    morph.setValue(borderRadius, forKey: kCIInputRadiusKey)
+                    return morph.outputImage?.cropped(to: extent) ?? ciMask
+                }()
+                let whiteFill = CIImage(color: CIColor.white).cropped(to: extent)
+                let whiteBorder: CIImage = {
+                    guard let maskBlend = CIFilter(name: "CIBlendWithMask") else { return cutoutCi }
+                    maskBlend.setValue(whiteFill, forKey: kCIInputImageKey)
+                    maskBlend.setValue(CIImage.empty(), forKey: kCIInputBackgroundImageKey)
+                    maskBlend.setValue(dilatedMask, forKey: kCIInputMaskImageKey)
+                    return maskBlend.outputImage?.cropped(to: extent) ?? cutoutCi
+                }()
+                let stickerCi = cutoutCi.composited(over: whiteBorder)
+
+                let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+                guard let cgSticker = ciContext.createCGImage(stickerCi, from: extent) else { return nil }
+                let fullSticker = UIImage(cgImage: cgSticker)
+
+                let sidePx: CGFloat = batterySaver ? 384 : 512
+                let format = UIGraphicsImageRendererFormat.default()
+                format.scale = 1.0
+                format.opaque = false
+                let renderer = UIGraphicsImageRenderer(size: CGSize(width: sidePx, height: sidePx), format: format)
+                let finalPngImage = renderer.image { _ in
+                    let aspect = fullSticker.size.width / max(1, fullSticker.size.height)
+                    let drawW: CGFloat = aspect >= 1 ? sidePx * 0.88 : sidePx * 0.88 * aspect
+                    let drawH: CGFloat = aspect >= 1 ? sidePx * 0.88 / aspect : sidePx * 0.88
+                    let rect = CGRect(
+                        x: (sidePx - drawW) / 2,
+                        y: (sidePx - drawH) / 2,
+                        width: drawW,
+                        height: drawH
+                    )
+                    fullSticker.draw(in: rect)
+                }
+                guard let pngData = finalPngImage.pngData() else { return nil }
+                let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("photos", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let outUrl = dir.appendingPathComponent("sticker-obj-\(UUID().uuidString).png")
+                try pngData.write(to: outUrl, options: .atomic)
+                return outUrl.absoluteString
+            } catch {
+                return nil
+            }
+        }.value
+        #else
+        return nil
+        #endif
+    }
+}

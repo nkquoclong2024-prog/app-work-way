@@ -39,6 +39,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.NormalizedCropRect
 import kotlinx.coroutines.Dispatchers
@@ -57,8 +58,10 @@ fun WordwayPhotoCropSheet(
     photoCompressor: AndroidPhotoCompressor,
     batterySaver: Boolean,
     initialCrop: NormalizedCropRect = NormalizedCropRect.DEFAULT_CENTER_OBJECT,
+    stickerProcessor: AndroidMagicTouchStickerProcessor? = null,
     onDismiss: () -> Unit,
     onCropApplied: (croppedUri: String, appliedRect: NormalizedCropRect) -> Unit,
+    onStickerApplied: ((stickerUri: String, appliedRect: NormalizedCropRect) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var zoom by remember(sourcePhotoUri) { mutableFloatStateOf(initialCrop.zoom) }
@@ -86,56 +89,94 @@ fun WordwayPhotoCropSheet(
     }
 
     WordwayBottomSheet(
-        title = "Chỉnh vùng ảnh vật thể",
-        subtitle = "Kéo hoặc chụm 2 ngón tay để đặt đồ vật vào giữa vòng tròn thẻ từ",
+        title = "Chỉnh sticker vật thể",
+        subtitle = "Đặt đồ vật vào giữa vòng tròn rồi tách sticker MagicTouch hoặc cắt ảnh tròn",
         onDismissRequest = { if (!isSaving) onDismiss() },
         badgePose = WordwayMascotPose.CAMERA,
         headerTint = WordwayColors.HeroPeachBg,
         footer = {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                WordwaySecondaryButton(
-                    text = "Đặt lại",
-                    compact = true,
-                    enabled = !isSaving,
-                    onClick = {
-                        zoom = NormalizedCropRect.DEFAULT_OBJECT_ZOOM
-                        centerX = 0.5f
-                        centerY = 0.5f
-                    },
-                    modifier = Modifier.weight(0.75f),
-                )
-                WordwayPrimaryButton(
-                    text = if (isSaving) "Đang cắt ảnh..." else "Áp dụng",
-                    icon = WordwayIconGlyph.CHECK,
-                    tone = WordwayButtonTone.SUCCESS,
-                    compact = true,
-                    enabled = !isSaving && decodedBitmap != null,
-                    onClick = {
-                        val targetRect = NormalizedCropRect(centerX = centerX, centerY = centerY, zoom = zoom)
-                        scope.launch {
-                            isSaving = true
-                            cropError = null
-                            val croppedUri =
-                                withContext(Dispatchers.IO) {
-                                    photoCompressor.cropSquareObjectPhoto(
+                if (stickerProcessor != null && onStickerApplied != null) {
+                    WordwayPrimaryButton(
+                        text = if (isSaving) "Đang tách sticker..." else "Tách sticker MagicTouch",
+                        icon = WordwayIconGlyph.SPARKLE,
+                        tone = WordwayButtonTone.BURNT_ORANGE,
+                        compact = true,
+                        enabled = !isSaving && decodedBitmap != null,
+                        onClick = {
+                            val targetRect = NormalizedCropRect(centerX = centerX, centerY = centerY, zoom = zoom)
+                            scope.launch {
+                                isSaving = true
+                                cropError = null
+                                val result =
+                                    stickerProcessor.segmentToSticker(
                                         sourceUriString = sourcePhotoUri,
-                                        rect = targetRect,
+                                        tapNormalizedX = centerX,
+                                        tapNormalizedY = centerY,
                                         batterySaver = batterySaver,
                                     )
+                                isSaving = false
+                                val stickerUri = result.stickerUri
+                                if (stickerUri != null) {
+                                    onStickerApplied(stickerUri, targetRect)
+                                } else {
+                                    cropError =
+                                        "Chưa tách được viền vật thể rõ ràng. Bạn có thể bấm Cắt ảnh tròn bên dưới."
                                 }
-                            isSaving = false
-                            if (croppedUri != null) {
-                                onCropApplied(croppedUri, targetRect)
-                            } else {
-                                cropError = "Không thể cắt ảnh này. Hãy thử chỉnh lại vùng chọn hoặc đóng hộp thoại."
                             }
-                        }
-                    },
-                    modifier = Modifier.weight(1.25f),
-                )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    WordwaySecondaryButton(
+                        text = "Đặt lại",
+                        compact = true,
+                        enabled = !isSaving,
+                        onClick = {
+                            zoom = NormalizedCropRect.DEFAULT_OBJECT_ZOOM
+                            centerX = 0.5f
+                            centerY = 0.5f
+                        },
+                        modifier = Modifier.weight(0.75f),
+                    )
+                    WordwayPrimaryButton(
+                        text = if (isSaving) "Đang cắt ảnh..." else "Cắt ảnh tròn",
+                        icon = WordwayIconGlyph.CHECK,
+                        tone = WordwayButtonTone.SUCCESS,
+                        compact = true,
+                        enabled = !isSaving && decodedBitmap != null,
+                        onClick = {
+                            val targetRect = NormalizedCropRect(centerX = centerX, centerY = centerY, zoom = zoom)
+                            scope.launch {
+                                isSaving = true
+                                cropError = null
+                                val croppedUri =
+                                    withContext(Dispatchers.IO) {
+                                        photoCompressor.cropSquareObjectPhoto(
+                                            sourceUriString = sourcePhotoUri,
+                                            rect = targetRect,
+                                            batterySaver = batterySaver,
+                                        )
+                                    }
+                                isSaving = false
+                                if (croppedUri != null) {
+                                    onCropApplied(croppedUri, targetRect)
+                                } else {
+                                    cropError =
+                                        "Không thể cắt ảnh này. Hãy thử chỉnh lại vùng chọn hoặc đóng hộp thoại."
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1.25f),
+                    )
+                }
             }
         },
     ) {
