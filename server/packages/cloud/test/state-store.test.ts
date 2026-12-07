@@ -1,10 +1,10 @@
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
+import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
 import {
   CloudService,
   createCloudHttpServer,
   createHmacAttestationVerifier,
-  createStaticAdminBearerVerifier,
   InMemoryCloudStateStore,
   RedisCloudStateStore,
   signTestAttestationToken,
@@ -356,7 +356,7 @@ describe("@wordway/cloud HTTP seam with shared RedisCloudStateStore", () => {
   ): Promise<string> {
     const service = new CloudService({
       attestationVerifier: createHmacAttestationVerifier(ATTEST_SECRET),
-      adminAuthVerifier: createStaticAdminBearerVerifier({
+      adminAuthVerifier: createStaticStaffBearerVerifier({
         [ADMIN_TOKEN]: { subject: "ops@wordway.app", role: "ADMIN" },
       }),
       stateStore: store,

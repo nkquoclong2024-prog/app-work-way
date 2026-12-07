@@ -13,7 +13,8 @@
   "dependencies": {
     "@wordway/cloud": "workspace:*",
     "@wordway/contracts": "workspace:*",
-    "@wordway/moments": "workspace:*"
+    "@wordway/moments": "workspace:*",
+    "@wordway/server-auth": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

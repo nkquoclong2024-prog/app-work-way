@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import { describe, expect, it } from "vitest";
+import { OidcJwksStaffAuthVerifier } from "@wordway/server-auth";
 import {
   AppleIdTokenVerifier,
   buildMomentsServiceFromEnv,
@@ -14,7 +15,6 @@ import {
   GoogleIdTokenVerifier,
   InMemoryMomentsRepository,
   MomentsService,
-  OidcJwksModeratorAuthVerifier,
   ProductionProviderTokenVerifier,
   ResendEmailOtpSender,
   SmtpEmailOtpSender,
@@ -401,7 +401,7 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
     });
   });
 
-  it("OidcJwksModeratorAuthVerifier validates RS256/ES256, iss, aud, exp, nbf, roles, and works end-to-end through Moments HTTP server + buildMomentsServiceFromEnv", async () => {
+  it("wires @wordway/server-auth OidcJwksStaffAuthVerifier end-to-end through Moments HTTP server + buildMomentsServiceFromEnv", async () => {
     const now = new Date("2026-12-05T15:00:00Z");
     const nowSec = Math.floor(now.getTime() / 1000);
     const rsa = createRsaSigner("mod-rsa-1");
@@ -425,33 +425,20 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
 
     const issuer = "https://sso.wordway.app/realms/internal";
     const audience = "wordway-moderation";
-    const verifier = new OidcJwksModeratorAuthVerifier({
+    const verifier = new OidcJwksStaffAuthVerifier({
       issuer,
       audience,
-      jwksUri: "https://sso.wordway.app/.well-known/jwks.json",
+      staticJwks: { keys: [rsa.jwk, ecJwk] },
       moderatorRoles: ["wordway-moderator", "trust-safety"],
       clock: () => now,
-      fetchFn: async () =>
-        new Response(JSON.stringify({ keys: [rsa.jwk, ecJwk] }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        }),
     });
 
-    const validRs256Mod = rsa.signJwt({
-      iss: issuer,
-      aud: audience,
-      sub: "mod-rs256@wordway.app",
-      groups: ["trust-safety"],
-      nbf: nowSec - 10,
-      exp: nowSec + 300,
-    });
     const validEs256Mod = signEs256({
       iss: issuer,
       aud: [audience, "other-aud"],
       email: "mod-es256@wordway.app",
       sub: "sub-2",
-      role: "MODERATOR",
+      groups: ["trust-safety"],
       exp: nowSec + 300,
     });
     const adminOnlyJwt = signEs256({
@@ -461,30 +448,14 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
       groups: ["wordway-admin"],
       exp: nowSec + 300,
     });
-    const futureNbfJwt = signEs256({
+    const expiredJwt = signEs256({
       iss: issuer,
       aud: audience,
-      sub: "future@wordway.app",
-      role: "MODERATOR",
-      nbf: nowSec + 600,
-      exp: nowSec + 900,
+      sub: "expired@wordway.app",
+      groups: ["trust-safety"],
+      exp: nowSec - 60,
     });
 
-    expect(await verifier.verify(`Bearer ${validRs256Mod}`)).toEqual({
-      subject: "mod-rs256@wordway.app",
-      role: "MODERATOR",
-    });
-    expect(await verifier.verify(`Bearer ${validEs256Mod}`)).toEqual({
-      subject: "mod-es256@wordway.app",
-      role: "MODERATOR",
-    });
-    expect(await verifier.verify(`Bearer ${adminOnlyJwt}`)).toEqual({
-      subject: "admin@wordway.app",
-      role: "ADMIN",
-    });
-    expect(await verifier.verify(`Bearer ${futureNbfJwt}`)).toBeNull();
-
-    // Serve over real Moments HTTP server -> awaits async OidcJwksModeratorAuthVerifier
     const httpService = new MomentsService({
       moderatorAuthVerifier: verifier,
       clock: () => now,
@@ -505,16 +476,16 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
       });
       expect(adminRes.status).toBe(403);
 
-      // Future nbf / invalid token -> 401
-      const futureRes = await fetch(`${baseUrl}/admin/moderation-cases?status=OPEN`, {
-        headers: { authorization: `Bearer ${futureNbfJwt}` },
+      // Expired / invalid token -> 401
+      const expiredRes = await fetch(`${baseUrl}/admin/moderation-cases?status=OPEN`, {
+        headers: { authorization: `Bearer ${expiredJwt}` },
       });
-      expect(futureRes.status).toBe(401);
+      expect(expiredRes.status).toBe(401);
     } finally {
       await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
     }
 
-    // buildMomentsServiceFromEnv wires OidcJwksModeratorAuthVerifier (NEVER { verify: () => null }!)
+    // buildMomentsServiceFromEnv wires OidcJwksStaffAuthVerifier cleanly
     const envService = buildMomentsServiceFromEnv({
       WORDWAY_OIDC_ISSUER: issuer,
       WORDWAY_OIDC_AUDIENCE: audience,

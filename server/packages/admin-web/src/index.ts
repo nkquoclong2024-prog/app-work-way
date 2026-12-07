@@ -1,9 +1,6 @@
-import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type {
-  AdminAuthVerifier,
   AdminMetricsResponse,
-  AdminPrincipal,
   AdminRuntimeConfig,
   AdminRuntimeConfigResponse,
   CloudService,
@@ -12,7 +9,6 @@ import type {
   ModerationAuditEntry,
   ModerationCaseListResponse,
   ModerationCaseStatus,
-  ModeratorAuthVerifier,
   MomentsService,
 } from "@wordway/moments";
 
@@ -228,56 +224,6 @@ function writeJson(res: ServerResponse, statusCode: number, body: unknown): void
   res.end(JSON.stringify(body));
 }
 
-export interface AdminWebServerOptions {
-  /**
-   * Optional async OIDC/JWKS verifier for `/moderation*` routes (enforces MODERATOR role
-   * before delegating to MomentsService). For `/admin*` routes, pass the same verifier to
-   * `CloudService({ adminAuthVerifier })`.
-   */
-  readonly moderationAuthVerifier?: AdminAuthVerifier;
-  readonly resolveMomentsAuthHeader?: (
-    principal: AdminPrincipal,
-    rawAuthHeader: string | undefined,
-  ) => { readonly header: string | undefined; readonly cleanup?: () => void };
-}
-
-export interface OidcModeratorBridge {
-  readonly moderatorAuthVerifier: ModeratorAuthVerifier;
-  readonly resolveMomentsAuthHeader: (
-    principal: AdminPrincipal,
-  ) => { readonly header: string; readonly cleanup: () => void };
-}
-
-/**
- * Bridges verified async OIDC MODERATOR principals from `@wordway/admin-web` into
- * `@wordway/moments`'s synchronous `ModeratorAuthVerifier` using ephemeral single-request
- * nonce tokens so moderator audit logs preserve the exact OIDC subject/email.
- */
-export function createOidcModeratorBridge(): OidcModeratorBridge {
-  const activeTokens = new Map<string, AdminPrincipal>();
-  return {
-    moderatorAuthVerifier: {
-      verify(authorizationHeader: string | undefined) {
-        if (!authorizationHeader?.startsWith("Bearer ")) {
-          return null;
-        }
-        const token = authorizationHeader.slice("Bearer ".length).trim();
-        return activeTokens.get(token) ?? null;
-      },
-    },
-    resolveMomentsAuthHeader(principal: AdminPrincipal) {
-      const nonceToken = `oidc-mod-${randomUUID()}`;
-      activeTokens.set(nonceToken, principal);
-      return {
-        header: `Bearer ${nonceToken}`,
-        cleanup: () => {
-          activeTokens.delete(nonceToken);
-        },
-      };
-    },
-  };
-}
-
 /**
  * Internal Admin & Moderation Web HTTP server (PRD §5.4, F-42, F-83).
  * Enforces strict role separation:
@@ -287,7 +233,6 @@ export function createOidcModeratorBridge(): OidcModeratorBridge {
 export function createAdminWebServer(
   cloudService: CloudService,
   momentsService?: MomentsService,
-  options?: AdminWebServerOptions,
 ): Server {
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -341,73 +286,64 @@ export function createAdminWebServer(
       }
 
       if (momentsService && url.pathname.startsWith("/moderation")) {
-        let delegatedAuth = auth;
-        let cleanup: (() => void) | undefined;
-
-        if (options?.moderationAuthVerifier) {
-          if (!auth) {
-            writeJson(res, 401, {
-              code: "UNAUTHORIZED",
-              message: "Missing Moderator SSO Bearer token.",
-            });
+        if (method === "GET" && url.pathname === "/moderation") {
+          if (momentsService.hasDurableRepository()) {
+            await momentsService.hydrateFromRepository();
+          }
+          const statusParam = (url.searchParams.get("status") ?? "OPEN") as ModerationCaseStatus;
+          const casesResult = await momentsService.listModerationCasesAsync(auth, {
+            status: statusParam,
+          });
+          if (casesResult.statusCode !== 200) {
+            writeJson(res, casesResult.statusCode, casesResult.body);
             return;
           }
-          const principal = await options.moderationAuthVerifier.verify(auth);
-          if (!principal) {
-            writeJson(res, 401, {
-              code: "UNAUTHORIZED",
-              message: "Invalid or expired Moderator SSO Bearer token.",
-            });
-            return;
-          }
-          if (principal.role !== "MODERATOR") {
-            writeJson(res, 403, {
-              code: "FORBIDDEN",
-              message: "Moderation console requires MODERATOR role (PRD §5.4).",
-            });
-            return;
-          }
-          if (options.resolveMomentsAuthHeader) {
-            const resolved = options.resolveMomentsAuthHeader(principal, auth);
-            delegatedAuth = resolved.header;
-            cleanup = resolved.cleanup;
-          }
+          const auditResult = await momentsService.getModerationAuditLogAsync(auth);
+          const auditEntries =
+            auditResult.statusCode === 200
+              ? (auditResult.body as { readonly entries: readonly ModerationAuditEntry[] }).entries
+              : [];
+          const html = renderModerationDashboardHtml(
+            casesResult.body as ModerationCaseListResponse,
+            auditEntries,
+            momentsService,
+            statusParam,
+          );
+          res.writeHead(200, {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          res.end(html);
+          return;
         }
 
-        try {
-          if (method === "GET" && url.pathname === "/moderation") {
-            if (momentsService.hasDurableRepository()) {
-              await momentsService.hydrateFromRepository();
-            }
-            const statusParam = (url.searchParams.get("status") ?? "OPEN") as ModerationCaseStatus;
-            const casesResult = await momentsService.listModerationCasesAsync(delegatedAuth, {
-              status: statusParam,
-            });
-            if (casesResult.statusCode !== 200) {
-              writeJson(res, casesResult.statusCode, casesResult.body);
-              return;
-            }
-            const auditResult = await momentsService.getModerationAuditLogAsync(delegatedAuth);
-            const auditEntries =
-              auditResult.statusCode === 200
-                ? (auditResult.body as { readonly entries: readonly ModerationAuditEntry[] }).entries
-                : [];
-            const html = renderModerationDashboardHtml(
-              casesResult.body as ModerationCaseListResponse,
-              auditEntries,
-              momentsService,
-              statusParam,
-            );
-            res.writeHead(200, {
-              "content-type": "text/html; charset=utf-8",
-              "cache-control": "no-store",
-            });
-            res.end(html);
+        const decisionMatch = /^\/moderation\/cases\/([^/]+)\/decision$/.exec(url.pathname);
+        if (method === "POST" && decisionMatch?.[1]) {
+          const raw = await readBodyText(req);
+          let payload: unknown;
+          try {
+            payload = JSON.parse(raw) as unknown;
+          } catch {
+            writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
             return;
           }
+          if (momentsService.hasDurableRepository()) {
+            await momentsService.hydrateFromRepository();
+          }
+          const result = await momentsService.submitModerationDecisionAsync(
+            auth,
+            decodeURIComponent(decisionMatch[1]),
+            payload,
+          );
+          await momentsService.flush();
+          writeJson(res, result.statusCode, result.body);
+          return;
+        }
 
-          const decisionMatch = /^\/moderation\/cases\/([^/]+)\/decision$/.exec(url.pathname);
-          if (method === "POST" && decisionMatch?.[1]) {
+        const suspendMatch = /^\/moderation\/accounts\/([^/]+)\/suspend$/.exec(url.pathname);
+        if (suspendMatch?.[1]) {
+          const accountId = decodeURIComponent(suspendMatch[1]);
+          if (method === "POST") {
             const raw = await readBodyText(req);
             let payload: unknown;
             try {
@@ -419,52 +355,20 @@ export function createAdminWebServer(
             if (momentsService.hasDurableRepository()) {
               await momentsService.hydrateFromRepository();
             }
-            const result = await momentsService.submitModerationDecisionAsync(
-              delegatedAuth,
-              decodeURIComponent(decisionMatch[1]),
-              payload,
-            );
+            const result = await momentsService.suspendAccountAsync(auth, accountId, payload);
             await momentsService.flush();
             writeJson(res, result.statusCode, result.body);
             return;
           }
-
-          const suspendMatch = /^\/moderation\/accounts\/([^/]+)\/suspend$/.exec(url.pathname);
-          if (suspendMatch?.[1]) {
-            const accountId = decodeURIComponent(suspendMatch[1]);
-            if (method === "POST") {
-              const raw = await readBodyText(req);
-              let payload: unknown;
-              try {
-                payload = JSON.parse(raw) as unknown;
-              } catch {
-                writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
-                return;
-              }
-              if (momentsService.hasDurableRepository()) {
-                await momentsService.hydrateFromRepository();
-              }
-              const result = await momentsService.suspendAccountAsync(
-                delegatedAuth,
-                accountId,
-                payload,
-              );
-              await momentsService.flush();
-              writeJson(res, result.statusCode, result.body);
-              return;
+          if (method === "DELETE") {
+            if (momentsService.hasDurableRepository()) {
+              await momentsService.hydrateFromRepository();
             }
-            if (method === "DELETE") {
-              if (momentsService.hasDurableRepository()) {
-                await momentsService.hydrateFromRepository();
-              }
-              const result = await momentsService.unsuspendAccountAsync(delegatedAuth, accountId);
-              await momentsService.flush();
-              writeJson(res, result.statusCode, result.body);
-              return;
-            }
+            const result = await momentsService.unsuspendAccountAsync(auth, accountId);
+            await momentsService.flush();
+            writeJson(res, result.statusCode, result.body);
+            return;
           }
-        } finally {
-          cleanup?.();
         }
       }
 

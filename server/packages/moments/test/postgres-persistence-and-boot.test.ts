@@ -1,6 +1,7 @@
 import { createSign, generateKeyPairSync } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
+import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
 import {
   AppleIdTokenVerifier,
   EmailOtpProvider,
@@ -11,7 +12,6 @@ import {
   ResendEmailOtpSender,
   assertProductionMomentsEnv,
   createMomentsHttpServer,
-  createStaticModeratorBearerVerifier,
   parseMomentsEnv,
   runMomentsMigrations,
   type AuthSessionResponse,
@@ -116,7 +116,7 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
         emailOtpProvider,
         providerTokenVerifier,
         clock: () => now,
-        moderatorAuthVerifier: createStaticModeratorBearerVerifier({
+        moderatorAuthVerifier: createStaticStaffBearerVerifier({
           [MOD_TOKEN]: { subject: "mod-prod@wordway.app", role: "MODERATOR" },
         }),
       });

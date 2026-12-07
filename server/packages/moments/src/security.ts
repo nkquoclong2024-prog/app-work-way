@@ -4,26 +4,27 @@ import {
   randomBytes,
   randomInt,
   randomUUID,
-  timingSafeEqual,
   verify as cryptoVerify,
   type JsonWebKey,
   type KeyObject,
 } from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
+import {
+  constantTimeHexEqual,
+  decodeBase64UrlJson,
+  isValidUuid,
+  parseBearerToken,
+  type FetchLike,
+  type StaffAuthVerifier,
+  type StaffPrincipal,
+} from "@wordway/server-auth";
 import type { EmailOtpChallengeStore } from "./repository.js";
 import type { AuthProvider } from "./types.js";
 
-export interface ModeratorPrincipal {
-  readonly subject: string;
-  readonly role: "ADMIN" | "MODERATOR";
-}
-
-export interface ModeratorAuthVerifier {
-  verify(
-    authorizationHeader: string | undefined,
-  ): ModeratorPrincipal | null | Promise<ModeratorPrincipal | null>;
-}
+export { isValidUuid, parseBearerToken, type FetchLike };
+export type ModeratorPrincipal = StaffPrincipal;
+export type ModeratorAuthVerifier = StaffAuthVerifier;
 
 export interface VerifiedProviderIdentity {
   readonly provider: AuthProvider;
@@ -36,11 +37,6 @@ export interface ProviderTokenVerifier {
     token: string,
   ): VerifiedProviderIdentity | null | Promise<VerifiedProviderIdentity | null>;
 }
-
-export type FetchLike = (
-  input: string | URL,
-  init?: RequestInit,
-) => Promise<Response>;
 
 export interface EmailOtpDeliveryPayload {
   readonly email: string;
@@ -69,8 +65,6 @@ export interface SmtpTransport {
   sendMail(message: SmtpMailMessage): Promise<void>;
 }
 
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DATE_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
 const SHA256_REGEX = /^[0-9a-f]{64}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -81,10 +75,6 @@ const DEFAULT_EMAIL_OTP_MAX_ATTEMPTS = 5;
 const DEFAULT_JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
 const GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 const APPLE_JWKS_URL = "https://appleid.apple.com/auth/keys";
-
-export function isValidUuid(value: string): boolean {
-  return UUID_REGEX.test(value.trim());
-}
 
 export function isValidSha256Hex(value: string): boolean {
   return SHA256_REGEX.test(value);
@@ -108,18 +98,6 @@ function hashOtpCode(
   return createHash("sha256")
     .update(`${pepper}:${normalizedEmail}:${salt}:${code}`, "utf8")
     .digest("hex");
-}
-
-function constantTimeHexEqual(a: string, b: string): boolean {
-  if (a.length !== b.length || a.length === 0) {
-    return false;
-  }
-  const bufA = Buffer.from(a, "hex");
-  const bufB = Buffer.from(b, "hex");
-  if (bufA.length !== bufB.length) {
-    return false;
-  }
-  return timingSafeEqual(bufA, bufB);
 }
 
 /**
@@ -163,18 +141,6 @@ export function calculateAgeYears(dateOfBirth: string, now: Date): number | null
   return age;
 }
 
-export function parseBearerToken(authorizationHeader: string | undefined): string | null {
-  if (!authorizationHeader) {
-    return null;
-  }
-  const prefix = "Bearer ";
-  if (!authorizationHeader.startsWith(prefix)) {
-    return null;
-  }
-  const token = authorizationHeader.slice(prefix.length).trim();
-  return token.length > 0 ? token : null;
-}
-
 export interface DefaultProviderTokenVerifierOptions {
   readonly nodeEnv?: string | undefined;
 }
@@ -202,312 +168,6 @@ export function createDefaultProviderTokenVerifier(
       };
     },
   };
-}
-
-export function createStaticModeratorBearerVerifier(
-  tokens: Readonly<Record<string, ModeratorPrincipal>>,
-): ModeratorAuthVerifier {
-  return {
-    verify(authorizationHeader: string | undefined): ModeratorPrincipal | null {
-      const rawToken = parseBearerToken(authorizationHeader);
-      if (!rawToken) {
-        return null;
-      }
-      return tokens[rawToken] ?? null;
-    },
-  };
-}
-
-export interface ModeratorJsonWebKeySet {
-  readonly keys: readonly Record<string, unknown>[];
-}
-
-export interface OidcJwksModeratorAuthOptions {
-  readonly issuer: string;
-  readonly audience: string | readonly string[];
-  readonly jwksUri?: string;
-  readonly staticJwks?: ModeratorJsonWebKeySet;
-  readonly roleClaim?: string;
-  readonly adminRoles?: readonly string[];
-  readonly moderatorRoles?: readonly string[];
-  readonly clockSkewSeconds?: number;
-  readonly jwksCacheTtlMs?: number;
-  readonly fetchFn?: FetchLike;
-  readonly clock?: () => Date;
-}
-
-const DEFAULT_OIDC_ADMIN_ROLES: readonly string[] = ["admin", "wordway-admin"];
-const DEFAULT_OIDC_MODERATOR_ROLES: readonly string[] = ["moderator", "wordway-moderator"];
-
-function extractClaimStrings(raw: unknown): string[] {
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    return trimmed ? [trimmed] : [];
-  }
-  if (Array.isArray(raw)) {
-    const out: string[] = [];
-    for (const item of raw) {
-      if (typeof item === "string" && item.trim()) {
-        out.push(item.trim());
-      }
-    }
-    return out;
-  }
-  return [];
-}
-
-function isModeratorJwkCompatible(
-  jwk: Record<string, unknown>,
-  alg: "RS256" | "ES256",
-  kid?: string,
-): boolean {
-  if (kid !== undefined && jwk["kid"] !== kid) {
-    return false;
-  }
-  if (jwk["use"] !== undefined && jwk["use"] !== "sig") {
-    return false;
-  }
-  if (jwk["alg"] !== undefined && jwk["alg"] !== alg) {
-    return false;
-  }
-  if (alg === "RS256") {
-    return jwk["kty"] === "RSA";
-  }
-  return jwk["kty"] === "EC" && jwk["crv"] === "P-256";
-}
-
-/**
- * Verifies OIDC/SSO Moderator Bearer JWTs (RS256 / ES256) against a remote JWKS URL or static JWKS
- * via Node `crypto.createPublicKey({ key, format: "jwk" })`, validating `iss`, `aud`, `exp`, `nbf`,
- * and mapping role/groups claims to MODERATOR / ADMIN principals with strict separation of duties.
- */
-export class OidcJwksModeratorAuthVerifier implements ModeratorAuthVerifier {
-  private readonly issuer: string;
-  private readonly audiences: ReadonlySet<string>;
-  private readonly jwksUri: string | null;
-  private readonly staticJwks: ModeratorJsonWebKeySet | null;
-  private readonly roleClaim: string | null;
-  private readonly adminRoles: ReadonlySet<string>;
-  private readonly moderatorRoles: ReadonlySet<string>;
-  private readonly clockSkewSeconds: number;
-  private readonly jwksCacheTtlMs: number;
-  private readonly fetchFn: FetchLike;
-  private readonly clock: () => Date;
-
-  private cachedKeys: readonly Record<string, unknown>[] | null = null;
-  private cacheExpiresAtMs = 0;
-
-  constructor(options: OidcJwksModeratorAuthOptions) {
-    this.issuer = options.issuer.trim();
-    if (!this.issuer) {
-      throw new Error("OidcJwksModeratorAuthVerifier requires a non-empty issuer.");
-    }
-    const audList = (Array.isArray(options.audience) ? options.audience : [options.audience])
-      .map((a) => a.trim())
-      .filter((a) => a.length > 0);
-    if (audList.length === 0) {
-      throw new Error("OidcJwksModeratorAuthVerifier requires at least one audience.");
-    }
-    this.audiences = new Set(audList);
-    this.jwksUri = options.jwksUri?.trim() || null;
-    this.staticJwks = options.staticJwks ?? null;
-    if (!this.jwksUri && !this.staticJwks) {
-      throw new Error("OidcJwksModeratorAuthVerifier requires either jwksUri or staticJwks.");
-    }
-    this.roleClaim = options.roleClaim?.trim() || null;
-    this.adminRoles = new Set(
-      (options.adminRoles ?? DEFAULT_OIDC_ADMIN_ROLES).map((r) => r.trim().toLowerCase()),
-    );
-    const configuredModRoles = (options.moderatorRoles ?? DEFAULT_OIDC_MODERATOR_ROLES).map((r) =>
-      r.trim().toLowerCase(),
-    );
-    this.moderatorRoles = new Set([...configuredModRoles, "moderator"]);
-    this.clockSkewSeconds = options.clockSkewSeconds ?? 30;
-    this.jwksCacheTtlMs = options.jwksCacheTtlMs ?? DEFAULT_JWKS_CACHE_TTL_MS;
-    this.fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
-    this.clock = options.clock ?? (() => new Date());
-  }
-
-  private async loadJwks(forceRefresh: boolean): Promise<readonly Record<string, unknown>[]> {
-    if (this.staticJwks) {
-      return this.staticJwks.keys;
-    }
-    const nowMs = this.clock().getTime();
-    if (!forceRefresh && this.cachedKeys && nowMs < this.cacheExpiresAtMs) {
-      return this.cachedKeys;
-    }
-    if (!this.jwksUri) {
-      return [];
-    }
-    try {
-      const response = await this.fetchFn(this.jwksUri, {
-        method: "GET",
-        headers: { accept: "application/json" },
-      });
-      if (!response.ok) {
-        return this.cachedKeys ?? [];
-      }
-      const parsed = (await response.json()) as { keys?: unknown };
-      if (!Array.isArray(parsed.keys)) {
-        return this.cachedKeys ?? [];
-      }
-      const validKeys = parsed.keys.filter(
-        (k): k is Record<string, unknown> =>
-          typeof k === "object" && k !== null && !Array.isArray(k),
-      );
-      this.cachedKeys = validKeys;
-      this.cacheExpiresAtMs = nowMs + this.jwksCacheTtlMs;
-      return validKeys;
-    } catch {
-      return this.cachedKeys ?? [];
-    }
-  }
-
-  private verifySignatureWithKeys(
-    keys: readonly Record<string, unknown>[],
-    alg: "RS256" | "ES256",
-    kid: string | undefined,
-    signingInput: Buffer,
-    signatureBuf: Buffer,
-  ): boolean {
-    if (alg === "ES256" && signatureBuf.byteLength !== 64) {
-      return false;
-    }
-    for (const jwk of keys) {
-      if (!isModeratorJwkCompatible(jwk, alg, kid)) {
-        continue;
-      }
-      try {
-        const publicKey = createPublicKey({
-          key: jwk as JsonWebKey,
-          format: "jwk",
-        });
-        const ok =
-          alg === "ES256"
-            ? cryptoVerify(
-                "sha256",
-                signingInput,
-                { key: publicKey, dsaEncoding: "ieee-p1363" },
-                signatureBuf,
-              )
-            : cryptoVerify("sha256", signingInput, publicKey, signatureBuf);
-        if (ok) {
-          return true;
-        }
-      } catch {
-        // Try next candidate JWK.
-      }
-    }
-    return false;
-  }
-
-  private resolveRole(payload: Record<string, unknown>): "ADMIN" | "MODERATOR" | null {
-    const rawValues = this.roleClaim
-      ? extractClaimStrings(payload[this.roleClaim])
-      : [
-          ...extractClaimStrings(payload["role"]),
-          ...extractClaimStrings(payload["roles"]),
-          ...extractClaimStrings(payload["groups"]),
-        ];
-
-    const normalized = rawValues.map((v) => v.toLowerCase());
-    const hasAdmin = normalized.some((v) => this.adminRoles.has(v));
-    const hasModerator = normalized.some((v) => this.moderatorRoles.has(v));
-    if (hasAdmin && hasModerator) {
-      // Enforce strict separation of duties between ADMIN and MODERATOR (PRD §5.4).
-      return null;
-    }
-    if (hasModerator) return "MODERATOR";
-    if (hasAdmin) return "ADMIN";
-    return null;
-  }
-
-  async verify(authorizationHeader: string | undefined): Promise<ModeratorPrincipal | null> {
-    const jwt = parseBearerToken(authorizationHeader);
-    if (!jwt) {
-      return null;
-    }
-    const parts = jwt.split(".");
-    if (parts.length !== 3) {
-      return null;
-    }
-    const [headerB64, payloadB64, sigB64] = parts;
-    if (!headerB64 || !payloadB64 || !sigB64) {
-      return null;
-    }
-
-    const header = decodeBase64UrlJson<Record<string, unknown>>(headerB64);
-    const payload = decodeBase64UrlJson<Record<string, unknown>>(payloadB64);
-    if (!header || !payload) {
-      return null;
-    }
-
-    const alg = header["alg"];
-    if (alg !== "RS256" && alg !== "ES256") {
-      return null;
-    }
-    const kid =
-      typeof header["kid"] === "string" && header["kid"].trim() ? header["kid"].trim() : undefined;
-
-    if (payload["iss"] !== this.issuer) {
-      return null;
-    }
-
-    const tokenAudiences = extractClaimStrings(payload["aud"]);
-    if (!tokenAudiences.some((aud) => this.audiences.has(aud))) {
-      return null;
-    }
-
-    const exp = payload["exp"];
-    if (typeof exp !== "number" || !Number.isFinite(exp)) {
-      return null;
-    }
-    const nowSec = Math.floor(this.clock().getTime() / 1000);
-    if (nowSec > exp + this.clockSkewSeconds) {
-      return null;
-    }
-
-    const nbf = payload["nbf"];
-    if (nbf !== undefined) {
-      if (typeof nbf !== "number" || !Number.isFinite(nbf)) {
-        return null;
-      }
-      if (nowSec + this.clockSkewSeconds < nbf) {
-        return null;
-      }
-    }
-
-    const subject =
-      typeof payload["email"] === "string" && payload["email"].trim()
-        ? payload["email"].trim()
-        : typeof payload["sub"] === "string" && payload["sub"].trim()
-          ? payload["sub"].trim()
-          : "";
-    if (!subject) {
-      return null;
-    }
-
-    const role = this.resolveRole(payload);
-    if (!role) {
-      return null;
-    }
-
-    const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, "utf8");
-    const signatureBuf = Buffer.from(sigB64, "base64url");
-
-    let keys = await this.loadJwks(false);
-    let verified = this.verifySignatureWithKeys(keys, alg, kid, signingInput, signatureBuf);
-    if (!verified && this.jwksUri && !this.staticJwks) {
-      keys = await this.loadJwks(true);
-      verified = this.verifySignatureWithKeys(keys, alg, kid, signingInput, signatureBuf);
-    }
-
-    if (!verified) {
-      return null;
-    }
-
-    return { subject, role };
-  }
 }
 
 // --- Email OTP Delivery (Resend & SMTP) & Verification ---
@@ -946,19 +606,6 @@ interface JwtPayload {
 
 interface JwksResponseBody {
   readonly keys?: readonly Record<string, unknown>[];
-}
-
-function decodeBase64UrlJson<T>(segment: string): T | null {
-  try {
-    const decoded = Buffer.from(segment, "base64url").toString("utf8");
-    const parsed = JSON.parse(decoded) as unknown;
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return null;
-    }
-    return parsed as T;
-  } catch {
-    return null;
-  }
 }
 
 function matchesAudience(audClaim: unknown, allowed: ReadonlySet<string>): boolean {

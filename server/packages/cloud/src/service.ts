@@ -12,12 +12,14 @@ import {
   type CloudInferenceBackend,
 } from "./inference.js";
 import {
+  createStaticStaffBearerVerifier,
+  isValidUuid,
+  type StaffAuthVerifier,
+} from "@wordway/server-auth";
+import {
   compareSemver,
   createHmacAttestationVerifier,
-  createStaticAdminBearerVerifier,
   isValidSemver,
-  isValidUuid,
-  type AdminAuthVerifier,
   type AppAttestationVerifier,
   type AttestationVerificationContext,
 } from "./security.js";
@@ -73,7 +75,7 @@ interface AnonymousMetricSample {
 
 export interface CloudServiceOptions {
   readonly attestationVerifier?: AppAttestationVerifier;
-  readonly adminAuthVerifier?: AdminAuthVerifier;
+  readonly adminAuthVerifier?: StaffAuthVerifier;
   readonly backend?: CloudInferenceBackend;
   readonly stateStore?: CloudStateStore;
   readonly initialConfig?: AdminRuntimeConfig;
@@ -144,7 +146,7 @@ function percentile(values: readonly number[], pct: number): number {
  */
 export class CloudService {
   private readonly attestationVerifier: AppAttestationVerifier;
-  private readonly adminAuthVerifier: AdminAuthVerifier;
+  private readonly adminAuthVerifier: StaffAuthVerifier;
   private readonly backend: CloudInferenceBackend;
   private readonly stateStore: CloudStateStore;
   private readonly rateLimits: CloudRateLimitConfig;
@@ -171,7 +173,7 @@ export class CloudService {
       options.attestationVerifier ?? createHmacAttestationVerifier("wordway-dev-attestation-secret");
     this.adminAuthVerifier =
       options.adminAuthVerifier ??
-      createStaticAdminBearerVerifier({
+      createStaticStaffBearerVerifier({
         "admin-dev-token": { subject: "admin@wordway.local", role: "ADMIN" },
       });
     this.backend = options.backend ?? createDeterministicMultilingualBackend();

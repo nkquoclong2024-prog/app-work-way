@@ -1,18 +1,21 @@
 import type { Server } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  createStaticStaffBearerVerifier,
+  OidcJwksStaffAuthVerifier,
+  parseJwksJson,
+  type JsonWebKeySet,
+  type StaffAuthVerifier,
+} from "@wordway/server-auth";
 import { createHttpWorkerBackend } from "./inference.js";
 import {
   AppAttestVerifier,
   CompositeProductionAttestationVerifier,
   createHmacAttestationVerifier,
-  createStaticAdminBearerVerifier,
-  OidcJwksAdminAuthVerifier,
   parseGoogleServiceAccountJson,
   PlayIntegrityAttestationVerifier,
-  type AdminAuthVerifier,
   type AppAttestationVerifier,
-  type JsonWebKeySet,
 } from "./security.js";
 import { createCloudHttpServer } from "./server.js";
 import { CloudService, type CloudRateLimitConfig, type CloudServiceOptions } from "./service.js";
@@ -92,22 +95,6 @@ function isValidRedisUrl(raw: string): boolean {
     return parsed.protocol === "redis:" || parsed.protocol === "rediss:";
   } catch {
     return false;
-  }
-}
-
-function parseJwksJson(raw: string): JsonWebKeySet | null {
-  try {
-    const parsed = JSON.parse(raw) as { keys?: unknown };
-    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.keys) || parsed.keys.length === 0) {
-      return null;
-    }
-    const keys = parsed.keys.filter(
-      (k): k is Record<string, unknown> =>
-        typeof k === "object" && k !== null && !Array.isArray(k),
-    );
-    return keys.length > 0 ? { keys } : null;
-  } catch {
-    return null;
   }
 }
 
@@ -242,34 +229,6 @@ export function assertProductionCloudEnv(env: NodeJS.ProcessEnv = process.env): 
       `Production startup guard failed for @wordway/cloud (NODE_ENV=production): ${errors.join("; ")}`,
     );
   }
-}
-
-export function createOidcVerifierFromEnv(
-  env: NodeJS.ProcessEnv = process.env,
-): OidcJwksAdminAuthVerifier | null {
-  const issuer = env["WORDWAY_OIDC_ISSUER"]?.trim();
-  const audienceList = parseCsvList(env["WORDWAY_OIDC_AUDIENCE"]);
-  const jwksUri = env["WORDWAY_OIDC_JWKS_URL"]?.trim();
-  const jwksJsonRaw = env["WORDWAY_OIDC_JWKS_JSON"]?.trim();
-  const staticJwks = jwksJsonRaw ? parseJwksJson(jwksJsonRaw) : null;
-
-  if (!issuer || !audienceList || (!jwksUri && !staticJwks)) {
-    return null;
-  }
-
-  const roleClaim = env["WORDWAY_OIDC_ROLE_CLAIM"]?.trim();
-  const adminRoles = parseCsvList(env["WORDWAY_OIDC_ADMIN_ROLES"]);
-  const moderatorRoles = parseCsvList(env["WORDWAY_OIDC_MODERATOR_ROLES"]);
-
-  return new OidcJwksAdminAuthVerifier({
-    issuer,
-    audience: audienceList,
-    ...(jwksUri ? { jwksUri } : {}),
-    ...(staticJwks ? { staticJwks } : {}),
-    ...(roleClaim ? { roleClaim } : {}),
-    ...(adminRoles ? { adminRoles } : {}),
-    ...(moderatorRoles ? { moderatorRoles } : {}),
-  });
 }
 
 export function parseCloudEnv(env: NodeJS.ProcessEnv = process.env): CloudEnvConfig {
@@ -423,11 +382,11 @@ export function buildCloudServiceFromEnv(
     attestationVerifier = createHmacAttestationVerifier(cfg.attestationSecret ?? "");
   }
 
-  let adminAuthVerifier: AdminAuthVerifier;
+  let adminAuthVerifier: StaffAuthVerifier;
   if (overrides.adminAuthVerifier) {
     adminAuthVerifier = overrides.adminAuthVerifier;
   } else if (cfg.oidc) {
-    adminAuthVerifier = new OidcJwksAdminAuthVerifier({
+    adminAuthVerifier = new OidcJwksStaffAuthVerifier({
       issuer: cfg.oidc.issuer,
       audience: cfg.oidc.audience,
       ...(cfg.oidc.jwksUri ? { jwksUri: cfg.oidc.jwksUri } : {}),
@@ -435,11 +394,11 @@ export function buildCloudServiceFromEnv(
       ...(cfg.oidc.roleClaim ? { roleClaim: cfg.oidc.roleClaim } : {}),
       ...(cfg.oidc.adminRoles ? { adminRoles: cfg.oidc.adminRoles } : {}),
       ...(cfg.oidc.moderatorRoles ? { moderatorRoles: cfg.oidc.moderatorRoles } : {}),
-      ...(overrides.fetchImpl ? { fetchImpl: overrides.fetchImpl } : {}),
+      ...(overrides.fetchImpl ? { fetch: overrides.fetchImpl } : {}),
       ...(overrides.clock ? { clock: overrides.clock } : {}),
     });
   } else {
-    adminAuthVerifier = createStaticAdminBearerVerifier({
+    adminAuthVerifier = createStaticStaffBearerVerifier({
       [cfg.adminToken ?? ""]: { subject: "ops@wordway.app", role: "ADMIN" },
     });
   }

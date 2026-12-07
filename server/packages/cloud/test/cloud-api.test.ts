@@ -1,11 +1,11 @@
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { createContractValidator } from "@wordway/contracts";
+import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
 import {
   CloudService,
   createCloudHttpServer,
   createHmacAttestationVerifier,
-  createStaticAdminBearerVerifier,
   signTestAttestationToken,
   type AdminMetricsResponse,
   type AdminRuntimeConfigResponse,
@@ -58,7 +58,7 @@ describe("@wordway/cloud stateless /api/cloud/v1 HTTP server", () => {
   function makeService(now = new Date("2026-12-05T08:00:00Z")): CloudService {
     return new CloudService({
       attestationVerifier: createHmacAttestationVerifier(ATTEST_SECRET),
-      adminAuthVerifier: createStaticAdminBearerVerifier({
+      adminAuthVerifier: createStaticStaffBearerVerifier({
         [ADMIN_TOKEN]: { subject: "admin@wordway.app", role: "ADMIN" },
         [MOD_TOKEN]: { subject: "mod@wordway.app", role: "MODERATOR" },
       }),

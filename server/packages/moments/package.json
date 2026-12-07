@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@wordway/contracts": "workspace:*",
+    "@wordway/server-auth": "workspace:*",
     "pg": "^8.23.1"
   },
   "devDependencies": {

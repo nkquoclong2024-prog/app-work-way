@@ -1,8 +1,8 @@
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
+import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
 import {
   createMomentsHttpServer,
-  createStaticModeratorBearerVerifier,
   MomentsService,
   type AccountSuspensionResponse,
   type AuthSessionResponse,
@@ -35,7 +35,7 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
     let now = new Date(initialIso);
     const service = new MomentsService({
       clock: () => now,
-      moderatorAuthVerifier: createStaticModeratorBearerVerifier({
+      moderatorAuthVerifier: createStaticStaffBearerVerifier({
         [MODERATOR_TOKEN]: { subject: "mod-linh@wordway.app", role: "MODERATOR" },
         [ADMIN_TOKEN]: { subject: "ops-minh@wordway.app", role: "ADMIN" },
       }),

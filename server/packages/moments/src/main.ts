@@ -18,19 +18,22 @@ import {
   type MomentsRepository,
 } from "./repository.js";
 import {
+  createStaticStaffBearerVerifier,
+  OidcJwksStaffAuthVerifier,
+  parseJwksJson,
+  type JsonWebKeySet,
+  type StaffAuthVerifier,
+} from "@wordway/server-auth";
+import {
   AppleIdTokenVerifier,
   EmailOtpProvider,
   GoogleIdTokenVerifier,
-  OidcJwksModeratorAuthVerifier,
   ProductionProviderTokenVerifier,
   ResendEmailOtpSender,
   SmtpEmailOtpSender,
   createDefaultProviderTokenVerifier,
-  createStaticModeratorBearerVerifier,
   isValidEmailAddress,
   type EmailOtpSender,
-  type ModeratorAuthVerifier,
-  type ModeratorJsonWebKeySet,
   type ProviderTokenVerifier,
 } from "./security.js";
 import { createMomentsHttpServer } from "./server.js";
@@ -54,7 +57,7 @@ export interface MomentsEnvConfig {
   readonly host: string;
   readonly moderatorToken: string | undefined;
   readonly moderatorOidcJwksUrl: string | undefined;
-  readonly moderatorOidcStaticJwks: ModeratorJsonWebKeySet | undefined;
+  readonly moderatorOidcStaticJwks: JsonWebKeySet | undefined;
   readonly moderatorOidcIssuer: string | undefined;
   readonly moderatorOidcAudience: readonly string[] | undefined;
   readonly moderatorOidcRoleClaim: string | undefined;
@@ -128,24 +131,6 @@ function parseCsvList(raw: string | undefined): readonly string[] | undefined {
   return items.length > 0 ? items : undefined;
 }
 
-function parseJwksJson(raw: string | undefined): ModeratorJsonWebKeySet | undefined {
-  const trimmed = raw?.trim();
-  if (!trimmed) return undefined;
-  try {
-    const parsed = JSON.parse(trimmed) as { keys?: unknown };
-    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.keys) || parsed.keys.length === 0) {
-      return undefined;
-    }
-    const keys = parsed.keys.filter(
-      (k): k is Record<string, unknown> =>
-        typeof k === "object" && k !== null && !Array.isArray(k),
-    );
-    return keys.length > 0 ? { keys } : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function validateProductionDatabaseUrl(databaseUrl: string | undefined): string | null {
   const trimmed = databaseUrl?.trim() ?? "";
   if (trimmed.length === 0) {
@@ -201,7 +186,7 @@ export function assertProductionMomentsEnv(
     env["WORDWAY_MODERATOR_OIDC_JWKS_URL"]?.trim() || env["WORDWAY_OIDC_JWKS_URL"]?.trim() || "";
   const oidcJwksJsonRaw =
     env["WORDWAY_MODERATOR_OIDC_JWKS_JSON"]?.trim() || env["WORDWAY_OIDC_JWKS_JSON"]?.trim() || "";
-  const oidcStaticJwks = parseJwksJson(oidcJwksJsonRaw);
+  const oidcStaticJwks = parseJwksJson(oidcJwksJsonRaw) ?? undefined;
   const oidcIssuer =
     env["WORDWAY_MODERATOR_OIDC_ISSUER"]?.trim() || env["WORDWAY_OIDC_ISSUER"]?.trim() || "";
   const oidcAudience =
@@ -354,9 +339,10 @@ export function parseMomentsEnv(
     env["WORDWAY_MODERATOR_OIDC_JWKS_URL"]?.trim() ||
     env["WORDWAY_OIDC_JWKS_URL"]?.trim() ||
     undefined;
-  const moderatorOidcStaticJwks = parseJwksJson(
-    env["WORDWAY_MODERATOR_OIDC_JWKS_JSON"]?.trim() || env["WORDWAY_OIDC_JWKS_JSON"]?.trim(),
-  );
+  const moderatorOidcStaticJwks =
+    parseJwksJson(
+      env["WORDWAY_MODERATOR_OIDC_JWKS_JSON"]?.trim() || env["WORDWAY_OIDC_JWKS_JSON"]?.trim(),
+    ) ?? undefined;
   const moderatorOidcIssuer =
     env["WORDWAY_MODERATOR_OIDC_ISSUER"]?.trim() || env["WORDWAY_OIDC_ISSUER"]?.trim() || undefined;
   const moderatorOidcAudience = parseCsvList(
@@ -494,7 +480,7 @@ function buildPushDispatcherFromConfig(cfg: MomentsEnvConfig): PushDispatcher {
 }
 
 export interface InitializeMomentsServiceOptions extends AssertProductionMomentsEnvOptions {
-  readonly moderatorAuthVerifier?: ModeratorAuthVerifier;
+  readonly moderatorAuthVerifier?: StaffAuthVerifier;
   readonly sqlExecutor?: SqlExecutor;
 }
 
@@ -548,7 +534,7 @@ function buildMomentsRuntimeFromConfig(
       })
     : createDefaultProviderTokenVerifier({ nodeEnv: cfg.nodeEnv });
 
-  let moderatorAuthVerifier: ModeratorAuthVerifier;
+  let moderatorAuthVerifier: StaffAuthVerifier;
   if (overrides.moderatorAuthVerifier) {
     moderatorAuthVerifier = overrides.moderatorAuthVerifier;
   } else if (
@@ -556,7 +542,7 @@ function buildMomentsRuntimeFromConfig(
     cfg.moderatorOidcIssuer &&
     cfg.moderatorOidcAudience
   ) {
-    moderatorAuthVerifier = new OidcJwksModeratorAuthVerifier({
+    moderatorAuthVerifier = new OidcJwksStaffAuthVerifier({
       issuer: cfg.moderatorOidcIssuer,
       audience: cfg.moderatorOidcAudience,
       ...(cfg.moderatorOidcJwksUrl ? { jwksUri: cfg.moderatorOidcJwksUrl } : {}),
@@ -568,7 +554,7 @@ function buildMomentsRuntimeFromConfig(
         : {}),
     });
   } else if (cfg.moderatorToken) {
-    moderatorAuthVerifier = createStaticModeratorBearerVerifier({
+    moderatorAuthVerifier = createStaticStaffBearerVerifier({
       [cfg.moderatorToken]: { subject: "moderator@wordway.app", role: "MODERATOR" },
     });
   } else {

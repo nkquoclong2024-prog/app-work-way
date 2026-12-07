@@ -197,6 +197,9 @@ importers:
       '@wordway/moments':
         specifier: workspace:*
         version: link:../moments
+      '@wordway/server-auth':
+        specifier: workspace:*
+        version: link:../server-auth
     devDependencies:
       '@types/node':
         specifier: ^22.15.0
@@ -210,6 +213,9 @@ importers:
       '@wordway/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@wordway/server-auth':
+        specifier: workspace:*
+        version: link:../server-auth
       ioredis:
         specifier: ^6.1.1
         version: 6.1.1(supports-color@7.2.0)
@@ -248,6 +254,9 @@ importers:
       '@wordway/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@wordway/server-auth':
+        specifier: workspace:*
+        version: link:../server-auth
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -258,6 +267,15 @@ importers:
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
+      vitest:
+        specifier: ^4.0.0
+        version: 4.1.12(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+
+  packages/server-auth:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.7
       vitest:
         specifier: ^4.0.0
         version: 4.1.12(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))

@@ -9,10 +9,20 @@ import {
   type JsonWebKey,
 } from "node:crypto";
 import {
+  constantTimeHexEqual,
+  isValidUuid,
+  type StaffAuthVerifier,
+  type StaffPrincipal,
+} from "@wordway/server-auth";
+import {
   InMemoryAppAttestKeyStore,
   type AppAttestKeyBinding,
   type AppAttestKeyStore,
 } from "./state-store.js";
+
+export { isValidUuid };
+export type AdminPrincipal = StaffPrincipal;
+export type AdminAuthVerifier = StaffAuthVerifier;
 
 export interface AttestationVerificationResult {
   readonly valid: boolean;
@@ -36,22 +46,7 @@ export interface AppAttestationVerifier {
   ): Promise<AttestationVerificationResult> | AttestationVerificationResult;
 }
 
-export interface AdminPrincipal {
-  readonly subject: string;
-  readonly role: "ADMIN" | "MODERATOR";
-}
-
-export interface AdminAuthVerifier {
-  verify(authorizationHeader: string | undefined): Promise<AdminPrincipal | null> | AdminPrincipal | null;
-}
-
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SEMVER_REGEX = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/;
-
-export function isValidUuid(value: string): boolean {
-  return UUID_REGEX.test(value.trim());
-}
 
 export function isValidSemver(value: string): boolean {
   return SEMVER_REGEX.test(value.trim());
@@ -97,33 +92,6 @@ export function createHmacAttestationVerifier(secret: string): AppAttestationVer
       return { valid: true };
     },
   };
-}
-
-export function createStaticAdminBearerVerifier(
-  tokens: Readonly<Record<string, AdminPrincipal>>,
-): AdminAuthVerifier {
-  return {
-    verify(authorizationHeader: string | undefined): AdminPrincipal | null {
-      if (!authorizationHeader) {
-        return null;
-      }
-      const prefix = "Bearer ";
-      if (!authorizationHeader.startsWith(prefix)) {
-        return null;
-      }
-      const rawToken = authorizationHeader.slice(prefix.length).trim();
-      if (!rawToken) {
-        return null;
-      }
-      return tokens[rawToken] ?? null;
-    },
-  };
-}
-
-function constantTimeHexEqual(aHex: string, bHex: string): boolean {
-  const a = Buffer.from(aHex.trim().toLowerCase(), "utf8");
-  const b = Buffer.from(bHex.trim().toLowerCase(), "utf8");
-  return a.length > 0 && a.length === b.length && timingSafeEqual(a, b);
 }
 
 function isPlayIntegrityNonceBoundToDevice(nonce: string, deviceId: string): boolean {
@@ -835,315 +803,6 @@ export class CompositeProductionAttestationVerifier implements AppAttestationVer
     return {
       valid: false,
       reason: "Missing or unsupported X-Attestation-Platform header (expected 'android' or 'ios').",
-    };
-  }
-}
-
-export interface JsonWebKeySet {
-  readonly keys: readonly Record<string, unknown>[];
-}
-
-export interface OidcJwksAdminAuthOptions {
-  readonly issuer: string;
-  readonly audience: string | readonly string[];
-  readonly jwksUri?: string;
-  readonly staticJwks?: JsonWebKeySet;
-  readonly roleClaim?: string;
-  readonly adminRoles?: readonly string[];
-  readonly moderatorRoles?: readonly string[];
-  readonly clockSkewSeconds?: number;
-  readonly jwksCacheTtlMs?: number;
-  readonly fetchImpl?: typeof fetch;
-  readonly clock?: () => Date;
-}
-
-const DEFAULT_ADMIN_ROLES: readonly string[] = ["admin", "wordway-admin"];
-const DEFAULT_MODERATOR_ROLES: readonly string[] = ["moderator", "wordway-moderator"];
-
-function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
-  try {
-    const raw = Buffer.from(segment, "base64url").toString("utf8");
-    const parsed = JSON.parse(raw) as unknown;
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-function extractStringValues(raw: unknown): string[] {
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    return trimmed ? [trimmed] : [];
-  }
-  if (Array.isArray(raw)) {
-    const out: string[] = [];
-    for (const item of raw) {
-      if (typeof item === "string" && item.trim()) {
-        out.push(item.trim());
-      }
-    }
-    return out;
-  }
-  return [];
-}
-
-function isJwkCompatible(jwk: Record<string, unknown>, alg: "RS256" | "ES256", kid?: string): boolean {
-  if (kid !== undefined && jwk["kid"] !== kid) {
-    return false;
-  }
-  if (jwk["use"] !== undefined && jwk["use"] !== "sig") {
-    return false;
-  }
-  if (jwk["alg"] !== undefined && jwk["alg"] !== alg) {
-    return false;
-  }
-  if (alg === "RS256") {
-    return jwk["kty"] === "RSA";
-  }
-  return jwk["kty"] === "EC" && jwk["crv"] === "P-256";
-}
-
-/**
- * Verifies OIDC/SSO Bearer JWTs (RS256 / ES256) against a remote JWKS endpoint or static JWKS,
- * validating iss, aud, exp, nbf, signature via Node crypto.createPublicKey(JWK), and mapping
- * role/roles/groups claims to canonical ADMIN or MODERATOR principals (F-42, PRD §5.4).
- */
-export class OidcJwksAdminAuthVerifier implements AdminAuthVerifier {
-  private readonly issuer: string;
-  private readonly audiences: ReadonlySet<string>;
-  private readonly jwksUri: string | null;
-  private readonly staticJwks: JsonWebKeySet | null;
-  private readonly roleClaim: string | null;
-  private readonly adminRoles: ReadonlySet<string>;
-  private readonly moderatorRoles: ReadonlySet<string>;
-  private readonly clockSkewSeconds: number;
-  private readonly jwksCacheTtlMs: number;
-  private readonly fetchImpl: typeof fetch;
-  private readonly clock: () => Date;
-
-  private cachedKeys: readonly Record<string, unknown>[] | null = null;
-  private cacheExpiresAtMs = 0;
-
-  constructor(options: OidcJwksAdminAuthOptions) {
-    this.issuer = options.issuer.trim();
-    if (!this.issuer) {
-      throw new Error("OidcJwksAdminAuthVerifier requires a non-empty issuer.");
-    }
-    const audList = (
-      Array.isArray(options.audience) ? options.audience : [options.audience]
-    )
-      .map((a) => a.trim())
-      .filter((a) => a.length > 0);
-    if (audList.length === 0) {
-      throw new Error("OidcJwksAdminAuthVerifier requires at least one audience.");
-    }
-    this.audiences = new Set(audList);
-    this.jwksUri = options.jwksUri?.trim() || null;
-    this.staticJwks = options.staticJwks ?? null;
-    if (!this.jwksUri && !this.staticJwks) {
-      throw new Error("OidcJwksAdminAuthVerifier requires either jwksUri or staticJwks.");
-    }
-    this.roleClaim = options.roleClaim?.trim() || null;
-    this.adminRoles = new Set(
-      (options.adminRoles ?? DEFAULT_ADMIN_ROLES).map((r) => r.trim().toLowerCase()),
-    );
-    this.moderatorRoles = new Set(
-      (options.moderatorRoles ?? DEFAULT_MODERATOR_ROLES).map((r) => r.trim().toLowerCase()),
-    );
-    this.clockSkewSeconds = options.clockSkewSeconds ?? 30;
-    this.jwksCacheTtlMs = options.jwksCacheTtlMs ?? 5 * 60 * 1000;
-    this.fetchImpl = options.fetchImpl ?? fetch;
-    this.clock = options.clock ?? (() => new Date());
-  }
-
-  private async loadJwks(forceRefresh: boolean): Promise<readonly Record<string, unknown>[]> {
-    if (this.staticJwks) {
-      return this.staticJwks.keys;
-    }
-    const nowMs = this.clock().getTime();
-    if (!forceRefresh && this.cachedKeys && nowMs < this.cacheExpiresAtMs) {
-      return this.cachedKeys;
-    }
-    if (!this.jwksUri) {
-      return [];
-    }
-    try {
-      const res = await this.fetchImpl(this.jwksUri, {
-        method: "GET",
-        headers: { accept: "application/json" },
-      });
-      if (!res.ok) {
-        return this.cachedKeys ?? [];
-      }
-      const parsed = (await res.json()) as { keys?: unknown };
-      if (!Array.isArray(parsed.keys)) {
-        return this.cachedKeys ?? [];
-      }
-      const validKeys = parsed.keys.filter(
-        (k): k is Record<string, unknown> =>
-          typeof k === "object" && k !== null && !Array.isArray(k),
-      );
-      this.cachedKeys = validKeys;
-      this.cacheExpiresAtMs = nowMs + this.jwksCacheTtlMs;
-      return validKeys;
-    } catch {
-      return this.cachedKeys ?? [];
-    }
-  }
-
-  private verifyWithKeys(
-    keys: readonly Record<string, unknown>[],
-    alg: "RS256" | "ES256",
-    kid: string | undefined,
-    signingInput: Buffer,
-    signatureBuf: Buffer,
-  ): boolean {
-    if (alg === "ES256" && signatureBuf.byteLength !== 64) {
-      return false;
-    }
-    for (const jwk of keys) {
-      if (!isJwkCompatible(jwk, alg, kid)) {
-        continue;
-      }
-      try {
-        const publicKey = createPublicKey({
-          key: jwk as JsonWebKey,
-          format: "jwk",
-        });
-        const ok =
-          alg === "ES256"
-            ? verifySignature(
-                "sha256",
-                signingInput,
-                { key: publicKey, dsaEncoding: "ieee-p1363" },
-                signatureBuf,
-              )
-            : verifySignature("sha256", signingInput, publicKey, signatureBuf);
-        if (ok) {
-          return true;
-        }
-      } catch {
-        // Try next candidate key.
-      }
-    }
-    return false;
-  }
-
-  private resolveRole(payload: Record<string, unknown>): "ADMIN" | "MODERATOR" | null {
-    const rawValues = this.roleClaim
-      ? extractStringValues(payload[this.roleClaim])
-      : [
-          ...extractStringValues(payload["role"]),
-          ...extractStringValues(payload["roles"]),
-          ...extractStringValues(payload["groups"]),
-        ];
-
-    const normalized = rawValues.map((v) => v.toLowerCase());
-    const hasAdmin = normalized.some((v) => this.adminRoles.has(v));
-    const hasModerator = normalized.some((v) => this.moderatorRoles.has(v));
-    if (hasAdmin && hasModerator) {
-      // Enforce strict separation of duties between ADMIN and MODERATOR (PRD §5.4).
-      return null;
-    }
-    if (hasAdmin) return "ADMIN";
-    if (hasModerator) return "MODERATOR";
-    return null;
-  }
-
-  async verify(authorizationHeader: string | undefined): Promise<AdminPrincipal | null> {
-    if (!authorizationHeader) {
-      return null;
-    }
-    const prefix = "Bearer ";
-    if (!authorizationHeader.startsWith(prefix)) {
-      return null;
-    }
-    const jwt = authorizationHeader.slice(prefix.length).trim();
-    const parts = jwt.split(".");
-    if (parts.length !== 3) {
-      return null;
-    }
-    const [headerB64, payloadB64, sigB64] = parts;
-    if (!headerB64 || !payloadB64 || !sigB64) {
-      return null;
-    }
-
-    const header = decodeBase64UrlJson(headerB64);
-    const payload = decodeBase64UrlJson(payloadB64);
-    if (!header || !payload) {
-      return null;
-    }
-
-    const alg = header["alg"];
-    if (alg !== "RS256" && alg !== "ES256") {
-      return null;
-    }
-    const kid = typeof header["kid"] === "string" && header["kid"].trim() ? header["kid"].trim() : undefined;
-
-    // Validate iss, aud, exp, nbf strictly.
-    if (payload["iss"] !== this.issuer) {
-      return null;
-    }
-
-    const tokenAudiences = extractStringValues(payload["aud"]);
-    if (!tokenAudiences.some((aud) => this.audiences.has(aud))) {
-      return null;
-    }
-
-    const exp = payload["exp"];
-    if (typeof exp !== "number" || !Number.isFinite(exp)) {
-      return null;
-    }
-    const nowSec = Math.floor(this.clock().getTime() / 1000);
-    if (nowSec > exp + this.clockSkewSeconds) {
-      return null;
-    }
-
-    const nbf = payload["nbf"];
-    if (nbf !== undefined) {
-      if (typeof nbf !== "number" || !Number.isFinite(nbf)) {
-        return null;
-      }
-      if (nowSec + this.clockSkewSeconds < nbf) {
-        return null;
-      }
-    }
-
-    const subjectRaw =
-      typeof payload["email"] === "string" && payload["email"].trim()
-        ? payload["email"].trim()
-        : typeof payload["sub"] === "string" && payload["sub"].trim()
-          ? payload["sub"].trim()
-          : "";
-    if (!subjectRaw) {
-      return null;
-    }
-
-    const role = this.resolveRole(payload);
-    if (!role) {
-      return null;
-    }
-
-    const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, "utf8");
-    const signatureBuf = Buffer.from(sigB64, "base64url");
-
-    let keys = await this.loadJwks(false);
-    let verified = this.verifyWithKeys(keys, alg, kid, signingInput, signatureBuf);
-    if (!verified && this.jwksUri && !this.staticJwks) {
-      // Handle OIDC signing key rotation cleanly with one forced JWKS refresh.
-      keys = await this.loadJwks(true);
-      verified = this.verifyWithKeys(keys, alg, kid, signingInput, signatureBuf);
-    }
-
-    if (!verified) {
-      return null;
-    }
-
-    return {
-      subject: subjectRaw,
-      role,
     };
   }
 }

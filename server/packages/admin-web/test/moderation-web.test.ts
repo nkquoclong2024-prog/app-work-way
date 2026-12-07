@@ -1,8 +1,8 @@
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { CloudService, createStaticAdminBearerVerifier } from "@wordway/cloud";
+import { CloudService } from "@wordway/cloud";
+import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
 import {
-  createStaticModeratorBearerVerifier,
   InMemoryMomentsRepository,
   MomentsService,
   type AuthSessionResponse,
@@ -28,14 +28,14 @@ describe("@wordway/admin-web internal Web Moderation console (MODERATOR role, PR
 
   async function startConsole() {
     const cloudService = new CloudService({
-      adminAuthVerifier: createStaticAdminBearerVerifier({
+      adminAuthVerifier: createStaticStaffBearerVerifier({
         [ADMIN_TOKEN]: { subject: "ops@wordway.app", role: "ADMIN" },
         [MODERATOR_TOKEN]: { subject: "mod@wordway.app", role: "MODERATOR" },
       }),
       clock: () => new Date("2026-12-05T10:00:00Z"),
     });
     const momentsService = new MomentsService({
-      moderatorAuthVerifier: createStaticModeratorBearerVerifier({
+      moderatorAuthVerifier: createStaticStaffBearerVerifier({
         [ADMIN_TOKEN]: { subject: "ops@wordway.app", role: "ADMIN" },
         [MODERATOR_TOKEN]: { subject: "mod@wordway.app", role: "MODERATOR" },
       }),
@@ -246,7 +246,7 @@ describe("@wordway/admin-web internal Web Moderation console (MODERATOR role, PR
     };
 
     const now = new Date("2026-12-05T10:00:00Z");
-    const modVerifier = createStaticModeratorBearerVerifier({
+    const modVerifier = createStaticStaffBearerVerifier({
       [MODERATOR_TOKEN]: { subject: "mod-durable@wordway.app", role: "MODERATOR" },
     });
 

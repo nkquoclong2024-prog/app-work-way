@@ -1,14 +1,15 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { CloudService, OidcJwksAdminAuthVerifier } from "@wordway/cloud";
+import { CloudService } from "@wordway/cloud";
 import {
   MomentsService,
   type AuthSessionResponse,
   type MediaUploadResponse,
   type MomentSummary,
 } from "@wordway/moments";
-import { createAdminWebServer, createOidcModeratorBridge } from "../src/index.js";
+import { OidcJwksStaffAuthVerifier } from "@wordway/server-auth";
+import { createAdminWebServer } from "../src/index.js";
 
 const ISSUER = "https://sso.wordway.app/realms/internal";
 const AUDIENCE = "wordway-admin-web";
@@ -52,20 +53,19 @@ describe("@wordway/admin-web OIDC/JWKS RBAC separation (ADMIN vs MODERATOR)", ()
       alg: "ES256",
     };
 
-    const oidcVerifier = new OidcJwksAdminAuthVerifier({
+    const oidcVerifier = new OidcJwksStaffAuthVerifier({
       issuer: ISSUER,
       audience: AUDIENCE,
       staticJwks: { keys: [jwk] },
       clock: () => now,
     });
 
-    const bridge = createOidcModeratorBridge();
     const cloudService = new CloudService({
       adminAuthVerifier: oidcVerifier,
       clock: () => now,
     });
     const momentsService = new MomentsService({
-      moderatorAuthVerifier: bridge.moderatorAuthVerifier,
+      moderatorAuthVerifier: oidcVerifier,
       clock: () => now,
     });
 
@@ -120,10 +120,7 @@ describe("@wordway/admin-web OIDC/JWKS RBAC separation (ADMIN vs MODERATOR)", ()
       details: "Passport number visible",
     });
 
-    const server = createAdminWebServer(cloudService, momentsService, {
-      moderationAuthVerifier: oidcVerifier,
-      resolveMomentsAuthHeader: bridge.resolveMomentsAuthHeader,
-    });
+    const server = createAdminWebServer(cloudService, momentsService);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const addr = server.address() as AddressInfo;
     openServers.push({

@@ -2,6 +2,7 @@ import { generateKeyPairSync, verify } from "node:crypto";
 import http2 from "node:http2";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
+import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
 import {
   ApnsPushDispatcher,
   CompositePushDispatcher,
@@ -12,7 +13,6 @@ import {
   createDefaultAutomatedModerator,
   createLayeredAutomatedModerator,
   createMomentsHttpServer,
-  createStaticModeratorBearerVerifier,
   type AuthSessionResponse,
   type DiscoverBatchResponse,
   type FriendInviteResponse,
@@ -126,7 +126,7 @@ describe("Slice 3: Pluggable automated safety/NSFW moderation hook layered with 
 
     const service = new MomentsService({
       automatedModerator: layered,
-      moderatorAuthVerifier: createStaticModeratorBearerVerifier({
+      moderatorAuthVerifier: createStaticStaffBearerVerifier({
         [MOD_TOKEN]: { subject: "mod@wordway.app", role: "MODERATOR" },
       }),
     });
@@ -245,7 +245,7 @@ describe("Slice 3: Pluggable automated safety/NSFW moderation hook layered with 
         createDefaultAutomatedModerator(),
         externalProvider,
       ),
-      moderatorAuthVerifier: createStaticModeratorBearerVerifier({
+      moderatorAuthVerifier: createStaticStaffBearerVerifier({
         [MOD_TOKEN]: { subject: "mod@wordway.app", role: "MODERATOR" },
       }),
     });

@@ -1,6 +1,7 @@
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { CloudService, createStaticAdminBearerVerifier } from "@wordway/cloud";
+import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
+import { CloudService } from "@wordway/cloud";
 import { createAdminWebServer } from "../src/index.js";
 
 const ADMIN_TOKEN = "internal-admin-sso-token";
@@ -18,7 +19,7 @@ describe("@wordway/admin-web internal Cloud Ops console (F-42)", () => {
 
   async function startAdminServer(): Promise<{ baseUrl: string; cloudService: CloudService }> {
     const cloudService = new CloudService({
-      adminAuthVerifier: createStaticAdminBearerVerifier({
+      adminAuthVerifier: createStaticStaffBearerVerifier({
         [ADMIN_TOKEN]: { subject: "ops@wordway.app", role: "ADMIN" },
         [MODERATOR_TOKEN]: { subject: "mod@wordway.app", role: "MODERATOR" },
       }),

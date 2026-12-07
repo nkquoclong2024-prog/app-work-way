@@ -4,11 +4,11 @@ import { pathToFileURL } from "node:url";
 import {
   assertProductionCloudEnv,
   buildCloudServiceFromEnv,
-  createOidcVerifierFromEnv,
   isPlaceholderEnvValue,
 } from "@wordway/cloud";
 import { initializeMomentsServiceFromEnv } from "@wordway/moments";
-import { createAdminWebServer, createOidcModeratorBridge } from "./index.js";
+import { createOidcStaffAuthVerifierFromEnv } from "@wordway/server-auth";
+import { createAdminWebServer } from "./index.js";
 
 export interface AdminWebEnvConfig {
   readonly port: number;
@@ -135,22 +135,16 @@ export async function startAdminWebServerFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<Server> {
   const cfg = parseAdminWebEnv(env);
-  const cloudService = buildCloudServiceFromEnv(env);
-  const oidcVerifier = createOidcVerifierFromEnv(env);
-
-  const bridge = oidcVerifier ? createOidcModeratorBridge() : null;
+  const sharedOidcVerifier = createOidcStaffAuthVerifierFromEnv(env);
+  const cloudService = buildCloudServiceFromEnv(env, {
+    ...(sharedOidcVerifier ? { adminAuthVerifier: sharedOidcVerifier } : {}),
+  });
   const momentsRuntime = await initializeMomentsServiceFromEnv(env, {
     skipLearnerAuthCheck: true,
-    ...(bridge ? { moderatorAuthVerifier: bridge.moderatorAuthVerifier } : {}),
+    ...(sharedOidcVerifier ? { moderatorAuthVerifier: sharedOidcVerifier } : {}),
   });
 
-  const server =
-    oidcVerifier && bridge
-      ? createAdminWebServer(cloudService, momentsRuntime.service, {
-          moderationAuthVerifier: oidcVerifier,
-          resolveMomentsAuthHeader: bridge.resolveMomentsAuthHeader,
-        })
-      : createAdminWebServer(cloudService, momentsRuntime.service);
+  const server = createAdminWebServer(cloudService, momentsRuntime.service);
 
   server.on("close", () => {
     void cloudService.close();
