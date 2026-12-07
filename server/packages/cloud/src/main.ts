@@ -4,30 +4,32 @@ import { pathToFileURL } from "node:url";
 import {
   createStaticStaffBearerVerifier,
   OidcJwksStaffAuthVerifier,
+  parseGoogleServiceAccount,
   parseJwksJson,
-  type JsonWebKeySet,
-  type StaffAuthVerifier,
 } from "@wordway/server-auth";
+import type { JsonWebKeySet, StaffAuthVerifier } from "@wordway/server-auth";
 import { createHttpWorkerBackend } from "./inference.js";
 import {
   AppAttestVerifier,
-  CompositeProductionAttestationVerifier,
+  CompositeAttestationVerifier,
   createHmacAttestationVerifier,
-  parseGoogleServiceAccountJson,
   PlayIntegrityAttestationVerifier,
-  type AppAttestationVerifier,
 } from "./security.js";
+import type { AppAttestationVerifier } from "./security.js";
 import { createCloudHttpServer } from "./server.js";
-import { CloudService, type CloudRateLimitConfig, type CloudServiceOptions } from "./service.js";
+import { CloudService } from "./service.js";
+import type { CloudRateLimitConfig, CloudServiceOptions } from "./service.js";
 import {
   createIoRedisCommandClient,
   InMemoryAppAttestKeyStore,
   InMemoryCloudStateStore,
   RedisAppAttestKeyStore,
   RedisCloudStateStore,
-  type AppAttestKeyStore,
-  type CloudStateStore,
-  type RedisCommandClient,
+} from "./state-store.js";
+import type {
+  AppAttestKeyStore,
+  CloudStateStore,
+  RedisCommandClient,
 } from "./state-store.js";
 
 export interface PlayIntegrityEnvConfig {
@@ -56,6 +58,8 @@ export interface CloudEnvConfig {
   readonly nodeEnv: string;
   readonly port: number;
   readonly host: string;
+  readonly trustProxy: boolean;
+  readonly trustedProxyHops?: number;
   readonly redisUrl?: string;
   readonly attestationSecret?: string;
   readonly adminToken?: string;
@@ -183,7 +187,7 @@ export function assertProductionCloudEnv(env: NodeJS.ProcessEnv = process.env): 
         errors.push("WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON cannot be a dev placeholder");
       } else {
         try {
-          parseGoogleServiceAccountJson(playServiceAccountJson);
+          parseGoogleServiceAccount(playServiceAccountJson);
         } catch {
           errors.push(
             "WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON must be valid JSON containing client_email and private_key",
@@ -324,10 +328,15 @@ export function parseCloudEnv(env: NodeJS.ProcessEnv = process.env): CloudEnvCon
         }
       : undefined;
 
+  const trustProxy = (env["WORDWAY_TRUST_PROXY"] ?? "").trim().toLowerCase() === "true";
+  const trustedProxyHops = parsePositiveInt(env["WORDWAY_TRUSTED_PROXY_HOPS"]);
+
   return {
     nodeEnv,
     port,
     host: env["HOST"]?.trim() || "0.0.0.0",
+    trustProxy,
+    ...(trustedProxyHops !== undefined ? { trustedProxyHops } : {}),
     ...(redisUrl ? { redisUrl } : {}),
     ...(attestationSecret ? { attestationSecret } : {}),
     ...(adminToken ? { adminToken } : {}),
@@ -370,7 +379,7 @@ export function buildCloudServiceFromEnv(
   if (overrides.attestationVerifier) {
     attestationVerifier = overrides.attestationVerifier;
   } else if (cfg.playIntegrity && cfg.appAttest) {
-    attestationVerifier = new CompositeProductionAttestationVerifier({
+    attestationVerifier = new CompositeAttestationVerifier({
       androidVerifier: new PlayIntegrityAttestationVerifier({
         packageName: cfg.playIntegrity.packageName,
         ...(cfg.playIntegrity.serviceAccountJson
@@ -460,7 +469,10 @@ export async function startCloudServerFromEnv(
 ): Promise<Server> {
   const cfg = parseCloudEnv(env);
   const service = buildCloudServiceFromEnv(env);
-  const server = createCloudHttpServer(service);
+  const server = createCloudHttpServer(service, {
+    trustProxy: cfg.trustProxy,
+    ...(cfg.trustedProxyHops !== undefined ? { trustedProxyHops: cfg.trustedProxyHops } : {}),
+  });
   server.on("close", () => {
     void service.close();
   });

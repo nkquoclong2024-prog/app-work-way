@@ -5,15 +5,18 @@ import {
   CloudService,
   createCloudHttpServer,
   createHmacAttestationVerifier,
+  InMemoryAppAttestKeyStore,
   InMemoryCloudStateStore,
   RedisCloudStateStore,
   signTestAttestationToken,
-  type AdminRuntimeConfig,
-  type CloudAskJobResult,
-  type CloudConfigResponse,
-  type CloudErrorResponse,
-  type CloudStateStore,
-  type RedisCommandClient,
+} from "../src/index.js";
+import type {
+  AdminRuntimeConfig,
+  CloudAskJobResult,
+  CloudConfigResponse,
+  CloudErrorResponse,
+  CloudStateStore,
+  RedisCommandClient,
 } from "../src/index.js";
 
 const ATTEST_SECRET = "state-store-test-secret";
@@ -61,6 +64,8 @@ class FakeRedisCommandClient implements RedisCommandClient {
   private readonly strings = new Map<string, { value: string; expiresAtMs: number | null }>();
   private readonly zsets = new Map<string, { entries: Map<string, number>; expiresAtMs: number | null }>();
   private readonly clock: () => Date;
+  readonly evalCalls: string[] = [];
+  directMutationCalls = 0;
 
   constructor(clock: () => Date) {
     this.clock = clock;
@@ -110,6 +115,7 @@ class FakeRedisCommandClient implements RedisCommandClient {
   }
 
   async incr(key: string): Promise<number> {
+    this.directMutationCalls += 1;
     this.pruneKey(key);
     const existing = this.strings.get(key);
     const next = (existing ? Number.parseInt(existing.value, 10) : 0) + 1;
@@ -121,6 +127,7 @@ class FakeRedisCommandClient implements RedisCommandClient {
   }
 
   async decr(key: string): Promise<number> {
+    this.directMutationCalls += 1;
     this.pruneKey(key);
     const existing = this.strings.get(key);
     const next = (existing ? Number.parseInt(existing.value, 10) : 0) - 1;
@@ -162,6 +169,7 @@ class FakeRedisCommandClient implements RedisCommandClient {
   }
 
   async zadd(key: string, score: number, member: string): Promise<number> {
+    this.directMutationCalls += 1;
     this.pruneKey(key);
     let zset = this.zsets.get(key);
     if (!zset) {
@@ -213,6 +221,104 @@ class FakeRedisCommandClient implements RedisCommandClient {
       .map(([member, score]) => ({ member, score }));
     const end = stop < 0 ? sorted.length + stop + 1 : stop + 1;
     return sorted.slice(start, end);
+  }
+
+  async eval(
+    script: string,
+    keys: readonly string[],
+    args: readonly string[],
+  ): Promise<unknown> {
+    this.evalCalls.push(script);
+
+    // Atomic daily quota consume script
+    if (script.includes("firstSeen") && script.includes("targetLimit")) {
+      const [firstSeenKey = "", asksKey = "", pamKey = ""] = keys;
+      const [today = "", defaultAsksStr = "0", bonusStr = "0", defaultPamStr = "0", ttlStr = "86400", kind = "asks"] =
+        args;
+      this.pruneKey(firstSeenKey);
+      this.pruneKey(asksKey);
+      this.pruneKey(pamKey);
+
+      let firstSeen = this.strings.get(firstSeenKey)?.value;
+      if (!firstSeen) {
+        this.strings.set(firstSeenKey, { value: today, expiresAtMs: null });
+        firstSeen = today;
+      }
+      const bonus = firstSeen === today ? Number.parseInt(bonusStr, 10) || 0 : 0;
+      const asksLimit = (Number.parseInt(defaultAsksStr, 10) || 0) + bonus;
+      const pamLimit = Number.parseInt(defaultPamStr, 10) || 0;
+      const ttl = Number.parseInt(ttlStr, 10) || 86400;
+      const targetKey = kind === "pam" ? pamKey : asksKey;
+      const targetLimit = kind === "pam" ? pamLimit : asksLimit;
+
+      const existing = this.strings.get(targetKey);
+      let current = existing ? Number.parseInt(existing.value, 10) || 0 : 0;
+      let allowed = 0;
+      if (current < targetLimit) {
+        current += 1;
+        this.strings.set(targetKey, {
+          value: String(current),
+          expiresAtMs: current === 1 ? this.nowMs() + ttl * 1000 : (existing?.expiresAtMs ?? null),
+        });
+        allowed = 1;
+      }
+      const asksUsed = Number.parseInt(this.strings.get(asksKey)?.value ?? "0", 10) || 0;
+      const pamUsed = Number.parseInt(this.strings.get(pamKey)?.value ?? "0", 10) || 0;
+      return [allowed, asksUsed, pamUsed, bonus];
+    }
+
+    // Atomic daily quota refund script
+    if (script.includes("DECR") && keys.length === 1) {
+      const targetKey = keys[0] ?? "";
+      const ttl = Number.parseInt(args[0] ?? "86400", 10) || 86400;
+      this.pruneKey(targetKey);
+      const existing = this.strings.get(targetKey);
+      const cur = existing ? Number.parseInt(existing.value, 10) || 0 : 0;
+      if (cur > 0) {
+        const next = Math.max(0, cur - 1);
+        this.strings.set(targetKey, {
+          value: String(next),
+          expiresAtMs: existing?.expiresAtMs ?? this.nowMs() + ttl * 1000,
+        });
+        return next;
+      }
+      return 0;
+    }
+
+    // Atomic sliding-window rate limit script
+    if (script.includes("ZREMRANGEBYSCORE") && script.includes("ZCARD")) {
+      const zkey = keys[0] ?? "";
+      const nowMs = Number(args[0]);
+      const windowMs = Number(args[1]);
+      const limit = Number(args[2]);
+      const member = args[3] ?? "";
+      const cutoff = nowMs - windowMs;
+      this.pruneKey(zkey);
+      let zset = this.zsets.get(zkey);
+      if (zset) {
+        for (const [m, score] of zset.entries.entries()) {
+          if (score <= cutoff) zset.entries.delete(m);
+        }
+      }
+      const count = zset?.entries.size ?? 0;
+      if (count >= limit) {
+        const sorted = zset
+          ? [...zset.entries.entries()].sort((a, b) => a[1] - b[1])
+          : [];
+        const oldestScore = sorted[0]?.[1] ?? nowMs;
+        if (zset) zset.expiresAtMs = this.nowMs() + windowMs;
+        return [0, count, oldestScore];
+      }
+      if (!zset) {
+        zset = { entries: new Map(), expiresAtMs: null };
+        this.zsets.set(zkey, zset);
+      }
+      zset.entries.set(member, nowMs);
+      zset.expiresAtMs = this.nowMs() + windowMs;
+      return [1, zset.entries.size, nowMs];
+    }
+
+    throw new Error(`Unsupported Lua script in FakeRedisCommandClient: ${script.slice(0, 60)}`);
   }
 
   async ping(): Promise<string> {
@@ -336,6 +442,73 @@ describe.each<{ readonly label: string; readonly createStore: (clock: () => Date
     };
     await store.setRuntimeConfig(saved);
     expect(await store.getRuntimeConfig()).toEqual(saved);
+
+    // Persisted feedback and admin-config idempotency caches respect TTL.
+    expect(await store.getIdempotentFeedback(`${DEVICE_A}:fb-1`, now)).toBeNull();
+    await store.setIdempotentFeedback(
+      `${DEVICE_A}:fb-1`,
+      { feedback_id: "fb-abc", accepted: true },
+      60,
+      now,
+    );
+    expect(await store.getIdempotentFeedback(`${DEVICE_A}:fb-1`, now)).toEqual({
+      feedback_id: "fb-abc",
+      accepted: true,
+    });
+
+    expect(await store.getIdempotentAdminConfig("admin-cfg-1", now)).toBeNull();
+    await store.setIdempotentAdminConfig("admin-cfg-1", saved, 60, now);
+    expect(await store.getIdempotentAdminConfig("admin-cfg-1", now)).toEqual(saved);
+
+    now = new Date("2026-12-05T10:02:02Z");
+    expect(await store.getIdempotentFeedback(`${DEVICE_A}:fb-1`, now)).toBeNull();
+    expect(await store.getIdempotentAdminConfig("admin-cfg-1", now)).toBeNull();
+  });
+});
+
+describe("@wordway/cloud Redis Lua atomicity & bounded in-memory eviction", () => {
+  it("executes Redis daily quotas, refunds, and sliding-window rate limits atomically via Lua EVAL without non-atomic INCR/DECR/ZADD sequences", async () => {
+    const now = new Date("2026-12-05T10:00:00Z");
+    const redis = new FakeRedisCommandClient(() => now);
+    const store = new RedisCloudStateStore(redis);
+
+    const ask = await store.consumeDailyAskQuota(DEVICE_A, SAMPLE_CONFIG, now);
+    expect(ask.allowed).toBe(true);
+    await store.refundDailyAskQuota(DEVICE_A, now);
+    const pam = await store.consumeDailyPamQuota(DEVICE_A, SAMPLE_CONFIG, now);
+    expect(pam.allowed).toBe(true);
+    await store.refundDailyPamQuota(DEVICE_A, now);
+    const rate = await store.checkRateLimit("ip:198.51.100.1", 5, 60_000, now);
+    expect(rate.allowed).toBe(true);
+
+    expect(redis.evalCalls).toHaveLength(5);
+    expect(redis.directMutationCalls).toBe(0);
+  });
+
+  it("evicts oldest entries in InMemoryCloudStateStore and InMemoryAppAttestKeyStore once maxEntries is reached", async () => {
+    const now = new Date("2026-12-05T10:00:00Z");
+    const store = new InMemoryCloudStateStore({ maxEntries: 2 });
+
+    await store.setIdempotentAsk("k1", SAMPLE_ASK_RESULT, 3600, now);
+    await store.setIdempotentAsk("k2", SAMPLE_ASK_RESULT, 3600, now);
+    await store.setIdempotentAsk("k3", SAMPLE_ASK_RESULT, 3600, now);
+    expect(await store.getIdempotentAsk("k1", now)).toBeNull();
+    expect(await store.getIdempotentAsk("k2", now)).toEqual(SAMPLE_ASK_RESULT);
+    expect(await store.getIdempotentAsk("k3", now)).toEqual(SAMPLE_ASK_RESULT);
+
+    await store.setIdempotentFeedback("f1", { feedback_id: "1", accepted: true }, 3600, now);
+    await store.setIdempotentFeedback("f2", { feedback_id: "2", accepted: true }, 3600, now);
+    await store.setIdempotentFeedback("f3", { feedback_id: "3", accepted: true }, 3600, now);
+    expect(await store.getIdempotentFeedback("f1", now)).toBeNull();
+    expect(await store.getIdempotentFeedback("f3", now)).toEqual({ feedback_id: "3", accepted: true });
+
+    const keyStore = new InMemoryAppAttestKeyStore({ maxEntries: 2 });
+    await keyStore.saveKeyBinding({ keyId: "key-1", deviceId: DEVICE_A, lastCounter: 1 });
+    await keyStore.saveKeyBinding({ keyId: "key-2", deviceId: DEVICE_A, lastCounter: 1 });
+    await keyStore.saveKeyBinding({ keyId: "key-3", deviceId: DEVICE_B, lastCounter: 1 });
+    expect(await keyStore.getKeyBinding("key-1")).toBeNull();
+    expect((await keyStore.getKeyBinding("key-2"))?.keyId).toBe("key-2");
+    expect((await keyStore.getKeyBinding("key-3"))?.keyId).toBe("key-3");
   });
 });
 
@@ -363,7 +536,7 @@ describe("@wordway/cloud HTTP seam with shared RedisCloudStateStore", () => {
       clock,
       ...(rateLimits ? { rateLimits } : {}),
     });
-    const server = createCloudHttpServer(service);
+    const server = createCloudHttpServer(service, { trustProxy: true });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const addr = server.address() as AddressInfo;
     openServers.push({
@@ -557,6 +730,10 @@ describe("@wordway/cloud HTTP seam with shared RedisCloudStateStore", () => {
       },
       async zrangeWithScores(key, start, stop) {
         return flakyRedis.zrangeWithScores(key, start, stop);
+      },
+      async eval(script, keys, args) {
+        if (!redisHealthy) throw new Error("ECONNREFUSED redis");
+        return flakyRedis.eval(script, keys, args);
       },
       async ping() {
         if (!redisHealthy) throw new Error("ECONNREFUSED redis");
