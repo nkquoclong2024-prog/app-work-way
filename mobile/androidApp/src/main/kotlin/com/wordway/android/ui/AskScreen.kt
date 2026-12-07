@@ -80,10 +80,7 @@ import com.wordway.android.platform.WordwayLiveCameraPreview
 import com.wordway.shared.contracts.CardCandidate
 import com.wordway.shared.contracts.Response
 import com.wordway.shared.contracts.ResponseSegment
-import com.wordway.shared.core.ConsentDecision
-import com.wordway.shared.core.ConsentType
 import com.wordway.shared.core.LanguageCode
-import com.wordway.shared.core.LearnerMutationOutcome
 import com.wordway.shared.core.LearnerSlice
 import com.wordway.shared.core.Persona
 import com.wordway.shared.core.ProcessingMode
@@ -1959,12 +1956,22 @@ private fun FirstRunOfflineModelOnboardingCard(
     // Scoped slice subscription: 350ms download progress ticks only recompose this card,
     // never the outer AskScreen camera stage.
     val modelPacksState by core.modelPacks.state.collectAsState()
-    val learnerState by core.learner.state.collectAsState()
+    var showCloudConsentDialog by remember { mutableStateOf(false) }
 
     ModelPackPromptDialog(
         prompt = modelPacksState.activePrompt,
         onResolve = { choice -> core.modelPacks.resolvePrompt(choice) },
     )
+
+    if (showCloudConsentDialog) {
+        WordwayCloudConsentDialog(
+            onDismissRequest = { showCloudConsentDialog = false },
+            onConfirm = {
+                CloudConsentGate.confirmDisclosureAndEnableCloud(core = core, onError = onShowError)
+                showCloudConsentDialog = false
+            },
+        )
+    }
 
     val banner = modelPacksState.offlineSetupBanner
     if (banner is OfflineSetupBannerState.Hidden) {
@@ -2116,12 +2123,10 @@ private fun FirstRunOfflineModelOnboardingCard(
                 compact = true,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    if (!learnerState.isCloudConsentActive) {
-                        core.learner.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
-                    }
-                    when (val res = core.learner.setProcessingMode(ProcessingMode.CLOUD)) {
-                        is LearnerMutationOutcome.Succeeded -> Unit
-                        is LearnerMutationOutcome.Failed -> onShowError(res.messageVi)
+                    if (CloudConsentGate.requestCloudProcessing(core = core, onError = onShowError) ==
+                        CloudFallbackRequestOutcome.SHOW_DISCLOSURE_DIALOG
+                    ) {
+                        showCloudConsentDialog = true
                     }
                 },
             )

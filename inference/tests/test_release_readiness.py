@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
+import shutil
+import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 import yaml
@@ -106,3 +110,210 @@ def test_env_example_and_production_wizard_parity_including_ios_signing_stage() 
 
     runbook_text = (REPO_ROOT / "docs/release/v1.0-launch-runbook.md").read_text(encoding="utf-8")
     assert "10 human-only" in runbook_text or "10 stages" in runbook_text
+
+
+def _write_minimal_png(path: Path, width: int, height: int, color_type: int = 2) -> None:
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    idat = zlib.compress(b"\x00" + b"\x00" * (3 if color_type == 2 else 4))
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+    )
+    path.write_bytes(png_bytes)
+
+
+def _clone_ios_release_tree(tmp_path: Path) -> Path:
+    """Copy only the files inspected by check_ios_bundle_and_store_metadata into tmp_path."""
+    rel_paths = [
+        "mobile/iosApp/project.yml",
+        "mobile/iosApp/WordwayApp/PrivacyInfo.xcprivacy",
+        "mobile/iosApp/WordwayApp/WordwayMomentWidget.swift",
+        "mobile/iosApp/WordwayApp/WordwayMomentsTabView.swift",
+        "mobile/iosApp/WordwayApp/WordwayAskTabView.swift",
+        "mobile/iosApp/WordwayApp/WordwayLivingKit.swift",
+        "mobile/iosApp/WordwayApp/IosPlatformAdapters.swift",
+        "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt",
+        "mobile/androidApp/build.gradle.kts",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt",
+        "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt",
+        "docs/release/app-store-review-notes.md",
+        "docs/release/google-play-data-safety.md",
+        "docs/release/third-party-licenses.md",
+        "docs/release/v1.0-launch-runbook.md",
+    ]
+    for rel in rel_paths:
+        src = REPO_ROOT / rel
+        if src.is_file():
+            dst = tmp_path / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    for rel_dir in (
+        "mobile/iosApp/WordwayApp/Fonts",
+        "mobile/iosApp/WordwayApp/Assets",
+        "mobile/iosApp/WordwayApp/Assets.xcassets",
+    ):
+        src_dir = REPO_ROOT / rel_dir
+        if src_dir.is_dir():
+            shutil.copytree(src_dir, tmp_path / rel_dir)
+
+    return tmp_path
+
+
+def test_ios_bundle_and_store_metadata_passes_repo() -> None:
+    verifier = _load_verifier()
+    errors = verifier.check_ios_bundle_and_store_metadata(REPO_ROOT)
+    assert errors == []
+
+
+def test_ios_bundle_and_store_metadata_fails_closed_on_missing_tree(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    errors = verifier.check_ios_bundle_and_store_metadata(tmp_path)
+    assert any("project.yml" in err for err in errors)
+    assert any("AppIcon.appiconset" in err for err in errors)
+    assert any("WordwayMomentWidget.swift" in err for err in errors)
+
+
+def test_ios_bundle_and_store_metadata_rejects_regressions(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    root = _clone_ios_release_tree(tmp_path)
+
+    # 1. Non-1024 or RGBA AppIcon rejected
+    icon_dir = root / "mobile/iosApp/WordwayApp/Assets.xcassets/AppIcon.appiconset"
+    icon_dir.mkdir(parents=True, exist_ok=True)
+    (icon_dir / "Contents.json").write_text(
+        json.dumps(
+            {
+                "images": [
+                    {
+                        "filename": "AppIcon-1024.png",
+                        "idiom": "universal",
+                        "platform": "ios",
+                        "size": "1024x1024",
+                    }
+                ],
+                "info": {"author": "xcode", "version": 1},
+            }
+        ),
+        encoding="utf-8",
+    )
+    _write_minimal_png(icon_dir / "AppIcon-1024.png", width=512, height=512, color_type=6)
+
+    # 2. Regress project.yml to folder refs, iPad family, missing export compliance, old Xcode
+    proj_path = root / "mobile/iosApp/project.yml"
+    proj_text = proj_path.read_text(encoding="utf-8")
+    proj_text = proj_text.replace('xcodeVersion: "16.2"', 'xcodeVersion: "15.4"')
+    proj_text = proj_text.replace('TARGETED_DEVICE_FAMILY: "1"', 'TARGETED_DEVICE_FAMILY: "1,2"')
+    proj_text = proj_text.replace(
+        "ITSAppUsesNonExemptEncryption: false",
+        "ITSAppUsesNonExemptEncryption: true",
+    )
+    proj_text = proj_text.replace("type: group", "type: folder")
+    proj_path.write_text(proj_text, encoding="utf-8")
+
+    # 3. Regress WordwayCheckboxRow to invalid isChecked:
+    moments_swift = root / "mobile/iosApp/WordwayApp/WordwayMomentsTabView.swift"
+    moments_swift.write_text(
+        moments_swift.read_text(encoding="utf-8").replace(
+            "checked: $attested16Plus",
+            "isChecked: $attested16Plus",
+        ),
+        encoding="utf-8",
+    )
+
+    # 4. Regress widget containerBackground and phonetic separator
+    widget_swift = root / "mobile/iosApp/WordwayApp/WordwayMomentWidget.swift"
+    widget_swift.write_text(
+        'struct WordwayMomentWidgetView { let s = "\\(payload.sense) • \\(payload.phonetic)" }',
+        encoding="utf-8",
+    )
+
+    # 5. Regress PrivacyInfo.xcprivacy removing NSPrivacyCollectedDataTypeName
+    plist_path = root / "mobile/iosApp/WordwayApp/PrivacyInfo.xcprivacy"
+    plist_path.write_text(
+        plist_path.read_text(encoding="utf-8").replace(
+            "NSPrivacyCollectedDataTypeName",
+            "NSPrivacyRemoved",
+        ),
+        encoding="utf-8",
+    )
+
+    # 6. Regress Cloud consent gate on iOS & Android
+    ask_swift = root / "mobile/iosApp/WordwayApp/WordwayAskTabView.swift"
+    ask_swift.write_text(
+        "func cloudFallbackOnboardingButton() { recordConsent(x) }",
+        encoding="utf-8",
+    )
+    ask_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt"
+    ask_kt.write_text(
+        "private fun FirstRunOfflineModelOnboardingCard() { recordConsent(x) }",
+        encoding="utf-8",
+    )
+
+    # 7. Regress Release Moments lock on Android & iOS
+    gradle_path = root / "mobile/androidApp/build.gradle.kts"
+    gradle_path.write_text(
+        gradle_path.read_text(encoding="utf-8").replace(
+            'buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", "false")',
+            'buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", "true")',
+        ),
+        encoding="utf-8",
+    )
+    adapters_swift = root / "mobile/iosApp/WordwayApp/IosPlatformAdapters.swift"
+    adapters_swift.write_text(
+        "static func isMomentsFeatureEnabled() -> Bool {\n"
+        "    resolveConfigValue()\n"
+        "    #if DEBUG\n"
+        "    return true\n"
+        "    #else\n"
+        "    return false\n"
+        "    #endif\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    # 8. Regress iOS notice adding Android-only SDK & Android notice missing MagicTouch
+    ios_notice = root / "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt"
+    ios_notice.write_text(
+        ios_notice.read_text(encoding="utf-8") + "\ncom.google.mlkit:face-detection\n",
+        encoding="utf-8",
+    )
+    android_notice = root / "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt"
+    android_notice.write_text("Minimal notice without MediaPipe", encoding="utf-8")
+
+    # 9. Regress docs: FCM row, stale Ktor, stale queue symbol
+    data_safety = root / "docs/release/google-play-data-safety.md"
+    data_safety.write_text(
+        data_safety.read_text(encoding="utf-8")
+        + "\n| **Device or other IDs** | FCM Push Token | Yes |\n",
+        encoding="utf-8",
+    )
+    licenses_doc = root / "docs/release/third-party-licenses.md"
+    licenses_doc.write_text("Kotlin Multiplatform, Ktor", encoding="utf-8")
+    runbook_doc = root / "docs/release/v1.0-launch-runbook.md"
+    runbook_doc.write_text("draining mediaHardDeleteQueue", encoding="utf-8")
+
+    errors = verifier.check_ios_bundle_and_store_metadata(root)
+    assert any("1024x1024 PNG" in err for err in errors)
+    assert any("opaque RGB PNG" in err for err in errors)
+    assert any("xcodeVersion" in err for err in errors)
+    assert any("TARGETED_DEVICE_FAMILY" in err for err in errors)
+    assert any("ITSAppUsesNonExemptEncryption" in err for err in errors)
+    assert any("WordwayApp/Fonts must use flat" in err for err in errors)
+    assert any("WordwayApp/Assets must use flat" in err for err in errors)
+    assert any("isChecked:" in err for err in errors)
+    assert any(".containerBackground" in err for err in errors)
+    assert any("payload.phonetic" in err for err in errors)
+    assert any("NSPrivacyCollectedDataTypeName" in err for err in errors)
+    assert any("cloudFallbackOnboardingButton" in err for err in errors)
+    assert any("FirstRunOfflineModelOnboardingCard" in err for err in errors)
+    assert any("build.gradle.kts release buildType" in err for err in errors)
+    assert any("isMomentsFeatureEnabled" in err for err in errors)
+    assert any("com.google.mlkit:face-detection" in err for err in errors)
+    assert any("Android THIRD_PARTY_NOTICE.txt" in err for err in errors)
+    assert any("FCM Push Token" in err for err in errors)
+    assert any("stale Ktor" in err for err in errors)
+    assert any("drainMediaHardDeleteQueue()" in err for err in errors)

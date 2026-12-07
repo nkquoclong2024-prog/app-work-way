@@ -13,6 +13,18 @@ struct WordwayWidgetMomentPayload: Codable, Equatable {
     let phonetic: String
     let targetLanguageIso: String
     let deepLinkUri: String
+
+    var senseAndPhoneticLine: String {
+        let cleanSense = sense.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPhonetic = phonetic.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanPhonetic.isEmpty {
+            return cleanSense
+        }
+        if cleanSense.isEmpty {
+            return cleanPhonetic
+        }
+        return "\(cleanSense) · \(cleanPhonetic)"
+    }
 }
 
 enum WordwayMomentWidgetStore {
@@ -79,25 +91,30 @@ struct WordwayMomentWidgetView: View {
             if let payload = entry.payload {
                 Text("Từ \(payload.senderDisplayName)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WordwayColors.inkSecondary)
                 Text(payload.term)
                     .font(.headline.bold())
+                    .foregroundStyle(WordwayColors.inkPrimary)
                     .lineLimit(2)
-                Text("\(payload.sense) • \(payload.phonetic)")
+                Text(payload.senseAndPhoneticLine)
                     .font(.caption)
+                    .foregroundStyle(WordwayColors.inkSecondary)
                     .lineLimit(2)
             } else {
                 Text("Wordway Moments")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WordwayColors.inkSecondary)
                 Text("Chưa có Moment mới")
                     .font(.headline)
+                    .foregroundStyle(WordwayColors.inkPrimary)
                 Text("Kết nối bạn thân (tối đa 20 bạn) để nhận thẻ.")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WordwayColors.inkSecondary)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(12)
+        .containerBackground(WordwayColors.sunlitCream, for: .widget)
         .widgetURL(URL(string: entry.payload?.deepLinkUri ?? "wordway://moments"))
     }
 }

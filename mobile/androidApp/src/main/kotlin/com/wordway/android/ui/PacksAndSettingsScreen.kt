@@ -33,8 +33,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.wordway.android.BuildConfig
 import com.wordway.shared.contracts.ModelPackTier
-import com.wordway.shared.core.ConsentDecision
-import com.wordway.shared.core.ConsentType
 import com.wordway.shared.core.CorePackActivationOutcome
 import com.wordway.shared.core.LearnerMutationOutcome
 import com.wordway.shared.core.Level
@@ -218,12 +216,9 @@ fun PacksAndSettingsScreen(
                                 text = "AI đám mây",
                                 selected = learnerState.processingMode == ProcessingMode.CLOUD,
                                 onClick = {
-                                    if (learnerState.isCloudConsentActive) {
-                                        when (val res = core.learner.setProcessingMode(ProcessingMode.CLOUD)) {
-                                            is LearnerMutationOutcome.Succeeded -> Unit
-                                            is LearnerMutationOutcome.Failed -> onShowError(res.messageVi)
-                                        }
-                                    } else {
+                                    if (CloudConsentGate.requestCloudProcessing(core = core, onError = onShowError) ==
+                                        CloudFallbackRequestOutcome.SHOW_DISCLOSURE_DIALOG
+                                    ) {
                                         showCloudConsentDialog = true
                                     }
                                 },
@@ -707,52 +702,13 @@ fun PacksAndSettingsScreen(
     )
 
     if (showCloudConsentDialog) {
-        WordwayDialog(
-            title = "Bật xử lý AI đám mây?",
+        WordwayCloudConsentDialog(
             onDismissRequest = { showCloudConsentDialog = false },
-            confirmText = "Đồng ý bật",
-            confirmTone = WordwayButtonTone.BURNT_ORANGE,
             onConfirm = {
-                core.learner.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
-                when (val res = core.learner.setProcessingMode(ProcessingMode.CLOUD)) {
-                    is LearnerMutationOutcome.Succeeded -> Unit
-                    is LearnerMutationOutcome.Failed -> onShowError(res.messageVi)
-                }
+                CloudConsentGate.confirmDisclosureAndEnableCloud(core = core, onError = onShowError)
                 showCloudConsentDialog = false
             },
-            dismissText = "Giữ ngoại tuyến",
-            headerTint = WordwayColors.HeroPeachBg,
-        ) {
-            WordwayText(
-                text =
-                    "Ảnh đã nén và câu hỏi được gửi tạm tới máy chủ Wordway để trả lời nhanh hơn, " +
-                        "không lưu lại lịch sử ảnh của bạn.",
-                style = WordwayDesign.typography.bodyMedium,
-                color = WordwayColors.InkSecondary,
-            )
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(WordwayColors.HeroMintBg)
-                        .border(1.dp, WordwayColors.ActionGreenPrimary.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                WordwayIcon(
-                    glyph = WordwayIconGlyph.CHECK,
-                    tint = WordwayColors.ActionGreenPrimary,
-                    modifier = Modifier.size(16.dp),
-                )
-                WordwayText(
-                    text = "Ảnh xóa ngay sau khi xử lý. Có thể tắt bất kỳ lúc nào.",
-                    style = WordwayDesign.typography.labelChip,
-                    color = WordwayColors.PamGoodInk,
-                )
-            }
-        }
+        )
     }
 }
 
