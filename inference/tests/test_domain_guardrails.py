@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PRE_COMMIT_HOOK = REPO_ROOT / ".githooks" / "pre-commit"
@@ -22,7 +23,7 @@ CLEAN_SUBPROCESS_ENV = {
 }
 
 
-def _load_guardrails():
+def _load_guardrails() -> ModuleType:
     spec = importlib.util.spec_from_file_location("check_domain_guardrails", GUARDRAILS_SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -39,6 +40,7 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         check=True,
         env=CLEAN_SUBPROCESS_ENV,
+        timeout=15,
     )
 
 
@@ -59,6 +61,7 @@ def test_pre_commit_rejects_staged_gitlink_mode_160000(tmp_path: Path) -> None:
         text=True,
         check=False,
         env=CLEAN_SUBPROCESS_ENV,
+        timeout=15,
     )
     assert result.returncode != 0
     assert "160000" in result.stderr or "gitlink" in result.stderr.lower()
@@ -86,6 +89,7 @@ def test_pre_commit_fails_closed_when_venv_missing_for_python_and_contracts(
             text=True,
             check=False,
             env=CLEAN_SUBPROCESS_ENV,
+            timeout=15,
         )
         assert result.returncode != 0, f"Hook must fail closed for {rel_path} without .venv"
         assert ".venv" in result.stderr
@@ -120,6 +124,7 @@ def test_pre_commit_runs_ruff_on_staged_scripts_py(tmp_path: Path) -> None:
         text=True,
         check=False,
         env=CLEAN_SUBPROCESS_ENV,
+        timeout=15,
     )
     assert result.returncode == 0, result.stderr
     assert ruff_log.is_file(), "pre-commit must run ruff when scripts/*.py is staged"
@@ -160,7 +165,7 @@ def test_seam1_guardrail_catches_internal_calls_on_all_scoped_modules(tmp_path: 
             "LearnerModule.kt": (
                 "class LearnerModule {\n"
                 "  internal fun createTrackInternal() {}\n"
-                "  internal val benchmarkJson: String = \"\"\n"
+                '  internal val benchmarkJson: String = ""\n'
                 "}\n"
             ),
             "ModelPacksModule.kt": (
@@ -169,9 +174,7 @@ def test_seam1_guardrail_catches_internal_calls_on_all_scoped_modules(tmp_path: 
                 "}\n"
             ),
             "AskSession.kt": (
-                "class AskSession {\n"
-                "  internal fun onCloudConsentWithdrawn() {}\n"
-                "}\n"
+                "class AskSession {\n  internal fun onCloudConsentWithdrawn() {}\n}\n"
             ),
             "CardsModule.kt": "class CardsModule {\n  internal fun syncCardCache() {}\n}\n",
             "MomentsModule.kt": (
@@ -329,4 +332,3 @@ def test_single_enum_source_fails_closed_on_missing_or_empty_dir(tmp_path: Path)
     empty_errors: list[str] = []
     guardrails.check_single_enum_source_in_kmp(empty_errors, repo_root=tmp_path)
     assert len(empty_errors) == 1
-
