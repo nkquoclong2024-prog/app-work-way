@@ -67,12 +67,21 @@ export interface CloudEnvConfig {
 }
 
 const PLACEHOLDER_PATTERNS: readonly RegExp[] = [
-  /^dev-/i,
-  /^wordway-dev-/i,
+  /^dev[-_]/i,
+  /^wordway[-_]dev[-_]/i,
+  /wordway[-_]local[-_]/i,
   /change[-_]in[-_]prod/i,
   /^(?:admin|mod)-dev-token$/i,
   /^(?:placeholder|replace[-_]me)/i,
+  /replace[-_]with[-_]/i,
 ];
+
+export function isProductionRuntimeEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (
+    (env["NODE_ENV"] ?? "").trim().toLowerCase() === "production" ||
+    (env["WORDWAY_ENV"] ?? "").trim().toLowerCase() === "production"
+  );
+}
 
 export function isPlaceholderEnvValue(value: string): boolean {
   const trimmed = value.trim();
@@ -115,13 +124,12 @@ function parsePositiveInt(raw: string | undefined): number | undefined {
 
 /**
  * Fail-fast production boot guard for `@wordway/cloud`.
- * When `NODE_ENV=production`, refuses startup if `REDIS_URL`, `WORDWAY_INFERENCE_URL`,
- * Google Play Integrity, Apple App Attest, or OIDC JWKS configuration is missing, invalid,
- * or still uses `dev-...` / `change-in-prod` placeholder values.
+ * When `NODE_ENV=production` or `WORDWAY_ENV=production` (ADR-0006), refuses startup if
+ * `REDIS_URL`, `WORDWAY_INFERENCE_URL`, Google Play Integrity, Apple App Attest, or OIDC JWKS
+ * configuration is missing, invalid, or still uses placeholder values.
  */
 export function assertProductionCloudEnv(env: NodeJS.ProcessEnv = process.env): void {
-  const nodeEnv = (env["NODE_ENV"] ?? "").trim().toLowerCase();
-  if (nodeEnv !== "production") {
+  if (!isProductionRuntimeEnv(env)) {
     return;
   }
 
@@ -132,6 +140,14 @@ export function assertProductionCloudEnv(env: NodeJS.ProcessEnv = process.env): 
     errors.push("REDIS_URL is required");
   } else if (isPlaceholderEnvValue(redisUrl) || !isValidRedisUrl(redisUrl)) {
     errors.push("REDIS_URL must be a valid redis:// or rediss:// URL (no dev placeholders)");
+  } else {
+    const parsedRedis = new URL(redisUrl);
+    if (
+      (parsedRedis.username && isPlaceholderEnvValue(parsedRedis.username)) ||
+      (parsedRedis.password && isPlaceholderEnvValue(parsedRedis.password))
+    ) {
+      errors.push("REDIS_URL credentials must not use dev placeholders");
+    }
   }
 
   const inferenceUrl = env["WORDWAY_INFERENCE_URL"]?.trim() ?? "";
@@ -226,7 +242,7 @@ export function assertProductionCloudEnv(env: NodeJS.ProcessEnv = process.env): 
 
   if (errors.length > 0) {
     throw new Error(
-      `Production startup guard failed for @wordway/cloud (NODE_ENV=production): ${errors.join("; ")}`,
+      `Production startup guard failed for @wordway/cloud (NODE_ENV=production or WORDWAY_ENV=production): ${errors.join("; ")}`,
     );
   }
 }
@@ -234,8 +250,8 @@ export function assertProductionCloudEnv(env: NodeJS.ProcessEnv = process.env): 
 export function parseCloudEnv(env: NodeJS.ProcessEnv = process.env): CloudEnvConfig {
   assertProductionCloudEnv(env);
 
-  const nodeEnv = (env["NODE_ENV"] ?? "development").trim().toLowerCase();
-  const isProd = nodeEnv === "production";
+  const isProd = isProductionRuntimeEnv(env);
+  const nodeEnv = isProd ? "production" : (env["NODE_ENV"] ?? "development").trim().toLowerCase();
 
   const port = Number.parseInt(env["PORT"] ?? "8081", 10);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -423,14 +439,37 @@ export function buildCloudServiceFromEnv(
   });
 }
 
-export function startCloudServerFromEnv(env: NodeJS.ProcessEnv = process.env): Server {
+function listenServer(server: Server, port: number, host: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const onError = (err: Error): void => {
+      server.off("listening", onListening);
+      reject(err);
+    };
+    const onListening = (): void => {
+      server.off("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(port, host);
+  });
+}
+
+export async function startCloudServerFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Server> {
   const cfg = parseCloudEnv(env);
   const service = buildCloudServiceFromEnv(env);
   const server = createCloudHttpServer(service);
   server.on("close", () => {
     void service.close();
   });
-  server.listen(cfg.port, cfg.host);
+  try {
+    await listenServer(server, cfg.port, cfg.host);
+  } catch (err: unknown) {
+    await service.close().catch(() => {});
+    throw err;
+  }
   return server;
 }
 
@@ -439,12 +478,17 @@ const isDirectRun =
   import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
 if (isDirectRun) {
-  const cfg = parseCloudEnv(process.env);
-  const server = startCloudServerFromEnv(process.env);
-  const shutdown = (): void => {
-    server.close(() => process.exit(0));
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
-  process.stdout.write(`wordway-cloud listening on http://${cfg.host}:${cfg.port}/api/cloud/v1\n`);
+  void (async () => {
+    const cfg = parseCloudEnv(process.env);
+    const server = await startCloudServerFromEnv(process.env);
+    const shutdown = (): void => {
+      server.close(() => process.exit(0));
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+    process.stdout.write(`wordway-cloud listening on http://${cfg.host}:${cfg.port}/api/cloud/v1\n`);
+  })().catch((err: unknown) => {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  });
 }

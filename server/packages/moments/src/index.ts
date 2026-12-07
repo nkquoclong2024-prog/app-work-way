@@ -35,8 +35,10 @@ export {
   buildMomentsServiceFromEnv,
   initializeMomentsServiceFromEnv,
   parseMomentsEnv,
+  startMomentsMaintenanceInterval,
   startMomentsServerFromEnv,
   type AssertProductionMomentsEnvOptions,
   type InitializeMomentsServiceOptions,
   type MomentsEnvConfig,
+  type MomentsMaintenanceTarget,
 } from "./main.js";

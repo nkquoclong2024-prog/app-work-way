@@ -532,4 +532,77 @@ class WordwayM4MomentsCircleSafetyTest {
             core.close()
             friendCore.close()
         }
+
+    @Test
+    fun `saving received DirectMoment with uppercase or padded term normalizes canonicalTerm without crashing`() =
+        runTest {
+            val clock = FakeClock(utcMs = dec5th2026UtcMs)
+            val transport = InMemoryDemoMomentsTransport(clock = clock)
+            val minhCore = WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = transport)
+            assertIs<TrackMutationOutcome.Succeeded>(minhCore.learner.createTrack(TargetLanguage.EN, Level.A2))
+
+            val minhAcc =
+                assertIs<MomentsAccountOutcome.Connected>(
+                    minhCore.moments.createAccount(
+                        provider = MomentAuthProvider.EMAIL_OTP,
+                        providerToken = "minh-upper-direct",
+                        displayName = "Minh",
+                        dateOfBirth = "2001-05-10",
+                        ageAttested16Plus = true,
+                    ),
+                ).account
+
+            val parisMoment =
+                transport.seedFriendMoment(
+                    senderAccountId = "friend-claire-001",
+                    senderDisplayName = "Claire",
+                    recipientAccountId = requireNotNull(minhAcc.accountId),
+                    term = "Paris",
+                    sense = "thủ đô Paris",
+                    targetLanguage = TargetLanguage.EN,
+                )
+            val icedCoffeeMoment =
+                transport.seedFriendMoment(
+                    senderAccountId = "friend-claire-001",
+                    senderDisplayName = "Claire",
+                    recipientAccountId = requireNotNull(minhAcc.accountId),
+                    term = "  Iced Coffee  ",
+                    sense = "cà phê đá",
+                    targetLanguage = TargetLanguage.EN,
+                )
+            val articleMoment =
+                transport.seedFriendMoment(
+                    senderAccountId = "friend-claire-001",
+                    senderDisplayName = "Claire",
+                    recipientAccountId = requireNotNull(minhAcc.accountId),
+                    term = "  The  Espresso  ",
+                    sense = "cà phê espresso",
+                    targetLanguage = TargetLanguage.EN,
+                )
+
+            assertIs<MomentsInboxOutcome.Loaded>(minhCore.moments.refreshInbox())
+
+            val savedParis =
+                assertIs<SaveReceivedMomentOutcome.Saved>(
+                    minhCore.moments.saveReceivedMomentAsCard(parisMoment.momentId),
+                ).card
+            assertEquals("Paris", savedParis.term)
+            assertEquals("paris", savedParis.canonicalTerm)
+
+            val savedIcedCoffee =
+                assertIs<SaveReceivedMomentOutcome.Saved>(
+                    minhCore.moments.saveReceivedMomentAsCard(icedCoffeeMoment.momentId),
+                ).card
+            assertEquals("Iced Coffee", savedIcedCoffee.term)
+            assertEquals("iced coffee", savedIcedCoffee.canonicalTerm)
+
+            val savedArticle =
+                assertIs<SaveReceivedMomentOutcome.Saved>(
+                    minhCore.moments.saveReceivedMomentAsCard(articleMoment.momentId),
+                ).card
+            assertEquals("The  Espresso", savedArticle.term)
+            assertEquals("espresso", savedArticle.canonicalTerm)
+
+            minhCore.close()
+        }
 }

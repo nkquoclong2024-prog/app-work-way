@@ -7,10 +7,13 @@ import com.wordway.shared.contracts.PartOfSpeech
 import com.wordway.shared.core.cards.CardOrigin
 import com.wordway.shared.core.cards.ManualCardInput
 import com.wordway.shared.core.cards.SaveCardOutcome
+import com.wordway.shared.core.moments.DiscoverBatchPage
 import com.wordway.shared.core.moments.InMemoryDemoMomentsTransport
 import com.wordway.shared.core.moments.MomentAuthProvider
 import com.wordway.shared.core.moments.MomentModerationStatus
 import com.wordway.shared.core.moments.MomentReportReason
+import com.wordway.shared.core.moments.MomentsTransport
+import com.wordway.shared.core.moments.MomentsTransportResult
 import com.wordway.shared.core.moments.SquarePhotoPayload
 import com.wordway.shared.db.createInMemorySqlDriver
 import kotlinx.coroutines.test.runTest
@@ -296,6 +299,106 @@ class WordwayM5DiscoverPublicMomentsTest {
             assertNotNull(exhausted.exhaustedNoticeVi)
             assertTrue(exhausted.exhaustedNoticeVi!!.contains("FR"))
             assertEquals(exhausted.exhaustedNoticeVi, binhCore.moments.state.value.discoverExhaustedNoticeVi)
+            binhCore.close()
+        }
+
+    @Test
+    fun `saving Discover PublicMoment with uppercase or padded term normalizes canonicalTerm without crashing`() =
+        runTest {
+            val clock = FakeClock(utcMs = dec5th2026UtcMs)
+            val baseTransport = InMemoryDemoMomentsTransport(clock = clock)
+
+            val chiCore =
+                WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = baseTransport)
+            assertIs<TrackMutationOutcome.Succeeded>(chiCore.learner.createTrack(TargetLanguage.EN, Level.A2))
+            assertIs<MomentsAccountOutcome.Connected>(
+                chiCore.moments.createAccount(
+                    provider = MomentAuthProvider.EMAIL_OTP,
+                    providerToken = "chi-upper-discover",
+                    displayName = "Chi",
+                    dateOfBirth = "2000-01-01",
+                    ageAttested16Plus = true,
+                ),
+            )
+
+            val parisCard =
+                assertIs<SaveCardOutcome.Created>(
+                    assertIs<CardSaveOutcome.Saved>(
+                        chiCore.cards.saveCandidate(aiCandidate("Paris", "thủ đô Paris", "travel", Difficulty.A1)),
+                    ).outcome,
+                ).card
+            val parisPublic =
+                assertIs<PublishPublicMomentOutcome.Published>(
+                    chiCore.moments.publishPublicMoment(parisCard.id, blurredPhoto()),
+                ).moment
+
+            val coffeeCard =
+                assertIs<SaveCardOutcome.Created>(
+                    assertIs<CardSaveOutcome.Saved>(
+                        chiCore.cards.saveCandidate(aiCandidate("Iced Coffee", "cà phê đá", "cafe", Difficulty.A1)),
+                    ).outcome,
+                ).card
+            val coffeePublic =
+                assertIs<PublishPublicMomentOutcome.Published>(
+                    chiCore.moments.publishPublicMoment(coffeeCard.id, blurredPhoto()),
+                ).moment
+
+            val paddedTransport =
+                object : MomentsTransport by baseTransport {
+                    override suspend fun fetchDiscoverBatch(
+                        accessToken: String,
+                        targetLanguage: TargetLanguage,
+                        cursor: String?,
+                        limit: Int,
+                    ): MomentsTransportResult<DiscoverBatchPage> =
+                        when (val res = baseTransport.fetchDiscoverBatch(accessToken, targetLanguage, cursor, limit)) {
+                            is MomentsTransportResult.Failure -> res
+                            is MomentsTransportResult.Success ->
+                                MomentsTransportResult.Success(
+                                    res.value.copy(
+                                        items =
+                                            res.value.items.map { item ->
+                                                if (item.momentId == coffeePublic.momentId) {
+                                                    item.copy(term = "  Iced Coffee  ")
+                                                } else {
+                                                    item
+                                                }
+                                            },
+                                    ),
+                                )
+                        }
+                }
+
+            val binhCore =
+                WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = paddedTransport)
+            assertIs<TrackMutationOutcome.Succeeded>(binhCore.learner.createTrack(TargetLanguage.EN, Level.A2))
+            assertIs<MomentsAccountOutcome.Connected>(
+                binhCore.moments.createAccount(
+                    provider = MomentAuthProvider.EMAIL_OTP,
+                    providerToken = "binh-upper-discover",
+                    displayName = "Binh",
+                    dateOfBirth = "2000-02-02",
+                    ageAttested16Plus = true,
+                ),
+            )
+            assertIs<DiscoverToggleOutcome.Updated>(binhCore.moments.setDiscoverEnabled(true))
+            assertIs<DiscoverFeedOutcome.Loaded>(binhCore.moments.refreshDiscoverFeed(limit = 50))
+
+            val savedParis =
+                assertIs<SaveDiscoverActionOutcome.Saved>(
+                    binhCore.moments.saveDiscoverMomentAsCard(parisPublic.momentId),
+                ).card
+            assertEquals("Paris", savedParis.term)
+            assertEquals("paris", savedParis.canonicalTerm)
+
+            val savedCoffee =
+                assertIs<SaveDiscoverActionOutcome.Saved>(
+                    binhCore.moments.saveDiscoverMomentAsCard(coffeePublic.momentId),
+                ).card
+            assertEquals("Iced Coffee", savedCoffee.term)
+            assertEquals("iced coffee", savedCoffee.canonicalTerm)
+
+            chiCore.close()
             binhCore.close()
         }
 }
