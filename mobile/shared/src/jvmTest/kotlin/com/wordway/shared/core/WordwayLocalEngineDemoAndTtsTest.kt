@@ -1,6 +1,8 @@
 package com.wordway.shared.core
 
 import com.wordway.shared.contracts.ContractCodec
+import com.wordway.shared.core.ask.AskDirectSubmissionOutcome
+import com.wordway.shared.core.ask.PronunciationAssessOutcome
 import com.wordway.shared.core.cards.AutoSaveOutcome
 import com.wordway.shared.core.demo.OfflineDemoBundle
 import com.wordway.shared.core.engine.AskStreamEvent
@@ -98,13 +100,12 @@ class WordwayLocalEngineDemoAndTtsTest {
                         allowDemoFallback = false,
                     )
                 val core = WordwayCore(driver = it, clock = clock, engine = engine)
-                val vm = WordwayViewModel(core)
-                vm.createTrack(TargetLanguage.EN, Level.A2)
+                assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
 
                 // 1. Before CORE_OFFLINE pack is installed, strict LocalEngine returns ModelUnavailable.
                 val missingPackFailure =
-                    assertIs<CoreResult.Failure>(
-                        vm.submitAsk(
+                    assertIs<AskDirectSubmissionOutcome.Failed>(
+                        core.ask.submitDirectAsk(
                             questionText = "Cái cốc này là gì?",
                             photoUri = "demo://photos/cup.jpg",
                         ),
@@ -116,13 +117,20 @@ class WordwayLocalEngineDemoAndTtsTest {
                 // 2. Install CORE_OFFLINE pack -> LocalEngine activates.
                 val coreDesc =
                     requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID))
-                vm.startModelPackDownload(coreDesc.id, 10L * 1024 * 1024 * 1024).getOrThrow()
-                vm.completeModelPackDownload(coreDesc.id, coreDesc.checksumSha256).getOrThrow()
-                coreReady = vm.isOfflineCoreReady()
+                assertIs<ModelPackMutationOutcome.Succeeded>(
+                    core.modelPacks.startDownload(coreDesc.id, 10L * 1024 * 1024 * 1024),
+                )
+                assertIs<ModelPackMutationOutcome.Succeeded>(
+                    core.modelPacks.completeDownload(coreDesc.id, coreDesc.checksumSha256),
+                )
+                coreReady = core.modelPacks.isOfflineCoreReady()
                 assertTrue(coreReady)
 
                 // 3. AC-01.3: Blank question with no audio never reaches inferencePort.
-                val blankResult = assertIs<CoreResult.Failure>(vm.submitAsk(questionText = "   "))
+                val blankResult =
+                    assertIs<AskDirectSubmissionOutcome.Failed>(
+                        core.ask.submitDirectAsk(questionText = "   "),
+                    )
                 assertIs<CoreError.InvalidAsk>(blankResult.error)
                 assertTrue(spyPort.recordedInputs.isEmpty())
 
@@ -134,7 +142,7 @@ class WordwayLocalEngineDemoAndTtsTest {
 
                 tts
                     .streamAndSpeak(
-                        vm.streamAsk(
+                        core.ask.streamAsk(
                             questionText = "Cái cốc này tiếng Anh gọi là gì?",
                             photoUri = "demo://photos/cup.jpg",
                         ),
@@ -160,11 +168,12 @@ class WordwayLocalEngineDemoAndTtsTest {
 
                 // 5. F-13: Follow-up turns without a new photo reuse the active photo up to 3 turns.
                 repeat(4) { turnIdx ->
-                    vm
-                        .submitAsk(
+                    assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                        core.ask.submitDirectAsk(
                             questionText = "Câu hỏi nối tiếp số ${turnIdx + 1}",
                             photoUri = null,
-                        ).getOrThrow()
+                        ),
+                    )
                 }
                 assertEquals("demo://photos/cup.jpg", engine.activeFollowUpPhotoUri())
                 assertEquals(LocalEngine.DEFAULT_MAX_FOLLOW_UP_TURNS, engine.currentFollowUpCount())
@@ -175,18 +184,19 @@ class WordwayLocalEngineDemoAndTtsTest {
 
                 // 6. AC-01.2: Multi-item menu with autoSave ON returns 3 candidates & auto-saves 0 cards;
                 // switching to a new photo resets F-13 follow-up history!
-                vm.updateSettings(autoSave = true)
+                core.learner.setAutoSave(true)
                 val menuOutcome =
                     assertIs<AskSubmissionOutcome.Completed>(
-                        vm
-                            .submitAsk(
+                        assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                            core.ask.submitDirectAsk(
                                 questionText = "Thực đơn này có những món gì?",
                                 photoUri = "demo://photos/menu.jpg",
-                            ).getOrThrow(),
+                            ),
+                        ).outcome,
                     )
                 assertEquals(3, menuOutcome.cardCandidates.size)
                 assertIs<AutoSaveOutcome.ManualConfirmationRequired>(menuOutcome.autoSaveOutcome)
-                assertEquals(0, vm.savedCardCount())
+                assertEquals(0, core.cards.savedCardCount())
                 assertEquals("demo://photos/menu.jpg", engine.activeFollowUpPhotoUri())
                 assertEquals(1, engine.currentFollowUpCount())
                 assertTrue(
@@ -199,19 +209,20 @@ class WordwayLocalEngineDemoAndTtsTest {
                 // 7. EC-02: Blurry/low-confidence fixture returns isLowConfidence=true and 0 CardCandidates.
                 val blurryOutcome =
                     assertIs<AskSubmissionOutcome.Completed>(
-                        vm
-                            .submitAsk(
+                        assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                            core.ask.submitDirectAsk(
                                 questionText = "Cái vật bị mờ này là gì?",
                                 photoUri = "demo://photos/blurry.jpg",
-                            ).getOrThrow(),
+                            ),
+                        ).outcome,
                     )
                 assertTrue(blurryOutcome.response.isLowConfidence)
                 assertTrue(blurryOutcome.cardCandidates.isEmpty())
 
                 // 8. F-68: Offline purity — assessPronunciation fails with ModelUnavailable when PAM missing.
                 val pamFailure =
-                    assertIs<CoreResult.Failure>(
-                        vm.assessPronunciation(
+                    assertIs<PronunciationAssessOutcome.Failed>(
+                        core.ask.assessPronunciation(
                             referenceTerm = "cup",
                             audioUri = "file:///audio/cup.wav",
                             processingMode = ProcessingMode.OFFLINE,
@@ -221,7 +232,7 @@ class WordwayLocalEngineDemoAndTtsTest {
                     assertIs<CoreError.EngineRequestFailed>(pamFailure.error).failure,
                 )
 
-                vm.close()
+                core.close()
             }
         }
 
@@ -274,11 +285,11 @@ class WordwayLocalEngineDemoAndTtsTest {
             val driver = createInMemorySqlDriver()
             driver.use {
                 val core = WordwayCore(driver = it, engine = LocalEngine.demo())
-                core.createTrack(TargetLanguage.EN, Level.A1).getOrThrow()
+                assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A1))
                 val demoEvents =
                     tts
                         .streamAndSpeak(
-                            core.streamAsk(
+                            core.ask.streamAsk(
                                 questionText = "Đôi đũa này gọi là gì?",
                                 photoUri = "demo://photos/chopsticks.jpg",
                             ),
@@ -286,6 +297,7 @@ class WordwayLocalEngineDemoAndTtsTest {
                 // autoPlay is false, so streamAndSpeak emits all events without auto-speaking!
                 assertEquals(1, port.spoken.size)
                 assertIs<AskStreamEvent.Completed>(demoEvents.last())
+                core.close()
             }
         }
 
@@ -314,14 +326,14 @@ class WordwayLocalEngineDemoAndTtsTest {
             val driver = createInMemorySqlDriver()
             driver.use {
                 val core = WordwayCore(driver = it, engine = LocalEngine.demo())
-                core.createTrack(TargetLanguage.EN, Level.A1).getOrThrow()
+                assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A1))
 
                 // Collect entire Ask stream WHILE TTS is still suspended on `releaseTts`!
                 val received =
                     tts
                         .streamAndSpeakAsync(
                             events =
-                                core.streamAsk(
+                                core.ask.streamAsk(
                                     questionText = "Cốc cà phê này tiếng Anh là gì?",
                                     photoUri = "demo://photos/cup.jpg",
                                 ),
@@ -335,6 +347,7 @@ class WordwayLocalEngineDemoAndTtsTest {
 
                 releaseTts.complete(Unit)
                 tts.stop()
+                core.close()
             }
         }
 }

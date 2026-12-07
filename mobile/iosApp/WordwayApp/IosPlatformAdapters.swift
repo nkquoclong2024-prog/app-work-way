@@ -1525,7 +1525,7 @@ final class IosModelPackDownloader: ObservableObject {
     @MainActor
     func startOrResume(
         descriptor: ModelPackDescriptor,
-        viewModel: WordwayViewModel,
+        modelPacks: ModelPacksModule,
         freeStorageBytes: Int64
     ) {
         let packId = descriptor.id
@@ -1539,7 +1539,7 @@ final class IosModelPackDownloader: ObservableObject {
               scheme == "http" || scheme == "https" else {
             let notice = descriptor.customMirrorNoticeVi
                 ?? "Gói model này cần máy chủ mirror nội bộ để tải về."
-            _ = viewModel.failModelPackDownload(packId: packId, reason: notice)
+            _ = modelPacks.failDownload(packId: packId, reason: notice)
             metricsByPackId[packId] = ModelPackDownloadSnapshot(
                 packId: packId,
                 downloadedBytes: 0,
@@ -1555,29 +1555,29 @@ final class IosModelPackDownloader: ObservableObject {
             isOnWifi: connectivityChecker.isOnWifi,
             allowCellularDownload: allowCellularDownload
         )
-        let startResult = viewModel.startModelPackDownload(
+        let startOutcome = modelPacks.startDownload(
             packId: packId,
             freeStorageBytes: freeStorageBytes,
             networkPolicy: policy
         )
 
-        if let failure = startResult as? CoreResultFailure {
-            let message = Self.describeCoreErrorVi(failure.error)
+        switch onEnum(of: startOutcome) {
+        case .failed(let failed):
             metricsByPackId[packId] = ModelPackDownloadSnapshot(
                 packId: packId,
                 downloadedBytes: fileSizeBytes(at: partFileUrl(descriptor: descriptor)),
                 totalBytes: descriptor.sizeBytes,
                 bytesPerSecond: 0,
                 isVerifying: false,
-                errorMessage: message
+                errorMessage: failed.messageVi
             )
             return
-        }
-        if let success = startResult as? CoreResultSuccess<ModelPack>,
-           success.value?.status == ModelPackStatus.installed,
-           installedModelUrl(descriptor: descriptor) != nil {
-            metricsByPackId.removeValue(forKey: packId)
-            return
+        case .succeeded(let succeeded):
+            if succeeded.pack.status == ModelPackStatus.installed,
+               installedModelUrl(descriptor: descriptor) != nil {
+                metricsByPackId.removeValue(forKey: packId)
+                return
+            }
         }
 
         let transferToken = UUID()
@@ -1602,7 +1602,7 @@ final class IosModelPackDownloader: ObservableObject {
                 descriptor: descriptor,
                 url: resolvedUrl,
                 transferToken: transferToken,
-                viewModel: viewModel
+                modelPacks: modelPacks
             )
         }
         activeTasks[packId] = (token: transferToken, task: task)
@@ -1612,7 +1612,7 @@ final class IosModelPackDownloader: ObservableObject {
     }
 
     @MainActor
-    func pause(packId: String, viewModel: WordwayViewModel) {
+    func pause(packId: String, modelPacks: ModelPacksModule) {
         stateLock.lock()
         pausedPacks.insert(packId)
         let running = activeTasks[packId]?.task
@@ -1621,7 +1621,7 @@ final class IosModelPackDownloader: ObservableObject {
         if let running {
             running.cancel()
         } else {
-            _ = viewModel.pauseModelPackDownload(packId: packId)
+            _ = modelPacks.pauseDownload(packId: packId)
             if let prev = metricsByPackId[packId] {
                 metricsByPackId[packId] = ModelPackDownloadSnapshot(
                     packId: prev.packId,
@@ -1636,7 +1636,7 @@ final class IosModelPackDownloader: ObservableObject {
     }
 
     @MainActor
-    func removePack(descriptor: ModelPackDescriptor, viewModel: WordwayViewModel) {
+    func removePack(descriptor: ModelPackDescriptor, modelPacks: ModelPacksModule) {
         let packId = descriptor.id
         let cleanupToken = UUID()
 
@@ -1661,7 +1661,19 @@ final class IosModelPackDownloader: ObservableObject {
 
         priorTask?.cancel()
         metricsByPackId.removeValue(forKey: packId)
-        _ = viewModel.removeModelPack(packId: packId)
+        switch onEnum(of: modelPacks.removePack(packId: packId)) {
+        case .removed:
+            break
+        case .failed(let failed):
+            metricsByPackId[packId] = ModelPackDownloadSnapshot(
+                packId: packId,
+                downloadedBytes: 0,
+                totalBytes: descriptor.sizeBytes,
+                bytesPerSecond: 0,
+                isVerifying: false,
+                errorMessage: failed.messageVi
+            )
+        }
     }
 
     func cancelAll() {
@@ -1688,7 +1700,7 @@ final class IosModelPackDownloader: ObservableObject {
         descriptor: ModelPackDescriptor,
         url: URL,
         transferToken: UUID,
-        viewModel: WordwayViewModel
+        modelPacks: ModelPacksModule
     ) async {
         let packId = descriptor.id
         try? FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
@@ -1775,7 +1787,7 @@ final class IosModelPackDownloader: ObservableObject {
                         partUrl: partUrl,
                         reason: msg,
                         transferToken: transferToken,
-                        viewModel: viewModel
+                        modelPacks: modelPacks
                     )
                     return
                 }
@@ -1834,7 +1846,7 @@ final class IosModelPackDownloader: ObservableObject {
                                         errorMessage: nil
                                     )
                                     let clamped = min(descriptor.sizeBytes, max(0, progressDownloaded))
-                                    _ = viewModel.updateModelPackProgress(packId: packId, downloadedBytes: clamped)
+                                    _ = modelPacks.updateDownloadProgress(packId: packId, downloadedBytes: clamped)
                                 }
                                 windowStart = now
                                 windowBytes = 0
@@ -1865,7 +1877,7 @@ final class IosModelPackDownloader: ObservableObject {
                     partUrl: partUrl,
                     totalBytes: effectiveTotal,
                     transferToken: transferToken,
-                    viewModel: viewModel
+                    modelPacks: modelPacks
                 )
                 return
             }
@@ -1878,7 +1890,7 @@ final class IosModelPackDownloader: ObservableObject {
             await MainActor.run {
                 guard self.isActiveTransfer(transferToken, for: packId) else { return }
                 let finalClamped = min(descriptor.sizeBytes, max(0, finalDownloaded))
-                _ = viewModel.updateModelPackProgress(packId: packId, downloadedBytes: finalClamped)
+                _ = modelPacks.updateDownloadProgress(packId: packId, downloadedBytes: finalClamped)
                 self.metricsByPackId[packId] = ModelPackDownloadSnapshot(
                     packId: packId,
                     downloadedBytes: finalDownloaded,
@@ -1903,7 +1915,7 @@ final class IosModelPackDownloader: ObservableObject {
                     partUrl: partUrl,
                     totalBytes: effectiveTotal,
                     transferToken: transferToken,
-                    viewModel: viewModel
+                    modelPacks: modelPacks
                 )
                 return
             }
@@ -1923,9 +1935,21 @@ final class IosModelPackDownloader: ObservableObject {
                     guard self.isActiveTransfer(transferToken, for: packId) else {
                         return false
                     }
-                    _ = viewModel.completeModelPackDownload(packId: packId, actualChecksumSha256: actualSha)
-                    self.metricsByPackId.removeValue(forKey: packId)
-                    return true
+                    switch onEnum(of: modelPacks.completeDownload(packId: packId, actualChecksumSha256: actualSha)) {
+                    case .succeeded:
+                        self.metricsByPackId.removeValue(forKey: packId)
+                        return true
+                    case .failed(let failed):
+                        self.metricsByPackId[packId] = ModelPackDownloadSnapshot(
+                            packId: packId,
+                            downloadedBytes: 0,
+                            totalBytes: descriptor.sizeBytes,
+                            bytesPerSecond: 0,
+                            isVerifying: false,
+                            errorMessage: failed.messageVi
+                        )
+                        return false
+                    }
                 }
                 if !installed && isRemoved(packId) {
                     deletePackFiles(descriptor: descriptor)
@@ -1935,8 +1959,8 @@ final class IosModelPackDownloader: ObservableObject {
                 let mismatchMsg = "Tệp tải về chưa toàn vẹn. Nhấn thử lại để tải lại gói."
                 await MainActor.run {
                     guard self.isCurrentToken(transferToken, for: packId), !self.isShuttingDown() else { return }
-                    _ = viewModel.updateModelPackProgress(packId: packId, downloadedBytes: 0)
-                    _ = viewModel.failModelPackDownload(packId: packId, reason: mismatchMsg)
+                    _ = modelPacks.updateDownloadProgress(packId: packId, downloadedBytes: 0)
+                    _ = modelPacks.failDownload(packId: packId, reason: mismatchMsg)
                     self.metricsByPackId[packId] = ModelPackDownloadSnapshot(
                         packId: packId,
                         downloadedBytes: 0,
@@ -1953,7 +1977,7 @@ final class IosModelPackDownloader: ObservableObject {
                 partUrl: partUrl,
                 totalBytes: effectiveTotal,
                 transferToken: transferToken,
-                viewModel: viewModel
+                modelPacks: modelPacks
             )
         } catch {
             if isShuttingDown() || !isCurrentToken(transferToken, for: packId) || isPaused(packId) || Task.isCancelled {
@@ -1962,7 +1986,7 @@ final class IosModelPackDownloader: ObservableObject {
                     partUrl: partUrl,
                     totalBytes: effectiveTotal,
                     transferToken: transferToken,
-                    viewModel: viewModel
+                    modelPacks: modelPacks
                 )
             } else {
                 let reason = "Mất kết nối khi tải. Nhấn tiếp tục tải khi có mạng ổn định."
@@ -1971,7 +1995,7 @@ final class IosModelPackDownloader: ObservableObject {
                     partUrl: partUrl,
                     reason: reason,
                     transferToken: transferToken,
-                    viewModel: viewModel
+                    modelPacks: modelPacks
                 )
             }
         }
@@ -1982,7 +2006,7 @@ final class IosModelPackDownloader: ObservableObject {
         partUrl: URL,
         totalBytes: Int64,
         transferToken: UUID,
-        viewModel: WordwayViewModel
+        modelPacks: ModelPacksModule
     ) async {
         if isShuttingDown() { return }
         let packId = descriptor.id
@@ -1998,7 +2022,7 @@ final class IosModelPackDownloader: ObservableObject {
                 partUrl: partUrl,
                 totalBytes: totalBytes,
                 transferToken: transferToken,
-                viewModel: viewModel
+                modelPacks: modelPacks
             )
         }
     }
@@ -2008,15 +2032,15 @@ final class IosModelPackDownloader: ObservableObject {
         partUrl: URL,
         totalBytes: Int64,
         transferToken: UUID,
-        viewModel: WordwayViewModel
+        modelPacks: ModelPacksModule
     ) async {
         let packId = descriptor.id
         guard !isShuttingDown(), isCurrentToken(transferToken, for: packId) else { return }
         let savedBytes = min(descriptor.sizeBytes, max(0, fileSizeBytes(at: partUrl)))
         await MainActor.run {
             guard !self.isShuttingDown(), self.isCurrentToken(transferToken, for: packId) else { return }
-            _ = viewModel.updateModelPackProgress(packId: packId, downloadedBytes: savedBytes)
-            _ = viewModel.pauseModelPackDownload(packId: packId)
+            _ = modelPacks.updateDownloadProgress(packId: packId, downloadedBytes: savedBytes)
+            _ = modelPacks.pauseDownload(packId: packId)
             self.metricsByPackId[packId] = ModelPackDownloadSnapshot(
                 packId: packId,
                 downloadedBytes: savedBytes,
@@ -2033,7 +2057,7 @@ final class IosModelPackDownloader: ObservableObject {
         partUrl: URL,
         reason: String,
         transferToken: UUID,
-        viewModel: WordwayViewModel
+        modelPacks: ModelPacksModule
     ) async {
         let packId = descriptor.id
         guard !isShuttingDown(), isCurrentToken(transferToken, for: packId) else { return }
@@ -2041,9 +2065,9 @@ final class IosModelPackDownloader: ObservableObject {
         await MainActor.run {
             guard !self.isShuttingDown(), self.isCurrentToken(transferToken, for: packId) else { return }
             if savedBytes > 0 {
-                _ = viewModel.updateModelPackProgress(packId: packId, downloadedBytes: savedBytes)
+                _ = modelPacks.updateDownloadProgress(packId: packId, downloadedBytes: savedBytes)
             }
-            _ = viewModel.failModelPackDownload(packId: packId, reason: reason)
+            _ = modelPacks.failDownload(packId: packId, reason: reason)
             self.metricsByPackId[packId] = ModelPackDownloadSnapshot(
                 packId: packId,
                 downloadedBytes: savedBytes,
@@ -2174,17 +2198,6 @@ final class IosModelPackDownloader: ObservableObject {
         let totalStr = String(slashParts[1]).trimmingCharacters(in: .whitespaces)
         let total = totalStr == "*" ? nil : Int64(totalStr)
         return (start: start, total: total)
-    }
-
-    private static func describeCoreErrorVi(_ error: CoreError) -> String {
-        if error is CoreErrorWifiRequiredForModelPack {
-            return "Cần kết nối Wi-Fi để tải gói model (hoặc bật tùy chọn cho phép tải qua 4G/5G)."
-        }
-        if let storageErr = error as? CoreErrorInsufficientStorageForModelPack {
-            let neededMb = String(format: "%.1f", Double(storageErr.requiredBytes) / (1024.0 * 1024.0))
-            return "Bộ nhớ trống không đủ để tải gói model (cần thêm \(neededMb) MB)."
-        }
-        return "Không thể bắt đầu tải gói model."
     }
 }
 

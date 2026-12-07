@@ -134,7 +134,7 @@ interface IosConnectivityBridge {
 }
 
 class WordwayIosBackendHandle(
-    val viewModel: WordwayViewModel,
+    val core: WordwayCore,
     val endpointConfig: WordwayEndpointConfig,
 )
 
@@ -367,35 +367,15 @@ object WordwayIosFactory {
             connectivityPort = connectivityPort,
         )
 
-    fun createViewModel(
-        databaseName: String = "wordway.db",
-        engine: Engine? = null,
-        momentsTransport: MomentsTransport? = null,
-        textToSpeechPort: TextToSpeechPort? = null,
-        objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
-        connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
-    ): WordwayViewModel =
-        WordwayViewModel(
-            core =
-                createCore(
-                    databaseName = databaseName,
-                    engine = engine,
-                    momentsTransport = momentsTransport,
-                    textToSpeechPort = textToSpeechPort,
-                    objectCutoutPort = objectCutoutPort,
-                    connectivityPort = connectivityPort,
-                ),
-        )
-
-    fun createOfflineDemoViewModel(databaseName: String = "wordway.db"): WordwayViewModel =
-        createViewModel(
+    fun createOfflineDemoCore(databaseName: String = "wordway.db"): WordwayCore =
+        createCore(
             databaseName = databaseName,
             engine = LocalEngine.demo(),
             momentsTransport = InMemoryDemoMomentsTransport(),
         )
 
     /**
-     * Constructs an offline-first `WordwayViewModel` wired with `HybridEngine` (when Cloud URL
+     * Constructs an offline-first `WordwayCore` wired with `HybridEngine` (when Cloud URL
      * and bridge are provided) and `HttpMomentsTransport` (when Moments URL and bridge are provided).
      */
     fun createConfiguredBackend(
@@ -466,10 +446,10 @@ object WordwayIosFactory {
                     connectivityBridge?.let { BridgedIosConnectivityPort(it) }
                         ?: AlwaysOnlineConnectivityPort,
             )
-        readyCheck = { core.isOfflineCoreReady() }
+        readyCheck = { core.modelPacks.isOfflineCoreReady() }
 
         return WordwayIosBackendHandle(
-            viewModel = WordwayViewModel(core = core),
+            core = core,
             endpointConfig = effectiveConfig,
         )
     }

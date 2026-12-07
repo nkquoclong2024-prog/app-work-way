@@ -33,8 +33,8 @@ import com.wordway.android.ui.WordwayNavTab
 import com.wordway.shared.core.Level
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayEndpointConfig
-import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.ask.ConnectivityPort
 import com.wordway.shared.core.createAndroidWordwayCore
 import com.wordway.shared.core.engine.CloudEngine
@@ -47,7 +47,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    private var viewModel: WordwayViewModel? = null
+    private var core: WordwayCore? = null
     private var ttsAdapter: AndroidTextToSpeechAdapter? = null
     private var liteRtInferencePort: AndroidLiteRtInferencePort? = null
     private var cameraController: AndroidCameraController? = null
@@ -65,10 +65,9 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
                 val batterySaver =
-                    viewModel
-                        ?.uiState
-                        ?.value
+                    core
                         ?.learner
+                        ?.current()
                         ?.batterySaver == true
                 val compressedUri = photoCompressor.compressAndStripExif(uri, batterySaver = batterySaver)
                 if (compressedUri != null) {
@@ -123,7 +122,7 @@ class MainActivity : ComponentActivity() {
             AndroidLiteRtInferencePort(
                 modelFileProvider = {
                     val activeDescriptor =
-                        viewModel?.activeCoreModelPackDescriptor()
+                        core?.modelPacks?.activeCoreDescriptor()
                             ?: ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
                     activeDescriptor?.let { descriptor ->
                         downloader.installedModelFile(descriptor)
@@ -181,7 +180,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-        val core =
+        val wordwayCore =
             createAndroidWordwayCore(
                 context = applicationContext,
                 engine = backendWiring.engine,
@@ -190,28 +189,30 @@ class MainActivity : ComponentActivity() {
                 objectCutoutPort = magicTouchProcessor.asObjectCutoutPort(),
                 connectivityPort = connectivityPort,
             )
-        readyCheck = { core.isOfflineCoreReady() }
-        val ttsOrchestrator = requireNotNull(core.ttsOrchestrator)
-
-        val vm = WordwayViewModel(core)
-        viewModel = vm
+        core = wordwayCore
+        readyCheck = { wordwayCore.modelPacks.isOfflineCoreReady() }
+        val ttsOrchestrator = requireNotNull(wordwayCore.ttsOrchestrator)
 
         val (installedPackIds, partialBytesByPackId) = downloader.scanDiskState(ModelPackCatalog.entries)
-        vm.reconcileModelPackStorage(
+        wordwayCore.modelPacks.reconcileStorage(
             installedPackIdsOnDisk = installedPackIds,
             partialBytesByPackId = partialBytesByPackId,
         )
 
-        if (vm.uiState.value.activeTrack == null) {
-            vm.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
+        if (wordwayCore.learner.activeTrack() == null) {
+            wordwayCore.learner.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
         }
         val savedBenchmarkTtftMs =
-            vm.uiState.value.learner.lastBenchmark
+            wordwayCore.learner
+                .current()
+                .lastBenchmark
                 ?.ttftMs
-        vm.assessDevice(probe.probe().copy(benchmarkLatencyMs = savedBenchmarkTtftMs))
+        wordwayCore.learner.assessDevice(probe.probe().copy(benchmarkLatencyMs = savedBenchmarkTtftMs))
 
         // Background pre-warm eliminates cold-start weight loading on the first photo capture.
-        if (vm.uiState.value.processingMode == ProcessingMode.OFFLINE && vm.isOfflineCoreReady()) {
+        if (wordwayCore.learner.current().processingMode == ProcessingMode.OFFLINE &&
+            wordwayCore.modelPacks.isOfflineCoreReady()
+        ) {
             prewarmJob =
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     inferencePort.prewarmIfReady()
@@ -220,7 +221,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             WordwayAppShell(
-                viewModel = vm,
+                core = wordwayCore,
                 ttsOrchestrator = ttsOrchestrator,
                 cameraController = camera,
                 audioRecorder = recorder,
@@ -234,8 +235,8 @@ class MainActivity : ComponentActivity() {
                     val file = downloader.installedModelFile(descriptor) ?: return@WordwayAppShell null
                     runCatching {
                         val metrics = inferencePort.runBenchmark(modelFile = file, packId = packId)
-                        vm.recordOfflineBenchmark(metrics)
-                        vm.assessDevice(probe.probe().copy(benchmarkLatencyMs = metrics.ttftMs))
+                        wordwayCore.learner.recordOfflineBenchmark(metrics)
+                        wordwayCore.learner.assessDevice(probe.probe().copy(benchmarkLatencyMs = metrics.ttftMs))
                         metrics
                     }.getOrNull()
                 },
@@ -272,8 +273,8 @@ class MainActivity : ComponentActivity() {
         speechRecognizer = null
         ttsAdapter?.shutdown()
         ttsAdapter = null
-        viewModel?.close()
-        viewModel = null
+        core?.close()
+        core = null
         super.onDestroy()
     }
 

@@ -117,6 +117,21 @@ WHERE track_id = ?
   AND completeness = 'COMPLETE'
   AND mastery = 'MASTERED';
 
+selectTrackCardSummary:
+SELECT
+    COUNT(*) AS total_count,
+    COALESCE(SUM(CASE WHEN completeness = 'COMPLETE' AND mastery = 'MASTERED' THEN 1 ELSE 0 END), 0) AS mastered_count,
+    COALESCE(SUM(CASE WHEN completeness = 'COMPLETE' AND (mastery = 'NEW' OR due_local_day <= :todayLocalDay) THEN 1 ELSE 0 END), 0) AS due_raw_count,
+    (
+        SELECT COUNT(DISTINCT r.card_id)
+        FROM recalls r
+        WHERE r.track_id = :trackId
+          AND r.recorded_local_day = :todayLocalDay
+          AND r.source = 'REVIEW'
+    ) AS reviewed_today_count
+FROM cards
+WHERE track_id = :trackId;
+
 selectCardsByTrackAndCanonicalTerm:
 SELECT *
 FROM cards

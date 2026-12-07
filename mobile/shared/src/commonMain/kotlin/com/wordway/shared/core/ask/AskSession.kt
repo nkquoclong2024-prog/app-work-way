@@ -6,6 +6,7 @@ import com.wordway.shared.contracts.ResponseSegment
 import com.wordway.shared.core.CoreError
 import com.wordway.shared.core.CoreErrorFormatter
 import com.wordway.shared.core.CoreResult
+import com.wordway.shared.core.DomainChange
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.Learner
 import com.wordway.shared.core.ProcessingMode
@@ -18,8 +19,12 @@ import com.wordway.shared.core.cards.CardOrigin
 import com.wordway.shared.core.cards.DuplicateResolution
 import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.core.engine.AskEngineCoordinator
+import com.wordway.shared.core.engine.AskRecord
 import com.wordway.shared.core.engine.AskStreamEvent
+import com.wordway.shared.core.engine.QueuedAsk
+import com.wordway.shared.core.engine.ScenarioSession
 import com.wordway.shared.core.engine.ScenarioSessionStatus
+import com.wordway.shared.core.engine.StoredResponse
 import com.wordway.shared.core.scenarios.CuratedScenario
 import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
 import com.wordway.shared.core.speech.TtsOrchestrator
@@ -33,6 +38,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1105,6 +1111,120 @@ class AskSession internal constructor(
 
     fun curatedScenarios(): List<CuratedScenario> = CuratedScenarioCatalog.scenarios
 
+    fun curatedScenario(code: String): CuratedScenario? = CuratedScenarioCatalog.byCode(code)
+
+    fun askById(askId: String): AskRecord? = askCoordinator.askById(askId)
+
+    fun responseForAsk(askId: String): StoredResponse? = askCoordinator.responseForAsk(askId)
+
+    fun queuedAsks(trackId: String? = null): List<QueuedAsk> = askCoordinator.queuedAsks(trackId)
+
+    fun scenarioSession(sessionId: String): ScenarioSession? = askCoordinator.scenarioSession(sessionId)
+
+    fun scenarioSessions(trackId: String? = null): List<ScenarioSession> = askCoordinator.scenarioSessions(trackId)
+
+    fun startScenarioSession(
+        scenarioCode: String,
+        trackId: String? = null,
+    ): ScenarioSessionOutcome =
+        when (val result = askCoordinator.startScenarioSession(scenarioCode = scenarioCode, trackId = trackId)) {
+            is CoreResult.Success -> ScenarioSessionOutcome.Updated(result.value)
+            is CoreResult.Failure ->
+                ScenarioSessionOutcome.Failed(result.error, CoreErrorFormatter.formatVi(result.error))
+        }
+
+    fun completeScenarioSession(sessionId: String): ScenarioSessionOutcome =
+        when (
+            val result =
+                askCoordinator.updateScenarioSessionStatus(sessionId, ScenarioSessionStatus.COMPLETED)
+        ) {
+            is CoreResult.Success -> ScenarioSessionOutcome.Updated(result.value)
+            is CoreResult.Failure ->
+                ScenarioSessionOutcome.Failed(result.error, CoreErrorFormatter.formatVi(result.error))
+        }
+
+    fun abandonScenarioSession(sessionId: String): ScenarioSessionOutcome =
+        when (
+            val result =
+                askCoordinator.updateScenarioSessionStatus(sessionId, ScenarioSessionStatus.ABANDONED)
+        ) {
+            is CoreResult.Success -> ScenarioSessionOutcome.Updated(result.value)
+            is CoreResult.Failure ->
+                ScenarioSessionOutcome.Failed(result.error, CoreErrorFormatter.formatVi(result.error))
+        }
+
+    suspend fun submitDirectAsk(
+        questionText: String? = null,
+        audioUri: String? = null,
+        photoUri: String? = null,
+        scenarioId: String? = null,
+        trackId: String? = null,
+        processingMode: ProcessingMode = currentLearner().processingMode,
+        isOffline: Boolean = false,
+    ): AskDirectSubmissionOutcome =
+        when (
+            val result =
+                askCoordinator.submitAsk(
+                    questionText = questionText,
+                    audioUri = audioUri,
+                    photoUri = photoUri,
+                    scenarioId = scenarioId,
+                    trackId = trackId,
+                    processingMode = processingMode,
+                    isOffline = isOffline,
+                )
+        ) {
+            is CoreResult.Success -> AskDirectSubmissionOutcome.Succeeded(result.value)
+            is CoreResult.Failure ->
+                AskDirectSubmissionOutcome.Failed(result.error, CoreErrorFormatter.formatVi(result.error))
+        }
+
+    fun streamAsk(
+        questionText: String? = null,
+        audioUri: String? = null,
+        photoUri: String? = null,
+        scenarioId: String? = null,
+        trackId: String? = null,
+        processingMode: ProcessingMode = currentLearner().processingMode,
+        isOffline: Boolean = false,
+    ): Flow<AskStreamEvent> =
+        askCoordinator.streamAsk(
+            questionText = questionText,
+            audioUri = audioUri,
+            photoUri = photoUri,
+            scenarioId = scenarioId,
+            trackId = trackId,
+            processingMode = processingMode,
+            isOffline = isOffline,
+        )
+
+    suspend fun cancelAsk(askId: String): AskCancelOutcome =
+        when (val result = askCoordinator.cancelAsk(askId)) {
+            is CoreResult.Success -> AskCancelOutcome.Cancelled(result.value)
+            is CoreResult.Failure ->
+                AskCancelOutcome.Failed(result.error, CoreErrorFormatter.formatVi(result.error))
+        }
+
+    suspend fun assessPronunciation(
+        referenceTerm: String,
+        audioUri: String,
+        trackId: String? = null,
+        processingMode: ProcessingMode = currentLearner().processingMode,
+    ): PronunciationAssessOutcome =
+        when (
+            val result =
+                askCoordinator.assessPronunciation(
+                    referenceTerm = referenceTerm,
+                    audioUri = audioUri,
+                    trackId = trackId,
+                    processingMode = processingMode,
+                )
+        ) {
+            is CoreResult.Success -> PronunciationAssessOutcome.Assessed(result.value)
+            is CoreResult.Failure ->
+                PronunciationAssessOutcome.Failed(result.error, CoreErrorFormatter.formatVi(result.error))
+        }
+
     fun startScenario(scenarioCode: String): ScenarioStartOutcome {
         val scenario =
             CuratedScenarioCatalog.byCode(scenarioCode)
@@ -1358,19 +1478,28 @@ class AskSession internal constructor(
         }
     }
 
-    internal fun syncExternalState() {
-        val queued = askCoordinator.loadActiveQueuedAsks()
+    internal fun refresh(changes: Set<DomainChange>) {
+        val nextQueued =
+            if (DomainChange.QUEUED_ASKS in changes) {
+                askCoordinator.loadActiveQueuedAsks()
+            } else {
+                _state.value.queuedAsks
+            }
         val offlineReady = isOfflineCoreReadyProvider()
         lock.withLock {
             val current = _state.value
-            if (current.queuedAsks != queued || current.isOfflineCoreReady != offlineReady) {
+            if (current.queuedAsks != nextQueued || current.isOfflineCoreReady != offlineReady) {
                 _state.value =
                     current.copy(
-                        queuedAsks = queued,
+                        queuedAsks = nextQueued,
                         isOfflineCoreReady = offlineReady,
                     )
             }
         }
+    }
+
+    internal fun syncExternalState() {
+        refresh(setOf(DomainChange.QUEUED_ASKS, DomainChange.MODEL_PACKS_LIFECYCLE))
     }
 
     fun close() {

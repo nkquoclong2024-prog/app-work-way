@@ -36,13 +36,15 @@ import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.shared.contracts.ModelPackTier
 import com.wordway.shared.core.ConsentDecision
 import com.wordway.shared.core.ConsentType
+import com.wordway.shared.core.CorePackActivationOutcome
+import com.wordway.shared.core.LearnerMutationOutcome
 import com.wordway.shared.core.Level
 import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.TrackMutationOutcome
+import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
-import com.wordway.shared.core.WordwayUiState
-import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.packs.DeviceLimitation
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
@@ -54,18 +56,20 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PacksAndSettingsScreen(
-    uiState: WordwayUiState,
-    viewModel: WordwayViewModel,
+    core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
     modelPackDownloader: AndroidModelPackDownloader,
     freeStorageBytesProvider: () -> Long,
     isCloudConfigured: Boolean = false,
     showBackButton: Boolean = true,
     onRunModelBenchmark: suspend (packId: String) -> OfflineBenchmarkMetrics? = { null },
+    onShowError: (String) -> Unit = {},
     onNavigateBack: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val learnerState by core.learner.state.collectAsState()
+    val modelPacksState by core.modelPacks.state.collectAsState()
     val ttsPrefs by ttsOrchestrator.preferences.collectAsState()
     val transferMetricsByPackId by modelPackDownloader.transferMetrics.collectAsState()
     val allowCellularDownload by modelPackDownloader.allowCellularDownload.collectAsState()
@@ -75,10 +79,10 @@ fun PacksAndSettingsScreen(
     var benchmarkingPackId by remember { mutableStateOf<String?>(null) }
     var benchmarkNotice by remember { mutableStateOf<String?>(null) }
     var legalLinkNotice by remember { mutableStateOf<String?>(null) }
-    val activeCoreDescriptor = viewModel.activeCoreModelPackDescriptor()
+    val activeCoreDescriptor = modelPacksState.activeCorePackDescriptor
     val visibleModelPacks =
-        remember(uiState.modelPackCatalog) {
-            uiState.modelPackCatalog.filter { ModelPackCatalog.isVisibleInV1Release(it.descriptor) }
+        remember(modelPacksState.catalog) {
+            modelPacksState.catalog.filter { ModelPackCatalog.isVisibleInV1Release(it.descriptor) }
         }
     val ossNoticeText =
         remember(context) {
@@ -182,15 +186,20 @@ fun PacksAndSettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TargetLanguage.entries.forEach { lang ->
-                            val existing = uiState.tracks.firstOrNull { it.targetLanguage == lang }
+                            val existing = learnerState.tracks.firstOrNull { it.targetLanguage == lang }
                             WordwayTonalChip(
                                 text = WordwayDisplayLabels.targetLanguageNameVi(lang),
-                                selected = uiState.activeTrack?.targetLanguage == lang,
+                                selected = learnerState.activeTrack?.targetLanguage == lang,
                                 onClick = {
-                                    if (existing != null) {
-                                        viewModel.switchActiveTrack(existing.id)
-                                    } else {
-                                        viewModel.createTrack(targetLanguage = lang, level = Level.A2)
+                                    val outcome =
+                                        if (existing != null) {
+                                            core.learner.switchActiveTrack(existing.id)
+                                        } else {
+                                            core.learner.createTrack(targetLanguage = lang, level = Level.A2)
+                                        }
+                                    when (outcome) {
+                                        is TrackMutationOutcome.Succeeded -> Unit
+                                        is TrackMutationOutcome.Failed -> onShowError(outcome.messageVi)
                                     }
                                 },
                             )
@@ -208,18 +217,26 @@ fun PacksAndSettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         WordwayTonalChip(
                             text = "Ngoại tuyến (trên máy)",
-                            selected = uiState.processingMode == ProcessingMode.OFFLINE || !isCloudConfigured,
+                            selected = learnerState.processingMode == ProcessingMode.OFFLINE || !isCloudConfigured,
                             selectedBg = WordwayColors.ActionGreenSoft,
                             selectedInk = WordwayColors.PamGoodInk,
-                            onClick = { viewModel.selectProcessingMode(ProcessingMode.OFFLINE) },
+                            onClick = {
+                                when (val res = core.learner.setProcessingMode(ProcessingMode.OFFLINE)) {
+                                    is LearnerMutationOutcome.Succeeded -> Unit
+                                    is LearnerMutationOutcome.Failed -> onShowError(res.messageVi)
+                                }
+                            },
                         )
                         if (isCloudConfigured) {
                             WordwayTonalChip(
                                 text = "AI đám mây",
-                                selected = uiState.processingMode == ProcessingMode.CLOUD,
+                                selected = learnerState.processingMode == ProcessingMode.CLOUD,
                                 onClick = {
-                                    if (uiState.isCloudConsentActive) {
-                                        viewModel.selectProcessingMode(ProcessingMode.CLOUD)
+                                    if (learnerState.isCloudConsentActive) {
+                                        when (val res = core.learner.setProcessingMode(ProcessingMode.CLOUD)) {
+                                            is LearnerMutationOutcome.Succeeded -> Unit
+                                            is LearnerMutationOutcome.Failed -> onShowError(res.messageVi)
+                                        }
                                     } else {
                                         showCloudConsentDialog = true
                                     }
@@ -235,11 +252,11 @@ fun PacksAndSettingsScreen(
                             style = WordwayDesign.typography.bodySmall,
                             color = WordwayColors.InkSecondary,
                         )
-                    } else if (uiState.isCloudConsentActive) {
+                    } else if (learnerState.isCloudConsentActive) {
                         WordwayGhostButton(
                             text = "Tắt AI đám mây & chỉ dùng ngoại tuyến",
                             isDanger = true,
-                            onClick = { scope.launch { viewModel.withdrawCloudConsent() } },
+                            onClick = { scope.launch { core.learner.withdrawCloudConsent() } },
                         )
                     }
                 }
@@ -253,14 +270,14 @@ fun PacksAndSettingsScreen(
                     )
                     ToggleRow(
                         label = "Tự lưu khi chỉ gợi ý 1 từ",
-                        checked = uiState.learner.autoSave,
-                        onCheckedChange = { viewModel.updateSettings(autoSave = it) },
+                        checked = learnerState.learner.autoSave,
+                        onCheckedChange = { core.learner.setAutoSave(it) },
                     )
                     WordwayDivider()
                     ToggleRow(
                         label = "Tiết kiệm pin khi xử lý ảnh",
-                        checked = uiState.learner.batterySaver,
-                        onCheckedChange = { viewModel.updateSettings(batterySaver = it) },
+                        checked = learnerState.learner.batterySaver,
+                        onCheckedChange = { core.learner.setBatterySaver(it) },
                     )
                     WordwayDivider()
                     ToggleRow(
@@ -447,7 +464,7 @@ fun PacksAndSettingsScreen(
                                     text = "Tạm dừng",
                                     compact = true,
                                     modifier = Modifier.weight(1f),
-                                    onClick = { modelPackDownloader.pause(desc.id, viewModel) },
+                                    onClick = { modelPackDownloader.pause(desc.id, core.modelPacks) },
                                 )
                             }
                             entry.status == ModelPackStatus.PAUSED -> {
@@ -459,7 +476,7 @@ fun PacksAndSettingsScreen(
                                     onClick = {
                                         modelPackDownloader.startOrResume(
                                             descriptor = desc,
-                                            viewModel = viewModel,
+                                            modelPacks = core.modelPacks,
                                             freeStorageBytes = freeStorageBytesProvider(),
                                             allowCellularDownload = allowCellularDownload,
                                         )
@@ -468,7 +485,7 @@ fun PacksAndSettingsScreen(
                                 WordwayGhostButton(
                                     text = "Hủy & xóa tạm",
                                     isDanger = true,
-                                    onClick = { modelPackDownloader.removePack(desc, viewModel) },
+                                    onClick = { modelPackDownloader.removePack(desc, core.modelPacks) },
                                 )
                             }
                             entry.status == ModelPackStatus.INSTALLED -> {
@@ -493,7 +510,13 @@ fun PacksAndSettingsScreen(
                                                 text = "Kích hoạt",
                                                 tone = WordwayButtonTone.SUCCESS,
                                                 compact = true,
-                                                onClick = { viewModel.selectActiveCorePack(desc.id) },
+                                                onClick = {
+                                                    when (val res = core.modelPacks.selectActiveCorePack(desc.id)) {
+                                                        is CorePackActivationOutcome.Activated -> Unit
+                                                        is CorePackActivationOutcome.Failed ->
+                                                            onShowError(res.messageVi)
+                                                    }
+                                                },
                                             )
                                         }
                                     }
@@ -501,7 +524,7 @@ fun PacksAndSettingsScreen(
                                         text = "Gỡ gói",
                                         icon = WordwayIconGlyph.TRASH,
                                         isDanger = true,
-                                        onClick = { modelPackDownloader.removePack(desc, viewModel) },
+                                        onClick = { modelPackDownloader.removePack(desc, core.modelPacks) },
                                     )
                                 }
                             }
@@ -520,7 +543,7 @@ fun PacksAndSettingsScreen(
                                     onClick = {
                                         modelPackDownloader.startOrResume(
                                             descriptor = desc,
-                                            viewModel = viewModel,
+                                            modelPacks = core.modelPacks,
                                             freeStorageBytes = freeStorageBytesProvider(),
                                             allowCellularDownload = allowCellularDownload,
                                         )
@@ -561,8 +584,8 @@ fun PacksAndSettingsScreen(
                     }
 
                     if (showDiagnostics) {
-                        val assessment = uiState.deviceAssessment
-                        val lastBench = uiState.learner.lastBenchmark
+                        val assessment = learnerState.deviceAssessment
+                        val lastBench = learnerState.learner.lastBenchmark
                         WordwayDivider()
                         if (assessment != null) {
                             val caps = assessment.capabilities
@@ -702,8 +725,11 @@ fun PacksAndSettingsScreen(
             confirmText = "Đồng ý bật",
             confirmTone = WordwayButtonTone.BURNT_ORANGE,
             onConfirm = {
-                viewModel.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
-                viewModel.selectProcessingMode(ProcessingMode.CLOUD)
+                core.learner.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
+                when (val res = core.learner.setProcessingMode(ProcessingMode.CLOUD)) {
+                    is LearnerMutationOutcome.Succeeded -> Unit
+                    is LearnerMutationOutcome.Failed -> onShowError(res.messageVi)
+                }
                 showCloudConsentDialog = false
             },
             dismissText = "Giữ ngoại tuyến",

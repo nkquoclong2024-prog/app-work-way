@@ -60,22 +60,29 @@ class WordwayM3ProgressMinigameAndPamTest {
         driver.use {
             val clock = FakeClock(utcMs = 1_796_700_000_000L, tzOffsetMinutes = 420)
             val core = WordwayCore(driver = it, clock = clock)
-            val vm = WordwayViewModel(core)
-            vm.createTrack(TargetLanguage.EN, Level.A2)
-            vm.createTrip("Hanoi 12/2026", "2026-12-01", activate = true).getOrThrow()
+            assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
+            assertIs<TripMutationOutcome.Succeeded>(
+                core.cards.createTrip("Hanoi 12/2026", "2026-12-01", activate = true),
+            )
 
-            vm.updateDailyGoal(DailyGoal(targetNewCardsPerDay = 2, targetRecallsPerDay = 3, reminderHourLocal = 21))
-            assertEquals(2, vm.dailyGoal().targetNewCardsPerDay)
+            core.cards.updateDailyGoal(
+                DailyGoal(targetNewCardsPerDay = 2, targetRecallsPerDay = 3, reminderHourLocal = 21),
+            )
+            assertEquals(2, core.cards.dailyGoal().targetNewCardsPerDay)
 
             val c1 =
                 assertIs<SaveCardOutcome.Created>(
-                    vm.saveCardCandidate(candidate("cup", "cái cốc", "Dining")).getOrThrow(),
+                    assertIs<CardSaveOutcome.Saved>(
+                        core.cards.saveCandidate(candidate("cup", "cái cốc", "Dining")),
+                    ).outcome,
                 ).card
-            vm.saveCardCandidate(candidate("plate", "cái đĩa", "Dining")).getOrThrow()
-            vm.saveCardCandidate(candidate("ticket", "vé tàu", "Transit")).getOrThrow()
-            vm.recordRecall(c1.id, RecallSource.REVIEW, passed = true).getOrThrow()
+            assertIs<CardSaveOutcome.Saved>(core.cards.saveCandidate(candidate("plate", "cái đĩa", "Dining")))
+            assertIs<CardSaveOutcome.Saved>(core.cards.saveCandidate(candidate("ticket", "vé tàu", "Transit")))
+            assertIs<RecallMutationOutcome.Recorded>(
+                core.cards.recordRecall(c1.id, RecallSource.REVIEW, passed = true),
+            )
 
-            val snap = vm.progressSnapshot()
+            val snap = core.cards.progressSnapshot()
             assertEquals(3, snap.savedCardsTotal)
             assertEquals(3, snap.todaySavedCards)
             assertEquals(1, snap.todayRecallsCount)
@@ -94,7 +101,7 @@ class WordwayM3ProgressMinigameAndPamTest {
             assertFalse(firstTen.unlocked)
             assertEquals(3, firstTen.currentValue)
 
-            vm.close()
+            core.close()
         }
     }
 
@@ -104,75 +111,80 @@ class WordwayM3ProgressMinigameAndPamTest {
         driver.use {
             val clock = FakeClock(utcMs = 1_796_700_000_000L, tzOffsetMinutes = 420)
             val core = WordwayCore(driver = it, clock = clock)
-            val vm = WordwayViewModel(core)
-            vm.createTrack(TargetLanguage.EN, Level.A2)
+            assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
 
             // 1. AC-05.2 / EC-29: With only 3 complete cards, 4-card minigames are locked with Demo option.
             val bottle =
                 assertIs<SaveCardOutcome.Created>(
-                    vm.saveCardCandidate(candidate("bottle", "cái chai")).getOrThrow(),
+                    assertIs<CardSaveOutcome.Saved>(
+                        core.cards.saveCandidate(candidate("bottle", "cái chai")),
+                    ).outcome,
                 ).card
-            vm.saveCardCandidate(candidate("spoon", "cái thìa")).getOrThrow()
-            vm.saveCardCandidate(candidate("fork", "cái nĩa")).getOrThrow()
+            assertIs<CardSaveOutcome.Saved>(core.cards.saveCandidate(candidate("spoon", "cái thìa")))
+            assertIs<CardSaveOutcome.Saved>(core.cards.saveCandidate(candidate("fork", "cái nĩa")))
 
-            val avail3 = vm.minigameAvailability()
+            val avail3 = core.cards.minigameAvailability()
             val listen3 = avail3.first { it.kind == MinigameKind.LISTEN_AND_PICK }
             assertFalse(listen3.isAvailable)
             assertEquals(MinigameLockReason.NOT_ENOUGH_COMPLETE_CARDS, listen3.lockReason)
             assertTrue(listen3.canTryWithDemoCards)
-            assertNull(vm.startMinigameRound(MinigameKind.LISTEN_AND_PICK))
+            assertNull(core.cards.startMinigameRound(MinigameKind.LISTEN_AND_PICK))
 
             // Demo round works cleanly without mutating real FSRS-5 recall count.
-            val demoRound = vm.startDemoMinigameRound(MinigameKind.LISTEN_AND_PICK)
+            val demoRound = core.cards.startDemoMinigameRound(MinigameKind.LISTEN_AND_PICK)
             assertTrue(demoRound.isDemoRound)
-            val demoOutcome = vm.submitMinigameAnswer(demoRound.questions.first(), correct = true)
+            val demoOutcome = core.cards.submitMinigameAnswer(demoRound.questions.first(), correct = true)
             assertFalse(demoOutcome.recallRecorded)
             assertEquals(10, demoOutcome.pointsAwarded)
 
             // 2. Add 4th complete card -> LISTEN_AND_PICK unlocks & AC-05.1 updates unified FSRS-5 schedule!
-            vm.saveCardCandidate(candidate("knife", "con dao")).getOrThrow()
-            val avail4 = vm.minigameAvailability()
+            assertIs<CardSaveOutcome.Saved>(core.cards.saveCandidate(candidate("knife", "con dao")))
+            val avail4 = core.cards.minigameAvailability()
             assertTrue(avail4.first { it.kind == MinigameKind.LISTEN_AND_PICK }.isAvailable)
 
-            val round = assertNotNull(vm.startMinigameRound(MinigameKind.LISTEN_AND_PICK))
+            val round = assertNotNull(core.cards.startMinigameRound(MinigameKind.LISTEN_AND_PICK))
             val bottleQuestion = round.questions.first { it.targetCardId == bottle.id }
-            assertTrue(vm.dueReviewCards().any { it.id == bottle.id })
+            assertTrue(core.cards.dueReviewCards().any { it.id == bottle.id })
 
-            val answerOutcome = vm.submitMinigameAnswer(bottleQuestion, correct = true)
+            val answerOutcome = core.cards.submitMinigameAnswer(bottleQuestion, correct = true)
             assertTrue(answerOutcome.recallRecorded)
             // Bottle's interval advanced via MINIGAME (0.7x), so it is no longer due today (AC-05.1)!
-            assertFalse(vm.dueReviewCards().any { it.id == bottle.id })
-            assertEquals(1, vm.recallsForCard(bottle.id).size)
-            assertEquals(RecallSource.MINIGAME, vm.recallsForCard(bottle.id).single().source)
+            assertFalse(core.cards.dueReviewCards().any { it.id == bottle.id })
+            val bottleRecalls = core.cards.recallsForCard(bottle.id)
+            assertEquals(1, bottleRecalls.size)
+            assertEquals(RecallSource.MINIGAME, bottleRecalls.single().source)
 
             // 3. Learner disabling a minigame hides it; F-58 Cloud quota 0 locks OBJECT_HUNT; F-54 JA without OS ASR locks SAY_THE_WORD.
-            vm.updateMinigamePreferences(MinigamePreferences(disabledKinds = setOf(MinigameKind.MEMORY_FLIP)))
-            assertEquals(
-                MinigameLockReason.DISABLED_BY_LEARNER,
-                vm.minigameAvailability().first { it.kind == MinigameKind.MEMORY_FLIP }.lockReason,
-            )
+            core.cards.updateMinigamePreferences(MinigamePreferences(disabledKinds = setOf(MinigameKind.MEMORY_FLIP)))
+            val memoryFlip =
+                core.cards.minigameAvailability().first { it.kind == MinigameKind.MEMORY_FLIP }
+            assertEquals(MinigameLockReason.DISABLED_BY_LEARNER, memoryFlip.lockReason)
 
-            vm.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
-            vm.selectProcessingMode(ProcessingMode.CLOUD)
+            core.learner.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
+            assertIs<LearnerMutationOutcome.Succeeded>(core.learner.setProcessingMode(ProcessingMode.CLOUD))
             val cloudHunt =
-                vm.minigameAvailability(remainingCloudAsks = 0).first { it.kind == MinigameKind.OBJECT_HUNT }
+                core.cards.minigameAvailability(remainingCloudAsks = 0).first { it.kind == MinigameKind.OBJECT_HUNT }
             assertFalse(cloudHunt.isAvailable)
             assertEquals(MinigameLockReason.CLOUD_QUOTA_EXCEEDED, cloudHunt.lockReason)
 
-            vm.selectProcessingMode(ProcessingMode.OFFLINE)
-            vm.createTrack(TargetLanguage.JA, Level.A1, activate = true)
+            assertIs<LearnerMutationOutcome.Succeeded>(core.learner.setProcessingMode(ProcessingMode.OFFLINE))
+            assertIs<TrackMutationOutcome.Succeeded>(
+                core.learner.createTrack(TargetLanguage.JA, Level.A1, activate = true),
+            )
             val jaSay =
-                vm.minigameAvailability(osOfflineAsrAvailable = false).first { it.kind == MinigameKind.SAY_THE_WORD }
+                core.cards
+                    .minigameAvailability(osOfflineAsrAvailable = false)
+                    .first { it.kind == MinigameKind.SAY_THE_WORD }
             assertFalse(jaSay.isAvailable)
             assertEquals(MinigameLockReason.OFFLINE_ASR_UNAVAILABLE, jaSay.lockReason)
 
             // 4. Daily bonus points cap prevents unbounded gamification.
             repeat(15) {
-                vm.submitMinigameAnswer(demoRound.questions.first(), correct = true)
+                core.cards.submitMinigameAnswer(demoRound.questions.first(), correct = true)
             }
-            assertEquals(MinigameRound.DAILY_POINTS_CAP, vm.minigameDailyPoints())
+            assertEquals(MinigameRound.DAILY_POINTS_CAP, core.cards.minigameDailyPoints())
 
-            vm.close()
+            core.close()
         }
     }
 
@@ -215,38 +227,47 @@ class WordwayM3ProgressMinigameAndPamTest {
                 }
                 val engine = FakeEngine(onAssessPronunciation = { pamAction(it) })
                 val core = WordwayCore(driver = it, clock = clock, engine = engine)
-                val vm = WordwayViewModel(core)
-                vm.createTrack(TargetLanguage.EN, Level.A2)
+                assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
 
                 val threeCard =
                     assertIs<SaveCardOutcome.Created>(
-                        vm.saveCardCandidate(candidate("three", "số ba")).getOrThrow(),
+                        assertIs<CardSaveOutcome.Saved>(
+                            core.cards.saveCandidate(candidate("three", "số ba")),
+                        ).outcome,
                     ).card
 
                 // 1. F-68: Offline without PAM pack -> WORD_CHECK_ONLY_OFFLINE; never calls Cloud!
-                assertEquals(PronunciationCapability.WORD_CHECK_ONLY_OFFLINE, vm.pronunciationCapability())
+                assertEquals(PronunciationCapability.WORD_CHECK_ONLY_OFFLINE, core.cards.pronunciationCapability())
                 val offlineBlocked =
                     assertIs<PronunciationFeedback.OfflinePamUnavailable>(
-                        vm.evaluateCardPronunciation(threeCard.id, "file:///tmp/rec.wav").getOrThrow(),
+                        assertIs<PronunciationEvaluationOutcome.Evaluated>(
+                            core.cards.evaluateCardPronunciation(threeCard.id, "file:///tmp/rec.wav"),
+                        ).feedback,
                     )
                 assertTrue(offlineBlocked.messageVi.contains("kiểm tra từ"))
                 assertTrue(offlineBlocked.messageVi.contains("AI đám mây"))
 
                 // WordCheck evaluates boolean lexical match (never emits Band) and strips EN articles.
-                val wcPass = vm.evaluateWordCheck(threeCard.id, "the three!").getOrThrow()
+                val wcPass =
+                    assertIs<WordCheckMutationOutcome.Evaluated>(
+                        core.cards.evaluateWordCheck(threeCard.id, "the three!"),
+                    ).outcome
                 assertTrue(wcPass.matched)
-                val wcFail = vm.evaluateWordCheck(threeCard.id, "boat").getOrThrow()
+                val wcFail =
+                    assertIs<WordCheckMutationOutcome.Evaluated>(
+                        core.cards.evaluateWordCheck(threeCard.id, "boat"),
+                    ).outcome
                 assertFalse(wcFail.matched)
 
                 // 2. AC-06.1: In Cloud Mode, NEEDS_PRACTICE saves history with null audio (F-66) and NEVER regresses card!
-                vm.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
-                vm.selectProcessingMode(ProcessingMode.CLOUD)
-                assertEquals(PronunciationCapability.CALIBRATED_PAM_CLOUD, vm.pronunciationCapability())
+                core.learner.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
+                assertIs<LearnerMutationOutcome.Succeeded>(core.learner.setProcessingMode(ProcessingMode.CLOUD))
+                assertEquals(PronunciationCapability.CALIBRATED_PAM_CLOUD, core.cards.pronunciationCapability())
 
                 // Advance threeCard to MASTERED first via public Review recalls.
                 var guard = 0
-                while (vm.card(threeCard.id)?.mastery != Mastery.MASTERED && guard < 12) {
-                    val due = requireNotNull(vm.card(threeCard.id)).dueLocalDay
+                while (core.cards.card(threeCard.id)?.mastery != Mastery.MASTERED && guard < 12) {
+                    val due = requireNotNull(core.cards.card(threeCard.id)).dueLocalDay
                     val today =
                         com.wordway.shared.core.cards.LocalDateCodec
                             .localDateString(clock)
@@ -258,28 +279,33 @@ class WordwayM3ProgressMinigameAndPamTest {
                                     .isoDateToEpochDay(today)
                         ).toInt()
                     if (diff > 0) clock.advanceDays(diff.toLong())
-                    vm.recordRecall(threeCard.id, RecallSource.REVIEW, passed = true).getOrThrow()
+                    assertIs<RecallMutationOutcome.Recorded>(
+                        core.cards.recordRecall(threeCard.id, RecallSource.REVIEW, passed = true),
+                    )
                     guard += 1
                 }
-                assertEquals(Mastery.MASTERED, vm.card(threeCard.id)?.mastery)
-                val intervalBefore = requireNotNull(vm.card(threeCard.id)).schedule.intervalDays
+                assertEquals(Mastery.MASTERED, core.cards.card(threeCard.id)?.mastery)
+                val intervalBefore = requireNotNull(core.cards.card(threeCard.id)).schedule.intervalDays
 
                 val needsPractice =
                     assertIs<PronunciationFeedback.BandEvaluated>(
-                        vm
-                            .evaluateCardPronunciation(
+                        assertIs<PronunciationEvaluationOutcome.Evaluated>(
+                            core.cards.evaluateCardPronunciation(
                                 threeCard.id,
                                 "file:///tmp/ephemeral.wav",
                                 saveAudioForReplay = false,
-                            ).getOrThrow(),
+                            ),
+                        ).feedback,
                     )
                 assertEquals(Band.NEEDS_PRACTICE, needsPractice.band)
                 assertEquals("Cần luyện", needsPractice.bandLabelVi)
                 assertFalse(needsPractice.recallRecorded)
                 assertEquals(1, needsPractice.phonemesToPractice.size)
-                assertEquals(Mastery.MASTERED, vm.card(threeCard.id)?.mastery)
-                assertEquals(intervalBefore, vm.card(threeCard.id)?.schedule?.intervalDays)
-                assertNull(vm.pronunciationHistoryForCard(threeCard.id).single().audioUri)
+                val updatedThreeCard = core.cards.card(threeCard.id)
+                assertEquals(Mastery.MASTERED, updatedThreeCard?.mastery)
+                assertEquals(intervalBefore, updatedThreeCard?.schedule?.intervalDays)
+                val pronHistory = core.cards.pronunciationHistoryForCard(threeCard.id)
+                assertNull(pronHistory.single().audioUri)
 
                 // 3. AC-06.2: Speaking an unrelated word ("boat" for "three") maps to WrongWordSpoken (no Band!).
                 pamAction = { req ->
@@ -295,24 +321,32 @@ class WordwayM3ProgressMinigameAndPamTest {
                 }
                 val wrongWord =
                     assertIs<PronunciationFeedback.WrongWordSpoken>(
-                        vm.evaluateCardPronunciation(threeCard.id, "file:///tmp/boat.wav").getOrThrow(),
+                        assertIs<PronunciationEvaluationOutcome.Evaluated>(
+                            core.cards.evaluateCardPronunciation(threeCard.id, "file:///tmp/boat.wav"),
+                        ).feedback,
                     )
                 assertEquals("three", wrongWord.expectedTerm)
 
                 // 4. AC-06.3 / EC-35: Non-English Track (JA) strictly hides PAM grading (LISTEN_AND_REPEAT_ONLY).
-                vm.createTrack(TargetLanguage.JA, Level.A1, activate = true)
+                assertIs<TrackMutationOutcome.Succeeded>(
+                    core.learner.createTrack(TargetLanguage.JA, Level.A1, activate = true),
+                )
                 val jaCard =
                     assertIs<SaveCardOutcome.Created>(
-                        vm.saveCardCandidate(candidate("お茶", "trà", targetLanguage = TargetLanguage.JA)).getOrThrow(),
+                        assertIs<CardSaveOutcome.Saved>(
+                            core.cards.saveCandidate(candidate("お茶", "trà", targetLanguage = TargetLanguage.JA)),
+                        ).outcome,
                     ).card
-                assertEquals(PronunciationCapability.LISTEN_AND_REPEAT_ONLY, vm.pronunciationCapability())
+                assertEquals(PronunciationCapability.LISTEN_AND_REPEAT_ONLY, core.cards.pronunciationCapability())
                 val notCalibrated =
                     assertIs<PronunciationFeedback.LanguageNotCalibrated>(
-                        vm.evaluateCardPronunciation(jaCard.id, "file:///tmp/ja.wav").getOrThrow(),
+                        assertIs<PronunciationEvaluationOutcome.Evaluated>(
+                            core.cards.evaluateCardPronunciation(jaCard.id, "file:///tmp/ja.wav"),
+                        ).feedback,
                     )
                 assertEquals(TargetLanguage.JA, notCalibrated.targetLanguage)
 
-                vm.close()
+                core.close()
             }
         }
 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,9 +38,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.shared.contracts.Mastery
+import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
-import com.wordway.shared.core.WordwayUiState
-import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.CollectionFilter
 import com.wordway.shared.core.progress.HeatmapCell
@@ -55,23 +55,24 @@ private enum class ProgressWindow(
 
 @Composable
 fun HomeScreen(
-    uiState: WordwayUiState,
-    viewModel: WordwayViewModel,
+    core: WordwayCore,
     showSettingsButton: Boolean = true,
     onOpenSettings: () -> Unit,
     onOpenReview: () -> Unit,
     onOpenCollection: () -> Unit,
     onOpenCamera: () -> Unit,
 ) {
+    val learnerState by core.learner.state.collectAsState()
+    val cardsState by core.cards.state.collectAsState()
     var window by remember { mutableStateOf(ProgressWindow.DAYS_7) }
 
     val snapshot =
-        remember(uiState.savedCardCount, uiState.dueReviewCount, uiState.streakCount, uiState.activeTrack?.id) {
-            viewModel.progressSnapshot()
+        remember(cardsState.activeTrackId, cardsState.revision, learnerState.streakCount) {
+            core.cards.progressSnapshot()
         }
     val recentCards =
-        remember(uiState.savedCardCount, uiState.activeTrack?.id) {
-            viewModel.collection(CollectionFilter()).take(6)
+        remember(cardsState.activeTrackId, cardsState.revision) {
+            core.cards.collection(CollectionFilter()).take(6)
         }
 
     val retentionPercent =
@@ -122,7 +123,7 @@ fun HomeScreen(
                             showRays = false,
                         )
                         val trackLabel =
-                            uiState.activeTrack?.let {
+                            learnerState.activeTrack?.let {
                                 "${WordwayDisplayLabels.targetLanguageNameVi(
                                     it.targetLanguage,
                                 )} · Trình độ ${it.level.name}"
@@ -373,8 +374,8 @@ fun HomeScreen(
 
                     WordwayPrimaryButton(
                         text =
-                            if (uiState.dueReviewCount > 0) {
-                                "Ôn ngay · ${uiState.dueReviewCount} thẻ"
+                            if (cardsState.dueReviewCount > 0) {
+                                "Ôn ngay · ${cardsState.dueReviewCount} thẻ"
                             } else {
                                 "Mở phiên ôn tập"
                             },

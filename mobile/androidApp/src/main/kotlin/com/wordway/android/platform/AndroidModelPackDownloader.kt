@@ -5,10 +5,10 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import com.wordway.shared.core.CoreError
-import com.wordway.shared.core.CoreResult
-import com.wordway.shared.core.ModelPack
+import com.wordway.shared.core.ModelPackMutationOutcome
+import com.wordway.shared.core.ModelPackRemoveOutcome
 import com.wordway.shared.core.ModelPackStatus
-import com.wordway.shared.core.WordwayViewModel
+import com.wordway.shared.core.ModelPacksModule
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackDescriptor
 import com.wordway.shared.core.packs.ModelPackDownloadSnapshot
@@ -66,44 +66,44 @@ class AndroidConnectivityChecker(
 }
 
 /**
- * Thin state-transition bridge between [AndroidModelPackDownloader] and KMP [WordwayViewModel].
+ * Thin state-transition bridge between [AndroidModelPackDownloader] and KMP [ModelPacksModule].
  */
 interface ModelPackTransferStateSink {
     fun startModelPackDownload(
         packId: String,
         freeStorageBytes: Long,
         networkPolicy: NetworkPolicy,
-    ): CoreResult<ModelPack>
+    ): ModelPackMutationOutcome
 
     fun updateModelPackProgress(
         packId: String,
         downloadedBytes: Long,
-    ): CoreResult<ModelPack>
+    ): ModelPackMutationOutcome
 
-    fun pauseModelPackDownload(packId: String): CoreResult<ModelPack>
+    fun pauseModelPackDownload(packId: String): ModelPackMutationOutcome
 
     fun completeModelPackDownload(
         packId: String,
         actualChecksumSha256: String,
-    ): CoreResult<ModelPack>
+    ): ModelPackMutationOutcome
 
     fun failModelPackDownload(
         packId: String,
         reason: String,
-    ): CoreResult<ModelPack>
+    ): ModelPackMutationOutcome
 
-    fun removeModelPack(packId: String): CoreResult<Unit>
+    fun removeModelPack(packId: String): ModelPackRemoveOutcome
 }
 
-class ViewModelModelPackStateSink(
-    private val viewModel: WordwayViewModel,
+class ModelPacksModuleStateSink(
+    private val modelPacks: ModelPacksModule,
 ) : ModelPackTransferStateSink {
     override fun startModelPackDownload(
         packId: String,
         freeStorageBytes: Long,
         networkPolicy: NetworkPolicy,
-    ): CoreResult<ModelPack> =
-        viewModel.startModelPackDownload(
+    ): ModelPackMutationOutcome =
+        modelPacks.startDownload(
             packId = packId,
             freeStorageBytes = freeStorageBytes,
             networkPolicy = networkPolicy,
@@ -112,20 +112,19 @@ class ViewModelModelPackStateSink(
     override fun updateModelPackProgress(
         packId: String,
         downloadedBytes: Long,
-    ): CoreResult<ModelPack> =
-        viewModel.updateModelPackProgress(
+    ): ModelPackMutationOutcome =
+        modelPacks.updateDownloadProgress(
             packId = packId,
             downloadedBytes = downloadedBytes,
         )
 
-    override fun pauseModelPackDownload(packId: String): CoreResult<ModelPack> =
-        viewModel.pauseModelPackDownload(packId)
+    override fun pauseModelPackDownload(packId: String): ModelPackMutationOutcome = modelPacks.pauseDownload(packId)
 
     override fun completeModelPackDownload(
         packId: String,
         actualChecksumSha256: String,
-    ): CoreResult<ModelPack> =
-        viewModel.completeModelPackDownload(
+    ): ModelPackMutationOutcome =
+        modelPacks.completeDownload(
             packId = packId,
             actualChecksumSha256 = actualChecksumSha256,
         )
@@ -133,13 +132,13 @@ class ViewModelModelPackStateSink(
     override fun failModelPackDownload(
         packId: String,
         reason: String,
-    ): CoreResult<ModelPack> =
-        viewModel.failModelPackDownload(
+    ): ModelPackMutationOutcome =
+        modelPacks.failDownload(
             packId = packId,
             reason = reason,
         )
 
-    override fun removeModelPack(packId: String): CoreResult<Unit> = viewModel.removeModelPack(packId)
+    override fun removeModelPack(packId: String): ModelPackRemoveOutcome = modelPacks.removePack(packId)
 }
 
 /**
@@ -232,13 +231,13 @@ class AndroidModelPackDownloader(
 
     fun startOrResume(
         descriptor: ModelPackDescriptor,
-        viewModel: WordwayViewModel,
+        modelPacks: ModelPacksModule,
         freeStorageBytes: Long,
         allowCellularDownload: Boolean = _allowCellularDownload.value,
     ): Job =
         startOrResume(
             descriptor = descriptor,
-            stateSink = ViewModelModelPackStateSink(viewModel),
+            stateSink = ModelPacksModuleStateSink(modelPacks),
             freeStorageBytes = freeStorageBytes,
             allowCellularDownload = allowCellularDownload,
         )
@@ -296,7 +295,7 @@ class AndroidModelPackDownloader(
                 )
             }
         when (startResult) {
-            is CoreResult.Failure -> {
+            is ModelPackMutationOutcome.Failed -> {
                 val message = describeCoreErrorVi(startResult.error)
                 setIdleErrorMetricsIfNoActiveTransfer(
                     packId = packId,
@@ -306,8 +305,8 @@ class AndroidModelPackDownloader(
                 )
                 return completedJob()
             }
-            is CoreResult.Success -> {
-                if (startResult.value.status == ModelPackStatus.INSTALLED && installedModelFile(descriptor) != null) {
+            is ModelPackMutationOutcome.Succeeded -> {
+                if (startResult.pack.status == ModelPackStatus.INSTALLED && installedModelFile(descriptor) != null) {
                     synchronized(jobsLock) {
                         clearMetricsLocked(packId)
                     }
@@ -365,9 +364,9 @@ class AndroidModelPackDownloader(
 
     fun pause(
         packId: String,
-        viewModel: WordwayViewModel,
+        modelPacks: ModelPacksModule,
     ) {
-        pause(packId = packId, stateSink = ViewModelModelPackStateSink(viewModel))
+        pause(packId = packId, stateSink = ModelPacksModuleStateSink(modelPacks))
     }
 
     fun pause(
@@ -415,9 +414,9 @@ class AndroidModelPackDownloader(
 
     fun removePack(
         descriptor: ModelPackDescriptor,
-        viewModel: WordwayViewModel,
+        modelPacks: ModelPacksModule,
     ) {
-        removePack(descriptor = descriptor, stateSink = ViewModelModelPackStateSink(viewModel))
+        removePack(descriptor = descriptor, stateSink = ModelPacksModuleStateSink(modelPacks))
     }
 
     fun removePack(

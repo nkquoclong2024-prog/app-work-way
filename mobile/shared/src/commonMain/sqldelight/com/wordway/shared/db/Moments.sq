@@ -131,6 +131,20 @@ SELECT *
 FROM moments_cache
 ORDER BY created_at_utc_ms DESC, moment_id ASC;
 
+selectValidDirectInboxMoments:
+SELECT *
+FROM moments_cache
+WHERE visibility = 'DIRECT'
+  AND moderation_status = 'APPROVED'
+  AND (expires_at_utc_ms IS NULL OR expires_at_utc_ms > :nowUtcMs)
+  AND EXISTS (
+      SELECT 1 FROM circle_friends cf WHERE cf.friend_account_id = moments_cache.sender_account_id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM blocked_accounts ba WHERE ba.account_id = moments_cache.sender_account_id
+  )
+ORDER BY created_at_utc_ms DESC, moment_id ASC;
+
 selectCachedMomentById:
 SELECT *
 FROM moments_cache

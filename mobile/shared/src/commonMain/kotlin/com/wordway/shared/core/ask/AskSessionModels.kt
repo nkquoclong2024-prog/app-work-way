@@ -257,3 +257,47 @@ sealed interface DeleteQueuedAskOutcome {
         val messageVi: String,
     ) : DeleteQueuedAskOutcome
 }
+
+sealed interface AskCancelOutcome {
+    data class Cancelled(
+        val ask: AskRecord,
+    ) : AskCancelOutcome
+
+    data class Failed(
+        val error: CoreError,
+        val messageVi: String,
+    ) : AskCancelOutcome
+}
+
+sealed interface ScenarioSessionOutcome {
+    data class Updated(
+        val session: ScenarioSession,
+    ) : ScenarioSessionOutcome
+
+    data class Failed(
+        val error: CoreError,
+        val messageVi: String,
+    ) : ScenarioSessionOutcome
+}
+
+sealed interface AskDirectSubmissionOutcome {
+    data class Succeeded(
+        val outcome: com.wordway.shared.core.engine.AskSubmissionOutcome,
+    ) : AskDirectSubmissionOutcome
+
+    data class Failed(
+        val error: CoreError,
+        val messageVi: String,
+    ) : AskDirectSubmissionOutcome
+}
+
+sealed interface PronunciationAssessOutcome {
+    data class Assessed(
+        val assessment: com.wordway.shared.core.engine.PronunciationAssessmentContract,
+    ) : PronunciationAssessOutcome
+
+    data class Failed(
+        val error: CoreError,
+        val messageVi: String,
+    ) : PronunciationAssessOutcome
+}

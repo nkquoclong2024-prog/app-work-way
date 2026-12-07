@@ -45,10 +45,8 @@ import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.widget.WordwayMomentWidgetStore
-import com.wordway.shared.core.CoreErrorFormatter
+import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
-import com.wordway.shared.core.WordwayUiState
-import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import com.wordway.shared.core.speech.TtsOrchestrator
 
@@ -72,7 +70,7 @@ private enum class CardsSubSection(
 
 @Composable
 fun WordwayAppShell(
-    viewModel: WordwayViewModel,
+    core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
     cameraController: AndroidCameraController,
     audioRecorder: AndroidAudioRecorder,
@@ -91,9 +89,6 @@ fun WordwayAppShell(
     enableMoments: Boolean = true,
     isCloudConfigured: Boolean = false,
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-    val context = LocalContext.current
-
     // Camera is the default launch screen for instant Point & Speak without artificial splash delays.
     var activeTab by remember { mutableStateOf(WordwayNavTab.CAMERA) }
     var cardsSubSection by remember { mutableStateOf(CardsSubSection.COLLECTION) }
@@ -104,10 +99,9 @@ fun WordwayAppShell(
     var pendingShareCardId by remember { mutableStateOf<String?>(null) }
     var pendingCreateCard by remember { mutableStateOf(false) }
     var pendingTripSheet by remember { mutableStateOf(false) }
+    var shellErrorNotice by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(uiState.latestWidgetMoment) {
-        WordwayMomentWidgetStore.syncAndNotify(context, uiState.latestWidgetMoment)
-    }
+    MomentsWidgetSyncEffect(core = core)
 
     LaunchedEffect(requestedTab, enableMoments) {
         if (requestedTab != null) {
@@ -154,13 +148,12 @@ fun WordwayAppShell(
                         .navigationBarsPadding(),
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    val error = uiState.lastError
-                    if (error != null) {
+                    shellErrorNotice?.let { errorMessage ->
                         WordwayNoticeBanner(
-                            text = CoreErrorFormatter.formatVi(error),
+                            text = errorMessage,
                             isError = true,
                             actionLabel = "Đóng",
-                            onAction = { viewModel.dismissError() },
+                            onAction = { shellErrorNotice = null },
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
@@ -168,22 +161,21 @@ fun WordwayAppShell(
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         if (showSettings) {
                             PacksAndSettingsScreen(
-                                uiState = uiState,
-                                viewModel = viewModel,
+                                core = core,
                                 ttsOrchestrator = ttsOrchestrator,
                                 modelPackDownloader = modelPackDownloader,
                                 freeStorageBytesProvider = freeStorageBytesProvider,
                                 isCloudConfigured = isCloudConfigured,
                                 showBackButton = true,
                                 onRunModelBenchmark = onRunModelBenchmark,
+                                onShowError = { shellErrorNotice = it },
                                 onNavigateBack = { showSettings = false },
                             )
                         } else {
                             when (activeTab) {
                                 WordwayNavTab.HOME ->
                                     HomeScreen(
-                                        uiState = uiState,
-                                        viewModel = viewModel,
+                                        core = core,
                                         showSettingsButton = enableMoments,
                                         onOpenSettings = openSettings,
                                         onOpenReview = {
@@ -199,8 +191,8 @@ fun WordwayAppShell(
                                 WordwayNavTab.CARDS ->
                                     Column(modifier = Modifier.fillMaxSize()) {
                                         CardsSegmentedHeader(
+                                            core = core,
                                             selected = cardsSubSection,
-                                            uiState = uiState,
                                             onSelect = { cardsSubSection = it },
                                             onCreateCard = { pendingCreateCard = true },
                                             onManageTrips = { pendingTripSheet = true },
@@ -209,8 +201,7 @@ fun WordwayAppShell(
                                             when (cardsSubSection) {
                                                 CardsSubSection.COLLECTION ->
                                                     CollectionScreen(
-                                                        uiState = uiState,
-                                                        viewModel = viewModel,
+                                                        core = core,
                                                         ttsOrchestrator = ttsOrchestrator,
                                                         pendingCreateCard = pendingCreateCard,
                                                         onConsumePendingCreateCard = { pendingCreateCard = false },
@@ -230,8 +221,7 @@ fun WordwayAppShell(
                                                     )
                                                 CardsSubSection.REVIEW ->
                                                     ReviewScreen(
-                                                        uiState = uiState,
-                                                        viewModel = viewModel,
+                                                        core = core,
                                                         ttsOrchestrator = ttsOrchestrator,
                                                         audioRecorder = audioRecorder,
                                                         onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
@@ -246,8 +236,7 @@ fun WordwayAppShell(
                                     }
                                 WordwayNavTab.CAMERA ->
                                     AskScreen(
-                                        uiState = uiState,
-                                        viewModel = viewModel,
+                                        core = core,
                                         cameraController = cameraController,
                                         audioRecorder = audioRecorder,
                                         speechRecognizer = speechRecognizer,
@@ -260,13 +249,13 @@ fun WordwayAppShell(
                                         onSelectPhotoUri = onSelectPhotoUri,
                                         onPickGalleryPhoto = onPickGalleryPhoto,
                                         onOpenSettings = openSettings,
+                                        onShowError = { shellErrorNotice = it },
                                         onDarkStageChanged = { isCameraDarkStage = it },
                                         onResultsSheetOpenChanged = { isCameraSheetOpen = it },
                                     )
                                 WordwayNavTab.PLAY ->
                                     ProgressAndPlayScreen(
-                                        uiState = uiState,
-                                        viewModel = viewModel,
+                                        core = core,
                                         ttsOrchestrator = ttsOrchestrator,
                                         audioRecorder = audioRecorder,
                                         speechRecognizer = speechRecognizer,
@@ -275,8 +264,7 @@ fun WordwayAppShell(
                                 WordwayNavTab.MOMENTS ->
                                     if (enableMoments) {
                                         MomentsScreen(
-                                            uiState = uiState,
-                                            viewModel = viewModel,
+                                            core = core,
                                             ttsOrchestrator = ttsOrchestrator,
                                             privacyBlurProcessor = privacyBlurProcessor,
                                             preselectedCardId = pendingShareCardId,
@@ -286,27 +274,27 @@ fun WordwayAppShell(
                                         )
                                     } else {
                                         PacksAndSettingsScreen(
-                                            uiState = uiState,
-                                            viewModel = viewModel,
+                                            core = core,
                                             ttsOrchestrator = ttsOrchestrator,
                                             modelPackDownloader = modelPackDownloader,
                                             freeStorageBytesProvider = freeStorageBytesProvider,
                                             isCloudConfigured = isCloudConfigured,
                                             showBackButton = false,
                                             onRunModelBenchmark = onRunModelBenchmark,
+                                            onShowError = { shellErrorNotice = it },
                                             onNavigateBack = { activeTab = WordwayNavTab.HOME },
                                         )
                                     }
                                 WordwayNavTab.SETTINGS ->
                                     PacksAndSettingsScreen(
-                                        uiState = uiState,
-                                        viewModel = viewModel,
+                                        core = core,
                                         ttsOrchestrator = ttsOrchestrator,
                                         modelPackDownloader = modelPackDownloader,
                                         freeStorageBytesProvider = freeStorageBytesProvider,
                                         isCloudConfigured = isCloudConfigured,
                                         showBackButton = false,
                                         onRunModelBenchmark = onRunModelBenchmark,
+                                        onShowError = { shellErrorNotice = it },
                                         onNavigateBack = { activeTab = WordwayNavTab.HOME },
                                     )
                             }
@@ -333,9 +321,9 @@ fun WordwayAppShell(
                                     ),
                                 ),
                     ) {
-                        WordwayPillBottomBar(
+                        WordwayBottomBarHost(
+                            core = core,
                             activeTab = activeTab,
-                            dueReviewCount = uiState.dueReviewCount,
                             enableMoments = enableMoments,
                             onSelectTab = { nextTab -> activeTab = nextTab },
                         )
@@ -347,18 +335,45 @@ fun WordwayAppShell(
 }
 
 @Composable
+private fun MomentsWidgetSyncEffect(core: WordwayCore) {
+    val context = LocalContext.current
+    val momentsState by core.moments.state.collectAsState()
+    LaunchedEffect(momentsState.latestWidgetMoment) {
+        WordwayMomentWidgetStore.syncAndNotify(context, momentsState.latestWidgetMoment)
+    }
+}
+
+@Composable
+private fun WordwayBottomBarHost(
+    core: WordwayCore,
+    activeTab: WordwayNavTab,
+    enableMoments: Boolean,
+    onSelectTab: (WordwayNavTab) -> Unit,
+) {
+    val cardsState by core.cards.state.collectAsState()
+    WordwayPillBottomBar(
+        activeTab = activeTab,
+        dueReviewCount = cardsState.dueReviewCount,
+        enableMoments = enableMoments,
+        onSelectTab = onSelectTab,
+    )
+}
+
+@Composable
 private fun CardsSegmentedHeader(
+    core: WordwayCore,
     selected: CardsSubSection,
-    uiState: WordwayUiState,
     onSelect: (CardsSubSection) -> Unit,
     onCreateCard: () -> Unit,
     onManageTrips: () -> Unit,
 ) {
-    val dueCount = uiState.dueReviewCount
-    val activeTrack = uiState.activeTrack
+    val cardsState by core.cards.state.collectAsState()
+    val learnerState by core.learner.state.collectAsState()
+    val dueCount = cardsState.dueReviewCount
+    val activeTrack = learnerState.activeTrack
     val subtitleText =
-        if (uiState.savedCardCount > 0) {
-            "${uiState.savedCardCount} thẻ · Đã nhớ ${uiState.masteredCardCount}"
+        if (cardsState.savedCardCount > 0) {
+            "${cardsState.savedCardCount} thẻ · Đã nhớ ${cardsState.masteredCardCount}"
         } else if (activeTrack != null) {
             "${WordwayDisplayLabels.targetLanguageNameVi(
                 activeTrack.targetLanguage,
@@ -398,7 +413,7 @@ private fun CardsSegmentedHeader(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val hasActiveTrip = uiState.activeTrip != null
+                    val hasActiveTrip = cardsState.activeTrip != null
                     Box(contentAlignment = Alignment.TopEnd) {
                         WordwayIconButton(
                             glyph = WordwayIconGlyph.FLAG,
@@ -467,7 +482,7 @@ private fun CardsSegmentedHeader(
                 }
             } else {
                 WordwayPillTag(
-                    text = "Chuỗi ${uiState.streakCount} ngày",
+                    text = "Chuỗi ${learnerState.streakCount} ngày",
                     icon = WordwayIconGlyph.STAR,
                     background = WordwayColors.ActionGreenSoft,
                     contentColor = WordwayColors.PamGoodInk,

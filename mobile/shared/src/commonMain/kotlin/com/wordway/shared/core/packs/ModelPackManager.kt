@@ -276,18 +276,21 @@ object ModelPackCatalog {
  * Manages resumable 3-tier ModelPack downloads, Wi-Fi and storage guards,
  * checksum verification, and offline readiness checks (F-27, F-28, EC-17..EC-20).
  */
-class ModelPackManager(
+internal class ModelPackManager(
     private val database: WordwayDatabase,
     private val learnerId: String,
     private val clock: Clock,
     private val currentPacks: () -> List<ModelPack>,
     private val refreshState: () -> Unit,
+    private val refreshProgressOnly: () -> Unit = refreshState,
 ) {
     @Volatile
     private var failureReasonsByPackId: Map<String, String> = emptyMap()
 
-    fun catalog(): List<ModelPackEntry> {
-        val persistedById = currentPacks().associateBy { it.id }
+    fun catalog(): List<ModelPackEntry> = catalog(currentPacks())
+
+    fun catalog(persistedPacks: List<ModelPack>): List<ModelPackEntry> {
+        val persistedById = persistedPacks.associateBy { it.id }
         val reasonsSnapshot = failureReasonsByPackId
         return ModelPackCatalog.entries.map { descriptor ->
             val state = persistedById[descriptor.id]
@@ -377,6 +380,7 @@ class ModelPackManager(
                 descriptor = descriptor,
                 downloadedBytes = downloadedBytes,
                 status = ModelPackStatus.DOWNLOADING,
+                progressOnly = true,
             )
         return CoreResult.Success(pack)
     }
@@ -616,6 +620,7 @@ class ModelPackManager(
         descriptor: ModelPackDescriptor,
         downloadedBytes: Long,
         status: ModelPackStatus,
+        progressOnly: Boolean = false,
     ): ModelPack {
         upsertPackRow(
             id = descriptor.id,
@@ -627,7 +632,11 @@ class ModelPackManager(
             checksumSha256 = descriptor.checksumSha256,
             status = status,
         )
-        refreshState()
+        if (progressOnly) {
+            refreshProgressOnly()
+        } else {
+            refreshState()
+        }
         return requireNotNull(currentPacks().firstOrNull { it.id == descriptor.id })
     }
 }

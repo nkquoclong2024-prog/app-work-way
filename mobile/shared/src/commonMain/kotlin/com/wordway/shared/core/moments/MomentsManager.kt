@@ -72,14 +72,15 @@ internal class MomentsManager(
 
     fun currentDiscoverExhaustedNoticeVi(): String? = latestDiscoverExhaustedNoticeVi
 
-    fun currentAccountState(): MomentsAccountState {
+    fun currentAccountState(circleCount: Int? = null): MomentsAccountState {
         val row = database.momentsQueries.selectMomentsAccount(learnerId).executeAsOneOrNull()
-        val friendsCount =
-            database.momentsQueries
-                .selectAllCircleFriends()
-                .executeAsList()
-                .size
-        return row?.toState(friendsCount) ?: MomentsAccountState(circleCount = friendsCount)
+        val resolvedFriendsCount =
+            circleCount
+                ?: database.momentsQueries
+                    .selectAllCircleFriends()
+                    .executeAsList()
+                    .size
+        return row?.toState(resolvedFriendsCount) ?: MomentsAccountState(circleCount = resolvedFriendsCount)
     }
 
     fun circleFriends(): List<CircleFriend> =
@@ -88,30 +89,20 @@ internal class MomentsManager(
             .executeAsList()
             .map { it.toDomain() }
 
-    fun cachedInboxMoments(): List<CachedMoment> {
-        val now = clock.utcMs
-        val friendIds = circleFriends().map { it.accountId }.toSet()
-        val blockedIds = blockedAccountIds()
-        return database.momentsQueries
-            .selectAllCachedMoments()
+    fun cachedInboxMoments(): List<CachedMoment> =
+        database.momentsQueries
+            .selectValidDirectInboxMoments(nowUtcMs = clock.utcMs)
             .executeAsList()
             .map { it.toDomain() }
-            .filter { moment ->
-                moment.visibility == MomentVisibility.DIRECT &&
-                    moment.moderationStatus == MomentModerationStatus.APPROVED &&
-                    (moment.expiresAtUtcMs == null || moment.expiresAtUtcMs > now) &&
-                    moment.senderAccountId != null &&
-                    moment.senderAccountId in friendIds &&
-                    moment.senderAccountId !in blockedIds
-            }
-    }
 
     /**
      * Returns the latest valid Moment from a Circle friend for Android AppWidget / iOS WidgetKit (F-74, EC-39).
      * Non-friends and blocked senders can NEVER surface here.
      */
-    fun latestWidgetMoment(): WidgetMomentSnapshot? {
-        val latest = cachedInboxMoments().firstOrNull() ?: return null
+    fun latestWidgetMoment(): WidgetMomentSnapshot? = widgetMomentFrom(cachedInboxMoments())
+
+    fun widgetMomentFrom(inboxMoments: List<CachedMoment>): WidgetMomentSnapshot? {
+        val latest = inboxMoments.firstOrNull() ?: return null
         return WidgetMomentSnapshot(
             momentId = latest.momentId,
             senderDisplayName = latest.senderDisplayName,

@@ -20,7 +20,7 @@ private enum MomentsActiveSheet {
 /// - All composer, friend-invite, sent-history, Discover-toggle, and delete-account controls
 ///   live inside 3 clean on-demand bottom sheets (`Gửi thẻ`, `Vòng bạn bè`, `Cài đặt Moments`).
 struct MomentsTabView: View {
-    @ObservedObject var store: WordwayStore
+    var store: WordwayStore
     var onOpenCamera: () -> Void = {}
     var onOpenPlay: () -> Void = {}
     var onSheetPresentedChanged: (Bool) -> Void = { _ in }
@@ -48,15 +48,16 @@ struct MomentsTabView: View {
     @State private var showDeleteAccountConfirm: Bool = false
 
     private var anySheetOpen: Bool {
-        activeSheet != .none || safetyActionMoment != nil || showDeleteAccountConfirm || store.missingTrackMomentId != nil
+        activeSheet != .none || safetyActionMoment != nil || showDeleteAccountConfirm || store.momentsState.missingTrackRequirement != nil
     }
 
     var body: some View {
-        let account = store.uiState.momentsAccount
-        let eligibleCards = store.viewModel.momentEligibleCards(publicOnly: publishToDiscover)
+        let _ = store.cardsState.revision
+        let account = store.momentsState.account
+        let eligibleCards = store.core.cards.momentEligibleCards(publicOnly: publishToDiscover)
         let visibleInbox: [CachedMoment] = {
-            guard let fid = filterFriendId else { return store.uiState.inboxMoments }
-            return store.uiState.inboxMoments.filter { $0.senderAccountId == fid }
+            guard let fid = filterFriendId else { return store.momentsState.inboxMoments }
+            return store.momentsState.inboxMoments.filter { $0.senderAccountId == fid }
         }()
 
         ZStack {
@@ -122,9 +123,9 @@ struct MomentsTabView: View {
                             }
                         )
 
-                        if !store.uiState.pendingMomentSends.isEmpty {
+                        if !store.momentsState.pendingSends.isEmpty {
                             WordwayNoticeBanner(
-                                text: "\(store.uiState.pendingMomentSends.count) thẻ đang chờ gửi khi có mạng",
+                                text: "\(store.momentsState.pendingSends.count) thẻ đang chờ gửi khi có mạng",
                                 actionLabel: "Thử lại"
                             ) {
                                 store.retryPendingMoments()
@@ -139,7 +140,7 @@ struct MomentsTabView: View {
                                         WordwayTonalChip(text: "Tất cả", selected: filterFriendId == nil) {
                                             filterFriendId = nil
                                         }
-                                        ForEach(store.uiState.circleFriends, id: \.accountId) { friend in
+                                        ForEach(store.momentsState.circleFriends, id: \.accountId) { friend in
                                             WordwayTonalChip(
                                                 text: friend.displayName,
                                                 selected: filterFriendId == friend.accountId
@@ -173,10 +174,10 @@ struct MomentsTabView: View {
                             // Discover tab — pure card stack
                             if !account.discoverEnabled {
                                 discoverOptInCard()
-                            } else if let topItem = store.uiState.discoverFeed.first {
+                            } else if let topItem = store.momentsState.discoverFeed.first {
                                 DiscoverCardStackView(
                                     item: topItem,
-                                    remainingCount: store.uiState.discoverFeed.count,
+                                    remainingCount: store.momentsState.discoverFeed.count,
                                     onSpeak: {
                                         let lang = LanguageCode.companion.fromIsoCode(isoCode: topItem.targetLanguage.isoCode)
                                         store.tts.speak(text: topItem.term, language: lang)
@@ -190,7 +191,7 @@ struct MomentsTabView: View {
                                 WordwayCard(cornerRadius: 24, padding: 20, showBottomLip: true) {
                                     VStack(spacing: 10) {
                                         WordwayMascotView(pose: .explore, height: 104, animated: true, showShadow: false)
-                                        Text(store.uiState.discoverExhaustedNoticeVi ?? "Bạn đã xem hết thẻ mới hôm nay")
+                                        Text(store.momentsState.discoverExhaustedNoticeVi ?? "Bạn đã xem hết thẻ mới hôm nay")
                                             .font(WordwayFonts.titleMedium)
                                             .multilineTextAlignment(.center)
                                         WordwayPrimaryButton(text: "Tải thêm thẻ mới", icon: .refresh, tone: .tangerine, compact: true) {
@@ -217,8 +218,8 @@ struct MomentsTabView: View {
                         WordwayPrimaryButton(text: "Gửi thẻ", icon: .share, tone: .burntOrange, compact: true) {
                             publishToDiscover = false
                             showAdvancedSendOptions = false
-                            if selectedFriendIds.isEmpty, store.uiState.circleFriends.count == 1,
-                               let only = store.uiState.circleFriends.first {
+                            if selectedFriendIds.isEmpty, store.momentsState.circleFriends.count == 1,
+                               let only = store.momentsState.circleFriends.first {
                                 selectedFriendIds = [only.accountId]
                             }
                             activeSheet = .send
@@ -259,10 +260,8 @@ struct MomentsTabView: View {
                     onDismiss: { showDeleteAccountConfirm = false }
                 )
             }
-            if let missingId = store.missingTrackMomentId {
-                let langName = store.missingTrackLanguage.map {
-                    WordwayDisplayLabels.shared.targetLanguageNameVi(language: $0)
-                } ?? "ngôn ngữ mới"
+            if let missingReq = store.momentsState.missingTrackRequirement {
+                let langName = WordwayDisplayLabels.shared.targetLanguageNameVi(language: missingReq.targetLanguage)
                 WordwayDialogOverlay(
                     title: "Thêm \(langName)?",
                     message: "Thẻ này thuộc \(langName) mà bạn chưa bật học. Wordway sẽ tạo bộ thẻ riêng và lưu thẻ ngay.",
@@ -271,8 +270,8 @@ struct MomentsTabView: View {
                     dismissText: "Để sau",
                     badgePose: .book,
                     headerTint: WordwayColors.heroMintBg,
-                    onConfirm: { store.saveReceivedMoment(momentId: missingId, createMissingTrack: true) },
-                    onDismiss: { store.missingTrackMomentId = nil }
+                    onConfirm: { store.saveReceivedMoment(momentId: missingReq.momentId, createMissingTrack: true) },
+                    onDismiss: { store.core.moments.dismissMissingTrackRequirement() }
                 )
             }
         }
@@ -368,7 +367,7 @@ struct MomentsTabView: View {
                 if filterFriendId != nil {
                     Text("Bạn này chưa gửi thẻ nào").font(WordwayFonts.titleLarge)
                     WordwaySecondaryButton(text: "Xem tất cả bạn bè", compact: true) { filterFriendId = nil }
-                } else if store.uiState.circleFriends.isEmpty {
+                } else if store.momentsState.circleFriends.isEmpty {
                     Text("Học từ cùng nhóm bạn thân").font(WordwayFonts.titleLarge)
                     Text("Mời tối đa 20 người bạn để chia sẻ ảnh từ vựng ngay trên màn hình chính.")
                         .font(WordwayFonts.bodySmall)
@@ -378,7 +377,7 @@ struct MomentsTabView: View {
                         activeSheet = .friends
                     }
                 } else {
-                    let firstName = store.uiState.circleFriends.first?.displayName ?? "bạn thân"
+                    let firstName = store.momentsState.circleFriends.first?.displayName ?? "bạn thân"
                     Text("Chưa có khoảnh khắc mới").font(WordwayFonts.titleLarge)
                     Text("Hãy mở màn bằng cách gửi 1 thẻ từ vựng kèm ảnh chụp cho \(firstName) nhé!")
                         .font(WordwayFonts.bodySmall)
@@ -482,14 +481,14 @@ struct MomentsTabView: View {
 
             if !publishToDiscover {
                 Text("Gửi tới").font(WordwayFonts.titleSmall)
-                if store.uiState.circleFriends.isEmpty {
+                if store.momentsState.circleFriends.isEmpty {
                     WordwaySecondaryButton(text: "Mời bạn thân vào Vòng bạn bè", icon: .plus, compact: true) {
                         activeSheet = .friends
                     }
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(store.uiState.circleFriends, id: \.accountId) { friend in
+                            ForEach(store.momentsState.circleFriends, id: \.accountId) { friend in
                                 let picked = selectedFriendIds.contains(friend.accountId)
                                 WordwayTonalChip(text: friend.displayName, icon: picked ? .check : nil, selected: picked) {
                                     if picked { selectedFriendIds.remove(friend.accountId) }
@@ -586,7 +585,7 @@ struct MomentsTabView: View {
             WordwayPrimaryButton(text: "Tạo mã mời mới", icon: .plus, tone: .tangerine, compact: true) {
                 store.createFriendInvite()
             }
-            if let code = store.latestInviteCode {
+            if let code = store.momentsState.latestInvite?.inviteCode {
                 WordwayNoticeBanner(text: "Mã mời của bạn: \(code)")
             }
             HStack(alignment: .bottom, spacing: 8) {
@@ -597,13 +596,13 @@ struct MomentsTabView: View {
                 }
                 .frame(width: 104)
             }
-            if store.uiState.circleFriends.isEmpty {
+            if store.momentsState.circleFriends.isEmpty {
                 Text("Chia sẻ mã mời của bạn hoặc nhập mã của bạn bè để kết nối vòng tròn.")
                     .font(WordwayFonts.bodySmall)
                     .foregroundColor(WordwayColors.inkSecondary)
             } else {
                 WordwayDivider()
-                ForEach(store.uiState.circleFriends, id: \.accountId) { friend in
+                ForEach(store.momentsState.circleFriends, id: \.accountId) { friend in
                     HStack {
                         Text(friend.displayName).font(WordwayFonts.titleSmall)
                         Spacer()
@@ -654,10 +653,10 @@ struct MomentsTabView: View {
                 store.refreshMoments()
             }
 
-            if !store.sentMoments.isEmpty {
+            if !store.momentsState.sentMoments.isEmpty {
                 WordwayDivider()
-                Text("Thẻ đã gửi (\(store.sentMoments.count))").font(WordwayFonts.titleSmall)
-                ForEach(store.sentMoments.prefix(6), id: \.moment.momentId) { sent in
+                Text("Thẻ đã gửi (\(store.momentsState.sentMoments.count))").font(WordwayFonts.titleSmall)
+                ForEach(store.momentsState.sentMoments.prefix(6), id: \.moment.momentId) { sent in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(sent.moment.term).font(WordwayFonts.titleSmall)

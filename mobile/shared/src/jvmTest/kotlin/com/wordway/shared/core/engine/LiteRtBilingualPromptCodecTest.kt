@@ -3,15 +3,16 @@ package com.wordway.shared.core.engine
 import com.wordway.shared.contracts.ContractCodec
 import com.wordway.shared.contracts.Difficulty
 import com.wordway.shared.contracts.PartOfSpeech
+import com.wordway.shared.core.CardSaveOutcome
 import com.wordway.shared.core.FakeClock
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.Level
+import com.wordway.shared.core.ModelPackMutationOutcome
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
-import com.wordway.shared.core.WordwayViewModel
+import com.wordway.shared.core.ask.AskDirectSubmissionOutcome
 import com.wordway.shared.core.cards.SaveCardOutcome
-import com.wordway.shared.core.getOrThrow
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.db.createInMemorySqlDriver
 import kotlinx.coroutines.flow.Flow
@@ -487,32 +488,36 @@ class LiteRtBilingualPromptCodecTest {
                         allowDemoFallback = false,
                     )
                 val core = WordwayCore(driver = it, clock = clock, engine = localEngine)
-                val vm = WordwayViewModel(core)
-                vm.createTrack(TargetLanguage.EN, Level.A2)
+                core.learner.createTrack(TargetLanguage.EN, Level.A2)
 
                 val coreDesc = requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID))
-                vm.startModelPackDownload(coreDesc.id, 10L * 1024L * 1024L * 1024L).getOrThrow()
-                vm.completeModelPackDownload(coreDesc.id, coreDesc.checksumSha256).getOrThrow()
-                coreReady = vm.isOfflineCoreReady()
+                assertIs<ModelPackMutationOutcome.Succeeded>(
+                    core.modelPacks.startDownload(coreDesc.id, 10L * 1024L * 1024L * 1024L),
+                )
+                assertIs<ModelPackMutationOutcome.Succeeded>(
+                    core.modelPacks.completeDownload(coreDesc.id, coreDesc.checksumSha256),
+                )
+                coreReady = core.modelPacks.isOfflineCoreReady()
 
-                val outcome =
-                    assertIs<AskSubmissionOutcome.Completed>(
-                        vm
-                            .submitAsk(
-                                questionText = "Cái ấm siêu tốc này tiếng Anh là gì?",
-                                photoUri = "file:///photos/kettle.jpg",
-                            ).getOrThrow(),
+                val directOutcome =
+                    assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                        core.ask.submitDirectAsk(
+                            questionText = "Cái ấm siêu tốc này tiếng Anh là gì?",
+                            photoUri = "file:///photos/kettle.jpg",
+                        ),
                     )
+                val outcome = assertIs<AskSubmissionOutcome.Completed>(directOutcome.outcome)
                 assertTrue(capturedPrompt.contains("Cái ấm siêu tốc này tiếng Anh là gì?"))
                 assertEquals(ProcessingMode.OFFLINE, outcome.response.processingMode)
                 assertEquals(1, outcome.cardCandidates.size)
                 val cand = outcome.cardCandidates.single()
                 assertEquals("electric kettle", cand.canonicalTerm)
 
-                val saveOutcome = assertIs<SaveCardOutcome.Created>(vm.saveCardCandidate(cand).getOrThrow())
+                val saved = assertIs<CardSaveOutcome.Saved>(core.cards.saveCandidate(cand))
+                val saveOutcome = assertIs<SaveCardOutcome.Created>(saved.outcome)
                 assertEquals("electric kettle", saveOutcome.card.canonicalTerm)
-                assertEquals(1, vm.savedCardCount())
-                vm.close()
+                assertEquals(1, core.cards.savedCardCount())
+                core.close()
             }
         }
 

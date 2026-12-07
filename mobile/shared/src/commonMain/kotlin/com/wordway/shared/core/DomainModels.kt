@@ -1,19 +1,9 @@
 package com.wordway.shared.core
 
-import com.wordway.shared.core.cards.Trip
 import com.wordway.shared.core.engine.EngineFailure
-import com.wordway.shared.core.engine.QueuedAsk
-import com.wordway.shared.core.moments.CachedMoment
-import com.wordway.shared.core.moments.CircleFriend
-import com.wordway.shared.core.moments.DiscoverMoment
 import com.wordway.shared.core.moments.MomentsAccountState
-import com.wordway.shared.core.moments.PendingMomentSend
-import com.wordway.shared.core.moments.WidgetMomentSnapshot
-import com.wordway.shared.core.packs.DeviceAssessment
 import com.wordway.shared.core.packs.ModelPackCatalog
-import com.wordway.shared.core.packs.ModelPackEntry
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
-import com.wordway.shared.core.streak.StreakState
 import kotlinx.serialization.Serializable
 
 typealias LanguageCode = com.wordway.shared.contracts.LanguageCode
@@ -293,7 +283,7 @@ sealed interface CoreError {
     ) : CoreError
 }
 
-sealed interface CoreResult<out T> {
+internal sealed interface CoreResult<out T> {
     data class Success<T>(
         val value: T,
     ) : CoreResult<T>
@@ -303,63 +293,8 @@ sealed interface CoreResult<out T> {
     ) : CoreResult<Nothing>
 }
 
-fun <T> CoreResult<T>.getOrThrow(): T =
+internal fun <T> CoreResult<T>.getOrThrow(): T =
     when (this) {
         is CoreResult.Success -> value
         is CoreResult.Failure -> throw IllegalStateException("CoreResult failed with error: $error")
     }
-
-data class WordwayUiState(
-    val learner: Learner,
-    val tracks: List<Track>,
-    val activeTrack: Track?,
-    val activeConsents: Set<ConsentType>,
-    val recommendedProcessingMode: ProcessingMode,
-    val deviceAssessment: DeviceAssessment? = null,
-    val modelPacks: List<ModelPack> = emptyList(),
-    val modelPackCatalog: List<ModelPackEntry> = emptyList(),
-    val queuedAsks: List<QueuedAsk> = emptyList(),
-    val lastError: CoreError? = null,
-    val activeTrip: Trip? = null,
-    val savedCardCount: Int = 0,
-    val masteredCardCount: Int = 0,
-    val dueReviewCount: Int = 0,
-    val streak: StreakState = StreakState(),
-    val momentsAccount: MomentsAccountState = MomentsAccountState(),
-    val circleFriends: List<CircleFriend> = emptyList(),
-    val inboxMoments: List<CachedMoment> = emptyList(),
-    val pendingMomentSends: List<PendingMomentSend> = emptyList(),
-    val latestWidgetMoment: WidgetMomentSnapshot? = null,
-    val discoverFeed: List<DiscoverMoment> = emptyList(),
-    val discoverExhaustedNoticeVi: String? = null,
-) {
-    val isOfflineCoreReady: Boolean
-        get() =
-            modelPacks.any {
-                it.tier == ModelPackTier.CORE_OFFLINE && it.status == ModelPackStatus.INSTALLED
-            }
-
-    val isCloudConsentActive: Boolean
-        get() = ConsentType.CLOUD_PROCESSING in activeConsents
-
-    val processingMode: ProcessingMode
-        get() = learner.processingMode
-
-    val deviceTier: DeviceTier?
-        get() = learner.deviceTier
-
-    val queuedAskCount: Int
-        get() = queuedAsks.size
-
-    val streakCount: Int
-        get() = streak.currentCount
-
-    val longestStreakCount: Int
-        get() = streak.longestCount
-
-    val lastLearningDay: String?
-        get() = streak.lastLearningDay
-
-    val clockRollbackDetected: Boolean
-        get() = streak.clockRollbackDetected
-}

@@ -11,7 +11,6 @@ import com.wordway.shared.core.moments.InMemoryDemoMomentsTransport
 import com.wordway.shared.core.moments.MomentAuthProvider
 import com.wordway.shared.core.moments.MomentModerationStatus
 import com.wordway.shared.core.moments.MomentReportReason
-import com.wordway.shared.core.moments.SaveDiscoverMomentOutcome
 import com.wordway.shared.core.moments.SquarePhotoPayload
 import com.wordway.shared.db.createInMemorySqlDriver
 import kotlinx.coroutines.test.runTest
@@ -68,60 +67,77 @@ class WordwayM5DiscoverPublicMomentsTest {
             val chiCore = WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = transport)
             val binhCore = WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = transport)
 
-            chiCore.createTrack(TargetLanguage.EN, Level.B1).getOrThrow()
-            binhCore.createTrack(TargetLanguage.EN, Level.B1).getOrThrow()
+            assertIs<TrackMutationOutcome.Succeeded>(chiCore.learner.createTrack(TargetLanguage.EN, Level.B1))
+            assertIs<TrackMutationOutcome.Succeeded>(binhCore.learner.createTrack(TargetLanguage.EN, Level.B1))
 
-            chiCore
-                .createMomentsAccount(
+            assertIs<MomentsAccountOutcome.Connected>(
+                chiCore.moments.createAccount(
                     provider = MomentAuthProvider.EMAIL_OTP,
                     providerToken = "chi-m5",
                     displayName = "Chi",
                     dateOfBirth = "2000-01-01",
                     ageAttested16Plus = true,
-                ).getOrThrow()
-            binhCore
-                .createMomentsAccount(
+                ),
+            )
+            assertIs<MomentsAccountOutcome.Connected>(
+                binhCore.moments.createAccount(
                     provider = MomentAuthProvider.EMAIL_OTP,
                     providerToken = "binh-m5",
                     displayName = "Binh",
                     dateOfBirth = "2000-02-02",
                     ageAttested16Plus = true,
-                ).getOrThrow()
+                ),
+            )
 
             // Binh builds local "food" Collection at B1 level (never sent to server)
-            binhCore.saveCardCandidate(aiCandidate("pho", "phở", "food", Difficulty.B1)).getOrThrow()
-            binhCore.saveCardCandidate(aiCandidate("banh mi", "bánh mì", "food", Difficulty.B1)).getOrThrow()
+            assertIs<CardSaveOutcome.Saved>(
+                binhCore.cards.saveCandidate(aiCandidate("pho", "phở", "food", Difficulty.B1)),
+            )
+            assertIs<CardSaveOutcome.Saved>(
+                binhCore.cards.saveCandidate(aiCandidate("banh mi", "bánh mì", "food", Difficulty.B1)),
+            )
 
             // Chi (NOT in Binh's Circle) publishes 2 EN PublicMoments: one A1 transport, one B1 food
             val transportCard =
                 assertIs<SaveCardOutcome.Created>(
-                    chiCore
-                        .saveCardCandidate(
+                    assertIs<CardSaveOutcome.Saved>(
+                        chiCore.cards.saveCandidate(
                             aiCandidate("bus stop", "trạm xe buýt", "transport", Difficulty.A1),
-                        ).getOrThrow(),
+                        ),
+                    ).outcome,
                 ).card
             val foodCard =
                 assertIs<SaveCardOutcome.Created>(
-                    chiCore
-                        .saveCardCandidate(
+                    assertIs<CardSaveOutcome.Saved>(
+                        chiCore.cards.saveCandidate(
                             aiCandidate("sourdough", "bánh mì men tự nhiên", "food", Difficulty.B1),
-                        ).getOrThrow(),
+                        ),
+                    ).outcome,
                 ).card
 
-            val pubTransport = chiCore.publishPublicMoment(transportCard.id, blurredPhoto()).getOrThrow()
-            val pubFood = chiCore.publishPublicMoment(foodCard.id, blurredPhoto()).getOrThrow()
+            val pubTransport =
+                assertIs<PublishPublicMomentOutcome.Published>(
+                    chiCore.moments.publishPublicMoment(transportCard.id, blurredPhoto()),
+                ).moment
+            val pubFood =
+                assertIs<PublishPublicMomentOutcome.Published>(
+                    chiCore.moments.publishPublicMoment(foodCard.id, blurredPhoto()),
+                ).moment
 
             // Discover is disabled by default (F-87)
-            val beforeOptIn = binhCore.refreshDiscoverFeed()
-            assertEquals(CoreError.DiscoverNotEnabled, assertIs<CoreResult.Failure>(beforeOptIn).error)
+            val beforeOptIn = binhCore.moments.refreshDiscoverFeed()
+            assertEquals(CoreError.DiscoverNotEnabled, assertIs<DiscoverFeedOutcome.Failed>(beforeOptIn).error)
 
-            binhCore.setDiscoverEnabled(true).getOrThrow()
-            binhCore.refreshMomentsInbox().getOrThrow()
-            val feedState = binhCore.refreshDiscoverFeed(cursor = null, limit = 50).getOrThrow()
+            assertIs<DiscoverToggleOutcome.Updated>(binhCore.moments.setDiscoverEnabled(true))
+            assertIs<MomentsInboxOutcome.Loaded>(binhCore.moments.refreshInbox())
+            val feedState =
+                assertIs<DiscoverFeedOutcome.Loaded>(
+                    binhCore.moments.refreshDiscoverFeed(cursor = null, limit = 50),
+                ).feedState
 
             // AC-08.1: Non-friend PublicMoments NEVER enter inbox or Home-Screen Widget
-            assertTrue(binhCore.cachedInboxMoments().isEmpty())
-            assertNull(binhCore.latestWidgetMoment())
+            assertTrue(binhCore.moments.inboxMoments().isEmpty())
+            assertNull(binhCore.moments.latestWidgetMoment())
 
             // AC-08.2: Network request contained ONLY targetLanguage, cursor, limit
             assertEquals(1, transport.recordedDiscoverRequests.size)
@@ -136,6 +152,8 @@ class WordwayM5DiscoverPublicMomentsTest {
             assertEquals(pubTransport.momentId, feedState.items[1].momentId)
             assertFalse(feedState.items[0].isOfficialSeed)
             assertTrue(feedState.items.drop(2).all { it.isOfficialSeed })
+            chiCore.close()
+            binhCore.close()
         }
 
     @Test
@@ -146,70 +164,85 @@ class WordwayM5DiscoverPublicMomentsTest {
 
             val chiCore = WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = transport)
             val binhCore = WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = transport)
-            chiCore.createTrack(TargetLanguage.FR, Level.A2).getOrThrow()
-            binhCore.createTrack(TargetLanguage.FR, Level.A2).getOrThrow()
+            assertIs<TrackMutationOutcome.Succeeded>(chiCore.learner.createTrack(TargetLanguage.FR, Level.A2))
+            assertIs<TrackMutationOutcome.Succeeded>(binhCore.learner.createTrack(TargetLanguage.FR, Level.A2))
 
-            chiCore
-                .createMomentsAccount(
+            assertIs<MomentsAccountOutcome.Connected>(
+                chiCore.moments.createAccount(
                     provider = MomentAuthProvider.APPLE,
                     providerToken = "chi-gate",
                     displayName = "Chi",
                     dateOfBirth = "1999-05-05",
                     ageAttested16Plus = true,
-                ).getOrThrow()
-            binhCore
-                .createMomentsAccount(
+                ),
+            )
+            assertIs<MomentsAccountOutcome.Connected>(
+                binhCore.moments.createAccount(
                     provider = MomentAuthProvider.GOOGLE,
                     providerToken = "binh-gate",
                     displayName = "Binh",
                     dateOfBirth = "1999-06-06",
                     ageAttested16Plus = true,
-                ).getOrThrow()
-            binhCore.setDiscoverEnabled(true).getOrThrow()
+                ),
+            )
+            assertIs<DiscoverToggleOutcome.Updated>(binhCore.moments.setDiscoverEnabled(true))
 
             // F-86: ManualCard cannot be published publicly
             val manual =
                 assertIs<SaveCardOutcome.Created>(
-                    chiCore
-                        .createManualCard(
+                    assertIs<CardSaveOutcome.Saved>(
+                        chiCore.cards.createManualCard(
                             ManualCardInput(
                                 term = "fromage",
                                 sense = "phô mai",
                                 partOfSpeech = PartOfSpeech.NOUN,
                             ),
-                        ).getOrThrow(),
+                        ),
+                    ).outcome,
                 ).card
-            val manualFail = chiCore.publishPublicMoment(manual.id, blurredPhoto())
-            assertIs<CoreError.ManualCardNotEligibleForDiscover>(assertIs<CoreResult.Failure>(manualFail).error)
+            val manualFail = chiCore.moments.publishPublicMoment(manual.id, blurredPhoto())
+            assertIs<CoreError.ManualCardNotEligibleForDiscover>(
+                assertIs<PublishPublicMomentOutcome.Failed>(manualFail).error,
+            )
 
             // F-91: Unblurred photo rejected for PUBLIC Moment
             val aiCard =
                 assertIs<SaveCardOutcome.Created>(
-                    chiCore
-                        .saveCardCandidate(
+                    assertIs<CardSaveOutcome.Saved>(
+                        chiCore.cards.saveCandidate(
                             aiCandidate("macaron", "bánh macaron", "food", Difficulty.A2, TargetLanguage.FR),
-                        ).getOrThrow(),
+                        ),
+                    ).outcome,
                 ).card
-            val blurFail = chiCore.publishPublicMoment(aiCard.id, blurredPhoto().copy(facePlateBlurApplied = false))
-            assertIs<CoreError.InvalidMomentInput>(assertIs<CoreResult.Failure>(blurFail).error)
+            val blurFail =
+                chiCore.moments.publishPublicMoment(aiCard.id, blurredPhoto().copy(facePlateBlurApplied = false))
+            assertIs<CoreError.InvalidMomentInput>(assertIs<PublishPublicMomentOutcome.Failed>(blurFail).error)
 
             // AC-08.3: PENDING PublicMoment never surfaces in Discover
             transport.forcePendingPublicModeration = true
-            val pendingPub = chiCore.publishPublicMoment(aiCard.id, blurredPhoto()).getOrThrow()
+            val pendingPub =
+                assertIs<PublishPublicMomentOutcome.Published>(
+                    chiCore.moments.publishPublicMoment(aiCard.id, blurredPhoto()),
+                ).moment
             assertEquals(MomentModerationStatus.PENDING, pendingPub.moderationStatus)
 
             // AC-08.3: REJECTED PublicMoment shows reason to sender in sent history and never surfaces in Discover
             transport.forcePendingPublicModeration = false
             transport.forceRejectPublicReason = "Content does not meet learning guidelines."
-            val rejectedPub = chiCore.publishPublicMoment(aiCard.id, blurredPhoto()).getOrThrow()
+            val rejectedPub =
+                assertIs<PublishPublicMomentOutcome.Published>(
+                    chiCore.moments.publishPublicMoment(aiCard.id, blurredPhoto()),
+                ).moment
             assertEquals(MomentModerationStatus.REJECTED, rejectedPub.moderationStatus)
             assertEquals("Content does not meet learning guidelines.", rejectedPub.rejectionReason)
 
-            val frDiscover = binhCore.refreshDiscoverFeed().getOrThrow()
+            val frDiscover = assertIs<DiscoverFeedOutcome.Loaded>(binhCore.moments.refreshDiscoverFeed()).feedState
             assertTrue(
                 frDiscover.items.none { it.momentId == pendingPub.momentId || it.momentId == rejectedPub.momentId },
             )
             assertTrue(frDiscover.items.all { it.targetLanguage == TargetLanguage.FR })
+            chiCore.close()
+            binhCore.close()
         }
 
     @Test
@@ -219,47 +252,50 @@ class WordwayM5DiscoverPublicMomentsTest {
             val transport = InMemoryDemoMomentsTransport(clock = clock)
 
             val binhCore = WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = transport)
-            val viewModel = WordwayViewModel(binhCore)
-            viewModel.createTrack(TargetLanguage.FR, Level.A1)
-            viewModel
-                .createMomentsAccount(
+            assertIs<TrackMutationOutcome.Succeeded>(binhCore.learner.createTrack(TargetLanguage.FR, Level.A1))
+            assertIs<MomentsAccountOutcome.Connected>(
+                binhCore.moments.createAccount(
                     provider = MomentAuthProvider.EMAIL_OTP,
                     providerToken = "binh-fr-cold",
                     displayName = "Binh",
                     dateOfBirth = "2001-03-03",
                     ageAttested16Plus = true,
-                ).getOrThrow()
-            viewModel.setDiscoverEnabled(true).getOrThrow()
+                ),
+            )
+            assertIs<DiscoverToggleOutcome.Updated>(binhCore.moments.setDiscoverEnabled(true))
 
-            val initial = viewModel.refreshDiscoverFeed().getOrThrow()
+            val initial = assertIs<DiscoverFeedOutcome.Loaded>(binhCore.moments.refreshDiscoverFeed()).feedState
             assertEquals(3, initial.items.size)
             assertTrue(initial.items.all { it.targetLanguage == TargetLanguage.FR && it.isOfficialSeed })
 
             // Save 1st French seed -> independent Card created with origin MOMENT & removed via seen_moment_ids
             val firstId = initial.items[0].momentId
             val saveOut =
-                assertIs<SaveDiscoverMomentOutcome.Saved>(viewModel.saveDiscoverMomentAsCard(firstId).getOrThrow())
+                assertIs<SaveDiscoverActionOutcome.Saved>(binhCore.moments.saveDiscoverMomentAsCard(firstId))
             assertEquals(CardOrigin.MOMENT, saveOut.card.origin)
-            assertEquals(1, viewModel.savedCardCount())
+            assertEquals(1, binhCore.cards.savedCardCount())
 
             // Report 2nd French seed -> removed via seen_moment_ids
             val secondId = initial.items[1].momentId
-            viewModel.reportDiscoverMoment(secondId, MomentReportReason.OTHER).getOrThrow()
+            assertIs<MomentReportOutcome.Reported>(
+                binhCore.moments.reportDiscoverMoment(secondId, MomentReportReason.OTHER),
+            )
 
             // Server withdraws 3rd item before Binh taps Save -> EC-42 MomentGone gracefully evicts it
             val thirdId = initial.items[2].momentId
             transport.withdrawMomentAsServer(thirdId)
             val goneOut =
-                assertIs<SaveDiscoverMomentOutcome.MomentGone>(
-                    viewModel.saveDiscoverMomentAsCard(thirdId).getOrThrow(),
+                assertIs<SaveDiscoverActionOutcome.MomentGone>(
+                    binhCore.moments.saveDiscoverMomentAsCard(thirdId),
                 )
             assertEquals(thirdId, goneOut.momentId)
 
             // Refreshing now yields clean exhausted empty state — NEVER mixes English or unapproved Moments (AC-08.4)
-            val exhausted = viewModel.refreshDiscoverFeed().getOrThrow()
+            val exhausted = assertIs<DiscoverFeedOutcome.Loaded>(binhCore.moments.refreshDiscoverFeed()).feedState
             assertTrue(exhausted.items.isEmpty())
             assertNotNull(exhausted.exhaustedNoticeVi)
             assertTrue(exhausted.exhaustedNoticeVi!!.contains("FR"))
-            viewModel.close()
+            assertEquals(exhausted.exhaustedNoticeVi, binhCore.moments.state.value.discoverExhaustedNoticeVi)
+            binhCore.close()
         }
 }

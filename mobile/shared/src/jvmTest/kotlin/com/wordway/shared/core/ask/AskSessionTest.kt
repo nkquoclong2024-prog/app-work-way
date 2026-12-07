@@ -14,6 +14,7 @@ import com.wordway.shared.core.FakeClock
 import com.wordway.shared.core.Level
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.TrackMutationOutcome
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.engine.EngineAskEvent
 import com.wordway.shared.core.engine.EngineAskRequest
@@ -196,7 +197,7 @@ class AskSessionTest {
                 connectivityPort = connectivityPort,
                 sessionScope = testScope,
             )
-        core.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2, activate = true)
+        core.learner.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2, activate = true)
         return core
     }
 
@@ -217,9 +218,9 @@ class AskSessionTest {
                 }
 
             val core = createCore(this, engine = engine, cutoutPort = cutoutPort)
-            core.updateSettings(autoSave = true)
+            core.learner.setAutoSave(true)
 
-            core.askSession.attachCapturedPhoto(
+            core.ask.attachCapturedPhoto(
                 rawPhotoUri = "file:///tmp/raw-cup.jpg",
                 croppedPhotoUri = "file:///tmp/crop-cup.jpg",
             )
@@ -228,14 +229,14 @@ class AskSessionTest {
                 ObjectStickerResult(stickerUri = "file:///tmp/sticker-obj-1.png", usedOnDeviceSegmenter = true),
             )
             advanceUntilIdle()
-            assertEquals("file:///tmp/sticker-obj-1.png", core.askSession.state.value.stickerPhotoUri)
+            assertEquals("file:///tmp/sticker-obj-1.png", core.ask.state.value.stickerPhotoUri)
 
-            val turnDeferred = async { core.askSession.submitAsk(questionText = "Cái này là gì?") }
+            val turnDeferred = async { core.ask.submitAsk(questionText = "Cái này là gì?") }
             advanceUntilIdle()
-            assertIs<AskPhase.Thinking>(core.askSession.state.value.phase)
+            assertIs<AskPhase.Thinking>(core.ask.state.value.phase)
             assertEquals(
                 "espresso",
-                core.askSession.state.value.detectedObject
+                core.ask.state.value.detectedObject
                     ?.term,
             )
 
@@ -244,7 +245,7 @@ class AskSessionTest {
             val completed = assertIs<AskTurnOutcome.Completed>(outcome)
             assertNotNull(completed.autoSavedCardId)
 
-            val savedCard = requireNotNull(core.card(completed.autoSavedCardId!!))
+            val savedCard = requireNotNull(core.cards.card(completed.autoSavedCardId!!))
             // Single write directly with sticker URI (no redundant crop photo row)
             assertEquals(1, savedCard.photos.size)
             assertEquals("file:///tmp/sticker-obj-1.png", savedCard.coverPhoto?.uri)
@@ -266,22 +267,34 @@ class AskSessionTest {
                 }
 
             val core = createCore(this, engine = engine, cutoutPort = cutoutPort)
-            core.updateSettings(autoSave = true)
+            core.learner.setAutoSave(true)
 
             // Case A: AutoSave finishes first, then sticker arrives -> cover upgrades to sticker
-            core.askSession.attachCapturedPhoto(
+            core.ask.attachCapturedPhoto(
                 rawPhotoUri = "file:///tmp/raw-1.jpg",
                 croppedPhotoUri = "file:///tmp/crop-1.jpg",
             )
-            val outcome = assertIs<AskTurnOutcome.Completed>(core.askSession.submitAsk("Cái này là gì?"))
+            val outcome = assertIs<AskTurnOutcome.Completed>(core.ask.submitAsk("Cái này là gì?"))
             val cardId = requireNotNull(outcome.autoSavedCardId)
-            assertEquals("file:///tmp/crop-1.jpg", core.card(cardId)?.coverPhoto?.uri)
+            assertEquals(
+                "file:///tmp/crop-1.jpg",
+                core.cards
+                    .card(cardId)
+                    ?.coverPhoto
+                    ?.uri,
+            )
 
             cutoutPort.gateFor("file:///tmp/raw-1.jpg").complete(
                 ObjectStickerResult(stickerUri = "file:///tmp/sticker-obj-late.png", usedOnDeviceSegmenter = true),
             )
             advanceUntilIdle()
-            assertEquals("file:///tmp/sticker-obj-late.png", core.card(cardId)?.coverPhoto?.uri)
+            assertEquals(
+                "file:///tmp/sticker-obj-late.png",
+                core.cards
+                    .card(cardId)
+                    ?.coverPhoto
+                    ?.uri,
+            )
 
             // Case B: Learner pins manual crop BEFORE late sticker finishes -> late sticker is dropped
             val candidate2 = sampleCandidate(term = "croissant", sense = "bánh sừng bò")
@@ -292,23 +305,35 @@ class AskSessionTest {
                     emit(EngineAskEvent.CardCandidatesReady(req.askId, resp.responseId, listOf(candidate2)))
                 }
             val core2 = createCore(this, engine = engine2, cutoutPort = cutoutPort)
-            core2.updateSettings(autoSave = true)
-            core2.askSession.attachCapturedPhoto(
+            core2.learner.setAutoSave(true)
+            core2.ask.attachCapturedPhoto(
                 rawPhotoUri = "file:///tmp/raw-2.jpg",
                 croppedPhotoUri = "file:///tmp/crop-2.jpg",
             )
-            val outcome2 = assertIs<AskTurnOutcome.Completed>(core2.askSession.submitAsk("Bánh này là gì?"))
+            val outcome2 = assertIs<AskTurnOutcome.Completed>(core2.ask.submitAsk("Bánh này là gì?"))
             val cardId2 = requireNotNull(outcome2.autoSavedCardId)
 
-            core2.askSession.applyManualCrop("file:///tmp/manual-crop-2.jpg")
-            assertEquals("file:///tmp/manual-crop-2.jpg", core2.card(cardId2)?.coverPhoto?.uri)
+            core2.ask.applyManualCrop("file:///tmp/manual-crop-2.jpg")
+            assertEquals(
+                "file:///tmp/manual-crop-2.jpg",
+                core2.cards
+                    .card(cardId2)
+                    ?.coverPhoto
+                    ?.uri,
+            )
 
             cutoutPort.gateFor("file:///tmp/raw-2.jpg").complete(
                 ObjectStickerResult(stickerUri = "file:///tmp/sticker-obj-stale.png", usedOnDeviceSegmenter = true),
             )
             advanceUntilIdle()
-            assertNull(core2.askSession.state.value.stickerPhotoUri)
-            assertEquals("file:///tmp/manual-crop-2.jpg", core2.card(cardId2)?.coverPhoto?.uri)
+            assertNull(core2.ask.state.value.stickerPhotoUri)
+            assertEquals(
+                "file:///tmp/manual-crop-2.jpg",
+                core2.cards
+                    .card(cardId2)
+                    ?.coverPhoto
+                    ?.uri,
+            )
 
             core.close()
             core2.close()
@@ -321,22 +346,22 @@ class AskSessionTest {
             val engine = ScriptedStreamingEngine { _, _ -> }
             val core = createCore(this, engine = engine, cutoutPort = cutoutPort)
 
-            core.askSession.attachCapturedPhoto("file:///tmp/photo-A.jpg", "file:///tmp/crop-A.jpg")
-            core.askSession.attachCapturedPhoto("file:///tmp/photo-B.jpg", "file:///tmp/crop-B.jpg")
+            core.ask.attachCapturedPhoto("file:///tmp/photo-A.jpg", "file:///tmp/crop-A.jpg")
+            core.ask.attachCapturedPhoto("file:///tmp/photo-B.jpg", "file:///tmp/crop-B.jpg")
 
             cutoutPort.gateFor("file:///tmp/photo-A.jpg").complete(
                 ObjectStickerResult(stickerUri = "file:///tmp/sticker-obj-A.png", usedOnDeviceSegmenter = true),
             )
             advanceUntilIdle()
-            assertNull(core.askSession.state.value.stickerPhotoUri)
-            assertTrue(core.askSession.state.value.isStickerInFlight)
+            assertNull(core.ask.state.value.stickerPhotoUri)
+            assertTrue(core.ask.state.value.isStickerInFlight)
 
             cutoutPort.gateFor("file:///tmp/photo-B.jpg").complete(
                 ObjectStickerResult(stickerUri = "file:///tmp/sticker-obj-B.png", usedOnDeviceSegmenter = true),
             )
             advanceUntilIdle()
-            assertEquals("file:///tmp/sticker-obj-B.png", core.askSession.state.value.stickerPhotoUri)
-            assertFalse(core.askSession.state.value.isStickerInFlight)
+            assertEquals("file:///tmp/sticker-obj-B.png", core.ask.state.value.stickerPhotoUri)
+            assertFalse(core.ask.state.value.isStickerInFlight)
             core.close()
         }
 
@@ -355,23 +380,23 @@ class AskSessionTest {
                 }
 
             val core = createCore(this, engine = engine, ttsPort = ttsPort)
-            val turn1 = async { core.askSession.submitAsk("Câu hỏi 1") }
+            val turn1 = async { core.ask.submitAsk("Câu hỏi 1") }
             advanceUntilIdle()
-            assertIs<AskPhase.Thinking>(core.askSession.state.value.phase)
+            assertIs<AskPhase.Thinking>(core.ask.state.value.phase)
             assertEquals(
                 "Đang ",
-                core.askSession.state.value.segments
+                core.ask.state.value.segments
                     .single()
                     .text,
             )
 
-            core.askSession.resetToViewfinder()
+            core.ask.resetToViewfinder()
             advanceUntilIdle()
             firstGate.complete(Unit)
             val outcome1 = turn1.await()
 
             assertEquals(AskTurnOutcome.Superseded, outcome1)
-            assertIs<AskPhase.Viewfinder>(core.askSession.state.value.phase)
+            assertIs<AskPhase.Viewfinder>(core.ask.state.value.phase)
             assertTrue(engine.resetFollowUpCount >= 1)
             assertTrue(ttsPort.stopCount >= 1)
             core.close()
@@ -392,27 +417,27 @@ class AskSessionTest {
                 }
 
             val core = createCore(this, engine = engine, ttsPort = ttsPort)
-            core.saveCardCandidate(candidate = existingCandidate, photoUri = null)
+            core.cards.saveCandidate(candidate = existingCandidate, photoUri = null)
 
-            val turnOutcome = assertIs<AskTurnOutcome.Completed>(core.askSession.submitAsk("Bank là gì?"))
+            val turnOutcome = assertIs<AskTurnOutcome.Completed>(core.ask.submitAsk("Bank là gì?"))
             assertEquals(1, turnOutcome.candidates.size)
             ttsPort.speakStarted.await()
-            assertTrue(core.askSession.state.value.ttsState.isSpeaking)
+            assertTrue(core.ask.state.value.ttsState.isSpeaking)
 
             // Save while TTS is still blocked speaking segment 0 -> non-blocking duplicate dialog!
-            val saveOutcome = core.askSession.saveCandidate(newSenseCandidate)
+            val saveOutcome = core.ask.saveCandidate(newSenseCandidate)
             assertIs<CandidateSaveOutcome.DuplicateNeedsResolution>(saveOutcome)
-            assertNotNull(core.askSession.state.value.pendingDuplicate)
-            assertTrue(core.askSession.state.value.ttsState.isSpeaking)
+            assertNotNull(core.ask.state.value.pendingDuplicate)
+            assertTrue(core.ask.state.value.ttsState.isSpeaking)
 
-            val resolved = core.askSession.resolvePendingDuplicate(createSeparateSense = true)
+            val resolved = core.ask.resolvePendingDuplicate(createSeparateSense = true)
             assertIs<DuplicateResolutionOutcome.Resolved>(resolved)
-            assertNull(core.askSession.state.value.pendingDuplicate)
-            assertTrue(core.askSession.state.value.ttsState.isSpeaking)
+            assertNull(core.ask.state.value.pendingDuplicate)
+            assertTrue(core.ask.state.value.ttsState.isSpeaking)
 
             ttsPort.releaseSpeak.complete(Unit)
             advanceUntilIdle()
-            assertEquals(2, core.collection().size)
+            assertEquals(2, core.cards.collection().size)
             core.close()
         }
 
@@ -431,26 +456,25 @@ class AskSessionTest {
 
             val core = createCore(this, engine = engine)
             val jaTrack =
-                when (val res = core.createTrack(TargetLanguage.JA, Level.A1, activate = false)) {
-                    is com.wordway.shared.core.CoreResult.Success -> res.value
-                    is com.wordway.shared.core.CoreResult.Failure -> error("Unexpected failure: ${res.error}")
-                }
+                assertIs<TrackMutationOutcome.Succeeded>(
+                    core.learner.createTrack(TargetLanguage.JA, Level.A1, activate = false),
+                ).track
 
-            val startedScenario = assertIs<ScenarioStartOutcome.Started>(core.askSession.startScenario("order_coffee"))
-            val activeTurn = async { core.askSession.submitAsk("Gọi cà phê đá") }
+            val startedScenario = assertIs<ScenarioStartOutcome.Started>(core.ask.startScenario("order_coffee"))
+            val activeTurn = async { core.ask.submitAsk("Gọi cà phê đá") }
             advanceUntilIdle()
-            assertIs<AskPhase.Thinking>(core.askSession.state.value.phase)
+            assertIs<AskPhase.Thinking>(core.ask.state.value.phase)
             // F-14: Scenario turns strip photoUri
             assertNull(engine.receivedRequests.last().photoUri)
 
             // Switching Track cancels active Ask, resets engine follow-up, and abandons old ScenarioSession
-            core.switchActiveTrack(jaTrack.id)
+            core.learner.switchActiveTrack(jaTrack.id)
             advanceUntilIdle()
-            assertIs<AskPhase.Viewfinder>(core.askSession.state.value.phase)
-            assertNull(core.askSession.state.value.activeScenario)
+            assertIs<AskPhase.Viewfinder>(core.ask.state.value.phase)
+            assertNull(core.ask.state.value.activeScenario)
             assertEquals(
                 ScenarioSessionStatus.ABANDONED,
-                core.scenarioSession(startedScenario.session.id)?.status,
+                core.ask.scenarioSession(startedScenario.session.id)?.status,
             )
             assertTrue(engine.resetFollowUpCount >= 1)
             holdGate.complete(Unit)
@@ -464,16 +488,16 @@ class AskSessionTest {
                     cloudGate.await()
                 }
             val cloudCore = createCore(this, engine = cloudEngine)
-            cloudCore.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
-            cloudCore.setProcessingMode(ProcessingMode.CLOUD)
+            cloudCore.learner.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
+            cloudCore.learner.setProcessingMode(ProcessingMode.CLOUD)
 
-            val cloudTurn = async { cloudCore.askSession.submitAsk("Món này là gì?") }
+            val cloudTurn = async { cloudCore.ask.submitAsk("Món này là gì?") }
             advanceUntilIdle()
-            assertIs<AskPhase.Thinking>(cloudCore.askSession.state.value.phase)
+            assertIs<AskPhase.Thinking>(cloudCore.ask.state.value.phase)
 
-            cloudCore.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.WITHDRAWN)
+            cloudCore.learner.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.WITHDRAWN)
             advanceUntilIdle()
-            val failedPhase = assertIs<AskPhase.Failed>(cloudCore.askSession.state.value.phase)
+            val failedPhase = assertIs<AskPhase.Failed>(cloudCore.ask.state.value.phase)
             assertEquals(CoreError.CloudConsentRequired, failedPhase.error)
             cloudGate.complete(Unit)
             assertEquals(AskTurnOutcome.Superseded, cloudTurn.await())
@@ -501,28 +525,28 @@ class AskSessionTest {
                 }
 
             val core = createCore(this, engine = engine, connectivityPort = connectivity)
-            val turn = assertIs<AskTurnOutcome.Completed>(core.askSession.submitAsk("Cái này là gì?"))
+            val turn = assertIs<AskTurnOutcome.Completed>(core.ask.submitAsk("Cái này là gì?"))
             assertEquals(1, turn.candidates.size)
             assertEquals(
                 "RAM thiết bị chưa đủ cho Gemma 4 — đang dùng bản mẫu ngoại tuyến",
-                core.askSession.state.value.runtimeFallbackNoticeVi,
+                core.ask.state.value.runtimeFallbackNoticeVi,
             )
-            core.askSession.dismissRuntimeFallbackNotice()
-            assertNull(core.askSession.state.value.runtimeFallbackNoticeVi)
+            core.ask.dismissRuntimeFallbackNotice()
+            assertNull(core.ask.state.value.runtimeFallbackNoticeVi)
 
             // Offline Cloud queueing via ConnectivityPort
-            core.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
-            core.setProcessingMode(ProcessingMode.CLOUD)
+            core.learner.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
+            core.learner.setProcessingMode(ProcessingMode.CLOUD)
             connectivity.offline = true
 
-            val queuedOutcome = assertIs<AskTurnOutcome.Queued>(core.askSession.submitAsk("Hỏi khi mất mạng"))
-            assertIs<AskPhase.Queued>(core.askSession.state.value.phase)
-            assertEquals(1, core.askSession.state.value.queuedAskCount)
+            val queuedOutcome = assertIs<AskTurnOutcome.Queued>(core.ask.submitAsk("Hỏi khi mất mạng"))
+            assertIs<AskPhase.Queued>(core.ask.state.value.phase)
+            assertEquals(1, core.ask.state.value.queuedAskCount)
 
             connectivity.offline = false
-            val drained = assertIs<DrainQueuedAsksOutcome.Drained>(core.askSession.drainQueuedAsks())
+            val drained = assertIs<DrainQueuedAsksOutcome.Drained>(core.ask.drainQueuedAsks())
             assertEquals(1, drained.completedCount)
-            assertEquals(0, core.askSession.state.value.queuedAskCount)
+            assertEquals(0, core.ask.state.value.queuedAskCount)
             assertNotNull(queuedOutcome.queuedAsk.id)
             core.close()
         }

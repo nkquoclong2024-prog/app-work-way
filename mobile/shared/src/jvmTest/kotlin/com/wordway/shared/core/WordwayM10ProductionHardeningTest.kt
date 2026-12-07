@@ -151,14 +151,17 @@ class WordwayM10ProductionHardeningTest {
                     clock = FakeClock(utcMs = 1_796_600_000_000L, tzOffsetMinutes = 420),
                     engine = LocalEngine.demo(),
                 )
-            core.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
-            val availability = core.minigameAvailability(includeObjectHunt = false)
+            assertIs<TrackMutationOutcome.Succeeded>(
+                core.learner.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2),
+            )
+            val availability = core.cards.minigameAvailability(includeObjectHunt = false)
             assertTrue(availability.none { it.kind == MinigameKind.OBJECT_HUNT })
             assertEquals(MinigameKind.entries.size - 1, availability.size)
             availability.forEach { entry ->
                 val msg = entry.lockMessageVi.orEmpty()
                 assertFalse(msg.contains("Demo", ignoreCase = true), "Must not contain 'Demo': $msg")
             }
+            core.close()
         }
     }
 }

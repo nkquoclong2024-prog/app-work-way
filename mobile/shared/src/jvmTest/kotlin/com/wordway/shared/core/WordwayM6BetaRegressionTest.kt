@@ -3,6 +3,7 @@ package com.wordway.shared.core
 import com.wordway.shared.contracts.Difficulty
 import com.wordway.shared.contracts.PartOfSpeech
 import com.wordway.shared.contracts.RecallSource
+import com.wordway.shared.core.ask.AskDirectSubmissionOutcome
 import com.wordway.shared.core.cards.CardEdit
 import com.wordway.shared.core.cards.CardOrigin
 import com.wordway.shared.core.cards.ManualCardInput
@@ -19,9 +20,6 @@ import com.wordway.shared.core.moments.MomentsRawHttpRequest
 import com.wordway.shared.core.moments.MomentsRawHttpResponse
 import com.wordway.shared.core.moments.MomentsTransportFailure
 import com.wordway.shared.core.moments.MomentsTransportResult
-import com.wordway.shared.core.moments.SaveDiscoverMomentOutcome
-import com.wordway.shared.core.moments.SaveMomentOutcome
-import com.wordway.shared.core.moments.SendMomentOutcome
 import com.wordway.shared.core.moments.SquarePhotoPayload
 import com.wordway.shared.core.packs.DeviceCapabilities
 import com.wordway.shared.core.packs.PlatformOs
@@ -74,11 +72,9 @@ class WordwayM6BetaRegressionTest {
                     engine = LocalEngine.demo(),
                     momentsTransport = transport,
                 )
-            val vm = WordwayViewModel(learnerCore)
-
             // EPIC-03: DeviceTier assessment + offline core pack readiness
             val assessment =
-                vm.assessDevice(
+                learnerCore.learner.assessDevice(
                     DeviceCapabilities(
                         os = PlatformOs.ANDROID,
                         totalRamMb = 8192,
@@ -89,31 +85,39 @@ class WordwayM6BetaRegressionTest {
                     ),
                 )
             assertEquals(DeviceTier.A, assessment.tier)
-            assertEquals(ProcessingMode.OFFLINE, vm.uiState.value.processingMode)
+            assertEquals(ProcessingMode.OFFLINE, learnerCore.learner.state.value.processingMode)
 
             // EPIC-01 & EPIC-02: Track creation -> Offline Demo Ask -> Save Card -> Edit -> ManualCard -> Review -> Streak
-            vm.createTrack(TargetLanguage.EN, Level.A2)
-            friendCore.createTrack(TargetLanguage.EN, Level.A2).getOrThrow()
+            assertIs<TrackMutationOutcome.Succeeded>(learnerCore.learner.createTrack(TargetLanguage.EN, Level.A2))
+            assertIs<TrackMutationOutcome.Succeeded>(friendCore.learner.createTrack(TargetLanguage.EN, Level.A2))
 
             val askOutcome =
                 assertIs<AskSubmissionOutcome.Completed>(
-                    vm
-                        .submitAsk(
+                    assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                        learnerCore.ask.submitDirectAsk(
                             questionText = "Cái cốc này tiếng Anh gọi là gì?",
                             photoUri = "demo://cup.jpg",
-                        ).getOrThrow(),
+                        ),
+                    ).outcome,
                 )
             assertTrue(askOutcome.cardCandidates.isNotEmpty())
             val savedAiCard =
                 assertIs<SaveCardOutcome.Created>(
-                    vm.saveCardCandidate(askOutcome.cardCandidates.first(), photoUri = "demo://cup.jpg").getOrThrow(),
+                    assertIs<CardSaveOutcome.Saved>(
+                        learnerCore.cards.saveCandidate(
+                            askOutcome.cardCandidates.first(),
+                            photoUri = "demo://cup.jpg",
+                        ),
+                    ).outcome,
                 ).card
-            vm.editCard(savedAiCard.id, CardEdit(sense = "cái cốc uống nước")).getOrThrow()
+            assertIs<CardEditOutcome.Succeeded>(
+                learnerCore.cards.editCard(savedAiCard.id, CardEdit(sense = "cái cốc uống nước")),
+            )
 
             val manualCard =
                 assertIs<SaveCardOutcome.Created>(
-                    vm
-                        .createManualCard(
+                    assertIs<CardSaveOutcome.Saved>(
+                        learnerCore.cards.createManualCard(
                             ManualCardInput(
                                 term = "ticket",
                                 sense = "vé tàu",
@@ -121,85 +125,102 @@ class WordwayM6BetaRegressionTest {
                                 topicName = "travel",
                                 difficulty = Difficulty.A2,
                             ),
-                        ).getOrThrow(),
+                        ),
+                    ).outcome,
                 ).card
 
             // FSRS-5 Recall + Streak + EPIC-04 Progress + EPIC-05 Minigame + EPIC-06 WordCheck
-            vm.recordRecall(savedAiCard.id, RecallSource.REVIEW, passed = true).getOrThrow()
-            assertEquals(1, vm.streak().currentCount)
-            assertTrue(vm.progressSnapshot().savedCardsTotal >= 2)
-            val wc = vm.evaluateWordCheck(manualCard.id, "ticket").getOrThrow()
+            assertIs<RecallMutationOutcome.Recorded>(
+                learnerCore.cards.recordRecall(savedAiCard.id, RecallSource.REVIEW, passed = true),
+            )
+            assertEquals(1, learnerCore.learner.streak().currentCount)
+            assertTrue(learnerCore.cards.progressSnapshot().savedCardsTotal >= 2)
+            val wc =
+                assertIs<WordCheckMutationOutcome.Evaluated>(
+                    learnerCore.cards.evaluateWordCheck(manualCard.id, "ticket"),
+                ).outcome
             assertTrue(wc.matched)
-            val demoRound = vm.startDemoMinigameRound(MinigameKind.LISTEN_AND_PICK, maxQuestions = 3)
+            val demoRound = learnerCore.cards.startDemoMinigameRound(MinigameKind.LISTEN_AND_PICK, maxQuestions = 3)
             assertEquals(3, demoRound.questions.size)
 
             // EPIC-07: Optional 16+ Moments account, symmetric Circle, DirectMoment + Widget + Withdrawal durability
             val me =
-                vm
-                    .createMomentsAccount(
+                assertIs<MomentsAccountOutcome.Connected>(
+                    learnerCore.moments.createAccount(
                         provider = MomentAuthProvider.APPLE,
                         providerToken = "m6-learner",
                         displayName = "An",
                         dateOfBirth = "2000-05-10",
                         ageAttested16Plus = true,
-                    ).getOrThrow()
+                    ),
+                ).account
             val friend =
-                friendCore
-                    .createMomentsAccount(
+                assertIs<MomentsAccountOutcome.Connected>(
+                    friendCore.moments.createAccount(
                         provider = MomentAuthProvider.EMAIL_OTP,
                         providerToken = "m6-friend",
                         displayName = "Binh",
                         dateOfBirth = "1999-08-12",
                         ageAttested16Plus = true,
-                    ).getOrThrow()
-            val invite = vm.createFriendInvite().getOrThrow()
-            friendCore.acceptFriendInvite(invite.inviteCode).getOrThrow()
-            vm.syncCircleFriends().getOrThrow()
+                    ),
+                ).account
+            val invite = assertIs<FriendInviteOutcome.Created>(learnerCore.moments.createFriendInvite()).invite
+            assertIs<CircleFriendOutcome.Added>(friendCore.moments.acceptFriendInvite(invite.inviteCode))
+            assertIs<CircleSyncOutcome.Synced>(learnerCore.moments.syncCircleFriends())
 
             val sentDirect =
-                assertIs<SendMomentOutcome.Sent>(
-                    vm
-                        .sendDirectMoment(
-                            cardId = savedAiCard.id,
-                            photo = squarePhoto(),
-                            recipientAccountIds = listOf(requireNotNull(friend.accountId)),
-                            ttl = DirectMomentTtl.DAYS_7,
-                        ).getOrThrow(),
+                assertIs<DirectMomentSendOutcome.Sent>(
+                    learnerCore.moments.sendDirectMoment(
+                        cardId = savedAiCard.id,
+                        photo = squarePhoto(),
+                        recipientAccountIds = listOf(requireNotNull(friend.accountId)),
+                        ttl = DirectMomentTtl.DAYS_7,
+                    ),
                 ).moment
 
-            friendCore.refreshMomentsInbox().getOrThrow()
-            assertNotNull(friendCore.latestWidgetMoment())
+            assertIs<MomentsInboxOutcome.Loaded>(friendCore.moments.refreshInbox())
+            assertNotNull(friendCore.moments.latestWidgetMoment())
             val friendSaved =
-                assertIs<SaveMomentOutcome.Saved>(
-                    friendCore.saveReceivedMomentAsCard(sentDirect.momentId).getOrThrow(),
+                assertIs<SaveReceivedMomentOutcome.Saved>(
+                    friendCore.moments.saveReceivedMomentAsCard(sentDirect.momentId),
                 ).card
             assertEquals(CardOrigin.MOMENT, friendSaved.origin)
-            vm.withdrawMoment(sentDirect.momentId).getOrThrow()
-            friendCore.refreshMomentsInbox().getOrThrow()
-            assertNull(friendCore.latestWidgetMoment())
-            assertNotNull(friendCore.card(friendSaved.id))
+            assertIs<MomentsActionOutcome.Succeeded>(learnerCore.moments.withdrawMoment(sentDirect.momentId))
+            assertIs<MomentsInboxOutcome.Loaded>(friendCore.moments.refreshInbox())
+            assertNull(friendCore.moments.latestWidgetMoment())
+            assertNotNull(friendCore.cards.card(friendSaved.id))
 
             // EPIC-08: ManualCard rejected for Public, AI Card published Public, Discover opt-in & save
-            val manualPubReject = vm.publishPublicMoment(manualCard.id, squarePhoto())
-            assertIs<CoreError.ManualCardNotEligibleForDiscover>(assertIs<CoreResult.Failure>(manualPubReject).error)
+            val manualPubReject = learnerCore.moments.publishPublicMoment(manualCard.id, squarePhoto())
+            assertIs<CoreError.ManualCardNotEligibleForDiscover>(
+                assertIs<PublishPublicMomentOutcome.Failed>(manualPubReject).error,
+            )
 
-            vm.setDiscoverEnabled(true).getOrThrow()
-            val discover = vm.refreshDiscoverFeed(cursor = null, limit = 50).getOrThrow()
+            assertIs<DiscoverToggleOutcome.Updated>(learnerCore.moments.setDiscoverEnabled(true))
+            val discover =
+                assertIs<DiscoverFeedOutcome.Loaded>(
+                    learnerCore.moments.refreshDiscoverFeed(cursor = null, limit = 50),
+                ).feedState
             assertTrue(discover.items.isNotEmpty())
             val firstDisc = discover.items.first()
             val discSaved =
-                assertIs<SaveDiscoverMomentOutcome.Saved>(
-                    vm.saveDiscoverMomentAsCard(firstDisc.momentId).getOrThrow(),
+                assertIs<SaveDiscoverActionOutcome.Saved>(
+                    learnerCore.moments.saveDiscoverMomentAsCard(firstDisc.momentId),
                 ).card
             assertEquals(CardOrigin.MOMENT, discSaved.origin)
 
             // Account deletion preserves all offline Cards (F-85)
-            val cardsBeforeDelete = vm.savedCardCount()
-            assertEquals(24, vm.deleteMomentsAccount().getOrThrow())
-            assertFalse(vm.momentsAccount().isSignedIn)
-            assertEquals(cardsBeforeDelete, vm.savedCardCount())
+            val cardsBeforeDelete = learnerCore.cards.savedCardCount()
+            val deleteWindowHours =
+                assertIs<DeleteMomentsAccountOutcome.Deleted>(
+                    learnerCore.moments.deleteAccount(),
+                ).hardDeleteHours
+            assertEquals(24, deleteWindowHours)
+            assertFalse(learnerCore.moments.account().isSignedIn)
+            assertEquals(cardsBeforeDelete, learnerCore.cards.savedCardCount())
             assertNotNull(me.accountId)
-            vm.close()
+            learnerCore.close()
+            friendCore.close()
         }
 
     @Test

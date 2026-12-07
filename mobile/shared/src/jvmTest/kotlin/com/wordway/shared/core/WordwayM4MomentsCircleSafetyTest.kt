@@ -14,8 +14,6 @@ import com.wordway.shared.core.moments.InMemoryDemoMomentsTransport
 import com.wordway.shared.core.moments.MomentAuthProvider
 import com.wordway.shared.core.moments.MomentReportReason
 import com.wordway.shared.core.moments.PushTokenPlatform
-import com.wordway.shared.core.moments.SaveMomentOutcome
-import com.wordway.shared.core.moments.SendMomentOutcome
 import com.wordway.shared.core.moments.SquarePhotoPayload
 import com.wordway.shared.db.createInMemorySqlDriver
 import kotlinx.coroutines.test.runTest
@@ -70,43 +68,48 @@ class WordwayM4MomentsCircleSafetyTest {
 
             // 1 day before 16th birthday -> blocked and locked locally
             val under16 =
-                core.createMomentsAccount(
+                core.moments.createAccount(
                     provider = MomentAuthProvider.EMAIL_OTP,
                     providerToken = "young-learner-otp",
                     displayName = "Minh Teen",
                     dateOfBirth = "2010-12-06",
                     ageAttested16Plus = true,
                 )
-            val failure = assertIs<CoreResult.Failure>(under16)
+            val failure = assertIs<MomentsAccountOutcome.Failed>(under16)
             assertEquals(CoreError.MomentsAgeGateLocked, failure.error)
-            assertTrue(core.momentsAccount().ageGateLockedUnder16)
-            assertFalse(core.momentsAccount().isSignedIn)
+            assertTrue(core.moments.account().ageGateLockedUnder16)
+            assertFalse(core.moments.account().isSignedIn)
 
             // Retrying immediately with a fake older DOB stays blocked locally (F-84)
             val retryAttempt =
-                core.createMomentsAccount(
+                core.moments.createAccount(
                     provider = MomentAuthProvider.EMAIL_OTP,
                     providerToken = "young-learner-otp-2",
                     displayName = "Minh Fake",
                     dateOfBirth = "1998-01-01",
                     ageAttested16Plus = true,
                 )
-            assertEquals(CoreError.MomentsAgeGateLocked, assertIs<CoreResult.Failure>(retryAttempt).error)
+            assertEquals(CoreError.MomentsAgeGateLocked, assertIs<MomentsAccountOutcome.Failed>(retryAttempt).error)
 
             // Offline core learning continues seamlessly with zero Account required
-            val track = core.createTrack(TargetLanguage.EN, Level.A2).getOrThrow()
+            val track =
+                assertIs<TrackMutationOutcome.Succeeded>(
+                    core.learner.createTrack(TargetLanguage.EN, Level.A2),
+                ).track
             assertEquals(TargetLanguage.EN, track.targetLanguage)
             val manual =
-                core
-                    .createManualCard(
+                assertIs<CardSaveOutcome.Saved>(
+                    core.cards.createManualCard(
                         ManualCardInput(
                             term = "notebook",
                             partOfSpeech = PartOfSpeech.NOUN,
                             sense = "sổ tay",
                         ),
-                    ).getOrThrow()
+                    ),
+                ).outcome
             assertIs<SaveCardOutcome.Created>(manual)
-            assertEquals(1, core.savedCardCount())
+            assertEquals(1, core.cards.savedCardCount())
+            core.close()
         }
 
     @Test
@@ -118,30 +121,32 @@ class WordwayM4MomentsCircleSafetyTest {
 
             // Adult DOB (2003-05-15, age 23) who forgot to tick the 16+ checkbox must NOT be device-locked
             val missingCheckbox =
-                core.createMomentsAccount(
+                core.moments.createAccount(
                     provider = MomentAuthProvider.EMAIL_OTP,
                     providerToken = "minh@wordway.app",
                     displayName = "Minh",
                     dateOfBirth = "2003-05-15",
                     ageAttested16Plus = false,
                 )
-            val failure = assertIs<CoreResult.Failure>(missingCheckbox)
+            val failure = assertIs<MomentsAccountOutcome.Failed>(missingCheckbox)
             assertIs<CoreError.InvalidMomentInput>(failure.error)
-            assertFalse(core.momentsAccount().ageGateLockedUnder16)
-            assertFalse(core.momentsAccount().isSignedIn)
+            assertFalse(core.moments.account().ageGateLockedUnder16)
+            assertFalse(core.moments.account().isSignedIn)
 
             // Immediately ticking the checkbox and submitting succeeds cleanly
             val created =
-                core
-                    .createMomentsAccount(
+                assertIs<MomentsAccountOutcome.Connected>(
+                    core.moments.createAccount(
                         provider = MomentAuthProvider.EMAIL_OTP,
                         providerToken = "minh@wordway.app",
                         displayName = "Minh",
                         dateOfBirth = "2003-05-15",
                         ageAttested16Plus = true,
-                    ).getOrThrow()
+                    ),
+                ).account
             assertTrue(created.isSignedIn)
             assertFalse(created.ageGateLockedUnder16)
+            core.close()
         }
 
     @Test
@@ -153,42 +158,49 @@ class WordwayM4MomentsCircleSafetyTest {
             // Session 1: create Moments account, connect demo friend, enable Discover
             val transport1 = InMemoryDemoMomentsTransport(clock = clock)
             val core1 = WordwayCore(driver = sharedDriver, clock = clock, momentsTransport = transport1)
-            core1.createTrack(TargetLanguage.EN, Level.A2).getOrThrow()
+            assertIs<TrackMutationOutcome.Succeeded>(core1.learner.createTrack(TargetLanguage.EN, Level.A2))
             val acc1 =
-                core1
-                    .createMomentsAccount(
+                assertIs<MomentsAccountOutcome.Connected>(
+                    core1.moments.createAccount(
                         provider = MomentAuthProvider.EMAIL_OTP,
                         providerToken = "minh@wordway.app",
                         displayName = "Minh",
                         dateOfBirth = "2003-05-15",
                         ageAttested16Plus = true,
-                    ).getOrThrow()
+                    ),
+                ).account
             assertTrue(acc1.isSignedIn)
 
             // Accept built-in local demo invite so solo beta testers can exercise Circle + Widget
-            val demoFriend = core1.acceptFriendInvite(InMemoryDemoMomentsTransport.DEMO_FRIEND_INVITE_CODE).getOrThrow()
+            val demoFriend =
+                assertIs<CircleFriendOutcome.Added>(
+                    core1.moments.acceptFriendInvite(InMemoryDemoMomentsTransport.DEMO_FRIEND_INVITE_CODE),
+                ).friend
             assertTrue(demoFriend.displayName.isNotBlank())
-            val inbox1 = core1.refreshMomentsInbox().getOrThrow()
+            val inbox1 = assertIs<MomentsInboxOutcome.Loaded>(core1.moments.refreshInbox()).moments
             assertTrue(inbox1.isNotEmpty(), "Demo friend should deliver at least one sample Moment")
-            core1.setDiscoverEnabled(true).getOrThrow()
+            assertIs<DiscoverToggleOutcome.Updated>(core1.moments.setDiscoverEnabled(true))
+            core1.close()
 
             // Session 2 (simulated app restart): fresh InMemoryDemoMomentsTransport + same SQLite DB
             val transport2 = InMemoryDemoMomentsTransport(clock = clock)
             val core2 = WordwayCore(driver = sharedDriver, clock = clock, momentsTransport = transport2)
 
-            assertTrue(core2.momentsAccount().isSignedIn)
+            assertTrue(core2.moments.account().isSignedIn)
             // Every Moments action MUST succeed without 401 UNAUTHORIZED after restart!
-            val inviteAfterRestart = core2.createFriendInvite().getOrThrow()
+            val inviteAfterRestart = assertIs<FriendInviteOutcome.Created>(core2.moments.createFriendInvite()).invite
             assertTrue(inviteAfterRestart.inviteCode.isNotBlank())
-            val discoverAfterRestart = core2.refreshDiscoverFeed().getOrThrow()
+            val discoverAfterRestart =
+                assertIs<DiscoverFeedOutcome.Loaded>(core2.moments.refreshDiscoverFeed()).feedState
             assertTrue(discoverAfterRestart.items.isNotEmpty())
-            val friendsAfterRestart = core2.syncCircleFriends().getOrThrow()
+            val friendsAfterRestart = assertIs<CircleSyncOutcome.Synced>(core2.moments.syncCircleFriends()).friends
             assertEquals(1, friendsAfterRestart.size)
             assertEquals(demoFriend.accountId, friendsAfterRestart.single().accountId)
 
             // Delete account also succeeds cleanly after restart
-            core2.deleteMomentsAccount().getOrThrow()
-            assertFalse(core2.momentsAccount().isSignedIn)
+            assertIs<DeleteMomentsAccountOutcome.Deleted>(core2.moments.deleteAccount())
+            assertFalse(core2.moments.account().isSignedIn)
+            core2.close()
         }
 
     @Test
@@ -199,65 +211,70 @@ class WordwayM4MomentsCircleSafetyTest {
 
             val lanCore = WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = transport)
             val minhCore = WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = transport)
-            lanCore.createTrack(TargetLanguage.EN, Level.A2).getOrThrow()
-            minhCore.createTrack(TargetLanguage.EN, Level.A2).getOrThrow()
+            assertIs<TrackMutationOutcome.Succeeded>(lanCore.learner.createTrack(TargetLanguage.EN, Level.A2))
+            assertIs<TrackMutationOutcome.Succeeded>(minhCore.learner.createTrack(TargetLanguage.EN, Level.A2))
 
             val lanAcc =
-                lanCore
-                    .createMomentsAccount(
+                assertIs<MomentsAccountOutcome.Connected>(
+                    lanCore.moments.createAccount(
                         provider = MomentAuthProvider.EMAIL_OTP,
                         providerToken = "lan-token",
                         displayName = "Lan",
                         dateOfBirth = "2002-03-10",
                         ageAttested16Plus = true,
-                    ).getOrThrow()
+                    ),
+                ).account
             val minhAcc =
-                minhCore
-                    .createMomentsAccount(
+                assertIs<MomentsAccountOutcome.Connected>(
+                    minhCore.moments.createAccount(
                         provider = MomentAuthProvider.APPLE,
                         providerToken = "minh-token",
                         displayName = "Minh",
                         dateOfBirth = "2001-07-22",
                         ageAttested16Plus = true,
-                    ).getOrThrow()
+                    ),
+                ).account
 
-            val invite = lanCore.createFriendInvite().getOrThrow()
-            minhCore.acceptFriendInvite(invite.inviteCode).getOrThrow()
-            lanCore.syncCircleFriends().getOrThrow()
-            assertEquals(1, lanCore.circleFriends().size)
-            assertEquals(1, minhCore.circleFriends().size)
+            val invite = assertIs<FriendInviteOutcome.Created>(lanCore.moments.createFriendInvite()).invite
+            assertIs<CircleFriendOutcome.Added>(minhCore.moments.acceptFriendInvite(invite.inviteCode))
+            assertIs<CircleSyncOutcome.Synced>(lanCore.moments.syncCircleFriends())
+            assertEquals(1, lanCore.moments.circleFriends().size)
+            assertEquals(1, minhCore.moments.circleFriends().size)
 
             // Lan creates a Card and advances its Mastery locally
             val created =
                 assertIs<SaveCardOutcome.Created>(
-                    lanCore.saveCardCandidate(cardCandidate("matcha latte", "trà xanh sữa")).getOrThrow(),
+                    assertIs<CardSaveOutcome.Saved>(
+                        lanCore.cards.saveCandidate(cardCandidate("matcha latte", "trà xanh sữa")),
+                    ).outcome,
                 ).card
-            lanCore.recordRecall(created.id, RecallSource.MINIGAME, passed = true).getOrThrow()
+            assertIs<RecallMutationOutcome.Recorded>(
+                lanCore.cards.recordRecall(created.id, RecallSource.MINIGAME, passed = true),
+            )
 
             // Lan sends immutable DirectMoment to Minh
             val sent =
-                assertIs<SendMomentOutcome.Sent>(
-                    lanCore
-                        .sendDirectMoment(
-                            cardId = created.id,
-                            photo = validSquarePhoto(),
-                            recipientAccountIds = listOf(requireNotNull(minhAcc.accountId)),
-                            ttl = DirectMomentTtl.DAYS_7,
-                        ).getOrThrow(),
+                assertIs<DirectMomentSendOutcome.Sent>(
+                    lanCore.moments.sendDirectMoment(
+                        cardId = created.id,
+                        photo = validSquarePhoto(),
+                        recipientAccountIds = listOf(requireNotNull(minhAcc.accountId)),
+                        ttl = DirectMomentTtl.DAYS_7,
+                    ),
                 ).moment
 
             // Minh refreshes inbox and sees Moment on home-screen widget snapshot (F-74)
-            val inbox = minhCore.refreshMomentsInbox().getOrThrow()
+            val inbox = assertIs<MomentsInboxOutcome.Loaded>(minhCore.moments.refreshInbox()).moments
             assertEquals(1, inbox.size)
             assertEquals("matcha latte", inbox.first().term)
-            val widget = assertNotNull(minhCore.latestWidgetMoment())
+            val widget = assertNotNull(minhCore.moments.latestWidgetMoment())
             assertEquals(sent.momentId, widget.momentId)
             assertEquals("Lan", widget.senderDisplayName)
 
             // Minh saves Moment as an independent Card -> fresh NEW mastery, origin MOMENT, sourceSender set
             val savedOutcome =
-                assertIs<SaveMomentOutcome.Saved>(
-                    minhCore.saveReceivedMomentAsCard(sent.momentId).getOrThrow(),
+                assertIs<SaveReceivedMomentOutcome.Saved>(
+                    minhCore.moments.saveReceivedMomentAsCard(sent.momentId),
                 )
             assertFalse(savedOutcome.trackCreated)
             assertEquals(CardOrigin.MOMENT, savedOutcome.card.origin)
@@ -265,7 +282,7 @@ class WordwayM4MomentsCircleSafetyTest {
             assertEquals(lanAcc.accountId, savedOutcome.card.sourceSender)
 
             // Lan sees Minh in saved_by_friends (F-79)
-            val sentItems = lanCore.listSentMoments().getOrThrow()
+            val sentItems = assertIs<SentMomentsOutcome.Loaded>(lanCore.moments.listSentMoments()).items
             assertEquals(1, sentItems.first().saveCount)
             assertEquals(
                 "Minh",
@@ -277,13 +294,15 @@ class WordwayM4MomentsCircleSafetyTest {
             )
 
             // Lan withdraws the Moment -> vanishes from Minh inbox & widget; saved Card stays intact (AC-07.1)
-            lanCore.withdrawMoment(sent.momentId).getOrThrow()
-            val refreshedInbox = minhCore.refreshMomentsInbox().getOrThrow()
+            assertIs<MomentsActionOutcome.Succeeded>(lanCore.moments.withdrawMoment(sent.momentId))
+            val refreshedInbox = assertIs<MomentsInboxOutcome.Loaded>(minhCore.moments.refreshInbox()).moments
             assertTrue(refreshedInbox.isEmpty())
-            assertNull(minhCore.latestWidgetMoment())
-            val preservedCard = assertNotNull(minhCore.card(savedOutcome.card.id))
+            assertNull(minhCore.moments.latestWidgetMoment())
+            val preservedCard = assertNotNull(minhCore.cards.card(savedOutcome.card.id))
             assertEquals("matcha latte", preservedCard.term)
             assertEquals("trà xanh sữa", preservedCard.sense)
+            lanCore.close()
+            minhCore.close()
         }
 
     @Test
@@ -292,17 +311,18 @@ class WordwayM4MomentsCircleSafetyTest {
             val clock = FakeClock(utcMs = dec5th2026UtcMs)
             val transport = InMemoryDemoMomentsTransport(clock = clock)
             val minhCore = WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = transport)
-            minhCore.createTrack(TargetLanguage.EN, Level.A2).getOrThrow()
+            assertIs<TrackMutationOutcome.Succeeded>(minhCore.learner.createTrack(TargetLanguage.EN, Level.A2))
 
             val minhAcc =
-                minhCore
-                    .createMomentsAccount(
+                assertIs<MomentsAccountOutcome.Connected>(
+                    minhCore.moments.createAccount(
                         provider = MomentAuthProvider.GOOGLE,
                         providerToken = "minh-ja-token",
                         displayName = "Minh",
                         dateOfBirth = "2000-02-02",
                         ageAttested16Plus = true,
-                    ).getOrThrow()
+                    ),
+                ).account
 
             val jaMoment =
                 transport.seedFriendMoment(
@@ -313,26 +333,32 @@ class WordwayM4MomentsCircleSafetyTest {
                     sense = "mì ramen",
                     targetLanguage = TargetLanguage.JA,
                 )
-            minhCore.refreshMomentsInbox().getOrThrow()
+            assertIs<MomentsInboxOutcome.Loaded>(minhCore.moments.refreshInbox())
 
             // First attempt without createMissingTrack returns TrackRequired prompt (AC-07.3)
             val prompt =
-                assertIs<SaveMomentOutcome.TrackRequired>(
-                    minhCore.saveReceivedMomentAsCard(jaMoment.momentId, createMissingTrack = false).getOrThrow(),
+                assertIs<SaveReceivedMomentOutcome.TrackRequired>(
+                    minhCore.moments.saveReceivedMomentAsCard(jaMoment.momentId, createMissingTrack = false),
                 )
             assertEquals(TargetLanguage.JA, prompt.targetLanguage)
+            assertEquals(
+                MissingTrackRequirement(jaMoment.momentId, TargetLanguage.JA),
+                minhCore.moments.state.value.missingTrackRequirement,
+            )
 
             // Confirming with createMissingTrack = true creates the JA Track and saves the Card into it
             val saved =
-                assertIs<SaveMomentOutcome.Saved>(
-                    minhCore.saveReceivedMomentAsCard(jaMoment.momentId, createMissingTrack = true).getOrThrow(),
+                assertIs<SaveReceivedMomentOutcome.Saved>(
+                    minhCore.moments.saveReceivedMomentAsCard(jaMoment.momentId, createMissingTrack = true),
                 )
             assertTrue(saved.trackCreated)
-            assertTrue(minhCore.tracks().any { it.targetLanguage == TargetLanguage.JA })
-            val jaTrack = minhCore.tracks().first { it.targetLanguage == TargetLanguage.JA }
-            minhCore.switchActiveTrack(jaTrack.id).getOrThrow()
-            assertEquals(1, minhCore.savedCardCount())
-            assertEquals("ラーメン", minhCore.collection().first().term)
+            assertTrue(minhCore.learner.tracks().any { it.targetLanguage == TargetLanguage.JA })
+            val jaTrack = minhCore.learner.tracks().first { it.targetLanguage == TargetLanguage.JA }
+            assertIs<TrackMutationOutcome.Succeeded>(minhCore.learner.switchActiveTrack(jaTrack.id))
+            assertEquals(1, minhCore.cards.savedCardCount())
+            val jaCollection = minhCore.cards.collection()
+            assertEquals("ラーメン", jaCollection.first().term)
+            minhCore.close()
         }
 
     @Test
@@ -341,17 +367,18 @@ class WordwayM4MomentsCircleSafetyTest {
             val clock = FakeClock(utcMs = dec5th2026UtcMs)
             val transport = InMemoryDemoMomentsTransport(clock = clock)
             val minhCore = WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = transport)
-            minhCore.createTrack(TargetLanguage.EN, Level.A2).getOrThrow()
+            assertIs<TrackMutationOutcome.Succeeded>(minhCore.learner.createTrack(TargetLanguage.EN, Level.A2))
 
             val minhAcc =
-                minhCore
-                    .createMomentsAccount(
+                assertIs<MomentsAccountOutcome.Connected>(
+                    minhCore.moments.createAccount(
                         provider = MomentAuthProvider.EMAIL_OTP,
                         providerToken = "minh-block-token",
                         displayName = "Minh",
                         dateOfBirth = "1999-09-09",
                         ageAttested16Plus = true,
-                    ).getOrThrow()
+                    ),
+                ).account
 
             val senderId = "friend-tuan-009"
             val seeded =
@@ -362,36 +389,44 @@ class WordwayM4MomentsCircleSafetyTest {
                     term = "croissant",
                     sense = "bánh sừng bò",
                 )
-            minhCore.refreshMomentsInbox().getOrThrow()
-            assertNotNull(minhCore.latestWidgetMoment())
+            assertIs<MomentsInboxOutcome.Loaded>(minhCore.moments.refreshInbox())
+            assertNotNull(minhCore.moments.latestWidgetMoment())
 
             val savedCard =
-                assertIs<SaveMomentOutcome.Saved>(
-                    minhCore.saveReceivedMomentAsCard(seeded.momentId).getOrThrow(),
+                assertIs<SaveReceivedMomentOutcome.Saved>(
+                    minhCore.moments.saveReceivedMomentAsCard(seeded.momentId),
                 ).card
             assertEquals(senderId, savedCard.sourceSender)
 
             // Report Moment & register push token before blocking
-            minhCore.reportMoment(seeded.momentId, MomentReportReason.INAPPROPRIATE_IMAGE, "Off-topic").getOrThrow()
+            assertIs<MomentReportOutcome.Reported>(
+                minhCore.moments.reportMoment(seeded.momentId, MomentReportReason.INAPPROPRIATE_IMAGE, "Off-topic"),
+            )
             assertEquals(1, transport.reportCount())
-            minhCore.registerPushToken(PushTokenPlatform.ANDROID_FCM, "fcm-device-token-1234567890").getOrThrow()
+            assertIs<MomentsActionOutcome.Succeeded>(
+                minhCore.moments.registerPushToken(PushTokenPlatform.ANDROID_FCM, "fcm-device-token-1234567890"),
+            )
             assertEquals(
                 "fcm-device-token-1234567890",
                 transport.registeredPushToken(requireNotNull(minhAcc.accountId), PushTokenPlatform.ANDROID_FCM),
             )
 
             // Block Tuan -> friendship severed, cached Moments + widget cleared, saved Card kept with source_sender = null
-            val blockOutcome = minhCore.blockSender(senderId, "Tuan").getOrThrow()
+            val blockOutcome =
+                assertIs<BlockSenderActionOutcome.Blocked>(
+                    minhCore.moments.blockSender(senderId, "Tuan"),
+                ).outcome
             assertTrue(blockOutcome.friendshipSevered)
             assertEquals(1, blockOutcome.cachedMomentsRemoved)
             assertEquals(1, blockOutcome.savedCardsAnonymized)
-            assertTrue(minhCore.circleFriends().isEmpty())
-            assertTrue(minhCore.cachedInboxMoments().isEmpty())
-            assertNull(minhCore.latestWidgetMoment())
+            assertTrue(minhCore.moments.circleFriends().isEmpty())
+            assertTrue(minhCore.moments.inboxMoments().isEmpty())
+            assertNull(minhCore.moments.latestWidgetMoment())
 
-            val keptCard = assertNotNull(minhCore.card(savedCard.id))
+            val keptCard = assertNotNull(minhCore.cards.card(savedCard.id))
             assertEquals("croissant", keptCard.term)
             assertNull(keptCard.sourceSender)
+            minhCore.close()
         }
 
     @Test
@@ -400,18 +435,18 @@ class WordwayM4MomentsCircleSafetyTest {
             val clock = FakeClock(utcMs = dec5th2026UtcMs)
             val transport = InMemoryDemoMomentsTransport(clock = clock)
             val core = WordwayCore(driver = createInMemorySqlDriver(), clock = clock, momentsTransport = transport)
-            val viewModel = WordwayViewModel(core)
-            core.createTrack(TargetLanguage.EN, Level.A2).getOrThrow()
+            assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
 
             val me =
-                viewModel
-                    .createMomentsAccount(
+                assertIs<MomentsAccountOutcome.Connected>(
+                    core.moments.createAccount(
                         provider = MomentAuthProvider.EMAIL_OTP,
                         providerToken = "me-offline-token",
                         displayName = "Hoa",
                         dateOfBirth = "2000-01-01",
                         ageAttested16Plus = true,
-                    ).getOrThrow()
+                    ),
+                ).account
             val friendCore =
                 WordwayCore(
                     driver = createInMemorySqlDriver(),
@@ -419,18 +454,19 @@ class WordwayM4MomentsCircleSafetyTest {
                     momentsTransport = transport,
                 )
             val friend =
-                friendCore
-                    .createMomentsAccount(
+                assertIs<MomentsAccountOutcome.Connected>(
+                    friendCore.moments.createAccount(
                         provider = MomentAuthProvider.EMAIL_OTP,
                         providerToken = "friend-offline-token",
                         displayName = "Nam",
                         dateOfBirth = "2000-01-02",
                         ageAttested16Plus = true,
-                    ).getOrThrow()
+                    ),
+                ).account
 
-            val invite = viewModel.createFriendInvite().getOrThrow()
-            friendCore.acceptFriendInvite(invite.inviteCode).getOrThrow()
-            viewModel.syncCircleFriends().getOrThrow()
+            val invite = assertIs<FriendInviteOutcome.Created>(core.moments.createFriendInvite()).invite
+            assertIs<CircleFriendOutcome.Added>(friendCore.moments.acceptFriendInvite(invite.inviteCode))
+            assertIs<CircleSyncOutcome.Synced>(core.moments.syncCircleFriends())
 
             // Non-friend Moment is never cached or shown on widget (EC-39)
             transport.seedFriendMoment(
@@ -441,56 +477,59 @@ class WordwayM4MomentsCircleSafetyTest {
                 sense = "rác",
                 ensureFriends = false,
             )
-            viewModel.refreshMomentsInbox().getOrThrow()
-            assertTrue(viewModel.cachedInboxMoments().isEmpty())
-            assertNull(viewModel.latestWidgetMoment())
+            assertIs<MomentsInboxOutcome.Loaded>(core.moments.refreshInbox())
+            assertTrue(core.moments.inboxMoments().isEmpty())
+            assertNull(core.moments.latestWidgetMoment())
 
             val card =
                 assertIs<SaveCardOutcome.Created>(
-                    viewModel.saveCardCandidate(cardCandidate("espresso", "cà phê đậm")).getOrThrow(),
+                    assertIs<CardSaveOutcome.Saved>(
+                        core.cards.saveCandidate(cardCandidate("espresso", "cà phê đậm")),
+                    ).outcome,
                 ).card
 
             // Rejects audio MIME type and non-square photo (PRD 8.3, F-82)
             val audioReject =
-                viewModel.sendDirectMoment(
+                core.moments.sendDirectMoment(
                     cardId = card.id,
                     photo = validSquarePhoto().copy(contentType = "audio/mp4"),
                     recipientAccountIds = listOf(requireNotNull(friend.accountId)),
                 )
-            assertIs<CoreError.InvalidMomentInput>(assertIs<CoreResult.Failure>(audioReject).error)
+            assertIs<CoreError.InvalidMomentInput>(assertIs<DirectMomentSendOutcome.Failed>(audioReject).error)
 
             val nonSquareReject =
-                viewModel.sendDirectMoment(
+                core.moments.sendDirectMoment(
                     cardId = card.id,
                     photo = validSquarePhoto().copy(widthPx = 1080, heightPx = 720),
                     recipientAccountIds = listOf(requireNotNull(friend.accountId)),
                 )
-            assertIs<CoreError.InvalidMomentInput>(assertIs<CoreResult.Failure>(nonSquareReject).error)
+            assertIs<CoreError.InvalidMomentInput>(assertIs<DirectMomentSendOutcome.Failed>(nonSquareReject).error)
 
             // Offline send queues cleanly into pending_moment_outbox and drains when back online (EC-36)
             val queued =
-                assertIs<SendMomentOutcome.QueuedOffline>(
-                    viewModel
-                        .sendDirectMoment(
-                            cardId = card.id,
-                            photo = validSquarePhoto(),
-                            recipientAccountIds = listOf(requireNotNull(friend.accountId)),
-                            isOffline = true,
-                        ).getOrThrow(),
+                assertIs<DirectMomentSendOutcome.QueuedOffline>(
+                    core.moments.sendDirectMoment(
+                        cardId = card.id,
+                        photo = validSquarePhoto(),
+                        recipientAccountIds = listOf(requireNotNull(friend.accountId)),
+                        isOffline = true,
+                    ),
                 )
-            assertEquals(1, viewModel.pendingMomentSends().size)
+            assertEquals(1, core.moments.pendingSends().size)
             assertEquals(card.id, queued.pending.cardId)
 
-            val drained = viewModel.retryPendingMoments().getOrThrow()
+            val drained = assertIs<RetryPendingMomentsOutcome.Drained>(core.moments.retryPendingMoments()).result
             assertEquals(1, drained.sentCount)
             assertEquals(0, drained.remainingCount)
-            assertEquals(1, friendCore.refreshMomentsInbox().getOrThrow().size)
+            assertEquals(1, assertIs<MomentsInboxOutcome.Loaded>(friendCore.moments.refreshInbox()).moments.size)
 
             // Account deletion clears Moments state & returns 24h hard-delete window while keeping offline Cards (F-85)
-            val deleteHours = viewModel.deleteMomentsAccount().getOrThrow()
+            val deleteHours =
+                assertIs<DeleteMomentsAccountOutcome.Deleted>(core.moments.deleteAccount()).hardDeleteHours
             assertEquals(24, deleteHours)
-            assertFalse(viewModel.momentsAccount().isSignedIn)
-            assertEquals(1, viewModel.savedCardCount())
-            viewModel.close()
+            assertFalse(core.moments.account().isSignedIn)
+            assertEquals(1, core.cards.savedCardCount())
+            core.close()
+            friendCore.close()
         }
 }

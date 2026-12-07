@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,14 +38,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
-import com.wordway.shared.core.CoreError
-import com.wordway.shared.core.CoreErrorFormatter
-import com.wordway.shared.core.CoreResult
+import com.wordway.shared.core.BlockSenderActionOutcome
+import com.wordway.shared.core.CircleFriendOutcome
+import com.wordway.shared.core.DeleteMomentsAccountOutcome
+import com.wordway.shared.core.DirectMomentSendOutcome
+import com.wordway.shared.core.DiscoverFeedOutcome
+import com.wordway.shared.core.DiscoverToggleOutcome
+import com.wordway.shared.core.FriendInviteOutcome
 import com.wordway.shared.core.LanguageCode
-import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.MomentReportOutcome
+import com.wordway.shared.core.MomentsAccountOutcome
+import com.wordway.shared.core.MomentsActionOutcome
+import com.wordway.shared.core.MomentsInboxOutcome
+import com.wordway.shared.core.PublishPublicMomentOutcome
+import com.wordway.shared.core.RetryPendingMomentsOutcome
+import com.wordway.shared.core.SaveDiscoverActionOutcome
+import com.wordway.shared.core.SaveReceivedMomentOutcome
+import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
-import com.wordway.shared.core.WordwayUiState
-import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.moments.CachedMoment
 import com.wordway.shared.core.moments.CircleFriend
@@ -54,10 +65,7 @@ import com.wordway.shared.core.moments.MomentAuthProvider
 import com.wordway.shared.core.moments.MomentModerationStatus
 import com.wordway.shared.core.moments.MomentReportReason
 import com.wordway.shared.core.moments.MomentVisibility
-import com.wordway.shared.core.moments.SaveDiscoverMomentOutcome
-import com.wordway.shared.core.moments.SaveMomentOutcome
 import com.wordway.shared.core.moments.SeenMomentReason
-import com.wordway.shared.core.moments.SendMomentOutcome
 import com.wordway.shared.core.moments.SentMomentItem
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.launch
@@ -78,8 +86,7 @@ private enum class MomentsSheet {
 
 @Composable
 fun MomentsScreen(
-    uiState: WordwayUiState,
-    viewModel: WordwayViewModel,
+    core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
     privacyBlurProcessor: AndroidPrivacyBlurProcessor,
     preselectedCardId: String? = null,
@@ -88,7 +95,9 @@ fun MomentsScreen(
     onOpenPlay: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    val account = uiState.momentsAccount
+    val momentsState by core.moments.state.collectAsState()
+    val cardsState by core.cards.state.collectAsState()
+    val account = momentsState.account
     var section by remember { mutableStateOf(MomentsSection.CIRCLE) }
     var activeSheet by remember { mutableStateOf(MomentsSheet.NONE) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -103,7 +112,6 @@ fun MomentsScreen(
 
     // Feed filter + composer state
     var filterFriendId by remember { mutableStateOf<String?>(null) }
-    var latestInviteCode by remember { mutableStateOf<String?>(null) }
     var inviteCodeInput by remember { mutableStateOf("") }
     var shareVisibility by remember { mutableStateOf(MomentVisibility.DIRECT) }
     var selectedCardId by remember(preselectedCardId) { mutableStateOf(preselectedCardId) }
@@ -111,14 +119,12 @@ fun MomentsScreen(
     var selectedTtl by remember { mutableStateOf(DirectMomentTtl.DAYS_7) }
     var applyPrivacyBlur by remember { mutableStateOf(true) }
     var showAdvancedSendOptions by remember { mutableStateOf(false) }
-    var sentMoments by remember { mutableStateOf<List<SentMomentItem>>(emptyList()) }
     var safetyActionMoment by remember { mutableStateOf<CachedMoment?>(null) }
     var showDeleteAccountConfirm by remember { mutableStateOf(false) }
-    var missingTrackPrompt by remember { mutableStateOf<Pair<String, TargetLanguage>?>(null) }
 
     val eligibleCards =
-        remember(uiState.savedCardCount, uiState.activeTrack?.id, shareVisibility) {
-            viewModel.momentEligibleCards(publicOnly = shareVisibility == MomentVisibility.PUBLIC)
+        remember(cardsState.activeTrackId, cardsState.revision, shareVisibility) {
+            core.cards.momentEligibleCards(publicOnly = shareVisibility == MomentVisibility.PUBLIC)
         }
 
     // Auto-open Send sheet when deep-linked from Collection ("Gửi Moments")
@@ -141,12 +147,12 @@ fun MomentsScreen(
     }
 
     // Smart default: auto-select friend if user only has 1 friend so sending is 1-tap
-    LaunchedEffect(uiState.circleFriends) {
-        val validIds = uiState.circleFriends.map { it.accountId }.toSet()
+    LaunchedEffect(momentsState.circleFriends) {
+        val validIds = momentsState.circleFriends.map { it.accountId }.toSet()
         val pruned = selectedFriendIds.intersect(validIds)
         selectedFriendIds =
-            if (pruned.isEmpty() && uiState.circleFriends.size == 1) {
-                setOf(uiState.circleFriends.first().accountId)
+            if (pruned.isEmpty() && momentsState.circleFriends.size == 1) {
+                setOf(momentsState.circleFriends.first().accountId)
             } else {
                 pruned
             }
@@ -157,39 +163,33 @@ fun MomentsScreen(
 
     LaunchedEffect(account.isSignedIn) {
         if (account.isSignedIn) {
-            viewModel.refreshMomentsInbox()
-            val sent = viewModel.listSentMoments()
-            if (sent is CoreResult.Success) {
-                sentMoments = sent.value
-            }
-            if (account.discoverEnabled && uiState.discoverFeed.isEmpty()) {
-                viewModel.refreshDiscoverFeed()
+            core.moments.refreshInbox()
+            core.moments.listSentMoments()
+            if (account.discoverEnabled && momentsState.discoverFeed.isEmpty()) {
+                core.moments.refreshDiscoverFeed()
             }
         }
     }
 
     fun syncMoments() {
         scope.launch {
-            val inboxRes = viewModel.refreshMomentsInbox()
-            val sent = viewModel.listSentMoments()
-            if (sent is CoreResult.Success) {
-                sentMoments = sent.value
-            }
+            val inboxRes = core.moments.refreshInbox()
+            core.moments.listSentMoments()
             statusBanner =
                 when (inboxRes) {
-                    is CoreResult.Success -> "Đã đồng bộ khoảnh khắc mới nhất."
-                    is CoreResult.Failure -> formatMomentsErrorVi(inboxRes.error)
+                    is MomentsInboxOutcome.Loaded -> "Đã đồng bộ khoảnh khắc mới nhất."
+                    is MomentsInboxOutcome.Failed -> inboxRes.messageVi
                 }
         }
     }
 
     val visibleInboxMoments =
-        remember(uiState.inboxMoments, filterFriendId) {
+        remember(momentsState.inboxMoments, filterFriendId) {
             val fid = filterFriendId
             if (fid == null) {
-                uiState.inboxMoments
+                momentsState.inboxMoments
             } else {
-                uiState.inboxMoments.filter { it.senderAccountId == fid }
+                momentsState.inboxMoments.filter { it.senderAccountId == fid }
             }
         }
 
@@ -295,7 +295,7 @@ fun MomentsScreen(
                             scope.launch {
                                 when (
                                     val res =
-                                        viewModel.createMomentsAccount(
+                                        core.moments.createAccount(
                                             provider = provider,
                                             providerToken = providerToken,
                                             displayName = displayName,
@@ -303,10 +303,10 @@ fun MomentsScreen(
                                             ageAttested16Plus = attested16Plus,
                                         )
                                 ) {
-                                    is CoreResult.Success ->
-                                        statusBanner = "Đã mở Moments cho ${res.value.displayName}."
-                                    is CoreResult.Failure ->
-                                        statusBanner = formatMomentsErrorVi(res.error)
+                                    is MomentsAccountOutcome.Connected ->
+                                        statusBanner = "Đã mở Moments cho ${res.account.displayName}."
+                                    is MomentsAccountOutcome.Failed ->
+                                        statusBanner = res.messageVi
                                 }
                             }
                         },
@@ -324,18 +324,18 @@ fun MomentsScreen(
                     )
                 }
 
-                if (uiState.pendingMomentSends.isNotEmpty()) {
+                if (momentsState.pendingSends.isNotEmpty()) {
                     item {
                         WordwayNoticeBanner(
-                            text = "${uiState.pendingMomentSends.size} thẻ đang chờ gửi khi có mạng",
+                            text = "${momentsState.pendingSends.size} thẻ đang chờ gửi khi có mạng",
                             actionLabel = "Thử lại",
                             onAction = {
                                 scope.launch {
-                                    when (val res = viewModel.retryPendingMoments()) {
-                                        is CoreResult.Success ->
-                                            statusBanner = "Đã gửi lại ${res.value.sentCount} thẻ."
-                                        is CoreResult.Failure ->
-                                            statusBanner = formatMomentsErrorVi(res.error)
+                                    when (val res = core.moments.retryPendingMoments()) {
+                                        is RetryPendingMomentsOutcome.Drained ->
+                                            statusBanner = "Đã gửi lại ${res.result.sentCount} thẻ."
+                                        is RetryPendingMomentsOutcome.Failed ->
+                                            statusBanner = res.messageVi
                                     }
                                 }
                             },
@@ -347,7 +347,7 @@ fun MomentsScreen(
                     // 3. Compact horizontal friend avatar filter strip
                     item {
                         FriendFilterStrip(
-                            friends = uiState.circleFriends,
+                            friends = momentsState.circleFriends,
                             selectedFriendId = filterFriendId,
                             onSelectFriend = { filterFriendId = it },
                             onOpenFriendsSheet = { activeSheet = MomentsSheet.FRIENDS },
@@ -359,7 +359,7 @@ fun MomentsScreen(
                     if (visibleInboxMoments.isEmpty()) {
                         item {
                             MomentsEmptyFeedCard(
-                                friends = uiState.circleFriends,
+                                friends = momentsState.circleFriends,
                                 hasFilter = filterFriendId != null,
                                 hasEligibleCards = eligibleCards.isNotEmpty(),
                                 onClearFilter = { filterFriendId = null },
@@ -383,23 +383,18 @@ fun MomentsScreen(
                                     scope.launch {
                                         when (
                                             val res =
-                                                viewModel.saveReceivedMomentAsCard(
+                                                core.moments.saveReceivedMomentAsCard(
                                                     momentId = moment.momentId,
                                                     createMissingTrack = false,
                                                 )
                                         ) {
-                                            is CoreResult.Success ->
-                                                when (val outcome = res.value) {
-                                                    is SaveMomentOutcome.Saved ->
-                                                        statusBanner = "Đã lưu thẻ '${outcome.card.term}'."
-                                                    is SaveMomentOutcome.DuplicateFound ->
-                                                        statusBanner = "Thẻ đã có trong Bộ sưu tập."
-                                                    is SaveMomentOutcome.TrackRequired ->
-                                                        missingTrackPrompt =
-                                                            outcome.momentId to outcome.targetLanguage
-                                                }
-                                            is CoreResult.Failure ->
-                                                statusBanner = formatMomentsErrorVi(res.error)
+                                            is SaveReceivedMomentOutcome.Saved ->
+                                                statusBanner = "Đã lưu thẻ '${res.card.term}'."
+                                            is SaveReceivedMomentOutcome.DuplicateFound ->
+                                                statusBanner = "Thẻ đã có trong Bộ sưu tập."
+                                            is SaveReceivedMomentOutcome.TrackRequired -> Unit
+                                            is SaveReceivedMomentOutcome.Failed ->
+                                                statusBanner = res.messageVi
                                         }
                                     }
                                 },
@@ -414,25 +409,24 @@ fun MomentsScreen(
                             DiscoverOptInEmptyCard(
                                 onEnableDiscover = {
                                     scope.launch {
-                                        when (val res = viewModel.setDiscoverEnabled(true)) {
-                                            is CoreResult.Success -> {
-                                                val feedRes = viewModel.refreshDiscoverFeed()
+                                        when (val res = core.moments.setDiscoverEnabled(true)) {
+                                            is DiscoverToggleOutcome.Updated -> {
                                                 statusBanner =
-                                                    when (feedRes) {
-                                                        is CoreResult.Success ->
-                                                            "Đã bật Khám phá (${feedRes.value.items.size} thẻ)."
-                                                        is CoreResult.Failure ->
-                                                            formatMomentsErrorVi(feedRes.error)
+                                                    when (val feedRes = core.moments.refreshDiscoverFeed()) {
+                                                        is DiscoverFeedOutcome.Loaded ->
+                                                            "Đã bật Khám phá (${feedRes.feedState.items.size} thẻ)."
+                                                        is DiscoverFeedOutcome.Failed ->
+                                                            feedRes.messageVi
                                                     }
                                             }
-                                            is CoreResult.Failure ->
-                                                statusBanner = formatMomentsErrorVi(res.error)
+                                            is DiscoverToggleOutcome.Failed ->
+                                                statusBanner = res.messageVi
                                         }
                                     }
                                 },
                             )
                         }
-                    } else if (uiState.discoverFeed.isEmpty()) {
+                    } else if (momentsState.discoverFeed.isEmpty()) {
                         item {
                             WordwayCard(
                                 cornerRadius = 24.dp,
@@ -452,7 +446,7 @@ fun MomentsScreen(
                                     )
                                     WordwayText(
                                         text =
-                                            uiState.discoverExhaustedNoticeVi
+                                            momentsState.discoverExhaustedNoticeVi
                                                 ?: "Bạn đã xem hết thẻ mới hôm nay",
                                         style = WordwayDesign.typography.titleMedium,
                                         textAlign = TextAlign.Center,
@@ -465,11 +459,11 @@ fun MomentsScreen(
                                         onClick = {
                                             scope.launch {
                                                 statusBanner =
-                                                    when (val feedRes = viewModel.refreshDiscoverFeed()) {
-                                                        is CoreResult.Success ->
-                                                            "Đã tải ${feedRes.value.items.size} thẻ mới."
-                                                        is CoreResult.Failure ->
-                                                            formatMomentsErrorVi(feedRes.error)
+                                                    when (val feedRes = core.moments.refreshDiscoverFeed()) {
+                                                        is DiscoverFeedOutcome.Loaded ->
+                                                            "Đã tải ${feedRes.feedState.items.size} thẻ mới."
+                                                        is DiscoverFeedOutcome.Failed ->
+                                                            feedRes.messageVi
                                                     }
                                             }
                                         },
@@ -478,34 +472,31 @@ fun MomentsScreen(
                             }
                         }
                     } else {
-                        val topItem = uiState.discoverFeed.first()
+                        val topItem = momentsState.discoverFeed.first()
                         item(key = "discover-stack-${topItem.momentId}") {
                             DiscoverCardStack(
                                 item = topItem,
-                                remainingCount = uiState.discoverFeed.size,
+                                remainingCount = momentsState.discoverFeed.size,
                                 onSpeak = {
                                     val lang = LanguageCode.fromIsoCode(topItem.targetLanguage.isoCode)
                                     scope.launch { ttsOrchestrator.speakText(topItem.term, lang, slow = false) }
                                 },
                                 onSave = {
                                     scope.launch {
-                                        when (val res = viewModel.saveDiscoverMomentAsCard(topItem.momentId)) {
-                                            is CoreResult.Success ->
-                                                when (val out = res.value) {
-                                                    is SaveDiscoverMomentOutcome.Saved ->
-                                                        statusBanner = "Đã lưu thẻ '${out.card.term}'."
-                                                    is SaveDiscoverMomentOutcome.DuplicateFound ->
-                                                        statusBanner = "Thẻ đã có trong Bộ sưu tập."
-                                                    is SaveDiscoverMomentOutcome.MomentGone ->
-                                                        statusBanner = out.noticeVi
-                                                }
-                                            is CoreResult.Failure ->
-                                                statusBanner = formatMomentsErrorVi(res.error)
+                                        when (val res = core.moments.saveDiscoverMomentAsCard(topItem.momentId)) {
+                                            is SaveDiscoverActionOutcome.Saved ->
+                                                statusBanner = "Đã lưu thẻ '${res.card.term}'."
+                                            is SaveDiscoverActionOutcome.DuplicateFound ->
+                                                statusBanner = "Thẻ đã có trong Bộ sưu tập."
+                                            is SaveDiscoverActionOutcome.MomentGone ->
+                                                statusBanner = res.noticeVi
+                                            is SaveDiscoverActionOutcome.Failed ->
+                                                statusBanner = res.messageVi
                                         }
                                     }
                                 },
                                 onNext = {
-                                    viewModel.markDiscoverMomentSeen(
+                                    core.moments.markDiscoverMomentSeen(
                                         momentId = topItem.momentId,
                                         reason = SeenMomentReason.VIEWED,
                                     )
@@ -513,11 +504,11 @@ fun MomentsScreen(
                                 onRefresh = {
                                     scope.launch {
                                         statusBanner =
-                                            when (val feedRes = viewModel.refreshDiscoverFeed()) {
-                                                is CoreResult.Success ->
-                                                    "Đã làm mới (${feedRes.value.items.size} thẻ)."
-                                                is CoreResult.Failure ->
-                                                    formatMomentsErrorVi(feedRes.error)
+                                            when (val feedRes = core.moments.refreshDiscoverFeed()) {
+                                                is DiscoverFeedOutcome.Loaded ->
+                                                    "Đã làm mới (${feedRes.feedState.items.size} thẻ)."
+                                                is DiscoverFeedOutcome.Failed ->
+                                                    feedRes.messageVi
                                             }
                                     }
                                 },
@@ -525,15 +516,15 @@ fun MomentsScreen(
                                     scope.launch {
                                         when (
                                             val res =
-                                                viewModel.reportDiscoverMoment(
+                                                core.moments.reportDiscoverMoment(
                                                     momentId = topItem.momentId,
                                                     reason = MomentReportReason.NON_LEARNING_CONTENT,
                                                 )
                                         ) {
-                                            is CoreResult.Success ->
+                                            is MomentReportOutcome.Reported ->
                                                 statusBanner = "Đã báo cáo và ẩn thẻ khỏi Khám phá."
-                                            is CoreResult.Failure ->
-                                                statusBanner = formatMomentsErrorVi(res.error)
+                                            is MomentReportOutcome.Failed ->
+                                                statusBanner = res.messageVi
                                         }
                                     }
                                 },
@@ -576,7 +567,7 @@ fun MomentsScreen(
     if (activeSheet == MomentsSheet.SEND) {
         SendMomentSheet(
             eligibleCards = eligibleCards,
-            friends = uiState.circleFriends,
+            friends = momentsState.circleFriends,
             shareVisibility = shareVisibility,
             selectedCardId = selectedCardId,
             selectedFriendIds = selectedFriendIds,
@@ -627,49 +618,46 @@ fun MomentsScreen(
                             ""
                         }
                     if (shareVisibility == MomentVisibility.PUBLIC) {
-                        when (val res = viewModel.publishPublicMoment(cardId, blurResult.payload)) {
-                            is CoreResult.Success -> {
+                        when (val res = core.moments.publishPublicMoment(cardId, blurResult.payload)) {
+                            is PublishPublicMomentOutcome.Published -> {
                                 statusBanner =
-                                    when (res.value.moderationStatus) {
+                                    when (res.moment.moderationStatus) {
                                         MomentModerationStatus.APPROVED ->
                                             "Đã đăng thẻ lên Khám phá$blurSummary."
                                         MomentModerationStatus.PENDING ->
                                             "Thẻ đang chờ kiểm duyệt tự động$blurSummary."
                                         MomentModerationStatus.REJECTED,
                                         MomentModerationStatus.HIDDEN,
-                                        -> "Chưa được duyệt: ${res.value.rejectionReason ?: ""}"
+                                        -> "Chưa được duyệt: ${res.moment.rejectionReason ?: ""}"
                                     }
-                                val sent = viewModel.listSentMoments()
-                                if (sent is CoreResult.Success) sentMoments = sent.value
+                                core.moments.listSentMoments()
                                 activeSheet = MomentsSheet.NONE
                             }
-                            is CoreResult.Failure ->
-                                statusBanner = formatMomentsErrorVi(res.error)
+                            is PublishPublicMomentOutcome.Failed ->
+                                statusBanner = res.messageVi
                         }
                     } else {
                         when (
                             val res =
-                                viewModel.sendDirectMoment(
+                                core.moments.sendDirectMoment(
                                     cardId = cardId,
                                     photo = blurResult.payload,
                                     recipientAccountIds = selectedFriendIds.toList(),
                                     ttl = selectedTtl,
                                 )
                         ) {
-                            is CoreResult.Success -> {
-                                statusBanner =
-                                    when (res.value) {
-                                        is SendMomentOutcome.Sent ->
-                                            "Đã gửi thẻ tới bạn thân$blurSummary."
-                                        is SendMomentOutcome.QueuedOffline ->
-                                            "Đang ngoại tuyến. Thẻ sẽ tự gửi khi có mạng."
-                                    }
-                                val sent = viewModel.listSentMoments()
-                                if (sent is CoreResult.Success) sentMoments = sent.value
+                            is DirectMomentSendOutcome.Sent -> {
+                                statusBanner = "Đã gửi thẻ tới bạn thân$blurSummary."
+                                core.moments.listSentMoments()
                                 activeSheet = MomentsSheet.NONE
                             }
-                            is CoreResult.Failure ->
-                                statusBanner = formatMomentsErrorVi(res.error)
+                            is DirectMomentSendOutcome.QueuedOffline -> {
+                                statusBanner = "Đang ngoại tuyến. Thẻ sẽ tự gửi khi có mạng."
+                                core.moments.listSentMoments()
+                                activeSheet = MomentsSheet.NONE
+                            }
+                            is DirectMomentSendOutcome.Failed ->
+                                statusBanner = res.messageVi
                         }
                     }
                 }
@@ -682,45 +670,44 @@ fun MomentsScreen(
         CircleFriendsSheet(
             circleCount = account.circleCount,
             circleLimit = account.circleLimit,
-            friends = uiState.circleFriends,
-            latestInviteCode = latestInviteCode,
+            friends = momentsState.circleFriends,
+            latestInviteCode = momentsState.latestInvite?.inviteCode,
             inviteCodeInput = inviteCodeInput,
             onInviteInputChange = { inviteCodeInput = it },
             onCreateInvite = {
                 scope.launch {
-                    when (val res = viewModel.createFriendInvite()) {
-                        is CoreResult.Success -> {
-                            latestInviteCode = res.value.inviteCode
-                            statusBanner = "Mã mời của bạn: ${res.value.inviteCode}"
+                    when (val res = core.moments.createFriendInvite()) {
+                        is FriendInviteOutcome.Created -> {
+                            statusBanner = "Mã mời của bạn: ${res.invite.inviteCode}"
                         }
-                        is CoreResult.Failure ->
-                            statusBanner = formatMomentsErrorVi(res.error)
+                        is FriendInviteOutcome.Failed ->
+                            statusBanner = res.messageVi
                     }
                 }
             },
             onAcceptInvite = {
                 scope.launch {
-                    when (val res = viewModel.acceptFriendInvite(inviteCodeInput)) {
-                        is CoreResult.Success -> {
+                    when (val res = core.moments.acceptFriendInvite(inviteCodeInput)) {
+                        is CircleFriendOutcome.Added -> {
                             inviteCodeInput = ""
-                            selectedFriendIds = selectedFriendIds + res.value.accountId
-                            viewModel.refreshMomentsInbox()
-                            statusBanner = "Đã kết bạn 2 chiều với ${res.value.displayName}."
+                            selectedFriendIds = selectedFriendIds + res.friend.accountId
+                            core.moments.refreshInbox()
+                            statusBanner = "Đã kết bạn 2 chiều với ${res.friend.displayName}."
                         }
-                        is CoreResult.Failure ->
-                            statusBanner = formatMomentsErrorVi(res.error)
+                        is CircleFriendOutcome.Failed ->
+                            statusBanner = res.messageVi
                     }
                 }
             },
             onRemoveFriend = { friend ->
                 scope.launch {
-                    when (val res = viewModel.removeCircleFriend(friend.accountId)) {
-                        is CoreResult.Success -> {
+                    when (val res = core.moments.removeCircleFriend(friend.accountId)) {
+                        is MomentsActionOutcome.Succeeded -> {
                             selectedFriendIds = selectedFriendIds - friend.accountId
                             statusBanner = "Đã hủy kết bạn với ${friend.displayName}."
                         }
-                        is CoreResult.Failure ->
-                            statusBanner = formatMomentsErrorVi(res.error)
+                        is MomentsActionOutcome.Failed ->
+                            statusBanner = res.messageVi
                     }
                 }
             },
@@ -735,34 +722,33 @@ fun MomentsScreen(
             circleCount = account.circleCount,
             circleLimit = account.circleLimit,
             discoverEnabled = account.discoverEnabled,
-            sentMoments = sentMoments,
+            sentMoments = momentsState.sentMoments,
             onToggleDiscover = { enabled ->
                 scope.launch {
-                    when (val res = viewModel.setDiscoverEnabled(enabled)) {
-                        is CoreResult.Success -> {
-                            if (res.value) {
-                                viewModel.refreshDiscoverFeed()
+                    when (val res = core.moments.setDiscoverEnabled(enabled)) {
+                        is DiscoverToggleOutcome.Updated -> {
+                            if (res.enabled) {
+                                core.moments.refreshDiscoverFeed()
                                 statusBanner = "Đã bật Khám phá cộng đồng."
                             } else {
                                 statusBanner = "Đã tắt Khám phá cộng đồng."
                             }
                         }
-                        is CoreResult.Failure ->
-                            statusBanner = formatMomentsErrorVi(res.error)
+                        is DiscoverToggleOutcome.Failed ->
+                            statusBanner = res.messageVi
                     }
                 }
             },
             onSync = { syncMoments() },
             onWithdrawMoment = { momentId ->
                 scope.launch {
-                    when (val res = viewModel.withdrawMoment(momentId)) {
-                        is CoreResult.Success -> {
-                            val refreshed = viewModel.listSentMoments()
-                            if (refreshed is CoreResult.Success) sentMoments = refreshed.value
+                    when (val res = core.moments.withdrawMoment(momentId)) {
+                        is MomentsActionOutcome.Succeeded -> {
+                            core.moments.listSentMoments()
                             statusBanner = "Đã thu hồi thẻ đã gửi."
                         }
-                        is CoreResult.Failure ->
-                            statusBanner = formatMomentsErrorVi(res.error)
+                        is MomentsActionOutcome.Failed ->
+                            statusBanner = res.messageVi
                     }
                 }
             },
@@ -794,13 +780,13 @@ fun MomentsScreen(
                     scope.launch {
                         when (
                             val res =
-                                viewModel.reportMoment(
+                                core.moments.reportMoment(
                                     momentId = mId,
                                     reason = MomentReportReason.NON_LEARNING_CONTENT,
                                 )
                         ) {
-                            is CoreResult.Success -> statusBanner = "Đã gửi báo cáo."
-                            is CoreResult.Failure -> statusBanner = formatMomentsErrorVi(res.error)
+                            is MomentReportOutcome.Reported -> statusBanner = "Đã gửi báo cáo."
+                            is MomentReportOutcome.Failed -> statusBanner = res.messageVi
                         }
                     }
                 },
@@ -813,12 +799,12 @@ fun MomentsScreen(
                         val name = target.senderDisplayName
                         safetyActionMoment = null
                         scope.launch {
-                            when (val res = viewModel.blockSender(senderId, name)) {
-                                is CoreResult.Success ->
+                            when (val res = core.moments.blockSender(senderId, name)) {
+                                is BlockSenderActionOutcome.Blocked ->
                                     statusBanner =
-                                        "Đã chặn $name và ẩn danh ${res.value.savedCardsAnonymized} thẻ đã lưu."
-                                is CoreResult.Failure ->
-                                    statusBanner = formatMomentsErrorVi(res.error)
+                                        "Đã chặn $name và ẩn danh ${res.outcome.savedCardsAnonymized} thẻ đã lưu."
+                                is BlockSenderActionOutcome.Failed ->
+                                    statusBanner = res.messageVi
                             }
                         }
                     },
@@ -837,16 +823,15 @@ fun MomentsScreen(
             onConfirm = {
                 showDeleteAccountConfirm = false
                 scope.launch {
-                    when (val res = viewModel.deleteMomentsAccount()) {
-                        is CoreResult.Success -> {
-                            sentMoments = emptyList()
+                    when (val res = core.moments.deleteAccount()) {
+                        is DeleteMomentsAccountOutcome.Deleted -> {
                             selectedFriendIds = emptySet()
                             filterFriendId = null
                             statusBanner =
                                 "Đã xóa hồ sơ Moments. Bộ thẻ học ngoại tuyến của bạn vẫn giữ nguyên."
                         }
-                        is CoreResult.Failure ->
-                            statusBanner = formatMomentsErrorVi(res.error)
+                        is DeleteMomentsAccountOutcome.Failed ->
+                            statusBanner = res.messageVi
                     }
                 }
             },
@@ -864,23 +849,30 @@ fun MomentsScreen(
         }
     }
 
-    missingTrackPrompt?.let { (momentId, missingLang) ->
-        val missingLangName = WordwayDisplayLabels.targetLanguageNameVi(missingLang)
+    momentsState.missingTrackRequirement?.let { req ->
+        val missingLangName = WordwayDisplayLabels.targetLanguageNameVi(req.targetLanguage)
         WordwayDialog(
             title = "Thêm $missingLangName?",
-            onDismissRequest = { missingTrackPrompt = null },
+            onDismissRequest = { core.moments.dismissMissingTrackRequirement() },
             confirmText = "Thêm & lưu",
             confirmTone = WordwayButtonTone.SUCCESS,
             onConfirm = {
-                missingTrackPrompt = null
+                core.moments.dismissMissingTrackRequirement()
                 scope.launch {
-                    when (val res = viewModel.saveReceivedMomentAsCard(momentId, createMissingTrack = true)) {
-                        is CoreResult.Success ->
-                            if (res.value is SaveMomentOutcome.Saved) {
-                                statusBanner = "Đã thêm $missingLangName và lưu thẻ."
-                            }
-                        is CoreResult.Failure ->
-                            statusBanner = formatMomentsErrorVi(res.error)
+                    when (
+                        val res =
+                            core.moments.saveReceivedMomentAsCard(
+                                req.momentId,
+                                createMissingTrack = true,
+                            )
+                    ) {
+                        is SaveReceivedMomentOutcome.Saved ->
+                            statusBanner = "Đã thêm $missingLangName và lưu thẻ."
+                        is SaveReceivedMomentOutcome.DuplicateFound ->
+                            statusBanner = "Thẻ đã có trong Bộ sưu tập."
+                        is SaveReceivedMomentOutcome.TrackRequired -> Unit
+                        is SaveReceivedMomentOutcome.Failed ->
+                            statusBanner = res.messageVi
                     }
                 }
             },
@@ -1974,5 +1966,3 @@ private fun DiscoverCardStack(
         }
     }
 }
-
-private fun formatMomentsErrorVi(error: CoreError): String = CoreErrorFormatter.formatVi(error)

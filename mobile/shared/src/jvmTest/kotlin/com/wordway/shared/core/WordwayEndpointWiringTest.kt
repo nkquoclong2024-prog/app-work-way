@@ -11,6 +11,8 @@ import com.wordway.shared.contracts.PronunciationAssessment
 import com.wordway.shared.contracts.Response
 import com.wordway.shared.contracts.ResponseSegment
 import com.wordway.shared.contracts.WordAssessment
+import com.wordway.shared.core.ask.AskDirectSubmissionOutcome
+import com.wordway.shared.core.ask.PronunciationAssessOutcome
 import com.wordway.shared.core.engine.AppAttestationProvider
 import com.wordway.shared.core.engine.AskSubmissionOutcome
 import com.wordway.shared.core.engine.CloudEngine
@@ -138,32 +140,33 @@ class WordwayEndpointWiringTest {
                         engine = wiring.engine,
                         momentsTransport = wiring.momentsTransport,
                     )
-                val vm = WordwayViewModel(core)
-                vm.createTrack(TargetLanguage.EN, Level.A2)
+                assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
 
                 // Offline-first default works out of the box without any backend server.
-                assertEquals(ProcessingMode.OFFLINE, vm.uiState.value.processingMode)
-                val askOutcome =
-                    assertIs<AskSubmissionOutcome.Completed>(
-                        vm
-                            .submitAsk(
-                                questionText = "Cái cốc này tiếng Anh là gì?",
-                                photoUri = "demo://photos/cup.jpg",
-                            ).getOrThrow(),
-                    )
+                assertEquals(ProcessingMode.OFFLINE, core.learner.state.value.processingMode)
+                val askSubmission =
+                    assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                        core.ask.submitDirectAsk(
+                            questionText = "Cái cốc này tiếng Anh là gì?",
+                            photoUri = "demo://photos/cup.jpg",
+                        ),
+                    ).outcome
+                val askOutcome = assertIs<AskSubmissionOutcome.Completed>(askSubmission)
                 assertEquals(ProcessingMode.OFFLINE, askOutcome.response.processingMode)
 
                 // Demo Moments transport works out of the box without any backend server.
                 val account =
-                    vm
-                        .createMomentsAccount(
+                    assertIs<MomentsAccountOutcome.Connected>(
+                        core.moments.createAccount(
                             provider = MomentAuthProvider.EMAIL_OTP,
                             providerToken = "demo@wordway.app",
                             displayName = "Minh",
                             dateOfBirth = "2000-01-15",
                             ageAttested16Plus = true,
-                        ).getOrThrow()
+                        ),
+                    ).account
                 assertTrue(account.isSignedIn)
+                core.close()
             }
         }
 
@@ -324,31 +327,32 @@ class WordwayEndpointWiringTest {
                         engine = wiring.engine,
                         momentsTransport = wiring.momentsTransport,
                     )
-                val vm = WordwayViewModel(core)
-                vm.createTrack(TargetLanguage.EN, Level.A2)
+                assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
 
                 // Default ProcessingMode stays OFFLINE -> zero Cloud HTTP calls!
                 val offlineResult =
                     assertIs<AskSubmissionOutcome.Completed>(
-                        vm
-                            .submitAsk(
+                        assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                            core.ask.submitDirectAsk(
                                 questionText = "Cái cốc này là gì?",
                                 photoUri = "demo://photos/cup.jpg",
-                            ).getOrThrow(),
+                            ),
+                        ).outcome,
                     )
                 assertEquals(ProcessingMode.OFFLINE, offlineResult.response.processingMode)
                 assertTrue(cloudRequests.isEmpty())
 
                 // Opt into Cloud Mode -> HybridEngine routes to CloudEngine hitting /api/cloud/v1/asks.
-                vm.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
-                vm.selectProcessingMode(ProcessingMode.CLOUD)
+                core.learner.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
+                assertIs<LearnerMutationOutcome.Succeeded>(core.learner.setProcessingMode(ProcessingMode.CLOUD))
                 val cloudResult =
                     assertIs<AskSubmissionOutcome.Completed>(
-                        vm
-                            .submitAsk(
+                        assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                            core.ask.submitDirectAsk(
                                 questionText = "Cốc sứ tiếng Anh là gì?",
                                 photoUri = "file:///tmp/mug.jpg",
-                            ).getOrThrow(),
+                            ),
+                        ).outcome,
                     )
                 assertEquals(ProcessingMode.CLOUD, cloudResult.response.processingMode)
                 assertEquals(1, cloudRequests.size)
@@ -364,12 +368,13 @@ class WordwayEndpointWiringTest {
                 )
 
                 // Cloud PAM and Cancel requests also attach X-Attestation-Platform!
-                vm
-                    .assessPronunciation(
+                assertIs<PronunciationAssessOutcome.Assessed>(
+                    core.ask.assessPronunciation(
                         referenceTerm = "mug",
                         audioUri = "file:///tmp/mug.wav",
                         processingMode = ProcessingMode.CLOUD,
-                    ).getOrThrow()
+                    ),
+                )
                 wiring.cloudEngine?.cancelAsk("ask-cancel-check")
                 assertEquals(3, cloudRequests.size)
                 assertTrue(
@@ -379,20 +384,22 @@ class WordwayEndpointWiringTest {
 
                 // Moments uses HttpMomentsTransport hitting https://moments.wordway.app/api/moments/v1/accounts.
                 val account =
-                    vm
-                        .createMomentsAccount(
+                    assertIs<MomentsAccountOutcome.Connected>(
+                        core.moments.createAccount(
                             provider = MomentAuthProvider.APPLE,
                             providerToken = "apple-id-token",
                             displayName = "Lan",
                             dateOfBirth = "1998-06-20",
                             ageAttested16Plus = true,
-                        ).getOrThrow()
+                        ),
+                    ).account
                 assertEquals("acc_live_1", account.accountId)
                 assertEquals(1, momentsRequests.size)
                 assertEquals(
                     "https://moments.wordway.app/api/moments/v1/accounts",
                     momentsRequests.single().url,
                 )
+                core.close()
             }
         }
 
@@ -502,20 +509,20 @@ class WordwayEndpointWiringTest {
                         engine = LocalEngine.demo(),
                         momentsTransport = transport,
                     )
-                val vm = WordwayViewModel(core)
-                vm.createTrack(TargetLanguage.EN, Level.A2)
-                vm
-                    .createMomentsAccount(
+                assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
+                assertIs<MomentsAccountOutcome.Connected>(
+                    core.moments.createAccount(
                         provider = MomentAuthProvider.EMAIL_OTP,
                         providerToken = "lan@wordway.app",
                         displayName = "Lan",
                         dateOfBirth = "1998-06-20",
                         ageAttested16Plus = true,
-                    ).getOrThrow()
+                    ),
+                )
 
                 val savedOutcome =
-                    vm
-                        .saveCardCandidate(
+                    assertIs<CardSaveOutcome.Saved>(
+                        core.cards.saveCandidate(
                             candidate =
                                 CardCandidate(
                                     term = "espresso",
@@ -531,7 +538,8 @@ class WordwayEndpointWiringTest {
                                     confidence = 0.95,
                                 ),
                             photoUri = "file:///tmp/blurred.jpg",
-                        ).getOrThrow()
+                        ),
+                    ).outcome
                 val cardId =
                     when (savedOutcome) {
                         is com.wordway.shared.core.cards.SaveCardOutcome.Created -> savedOutcome.card.id
@@ -553,7 +561,9 @@ class WordwayEndpointWiringTest {
                     )
 
                 sequence.clear()
-                vm.publishPublicMoment(cardId = cardId, photo = photoPayload).getOrThrow()
+                assertIs<PublishPublicMomentOutcome.Published>(
+                    core.moments.publishPublicMoment(cardId = cardId, photo = photoPayload),
+                )
 
                 assertEquals(
                     listOf(
@@ -574,7 +584,9 @@ class WordwayEndpointWiringTest {
                 sequence.clear()
                 capturedPutUrl = null
                 nextUploadUrl = "local://moments/acc_1/p1.jpg"
-                vm.publishPublicMoment(cardId = cardId, photo = photoPayload).getOrThrow()
+                assertIs<PublishPublicMomentOutcome.Published>(
+                    core.moments.publishPublicMoment(cardId = cardId, photo = photoPayload),
+                )
                 assertEquals(
                     listOf(
                         "POST https://moments.wordway.app/api/moments/v1/media/uploads",
@@ -587,7 +599,9 @@ class WordwayEndpointWiringTest {
                 sequence.clear()
                 capturedPutUrl = null
                 nextUploadUrl = "demo://moments/acc_1/p1.jpg"
-                vm.publishPublicMoment(cardId = cardId, photo = photoPayload).getOrThrow()
+                assertIs<PublishPublicMomentOutcome.Published>(
+                    core.moments.publishPublicMoment(cardId = cardId, photo = photoPayload),
+                )
                 assertEquals(
                     listOf(
                         "POST https://moments.wordway.app/api/moments/v1/media/uploads",
@@ -601,8 +615,8 @@ class WordwayEndpointWiringTest {
                 sequence.clear()
                 nextUploadUrl = "https://r2.wordway.app/wordway-media/moments/acc_1/p1.jpg?X-Amz-Signature=expired"
                 nextPutStatusCode = 403
-                val failedUpload = vm.publishPublicMoment(cardId = cardId, photo = photoPayload)
-                assertIs<CoreResult.Failure>(failedUpload)
+                val failedUpload = core.moments.publishPublicMoment(cardId = cardId, photo = photoPayload)
+                assertIs<PublishPublicMomentOutcome.Failed>(failedUpload)
                 assertEquals(
                     listOf(
                         "POST https://moments.wordway.app/api/moments/v1/media/uploads",
@@ -610,6 +624,7 @@ class WordwayEndpointWiringTest {
                     ),
                     sequence,
                 )
+                core.close()
             }
         }
 }

@@ -20,8 +20,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,15 +35,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wordway.shared.contracts.Mastery
-import com.wordway.shared.core.CoreErrorFormatter
-import com.wordway.shared.core.CoreResult
+import com.wordway.shared.core.CardDeleteOutcome
+import com.wordway.shared.core.CardSaveOutcome
 import com.wordway.shared.core.LanguageCode
-import com.wordway.shared.core.WordwayUiState
-import com.wordway.shared.core.WordwayViewModel
+import com.wordway.shared.core.TripMutationOutcome
+import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.CardCompleteness
 import com.wordway.shared.core.cards.CollectionFilter
 import com.wordway.shared.core.cards.ManualCardInput
+import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -51,8 +52,7 @@ import java.time.LocalDate
 
 @Composable
 fun CollectionScreen(
-    uiState: WordwayUiState,
-    viewModel: WordwayViewModel,
+    core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
     pendingCreateCard: Boolean = false,
     onConsumePendingCreateCard: () -> Unit = {},
@@ -63,6 +63,8 @@ fun CollectionScreen(
     onOpenCamera: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val learnerState by core.learner.state.collectAsState()
+    val cardsState by core.cards.state.collectAsState()
     var searchQuery by remember { mutableStateOf("") }
     var selectedMastery by remember { mutableStateOf<Mastery?>(null) }
     var onlyIncomplete by remember { mutableStateOf(false) }
@@ -72,7 +74,6 @@ fun CollectionScreen(
     var detailCard by remember { mutableStateOf<Card?>(null) }
     var pendingDeleteCard by remember { mutableStateOf<Card?>(null) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
-    var refreshNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(pendingCreateCard) {
         if (pendingCreateCard) {
@@ -93,10 +94,10 @@ fun CollectionScreen(
         }
     }
 
-    val activeTrip = uiState.activeTrip
+    val activeTrip = cardsState.activeTrip
     val allTrackCards =
-        remember(uiState.savedCardCount, uiState.activeTrack?.id, refreshNonce) {
-            viewModel.collection(CollectionFilter())
+        remember(cardsState.activeTrackId, cardsState.revision) {
+            core.cards.collection(CollectionFilter())
         }
     val hasIncompleteCards = remember(allTrackCards) { allTrackCards.any { it.isIncomplete } }
 
@@ -107,8 +108,8 @@ fun CollectionScreen(
             completeness = if (onlyIncomplete) CardCompleteness.INCOMPLETE else null,
         )
     val filteredByFacets =
-        remember(uiState.savedCardCount, uiState.activeTrack?.id, filter, refreshNonce) {
-            viewModel.collection(filter)
+        remember(cardsState.activeTrackId, cardsState.revision, filter) {
+            core.cards.collection(filter)
         }
     val cards =
         remember(filteredByFacets, searchQuery) {
@@ -132,7 +133,7 @@ fun CollectionScreen(
         slow: Boolean = false,
     ) {
         val lang =
-            uiState.activeTrack?.targetLanguage?.isoCode?.let {
+            learnerState.activeTrack?.targetLanguage?.isoCode?.let {
                 LanguageCode.fromIsoCode(it)
             } ?: LanguageCode.EN
         scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
@@ -154,7 +155,7 @@ fun CollectionScreen(
                 }
             }
 
-            if (uiState.savedCardCount == 0) {
+            if (cardsState.savedCardCount == 0) {
                 item {
                     WordwayCard(
                         cornerRadius = 26.dp,
@@ -211,10 +212,10 @@ fun CollectionScreen(
                     }
                 }
             } else {
-                if (uiState.dueReviewCount > 0) {
+                if (cardsState.dueReviewCount > 0) {
                     item {
                         DueReviewNudgeBanner(
-                            dueCount = uiState.dueReviewCount,
+                            dueCount = cardsState.dueReviewCount,
                             onStartReview = onStartReview,
                         )
                     }
@@ -356,13 +357,12 @@ fun CollectionScreen(
             confirmText = "Xóa thẻ",
             confirmTone = WordwayButtonTone.DANGER,
             onConfirm = {
-                when (val res = viewModel.deleteCard(card.id)) {
-                    is CoreResult.Success -> {
+                when (val res = core.cards.deleteCard(card.id)) {
+                    is CardDeleteOutcome.Deleted -> {
                         statusNotice = "Đã xóa thẻ '${card.term}'."
-                        refreshNonce += 1
                     }
-                    is CoreResult.Failure -> {
-                        statusNotice = CoreErrorFormatter.formatVi(res.error)
+                    is CardDeleteOutcome.Failed -> {
+                        statusNotice = res.messageVi
                     }
                 }
                 pendingDeleteCard = null
@@ -409,7 +409,7 @@ fun CollectionScreen(
                             val cleanTerm = term.trim()
                             when (
                                 val res =
-                                    viewModel.createManualCard(
+                                    core.cards.createManualCard(
                                         ManualCardInput(
                                             term = cleanTerm,
                                             sense = sense.trim(),
@@ -417,13 +417,20 @@ fun CollectionScreen(
                                         ),
                                     )
                             ) {
-                                is CoreResult.Success -> {
-                                    statusNotice = "Đã thêm thẻ '$cleanTerm'."
-                                    refreshNonce += 1
+                                is CardSaveOutcome.Saved -> {
+                                    statusNotice =
+                                        when (res.outcome) {
+                                            is SaveCardOutcome.DuplicateMatch ->
+                                                "Từ '$cleanTerm' đã có trong Bộ thẻ với nghĩa khác."
+                                            is SaveCardOutcome.AutoMerged,
+                                            is SaveCardOutcome.MergedIntoExisting,
+                                            -> "Đã cập nhật thẻ '$cleanTerm'."
+                                            is SaveCardOutcome.Created -> "Đã thêm thẻ '$cleanTerm'."
+                                        }
                                     showManualDialog = false
                                 }
-                                is CoreResult.Failure -> {
-                                    statusNotice = CoreErrorFormatter.formatVi(res.error)
+                                is CardSaveOutcome.Failed -> {
+                                    statusNotice = res.messageVi
                                     showManualDialog = false
                                 }
                             }
@@ -469,7 +476,7 @@ fun CollectionScreen(
 
     if (showTripDialog) {
         val todayIso = remember { LocalDate.now().toString() }
-        val trips = remember(refreshNonce, activeTrip?.id) { viewModel.trips() }
+        val trips = remember(cardsState.activeTrackId, cardsState.revision) { core.cards.trips() }
         var name by remember { mutableStateOf("") }
         var startDate by remember { mutableStateOf(todayIso) }
         WordwayBottomSheet(
@@ -497,19 +504,18 @@ fun CollectionScreen(
                         onClick = {
                             when (
                                 val res =
-                                    viewModel.createTrip(
+                                    core.cards.createTrip(
                                         name = name.trim(),
                                         startDate = startDate.trim(),
                                         activate = true,
                                     )
                             ) {
-                                is CoreResult.Success -> {
-                                    statusNotice = "Đã bật chuyến đi '${res.value.name}'."
-                                    refreshNonce += 1
+                                is TripMutationOutcome.Succeeded -> {
+                                    statusNotice = "Đã bật chuyến đi '${res.trip.name}'."
                                     showTripDialog = false
                                 }
-                                is CoreResult.Failure -> {
-                                    statusNotice = CoreErrorFormatter.formatVi(res.error)
+                                is TripMutationOutcome.Failed -> {
+                                    statusNotice = res.messageVi
                                 }
                             }
                         },
@@ -554,9 +560,14 @@ fun CollectionScreen(
                             text = if (isCurrent) "Tắt" else "Bật",
                             selected = isCurrent,
                             onClick = {
-                                viewModel.setTripActive(trip.id, !isCurrent)
-                                if (isCurrent) filterByActiveTrip = false
-                                refreshNonce += 1
+                                when (val res = core.cards.setTripActive(trip.id, !isCurrent)) {
+                                    is TripMutationOutcome.Succeeded -> {
+                                        if (isCurrent) filterByActiveTrip = false
+                                    }
+                                    is TripMutationOutcome.Failed -> {
+                                        statusNotice = res.messageVi
+                                    }
+                                }
                             },
                         )
                     }

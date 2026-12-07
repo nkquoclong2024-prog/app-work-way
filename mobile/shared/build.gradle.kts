@@ -91,6 +91,12 @@ skie {
     // SKIE runs during Apple framework generation on macOS with Xcode;
     // disabling on non-macOS hosts keeps Linux CI JVM checks clean.
     isEnabled.set(System.getProperty("os.name").lowercase().contains("mac"))
+    features {
+        group {
+            co.touchlab.skie.configuration.DefaultArgumentInterop
+                .Enabled(true)
+        }
+    }
 }
 
 tasks.named("jvmTest") {

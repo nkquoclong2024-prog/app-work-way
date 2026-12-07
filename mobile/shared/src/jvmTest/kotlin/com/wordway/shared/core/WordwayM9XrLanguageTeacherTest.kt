@@ -31,21 +31,24 @@ class WordwayM9XrLanguageTeacherTest {
         val driver = createInMemorySqlDriver()
 
         val core1 = WordwayCore(driver = driver, clock = clock)
-        val vm1 = WordwayViewModel(core1)
-        assertEquals(Persona.BUDDY, vm1.uiState.value.learner.persona)
+        assertEquals(Persona.BUDDY, core1.learner.state.value.learner.persona)
 
-        vm1.createTrack(targetLanguage = TargetLanguage.EN, level = Level.B1)
-        vm1.setPersona(Persona.TRAVELER)
-        assertEquals(Persona.TRAVELER, vm1.uiState.value.learner.persona)
+        assertIs<TrackMutationOutcome.Succeeded>(
+            core1.learner.createTrack(targetLanguage = TargetLanguage.EN, level = Level.B1),
+        )
+        core1.learner.setPersona(Persona.TRAVELER)
+        assertEquals(Persona.TRAVELER, core1.learner.state.value.learner.persona)
         assertEquals(
             Level.B1,
-            vm1.uiState.value.activeTrack
+            core1.learner.state.value.activeTrack
                 ?.level,
         )
+        core1.close()
 
         // Simulated restart with same SQLite driver preserves Persona
         val core2 = WordwayCore(driver = driver, clock = clock)
-        assertEquals(Persona.TRAVELER, core2.learner().persona)
+        assertEquals(Persona.TRAVELER, core2.learner.current().persona)
+        core2.close()
 
         val buddyPrompt =
             LiteRtBilingualPromptCodec.buildAskPrompt(
@@ -116,7 +119,6 @@ class WordwayM9XrLanguageTeacherTest {
     fun `multi-core catalog supports Gemma 4 E2B and E4B with single active selection and benchmark calibration`() {
         val clock = FakeClock(utcMs = baseUtcMs)
         val core = WordwayCore(driver = createInMemorySqlDriver(), clock = clock)
-        val vm = WordwayViewModel(core)
 
         val e2b = ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
         val e4b = ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID)
@@ -128,29 +130,29 @@ class WordwayM9XrLanguageTeacherTest {
         assertTrue(e4b.sizeBytes > e2b.sizeBytes)
 
         // Default active core pack is E2B
-        assertEquals(ModelPackCatalog.CORE_OFFLINE_PACK_ID, vm.uiState.value.learner.activeCorePackId)
+        assertEquals(ModelPackCatalog.CORE_OFFLINE_PACK_ID, core.learner.state.value.learner.activeCorePackId)
 
         // Cannot select E4B before it is installed
-        val selectUninstalled = vm.selectActiveCorePack(ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID)
-        assertIs<CoreResult.Failure>(selectUninstalled)
+        val selectUninstalled = core.modelPacks.selectActiveCorePack(ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID)
+        assertIs<CorePackActivationOutcome.Failed>(selectUninstalled)
 
         // Install both E2B and E4B -> switch active core pack to E4B
         val freeBytes = 10L * 1024L * 1024L * 1024L
-        vm.startModelPackDownload(e2b.id, freeBytes).getOrThrow()
-        vm.completeModelPackDownload(e2b.id, e2b.checksumSha256).getOrThrow()
-        vm.startModelPackDownload(e4b.id, freeBytes).getOrThrow()
-        vm.completeModelPackDownload(e4b.id, e4b.checksumSha256).getOrThrow()
+        assertIs<ModelPackMutationOutcome.Succeeded>(core.modelPacks.startDownload(e2b.id, freeBytes))
+        assertIs<ModelPackMutationOutcome.Succeeded>(core.modelPacks.completeDownload(e2b.id, e2b.checksumSha256))
+        assertIs<ModelPackMutationOutcome.Succeeded>(core.modelPacks.startDownload(e4b.id, freeBytes))
+        assertIs<ModelPackMutationOutcome.Succeeded>(core.modelPacks.completeDownload(e4b.id, e4b.checksumSha256))
 
-        vm.selectActiveCorePack(e4b.id).getOrThrow()
-        assertEquals(e4b.id, vm.uiState.value.learner.activeCorePackId)
-        assertEquals(e4b.id, vm.activeCoreModelPackDescriptor()?.id)
+        assertIs<CorePackActivationOutcome.Activated>(core.modelPacks.selectActiveCorePack(e4b.id))
+        assertEquals(e4b.id, core.learner.state.value.learner.activeCorePackId)
+        assertEquals(e4b.id, core.modelPacks.activeCoreDescriptor()?.id)
 
         // Removing active E4B automatically falls back to installed E2B
-        vm.removeModelPack(e4b.id).getOrThrow()
-        assertEquals(e2b.id, vm.uiState.value.learner.activeCorePackId)
+        assertIs<ModelPackRemoveOutcome.Removed>(core.modelPacks.removePack(e4b.id))
+        assertEquals(e2b.id, core.learner.state.value.learner.activeCorePackId)
 
         // Recording real LiteRT-LM benchmark persists metrics & calibrates Tier-B recommendation
-        vm.assessDevice(
+        core.learner.assessDevice(
             DeviceCapabilities(
                 os = PlatformOs.ANDROID,
                 totalRamMb = 6144,
@@ -160,8 +162,8 @@ class WordwayM9XrLanguageTeacherTest {
                 osMajorVersion = 33,
             ),
         )
-        assertEquals(DeviceTier.B, vm.uiState.value.learner.deviceTier)
-        assertEquals(ProcessingMode.OFFLINE, vm.uiState.value.recommendedProcessingMode)
+        assertEquals(DeviceTier.B, core.learner.state.value.learner.deviceTier)
+        assertEquals(ProcessingMode.OFFLINE, core.learner.state.value.recommendedProcessingMode)
 
         val slowMetrics =
             OfflineBenchmarkMetrics(
@@ -173,12 +175,13 @@ class WordwayM9XrLanguageTeacherTest {
                 ramUsedMb = 2900,
                 recordedAtUtcMs = baseUtcMs + 1000L,
             )
-        vm.recordOfflineBenchmark(slowMetrics)
-        assertEquals(slowMetrics, vm.uiState.value.learner.lastBenchmark)
-        assertEquals(false, vm.uiState.value.learner.offlineBenchmarkPassed)
-        assertEquals(ProcessingMode.CLOUD, vm.uiState.value.recommendedProcessingMode)
+        core.learner.recordOfflineBenchmark(slowMetrics)
+        assertEquals(slowMetrics, core.learner.state.value.learner.lastBenchmark)
+        assertEquals(false, core.learner.state.value.learner.offlineBenchmarkPassed)
+        assertEquals(ProcessingMode.CLOUD, core.learner.state.value.recommendedProcessingMode)
         // Learner's chosen ProcessingMode is NEVER overridden automatically
-        assertEquals(ProcessingMode.OFFLINE, vm.uiState.value.processingMode)
+        assertEquals(ProcessingMode.OFFLINE, core.learner.state.value.processingMode)
+        core.close()
     }
 
     @Test
@@ -186,54 +189,58 @@ class WordwayM9XrLanguageTeacherTest {
         val clock = FakeClock(utcMs = baseUtcMs)
         val driver = createInMemorySqlDriver()
         val core = WordwayCore(driver = driver, clock = clock)
-        val vm = WordwayViewModel(core)
 
-        vm.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
+        assertIs<TrackMutationOutcome.Succeeded>(
+            core.learner.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2),
+        )
         val created =
             assertIs<SaveCardOutcome.Created>(
-                vm
-                    .createManualCard(
+                assertIs<CardSaveOutcome.Saved>(
+                    core.cards.createManualCard(
                         ManualCardInput(
                             term = "ceramic mug",
                             partOfSpeech = PartOfSpeech.NOUN,
                             sense = "cốc sứ có quai",
                         ),
-                    ).getOrThrow(),
+                    ),
+                ).outcome,
             ).card
 
         // Even with only 1 saved card, ARCADE_BLITZ is immediately playable (filling distractors with demo cards)
-        val avail = vm.minigameAvailability().first { it.kind == MinigameKind.ARCADE_BLITZ }
+        val avail = core.cards.minigameAvailability().first { it.kind == MinigameKind.ARCADE_BLITZ }
         assertTrue(avail.isAvailable)
 
-        val round = assertNotNull(vm.startArcadeBlitzRound(maxQuestions = 8))
+        val round = assertNotNull(core.cards.startArcadeBlitzRound(maxQuestions = 8))
         assertEquals(MinigameKind.ARCADE_BLITZ, round.kind)
         assertTrue(round.questions.isNotEmpty())
         assertTrue(round.questions.all { it.choices.size == 4 })
 
         val realQuestion = round.questions.first { it.targetCardId == created.id }
         assertFalse(realQuestion.isDemoRound)
-        val realOutcome = vm.submitMinigameAnswer(realQuestion, correct = true)
+        val realOutcome = core.cards.submitMinigameAnswer(realQuestion, correct = true)
         assertTrue(realOutcome.recallRecorded)
-        assertEquals(1, core.recallsForCard(created.id).size)
+        assertEquals(1, core.cards.recallsForCard(created.id).size)
 
         val demoQuestion = round.questions.firstOrNull { it.isDemoRound }
         assertNotNull(demoQuestion)
-        val demoOutcome = vm.submitMinigameAnswer(demoQuestion, correct = true)
+        val demoOutcome = core.cards.submitMinigameAnswer(demoQuestion, correct = true)
         assertFalse(demoOutcome.recallRecorded)
 
         // Track best score updates monotonically and persists across restart
         assertEquals(
             0,
-            vm.uiState.value.activeTrack
+            core.learner.state.value.activeTrack
                 ?.arcadeBestScore,
         )
-        val best1 = vm.recordArcadeBlitzScore(score = 180).getOrThrow()
+        val best1 = assertIs<ArcadeScoreOutcome.Recorded>(core.cards.recordArcadeBlitzScore(score = 180)).bestScore
         assertEquals(180, best1)
-        val best2 = vm.recordArcadeBlitzScore(score = 120).getOrThrow()
+        val best2 = assertIs<ArcadeScoreOutcome.Recorded>(core.cards.recordArcadeBlitzScore(score = 120)).bestScore
         assertEquals(180, best2)
+        core.close()
 
         val coreReloaded = WordwayCore(driver = driver, clock = clock)
-        assertEquals(180, coreReloaded.activeTrack()?.arcadeBestScore)
+        assertEquals(180, coreReloaded.learner.activeTrack()?.arcadeBestScore)
+        coreReloaded.close()
     }
 
     @Test
@@ -307,17 +314,18 @@ class WordwayM9XrLanguageTeacherTest {
 
         // Boot WordwayCore directly against upgraded DB
         val core = WordwayCore(driver = driver, clock = FakeClock(utcMs = baseUtcMs))
-        assertEquals("learner-1", core.learner().id)
-        assertEquals(Persona.BUDDY, core.learner().persona)
-        assertEquals(ModelPackCatalog.CORE_OFFLINE_PACK_ID, core.learner().activeCorePackId)
-        assertTrue(core.isOfflineCoreReady())
-        assertEquals(0, core.activeTrack()?.arcadeBestScore)
-        assertEquals(TargetLanguage.EN, core.activeTrack()?.targetLanguage)
+        assertEquals("learner-1", core.learner.current().id)
+        assertEquals(Persona.BUDDY, core.learner.current().persona)
+        assertEquals(ModelPackCatalog.CORE_OFFLINE_PACK_ID, core.learner.current().activeCorePackId)
+        assertTrue(core.modelPacks.isOfflineCoreReady())
+        assertEquals(0, core.learner.activeTrack()?.arcadeBestScore)
+        assertEquals(TargetLanguage.EN, core.learner.activeTrack()?.targetLanguage)
 
         // Verify mutations work on migrated tables
-        core.setPersona(Persona.COACH)
-        assertEquals(Persona.COACH, core.learner().persona)
-        core.recordArcadeBlitzScore(240).getOrThrow()
-        assertEquals(240, core.activeTrack()?.arcadeBestScore)
+        core.learner.setPersona(Persona.COACH)
+        assertEquals(Persona.COACH, core.learner.current().persona)
+        assertIs<ArcadeScoreOutcome.Recorded>(core.cards.recordArcadeBlitzScore(240))
+        assertEquals(240, core.learner.activeTrack()?.arcadeBestScore)
+        core.close()
     }
 }

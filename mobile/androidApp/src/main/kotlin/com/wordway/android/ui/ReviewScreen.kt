@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,11 +43,12 @@ import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.shared.contracts.Band
 import com.wordway.shared.contracts.PhonemeAssessment
 import com.wordway.shared.contracts.RecallSource
-import com.wordway.shared.core.CoreErrorFormatter
-import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.LanguageCode
-import com.wordway.shared.core.WordwayUiState
-import com.wordway.shared.core.WordwayViewModel
+import com.wordway.shared.core.NextPhotoOutcome
+import com.wordway.shared.core.PronunciationEvaluationOutcome
+import com.wordway.shared.core.RecallMutationOutcome
+import com.wordway.shared.core.WordCheckMutationOutcome
+import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.cards.CardPhoto
 import com.wordway.shared.core.speech.PronunciationCapability
 import com.wordway.shared.core.speech.PronunciationFeedback
@@ -58,8 +60,7 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun ReviewScreen(
-    uiState: WordwayUiState,
-    viewModel: WordwayViewModel,
+    core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
     audioRecorder: AndroidAudioRecorder,
     onOpenCamera: () -> Unit = {},
@@ -67,7 +68,8 @@ fun ReviewScreen(
     onOpenPlay: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    var refreshNonce by remember { mutableIntStateOf(0) }
+    val learnerState by core.learner.state.collectAsState()
+    val cardsState by core.cards.state.collectAsState()
     var reviewedInSession by remember { mutableIntStateOf(0) }
     var revealed by remember { mutableStateOf(false) }
     var showOfflineWordCheck by remember { mutableStateOf(false) }
@@ -91,13 +93,13 @@ fun ReviewScreen(
     ) {
         when (
             val res =
-                viewModel.evaluateCardPronunciation(
+                core.cards.evaluateCardPronunciation(
                     cardId = cardId,
                     audioUri = audioUri,
                 )
         ) {
-            is CoreResult.Success -> {
-                when (val fb = res.value) {
+            is PronunciationEvaluationOutcome.Evaluated -> {
+                when (val fb = res.feedback) {
                     is PronunciationFeedback.BandEvaluated -> {
                         pronunciationBandFeedback = fb
                         pronunciationNotice = null
@@ -124,9 +126,9 @@ fun ReviewScreen(
                     }
                 }
             }
-            is CoreResult.Failure -> {
+            is PronunciationEvaluationOutcome.Failed -> {
                 pronunciationBandFeedback = null
-                pronunciationNotice = CoreErrorFormatter.formatVi(res.error)
+                pronunciationNotice = res.messageVi
             }
         }
     }
@@ -191,14 +193,11 @@ fun ReviewScreen(
             }
         }
 
-    val pronunciationCapability =
-        remember(uiState.activeTrack?.targetLanguage, uiState.processingMode, uiState.modelPacks) {
-            viewModel.pronunciationCapability()
-        }
+    val pronunciationCapability = cardsState.pronunciationCapability
 
     val queue =
-        remember(uiState.dueReviewCount, uiState.activeTrack?.id, refreshNonce) {
-            viewModel.reviewQueue()
+        remember(cardsState.activeTrackId, cardsState.revision) {
+            core.cards.reviewQueue()
         }
     val currentCard = queue.firstOrNull()
     val totalInSession = (reviewedInSession + queue.size).coerceAtLeast(1)
@@ -211,9 +210,9 @@ fun ReviewScreen(
         pronunciationNotice = null
         activePhotoCue =
             currentCard?.let { card ->
-                when (val photoRes = viewModel.nextReviewPhoto(card.id)) {
-                    is CoreResult.Success -> photoRes.value
-                    is CoreResult.Failure -> card.coverPhoto
+                when (val photoRes = core.cards.nextReviewPhoto(card.id)) {
+                    is NextPhotoOutcome.Resolved -> photoRes.photo
+                    is NextPhotoOutcome.Failed -> card.coverPhoto
                 }
             }
     }
@@ -225,7 +224,7 @@ fun ReviewScreen(
         slow: Boolean,
     ) {
         val lang =
-            uiState.activeTrack?.targetLanguage?.isoCode?.let {
+            learnerState.activeTrack?.targetLanguage?.isoCode?.let {
                 LanguageCode.fromIsoCode(it)
             } ?: LanguageCode.EN
         scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
@@ -248,7 +247,7 @@ fun ReviewScreen(
                     }
                 }
                 item {
-                    if (uiState.savedCardCount == 0) {
+                    if (cardsState.savedCardCount == 0) {
                         // Honest empty state when learner has no cards yet
                         WordwayCard(
                             cornerRadius = 26.dp,
@@ -695,22 +694,21 @@ fun ReviewScreen(
                                                 onClick = {
                                                     when (
                                                         val wc =
-                                                            viewModel.evaluateWordCheck(
+                                                            core.cards.evaluateWordCheck(
                                                                 currentCard.id,
                                                                 spokenWordCheck,
                                                             )
                                                     ) {
-                                                        is CoreResult.Success -> {
+                                                        is WordCheckMutationOutcome.Evaluated -> {
                                                             pronunciationNotice =
-                                                                if (wc.value.matched) {
+                                                                if (wc.outcome.matched) {
                                                                     "Khớp từ '${currentCard.term}'!"
                                                                 } else {
                                                                     "Chưa khớp '${currentCard.term}', thử đọc lại nhé."
                                                                 }
-                                                            refreshNonce += 1
                                                         }
-                                                        is CoreResult.Failure -> {
-                                                            pronunciationNotice = CoreErrorFormatter.formatVi(wc.error)
+                                                        is WordCheckMutationOutcome.Failed -> {
+                                                            pronunciationNotice = wc.messageVi
                                                         }
                                                     }
                                                 },
@@ -756,13 +754,21 @@ fun ReviewScreen(
                                 text = "Chưa nhớ",
                                 icon = WordwayIconGlyph.REFRESH,
                                 onClick = {
-                                    viewModel.recordRecall(
-                                        cardId = currentCard.id,
-                                        source = RecallSource.REVIEW,
-                                        passed = false,
-                                    )
-                                    reviewedInSession += 1
-                                    refreshNonce += 1
+                                    when (
+                                        val res =
+                                            core.cards.recordRecall(
+                                                cardId = currentCard.id,
+                                                source = RecallSource.REVIEW,
+                                                passed = false,
+                                            )
+                                    ) {
+                                        is RecallMutationOutcome.Recorded -> {
+                                            reviewedInSession += 1
+                                        }
+                                        is RecallMutationOutcome.Failed -> {
+                                            pronunciationNotice = res.messageVi
+                                        }
+                                    }
                                 },
                                 lipColor = WordwayColors.DangerPrimary,
                                 borderColor = WordwayColors.DangerPrimary.copy(alpha = 0.65f),
@@ -773,14 +779,22 @@ fun ReviewScreen(
                                 text = "Nhớ rồi",
                                 icon = WordwayIconGlyph.CHECK,
                                 onClick = {
-                                    viewModel.recordRecall(
-                                        cardId = currentCard.id,
-                                        source = RecallSource.REVIEW,
-                                        passed = true,
-                                    )
-                                    celebrationNonce += 1
-                                    reviewedInSession += 1
-                                    refreshNonce += 1
+                                    when (
+                                        val res =
+                                            core.cards.recordRecall(
+                                                cardId = currentCard.id,
+                                                source = RecallSource.REVIEW,
+                                                passed = true,
+                                            )
+                                    ) {
+                                        is RecallMutationOutcome.Recorded -> {
+                                            celebrationNonce += 1
+                                            reviewedInSession += 1
+                                        }
+                                        is RecallMutationOutcome.Failed -> {
+                                            pronunciationNotice = res.messageVi
+                                        }
+                                    }
                                 },
                                 tone = WordwayButtonTone.SUCCESS,
                                 modifier = Modifier.weight(1f),

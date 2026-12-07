@@ -11,6 +11,10 @@ import com.wordway.shared.contracts.PronunciationAssessment
 import com.wordway.shared.contracts.Response
 import com.wordway.shared.contracts.ResponseSegment
 import com.wordway.shared.contracts.WordAssessment
+import com.wordway.shared.core.ask.AskDirectSubmissionOutcome
+import com.wordway.shared.core.ask.DeleteQueuedAskOutcome
+import com.wordway.shared.core.ask.PronunciationAssessOutcome
+import com.wordway.shared.core.ask.ScenarioSessionOutcome
 import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.core.engine.AppAttestationProvider
 import com.wordway.shared.core.engine.AskStreamEvent
@@ -195,44 +199,50 @@ class WordwayCloudHybridAndScenariosTest {
                     )
                 val hybrid = HybridEngine(localEngine = LocalEngine.demo(), cloudEngine = cloudEngine)
                 val core = WordwayCore(driver = it, clock = clock, engine = hybrid)
-                val vm = WordwayViewModel(core)
-                vm.createTrack(TargetLanguage.JA, Level.A1)
+                assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.JA, Level.A1))
 
                 // 1. Offline Scenario turn (AC-01.4) succeeds with ZERO Cloud calls and no photo required.
-                val scenarioSession = vm.startScenarioSession("order_restaurant").getOrThrow()
+                val scenarioSession =
+                    assertIs<ScenarioSessionOutcome.Updated>(
+                        core.ask.startScenarioSession("order_restaurant"),
+                    ).session
                 val offlineScenarioOutcome =
                     assertIs<AskSubmissionOutcome.Completed>(
-                        vm
-                            .submitAsk(
+                        assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                            core.ask.submitDirectAsk(
                                 questionText = "Đặt món ăn tại nhà hàng",
                                 photoUri = null,
                                 scenarioId = scenarioSession.id,
                                 processingMode = ProcessingMode.OFFLINE,
-                            ).getOrThrow(),
+                            ),
+                        ).outcome,
                     )
                 assertTrue(transport.askRequests.isEmpty())
                 assertEquals(1, offlineScenarioOutcome.cardCandidates.size)
                 assertEquals("おすすめは何ですか", offlineScenarioOutcome.cardCandidates.single().canonicalTerm)
                 assertIs<SaveCardOutcome.Created>(
-                    vm.saveCardCandidate(offlineScenarioOutcome.cardCandidates.single()).getOrThrow(),
+                    assertIs<CardSaveOutcome.Saved>(
+                        core.cards.saveCandidate(offlineScenarioOutcome.cardCandidates.single()),
+                    ).outcome,
                 )
 
                 // 2. AC-03.1: Cloud without consent fails before CloudEngine runs.
-                assertEquals(
-                    CoreResult.Failure(CoreError.CloudConsentRequired),
-                    vm.submitAsk(
-                        questionText = "Trà tiếng Nhật là gì?",
-                        processingMode = ProcessingMode.CLOUD,
-                    ),
-                )
+                val noConsent =
+                    assertIs<AskDirectSubmissionOutcome.Failed>(
+                        core.ask.submitDirectAsk(
+                            questionText = "Trà tiếng Nhật là gì?",
+                            processingMode = ProcessingMode.CLOUD,
+                        ),
+                    )
+                assertEquals(CoreError.CloudConsentRequired, noConsent.error)
                 assertTrue(transport.askRequests.isEmpty())
 
                 // 3. Grant Cloud consent -> Cloud SSE ask streams headers + re-uploads photo on follow-up (ADR-0003).
-                vm.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
-                vm.selectProcessingMode(ProcessingMode.CLOUD)
+                core.learner.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
+                assertIs<LearnerMutationOutcome.Succeeded>(core.learner.setProcessingMode(ProcessingMode.CLOUD))
 
                 val events =
-                    vm
+                    core.ask
                         .streamAsk(
                             questionText = "Cốc trà này là gì?",
                             photoUri = "file:///photos/tea.webp",
@@ -258,18 +268,21 @@ class WordwayCloudHybridAndScenariosTest {
                 assertEquals("file:///photos/tea.webp", firstCloudReq.photoUri)
 
                 // Follow-up turn without new photo re-sends original photo + bounded session_context (ADR-0003).
-                vm.submitAsk(questionText = "Còn ấm trà bên cạnh?", photoUri = null).getOrThrow()
+                assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                    core.ask.submitDirectAsk(questionText = "Còn ấm trà bên cạnh?", photoUri = null),
+                )
                 val followUpReq = transport.askRequests.last()
                 assertEquals("file:///photos/tea.webp", followUpReq.photoUri)
                 assertNotNull(followUpReq.fields["session_context"])
 
                 // Scenario turn in Cloud Mode NEVER sends photo (F-14).
-                vm
-                    .submitAsk(
+                assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                    core.ask.submitDirectAsk(
                         questionText = "Cho tôi gọi thêm trà",
                         photoUri = "file:///photos/ignored.webp",
                         scenarioId = scenarioSession.id,
-                    ).getOrThrow()
+                    ),
+                )
                 assertNull(transport.askRequests.last().photoUri)
 
                 // 4. EC-23 (426 Upgrade Required) & EC-25 (429 Quota) & Attestation failure (403) map cleanly.
@@ -283,7 +296,9 @@ class WordwayCloudHybridAndScenariosTest {
                 }
                 val upgradeErr =
                     assertIs<CoreError.EngineRequestFailed>(
-                        assertIs<CoreResult.Failure>(vm.submitAsk(questionText = "Old app")).error,
+                        assertIs<AskDirectSubmissionOutcome.Failed>(
+                            core.ask.submitDirectAsk(questionText = "Old app"),
+                        ).error,
                     )
                 val unsupported = assertIs<EngineFailure.ApiVersionUnsupported>(upgradeErr.failure)
                 assertEquals("1.2.0", unsupported.minSupportedAppVersion)
@@ -293,7 +308,9 @@ class WordwayCloudHybridAndScenariosTest {
                 attestationToken = null
                 val attestErr =
                     assertIs<CoreError.EngineRequestFailed>(
-                        assertIs<CoreResult.Failure>(vm.submitAsk(questionText = "No attest")).error,
+                        assertIs<AskDirectSubmissionOutcome.Failed>(
+                            core.ask.submitDirectAsk(questionText = "No attest"),
+                        ).error,
                     )
                 assertIs<EngineFailure.AttestationFailed>(attestErr.failure)
                 assertEquals(countBeforeMissingAttest, transport.askRequests.size)
@@ -310,20 +327,23 @@ class WordwayCloudHybridAndScenariosTest {
                 }
                 val queued =
                     assertIs<AskSubmissionOutcome.Queued>(
-                        vm.submitAsk(questionText = "Queued during outage").getOrThrow(),
+                        assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                            core.ask.submitDirectAsk(questionText = "Queued during outage"),
+                        ).outcome,
                     )
-                assertEquals(1, vm.uiState.value.queuedAskCount)
-                vm.deleteQueuedAsk(queued.queuedAsk.id)
-                assertEquals(0, vm.uiState.value.queuedAskCount)
+                assertEquals(1, core.ask.state.value.queuedAskCount)
+                assertIs<DeleteQueuedAskOutcome.Deleted>(core.ask.deleteQueuedAsk(queued.queuedAsk.id))
+                assertEquals(0, core.ask.state.value.queuedAskCount)
 
                 // Cloud PAM endpoint succeeds with valid attestation.
                 val pam =
-                    vm
-                        .assessPronunciation(
+                    assertIs<PronunciationAssessOutcome.Assessed>(
+                        core.ask.assessPronunciation(
                             referenceTerm = "cup",
                             audioUri = "file:///audio/cup.wav",
                             processingMode = ProcessingMode.CLOUD,
-                        ).getOrThrow()
+                        ),
+                    ).assessment
                 assertEquals(Band.GOOD, pam.band)
                 assertEquals(1, transport.pamRequests.size)
 
@@ -343,14 +363,14 @@ class WordwayCloudHybridAndScenariosTest {
                 }
                 val inFlightJob =
                     async {
-                        vm.streamAsk(questionText = "In-flight Cloud ask").collect { ev ->
+                        core.ask.streamAsk(questionText = "In-flight Cloud ask").collect { ev ->
                             if (ev is AskStreamEvent.Segment) {
                                 seg0Received.complete(ev.askId)
                             }
                         }
                     }
                 val inFlightAskId = seg0Received.await()
-                vm.withdrawCloudConsent()
+                core.learner.withdrawCloudConsent()
                 inFlightJob.await()
 
                 assertEquals(1, transport.cancelRequests.size)
@@ -360,9 +380,9 @@ class WordwayCloudHybridAndScenariosTest {
                         .path
                         .endsWith("/asks/$inFlightAskId"),
                 )
-                assertNull(core.responseForAsk(inFlightAskId))
+                assertNull(core.ask.responseForAsk(inFlightAskId))
 
-                vm.close()
+                core.close()
             }
         }
 }

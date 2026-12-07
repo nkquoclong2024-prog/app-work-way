@@ -84,14 +84,16 @@ import com.wordway.shared.contracts.ResponseSegment
 import com.wordway.shared.core.ConsentDecision
 import com.wordway.shared.core.ConsentType
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.LearnerMutationOutcome
+import com.wordway.shared.core.LearnerSlice
 import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.Persona
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
-import com.wordway.shared.core.WordwayUiState
-import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.ask.DetectedObjectPreview
+import com.wordway.shared.core.ask.DrainQueuedAsksOutcome
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.scenarios.CuratedScenario
 import kotlinx.coroutines.Dispatchers
@@ -107,8 +109,7 @@ import java.net.URI
  */
 @Composable
 fun AskScreen(
-    uiState: WordwayUiState,
-    viewModel: WordwayViewModel,
+    core: WordwayCore,
     cameraController: AndroidCameraController,
     audioRecorder: AndroidAudioRecorder,
     speechRecognizer: AndroidSpeechRecognizerAdapter,
@@ -121,12 +122,14 @@ fun AskScreen(
     onSelectPhotoUri: (String?) -> Unit,
     onPickGalleryPhoto: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onShowError: (String) -> Unit = {},
     onDarkStageChanged: (Boolean) -> Unit = {},
     onResultsSheetOpenChanged: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val askSession = viewModel.askSession
+    val askSession = core.ask
+    val learnerState by core.learner.state.collectAsState()
     val askState by askSession.state.collectAsState()
     val speechState by speechRecognizer.state.collectAsState()
 
@@ -149,8 +152,6 @@ fun AskScreen(
     var showScenarioSheet by remember { mutableStateOf(false) }
     var keyboardQuestion by remember { mutableStateOf("") }
     var keyboardIncludePhoto by remember { mutableStateOf(true) }
-    val transferMetricsByPackId by modelPackDownloader.transferMetrics.collectAsState()
-    val allowCellularDownload by modelPackDownloader.allowCellularDownload.collectAsState()
 
     val curatedScenarios = remember(askSession) { askSession.curatedScenarios() }
     val showResultOverlay = askState.showResultOverlay
@@ -210,7 +211,7 @@ fun AskScreen(
                     photoCompressor.cropSquareObjectPhoto(
                         sourceUriString = uri,
                         rect = NormalizedCropRect.DEFAULT_CENTER_OBJECT,
-                        batterySaver = uiState.learner.batterySaver,
+                        batterySaver = learnerState.learner.batterySaver,
                     )
                 }
             activeCropRect = NormalizedCropRect.DEFAULT_CENTER_OBJECT
@@ -230,7 +231,7 @@ fun AskScreen(
 
     val isListening = speechState.isListening || isRecordingAudioFallback
     val liveWaveformLevel = if (speechState.isListening) speechState.normalizedRmsLevel else fallbackMicAmplitude
-    val targetLanguage = uiState.activeTrack?.targetLanguage ?: TargetLanguage.EN
+    val targetLanguage = learnerState.activeTrack?.targetLanguage ?: TargetLanguage.EN
     val targetLanguageName = WordwayDisplayLabels.targetLanguageNameVi(targetLanguage)
 
     suspend fun captureAndAttachCurrentFrameIfLive(): Boolean {
@@ -238,7 +239,7 @@ fun AskScreen(
         if (cameraAvailability == CameraAvailabilityState.LIVE_READY && useLiveViewfinder) {
             isCapturingPhoto = true
             flashActive = true
-            val capture = cameraController.capturePhoto(batterySaver = uiState.learner.batterySaver)
+            val capture = cameraController.capturePhoto(batterySaver = learnerState.learner.batterySaver)
             isCapturingPhoto = false
             val rawUri = capture.photoUri
             if (rawUri != null) {
@@ -248,7 +249,7 @@ fun AskScreen(
                         photoCompressor.cropSquareObjectPhoto(
                             sourceUriString = rawUri,
                             rect = NormalizedCropRect.DEFAULT_CENTER_OBJECT,
-                            batterySaver = uiState.learner.batterySaver,
+                            batterySaver = learnerState.learner.batterySaver,
                         )
                     }
                 val resolvedCropped = cropped ?: rawUri
@@ -438,66 +439,17 @@ fun AskScreen(
         }
 
         // 2. Center Viewfinder Reticle OR First-Run Offline Model Onboarding Card
-        val needsOfflineCoreSetup = uiState.processingMode == ProcessingMode.OFFLINE && !uiState.isOfflineCoreReady
+        val needsOfflineCoreSetup =
+            learnerState.processingMode == ProcessingMode.OFFLINE && !askState.isOfflineCoreReady
         if (!showResultOverlay) {
             if (needsOfflineCoreSetup) {
-                val defaultCoreEntry =
-                    uiState.modelPackCatalog.firstOrNull {
-                        it.descriptor.id == ModelPackCatalog.CORE_OFFLINE_PACK_ID
-                    }
-                val coreDesc =
-                    defaultCoreEntry?.descriptor
-                        ?: ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
-                val coreTransfer = coreDesc?.let { transferMetricsByPackId[it.id] }
-                val effectiveTotalBytes =
-                    coreTransfer?.totalBytes?.takeIf { it > 0L } ?: coreDesc?.sizeBytes ?: 2_580_000_000L
-                val effectiveDownloadedBytes =
-                    when {
-                        defaultCoreEntry?.status == ModelPackStatus.DOWNLOADING && coreTransfer != null ->
-                            coreTransfer.downloadedBytes
-                        coreTransfer != null && coreTransfer.downloadedBytes > 0L -> coreTransfer.downloadedBytes
-                        else -> defaultCoreEntry?.downloadedBytes ?: 0L
-                    }
-                val effectiveProgress =
-                    if (effectiveTotalBytes > 0L) {
-                        (effectiveDownloadedBytes.toDouble() / effectiveTotalBytes.toDouble())
-                            .toFloat()
-                            .coerceIn(0f, 1f)
-                    } else {
-                        defaultCoreEntry?.progressFraction ?: 0f
-                    }
                 FirstRunOfflineModelOnboardingCard(
-                    status = defaultCoreEntry?.status ?: ModelPackStatus.NOT_DOWNLOADED,
-                    progressFraction = effectiveProgress,
-                    downloadedBytes = effectiveDownloadedBytes,
-                    totalBytes = effectiveTotalBytes,
-                    speedBytesPerSec = coreTransfer?.bytesPerSecond ?: 0L,
-                    failureReason =
-                        defaultCoreEntry?.lastErrorReason?.takeIf { it.isNotBlank() }
-                            ?: coreTransfer?.errorMessage?.takeIf { it.isNotBlank() },
+                    core = core,
+                    modelPackDownloader = modelPackDownloader,
+                    freeStorageBytesProvider = freeStorageBytesProvider,
                     isCloudConfigured = isCloudConfigured,
-                    onStartOrResumeDownload = {
-                        coreDesc?.let { desc ->
-                            modelPackDownloader.startOrResume(
-                                descriptor = desc,
-                                viewModel = viewModel,
-                                freeStorageBytes = freeStorageBytesProvider(),
-                                allowCellularDownload = allowCellularDownload,
-                            )
-                        }
-                    },
-                    onPauseDownload = {
-                        coreDesc?.let { desc ->
-                            modelPackDownloader.pause(desc.id, viewModel)
-                        }
-                    },
-                    onSwitchToCloud = {
-                        if (!uiState.isCloudConsentActive) {
-                            viewModel.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
-                        }
-                        viewModel.selectProcessingMode(ProcessingMode.CLOUD)
-                    },
                     onOpenSettings = onOpenSettings,
+                    onShowError = onShowError,
                     modifier =
                         Modifier
                             .align(Alignment.Center)
@@ -544,11 +496,19 @@ fun AskScreen(
 
         // 3. Top Header Bar (Mode | 1-tap Persona Pill | Track · Level | Settings)
         PointAndSpeakTopBar(
-            uiState = uiState,
+            learnerState = learnerState,
+            queuedAskCount = askState.queuedAskCount,
             activeScenario = activeScenario,
             onOpenPersonaPicker = { showPersonaSheet = true },
             onOpenSettings = onOpenSettings,
-            onDrainQueued = { scope.launch { askSession.drainQueuedAsks() } },
+            onDrainQueued = {
+                scope.launch {
+                    when (val res = askSession.drainQueuedAsks()) {
+                        is DrainQueuedAsksOutcome.Drained -> Unit
+                        is DrainQueuedAsksOutcome.Failed -> askSession.setStatusNotice(res.messageVi)
+                    }
+                }
+            },
             onExitScenario = { askSession.endScenario() },
             modifier = Modifier.align(Alignment.TopCenter),
         )
@@ -556,7 +516,8 @@ fun AskScreen(
         // 4. Bottom Stage: EITHER Frozen Result Overlay (Inline Bubble + Vocab found) OR Point & Speak Dock
         if (showResultOverlay) {
             PointAndSpeakResultOverlay(
-                uiState = uiState,
+                targetLang = targetLanguage.languageCode,
+                persona = learnerState.learner.persona,
                 isStreaming = isStreaming,
                 isThinkingBeforeCard = askState.isThinkingBeforeCard,
                 isListeningFollowUp = isListening,
@@ -600,7 +561,7 @@ fun AskScreen(
                 isCapturing = isCapturingPhoto,
                 liveTranscript = speechState.partialTranscript,
                 liveWaveformLevel = liveWaveformLevel,
-                handsFreeEnabled = uiState.learner.handsFree,
+                handsFreeEnabled = learnerState.learner.handsFree,
                 hasActiveScenario = activeScenario != null,
                 statusNotice = askState.statusNoticeVi,
                 onCancelListening = {
@@ -630,7 +591,7 @@ fun AskScreen(
     // Persona Picker Bottom Sheet
     if (showPersonaSheet) {
         val personaBadgePose =
-            when (uiState.learner.persona) {
+            when (learnerState.learner.persona) {
                 Persona.BUDDY -> WordwayMascotPose.FRIENDS
                 Persona.COACH -> WordwayMascotPose.BOOK
                 Persona.TRAVELER -> WordwayMascotPose.EXPLORE
@@ -643,7 +604,7 @@ fun AskScreen(
             headerTint = WordwayColors.HeroPeachBg,
         ) {
             Persona.entries.forEach { option ->
-                val selected = uiState.learner.persona == option
+                val selected = learnerState.learner.persona == option
                 val bg = if (selected) WordwayColors.HeroPeachBg else WordwayColors.CanvasCream
                 val border = if (selected) WordwayColors.ActionOrangePrimary else WordwayColors.BorderCrisp
                 Row(
@@ -654,7 +615,7 @@ fun AskScreen(
                             .background(bg)
                             .border(if (selected) 2.dp else 1.5.dp, border, RoundedCornerShape(18.dp))
                             .clickable {
-                                viewModel.setPersona(option)
+                                core.learner.setPersona(option)
                                 showPersonaSheet = false
                             }.padding(14.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -775,7 +736,7 @@ fun AskScreen(
         WordwayPhotoCropSheet(
             sourcePhotoUri = rawUriForCrop,
             photoCompressor = photoCompressor,
-            batterySaver = uiState.learner.batterySaver,
+            batterySaver = learnerState.learner.batterySaver,
             initialCrop = activeCropRect,
             stickerProcessor = stickerProcessor,
             onDismiss = { showCropSheet = false },
@@ -886,7 +847,8 @@ fun AskScreen(
 
 @Composable
 private fun PointAndSpeakTopBar(
-    uiState: WordwayUiState,
+    learnerState: LearnerSlice,
+    queuedAskCount: Int,
     activeScenario: CuratedScenario?,
     onOpenPersonaPicker: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -904,7 +866,7 @@ private fun PointAndSpeakTopBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Left: ProcessingMode status pill -> Settings
-            val isOffline = uiState.processingMode == ProcessingMode.OFFLINE
+            val isOffline = learnerState.processingMode == ProcessingMode.OFFLINE
             Row(
                 modifier =
                     Modifier
@@ -943,7 +905,7 @@ private fun PointAndSpeakTopBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 WordwayText(
-                    text = WordwayDisplayLabels.personaShortLabelVi(uiState.learner.persona),
+                    text = WordwayDisplayLabels.personaShortLabelVi(learnerState.learner.persona),
                     style = WordwayDesign.typography.labelChip,
                     color = WordwayColors.InkOnDark,
                 )
@@ -956,7 +918,8 @@ private fun PointAndSpeakTopBar(
 
             // Right: Track · Level pill
             val trackLabel =
-                uiState.activeTrack?.let { "${it.targetLanguage.isoCode.uppercase()} · ${it.level.name}" } ?: "EN · A2"
+                learnerState.activeTrack?.let { "${it.targetLanguage.isoCode.uppercase()} · ${it.level.name}" }
+                    ?: "EN · A2"
             Row(
                 modifier =
                     Modifier
@@ -976,22 +939,22 @@ private fun PointAndSpeakTopBar(
             }
         }
 
-        if (uiState.queuedAskCount > 0 || activeScenario != null || uiState.learner.handsFree) {
+        if (queuedAskCount > 0 || activeScenario != null || learnerState.learner.handsFree) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (uiState.learner.handsFree) {
+                if (learnerState.learner.handsFree) {
                     WordwayPillTag(
                         text = "Rảnh tay bật",
                         background = WordwayColors.ActionGreenSoft,
                         contentColor = WordwayColors.PamGoodInk,
                     )
                 }
-                if (uiState.queuedAskCount > 0) {
+                if (queuedAskCount > 0) {
                     WordwayTonalChip(
-                        text = "Gửi ${uiState.queuedAskCount} câu đang chờ",
+                        text = "Gửi $queuedAskCount câu đang chờ",
                         selected = true,
                         onClick = onDrainQueued,
                     )
@@ -1233,7 +1196,8 @@ private fun CameraDockRoundAction(
 
 @Composable
 private fun PointAndSpeakResultOverlay(
-    uiState: WordwayUiState,
+    targetLang: LanguageCode,
+    persona: Persona,
     isStreaming: Boolean,
     isThinkingBeforeCard: Boolean,
     isListeningFollowUp: Boolean,
@@ -1266,7 +1230,6 @@ private fun PointAndSpeakResultOverlay(
     onAskSomethingElse: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val targetLang = uiState.activeTrack?.targetLanguage?.languageCode ?: LanguageCode.EN
     val activeCandidate =
         candidates.getOrNull(
             selectedCandidateIndex.coerceIn(0, (candidates.size - 1).coerceAtLeast(0)),
@@ -1302,7 +1265,7 @@ private fun PointAndSpeakResultOverlay(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             WordwayPillTag(
-                                text = WordwayDisplayLabels.personaShortLabelVi(uiState.learner.persona),
+                                text = WordwayDisplayLabels.personaShortLabelVi(persona),
                                 background = WordwayColors.HeroPeachBg,
                                 contentColor = WordwayColors.ActionOrangeInk,
                             )
@@ -1991,19 +1954,51 @@ private fun ViewfinderReticleCanvas(accentColor: Color) {
 
 @Composable
 private fun FirstRunOfflineModelOnboardingCard(
-    status: ModelPackStatus,
-    progressFraction: Float,
-    downloadedBytes: Long,
-    totalBytes: Long,
-    speedBytesPerSec: Long,
-    failureReason: String?,
+    core: WordwayCore,
+    modelPackDownloader: AndroidModelPackDownloader,
+    freeStorageBytesProvider: () -> Long,
     isCloudConfigured: Boolean,
-    onStartOrResumeDownload: () -> Unit,
-    onPauseDownload: () -> Unit,
-    onSwitchToCloud: () -> Unit,
     onOpenSettings: () -> Unit,
+    onShowError: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Scoped slice subscription: 350ms download progress ticks only recompose this card,
+    // never the outer AskScreen camera stage.
+    val modelPacksState by core.modelPacks.state.collectAsState()
+    val learnerState by core.learner.state.collectAsState()
+    val transferMetricsByPackId by modelPackDownloader.transferMetrics.collectAsState()
+    val allowCellularDownload by modelPackDownloader.allowCellularDownload.collectAsState()
+
+    val defaultCoreEntry =
+        modelPacksState.catalog.firstOrNull {
+            it.descriptor.id == ModelPackCatalog.CORE_OFFLINE_PACK_ID
+        }
+    val coreDesc =
+        defaultCoreEntry?.descriptor
+            ?: ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
+    val coreTransfer = coreDesc?.let { transferMetricsByPackId[it.id] }
+    val status = defaultCoreEntry?.status ?: ModelPackStatus.NOT_DOWNLOADED
+    val totalBytes = coreTransfer?.totalBytes?.takeIf { it > 0L } ?: coreDesc?.sizeBytes ?: 2_580_000_000L
+    val downloadedBytes =
+        when {
+            defaultCoreEntry?.status == ModelPackStatus.DOWNLOADING && coreTransfer != null ->
+                coreTransfer.downloadedBytes
+            coreTransfer != null && coreTransfer.downloadedBytes > 0L -> coreTransfer.downloadedBytes
+            else -> defaultCoreEntry?.downloadedBytes ?: 0L
+        }
+    val progressFraction =
+        if (totalBytes > 0L) {
+            (downloadedBytes.toDouble() / totalBytes.toDouble())
+                .toFloat()
+                .coerceIn(0f, 1f)
+        } else {
+            defaultCoreEntry?.progressFraction ?: 0f
+        }
+    val speedBytesPerSec = coreTransfer?.bytesPerSecond ?: 0L
+    val failureReason =
+        defaultCoreEntry?.lastErrorReason?.takeIf { it.isNotBlank() }
+            ?: coreTransfer?.errorMessage?.takeIf { it.isNotBlank() }
+
     val sizeGb = totalBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
     val downloadedMb = downloadedBytes / (1024L * 1024L)
     val totalMb = (totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
@@ -2074,7 +2069,11 @@ private fun FirstRunOfflineModelOnboardingCard(
                 text = "Tạm dừng tải",
                 compact = true,
                 modifier = Modifier.fillMaxWidth(),
-                onClick = onPauseDownload,
+                onClick = {
+                    coreDesc?.let { desc ->
+                        modelPackDownloader.pause(desc.id, core.modelPacks)
+                    }
+                },
             )
         } else {
             WordwayPrimaryButton(
@@ -2088,7 +2087,16 @@ private fun FirstRunOfflineModelOnboardingCard(
                 tone = WordwayButtonTone.TANGERINE,
                 compact = true,
                 modifier = Modifier.fillMaxWidth(),
-                onClick = onStartOrResumeDownload,
+                onClick = {
+                    coreDesc?.let { desc ->
+                        modelPackDownloader.startOrResume(
+                            descriptor = desc,
+                            modelPacks = core.modelPacks,
+                            freeStorageBytes = freeStorageBytesProvider(),
+                            allowCellularDownload = allowCellularDownload,
+                        )
+                    }
+                },
             )
         }
 
@@ -2097,7 +2105,15 @@ private fun FirstRunOfflineModelOnboardingCard(
                 text = "Dùng ngay bằng AI đám mây",
                 compact = true,
                 modifier = Modifier.fillMaxWidth(),
-                onClick = onSwitchToCloud,
+                onClick = {
+                    if (!learnerState.isCloudConsentActive) {
+                        core.learner.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
+                    }
+                    when (val res = core.learner.setProcessingMode(ProcessingMode.CLOUD)) {
+                        is LearnerMutationOutcome.Succeeded -> Unit
+                        is LearnerMutationOutcome.Failed -> onShowError(res.messageVi)
+                    }
+                },
             )
         }
 

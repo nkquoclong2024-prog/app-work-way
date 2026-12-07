@@ -3,13 +3,13 @@ package com.wordway.android.platform
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.wordway.android.BuildConfig
 import com.wordway.shared.core.CoreError
-import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.ModelPack
+import com.wordway.shared.core.ModelPackMutationOutcome
+import com.wordway.shared.core.ModelPackRemoveOutcome
 import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.ModelPackTier
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
-import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackDescriptor
 import com.wordway.shared.core.packs.NetworkPolicy
@@ -133,16 +133,18 @@ private class InMemoryModelPackStateSink(
         packId: String,
         freeStorageBytes: Long,
         networkPolicy: NetworkPolicy,
-    ): CoreResult<ModelPack> {
-        val desc = descriptors[packId] ?: return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
+    ): ModelPackMutationOutcome {
+        val desc = descriptors[packId] ?: return ModelPackMutationOutcome.Failed(CoreError.ModelPackNotFound(packId))
         if (!networkPolicy.isOnWifi && !networkPolicy.allowCellularDownload) {
-            return CoreResult.Failure(CoreError.WifiRequiredForModelPack(packId))
+            return ModelPackMutationOutcome.Failed(CoreError.WifiRequiredForModelPack(packId))
         }
         val existing = packs[packId]
         val resumed = existing?.downloadedBytes?.coerceIn(0L, desc.sizeBytes) ?: 0L
         val remaining = (desc.sizeBytes - resumed).coerceAtLeast(0L)
         if (freeStorageBytes < remaining) {
-            return CoreResult.Failure(CoreError.InsufficientStorageForModelPack(packId, remaining, freeStorageBytes))
+            return ModelPackMutationOutcome.Failed(
+                CoreError.InsufficientStorageForModelPack(packId, remaining, freeStorageBytes),
+            )
         }
         errors.remove(packId)
         val updated =
@@ -158,15 +160,15 @@ private class InMemoryModelPackStateSink(
                 updatedAtUtcMs = 0L,
             )
         packs[packId] = updated
-        return CoreResult.Success(updated)
+        return ModelPackMutationOutcome.Succeeded(updated)
     }
 
     @Synchronized
     override fun updateModelPackProgress(
         packId: String,
         downloadedBytes: Long,
-    ): CoreResult<ModelPack> {
-        val desc = descriptors[packId] ?: return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
+    ): ModelPackMutationOutcome {
+        val desc = descriptors[packId] ?: return ModelPackMutationOutcome.Failed(CoreError.ModelPackNotFound(packId))
         val updated =
             ModelPack(
                 id = desc.id,
@@ -180,23 +182,23 @@ private class InMemoryModelPackStateSink(
                 updatedAtUtcMs = 0L,
             )
         packs[packId] = updated
-        return CoreResult.Success(updated)
+        return ModelPackMutationOutcome.Succeeded(updated)
     }
 
     @Synchronized
-    override fun pauseModelPackDownload(packId: String): CoreResult<ModelPack> {
-        val existing = packs[packId] ?: return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
+    override fun pauseModelPackDownload(packId: String): ModelPackMutationOutcome {
+        val existing = packs[packId] ?: return ModelPackMutationOutcome.Failed(CoreError.ModelPackNotFound(packId))
         val updated = existing.copy(status = ModelPackStatus.PAUSED)
         packs[packId] = updated
-        return CoreResult.Success(updated)
+        return ModelPackMutationOutcome.Succeeded(updated)
     }
 
     @Synchronized
     override fun completeModelPackDownload(
         packId: String,
         actualChecksumSha256: String,
-    ): CoreResult<ModelPack> {
-        val desc = descriptors[packId] ?: return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
+    ): ModelPackMutationOutcome {
+        val desc = descriptors[packId] ?: return ModelPackMutationOutcome.Failed(CoreError.ModelPackNotFound(packId))
         if (!actualChecksumSha256.equals(desc.checksumSha256, ignoreCase = true)) {
             errors[packId] = "Checksum SHA-256 không khớp"
             packs[packId] =
@@ -211,7 +213,7 @@ private class InMemoryModelPackStateSink(
                     status = ModelPackStatus.FAILED,
                     updatedAtUtcMs = 0L,
                 )
-            return CoreResult.Failure(CoreError.ModelPackChecksumMismatch(packId))
+            return ModelPackMutationOutcome.Failed(CoreError.ModelPackChecksumMismatch(packId))
         }
         errors.remove(packId)
         val updated =
@@ -227,15 +229,15 @@ private class InMemoryModelPackStateSink(
                 updatedAtUtcMs = 0L,
             )
         packs[packId] = updated
-        return CoreResult.Success(updated)
+        return ModelPackMutationOutcome.Succeeded(updated)
     }
 
     @Synchronized
     override fun failModelPackDownload(
         packId: String,
         reason: String,
-    ): CoreResult<ModelPack> {
-        val desc = descriptors[packId] ?: return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
+    ): ModelPackMutationOutcome {
+        val desc = descriptors[packId] ?: return ModelPackMutationOutcome.Failed(CoreError.ModelPackNotFound(packId))
         val existing = packs[packId]
         if (reason.isNotBlank()) {
             errors[packId] = reason
@@ -253,14 +255,14 @@ private class InMemoryModelPackStateSink(
                 updatedAtUtcMs = 0L,
             )
         packs[packId] = updated
-        return CoreResult.Success(updated)
+        return ModelPackMutationOutcome.Succeeded(updated)
     }
 
     @Synchronized
-    override fun removeModelPack(packId: String): CoreResult<Unit> {
+    override fun removeModelPack(packId: String): ModelPackRemoveOutcome {
         packs.remove(packId)
         errors.remove(packId)
-        return CoreResult.Success(Unit)
+        return ModelPackRemoveOutcome.Removed(packId)
     }
 }
 
@@ -270,11 +272,11 @@ private fun sha256Hex(bytes: ByteArray): String =
         .digest(bytes)
         .joinToString("") { "%02x".format(it) }
 
-private fun createInMemoryViewModel(): Pair<JdbcSqliteDriver, WordwayViewModel> {
+private fun createInMemoryCore(): Pair<JdbcSqliteDriver, WordwayCore> {
     val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
     WordwayDatabase.Schema.create(driver)
     val core = WordwayCore(driver = driver)
-    return driver to WordwayViewModel(core)
+    return driver to core
 }
 
 class AndroidModelPackDownloaderTest {
@@ -557,39 +559,39 @@ class AndroidModelPackDownloaderTest {
         }
 
     @Test
-    fun `removePack deletes litertlm and part files from disk and resets ViewModel state to NOT_DOWNLOADED`() {
+    fun `removePack deletes litertlm and part files from disk and resets ModelPacksModule state to NOT_DOWNLOADED`() {
         val tempDir = Files.createTempDirectory("wordway-pack-dl-remove").toFile()
-        val (driver, viewModel) = createInMemoryViewModel()
+        val (driver, core) = createInMemoryCore()
         try {
             val descriptor =
                 requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.targetLanguagePackId(TargetLanguage.FR)))
             val downloader = AndroidModelPackDownloader(storageDir = tempDir)
 
             val startRes =
-                viewModel.startModelPackDownload(
+                core.modelPacks.startDownload(
                     packId = descriptor.id,
                     freeStorageBytes = 10L * 1024L * 1024L * 1024L,
                     networkPolicy = NetworkPolicy(isOnWifi = true),
                 )
-            assertTrue(startRes is CoreResult.Success)
-            val completeRes = viewModel.completeModelPackDownload(descriptor.id, descriptor.checksumSha256)
-            assertTrue(completeRes is CoreResult.Success)
+            assertTrue(startRes is ModelPackMutationOutcome.Succeeded)
+            val completeRes = core.modelPacks.completeDownload(descriptor.id, descriptor.checksumSha256)
+            assertTrue(completeRes is ModelPackMutationOutcome.Succeeded)
 
             val installedFile = File(tempDir, descriptor.localFileName).apply { writeBytes(ByteArray(2048) { 7 }) }
             val strayPartFile = downloader.partFile(descriptor).apply { writeBytes(ByteArray(512) { 3 }) }
             assertNotNull(downloader.installedModelFile(descriptor))
             assertTrue(strayPartFile.exists())
 
-            downloader.removePack(descriptor, viewModel)
+            downloader.removePack(descriptor, core.modelPacks)
 
             assertFalse(installedFile.exists(), "Installed .litertlm file must be deleted")
             assertFalse(strayPartFile.exists(), "Temporary .part file must be deleted")
             assertNull(downloader.installedModelFile(descriptor))
-            val entry = viewModel.modelPackCatalog().first { it.descriptor.id == descriptor.id }
+            val entry = core.modelPacks.catalog().first { it.descriptor.id == descriptor.id }
             assertEquals(ModelPackStatus.NOT_DOWNLOADED, entry.status)
             assertEquals(0L, entry.downloadedBytes)
         } finally {
-            viewModel.close()
+            core.close()
             driver.close()
             tempDir.deleteRecursively()
         }
@@ -598,7 +600,7 @@ class AndroidModelPackDownloaderTest {
     @Test
     fun `scanDiskState and startup reconciliation pause interrupted downloads and reset externally deleted packs`() {
         val tempDir = Files.createTempDirectory("wordway-pack-dl-reconcile").toFile()
-        val (driver, viewModel) = createInMemoryViewModel()
+        val (driver, core) = createInMemoryCore()
         try {
             val coreDesc = requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID))
             val frDesc =
@@ -608,7 +610,7 @@ class AndroidModelPackDownloaderTest {
             val downloader = AndroidModelPackDownloader(storageDir = tempDir)
 
             // 1. Interrupted DOWNLOADING pack with a real 123,456-byte .part file on disk
-            viewModel.startModelPackDownload(
+            core.modelPacks.startDownload(
                 packId = coreDesc.id,
                 freeStorageBytes = 10L * 1024L * 1024L * 1024L,
                 networkPolicy = NetworkPolicy(isOnWifi = true),
@@ -617,32 +619,32 @@ class AndroidModelPackDownloaderTest {
             downloader.partFile(coreDesc).writeBytes(ByteArray(expectedPartialBytes.toInt()) { 1 })
 
             // 2. INSTALLED pack whose .litertlm file was externally deleted
-            viewModel.startModelPackDownload(
+            core.modelPacks.startDownload(
                 packId = frDesc.id,
                 freeStorageBytes = 10L * 1024L * 1024L * 1024L,
                 networkPolicy = NetworkPolicy(isOnWifi = true),
             )
-            viewModel.completeModelPackDownload(frDesc.id, frDesc.checksumSha256)
+            core.modelPacks.completeDownload(frDesc.id, frDesc.checksumSha256)
 
             // 3. INSTALLED pack whose .litertlm file IS present on disk
-            viewModel.startModelPackDownload(
+            core.modelPacks.startDownload(
                 packId = enDesc.id,
                 freeStorageBytes = 10L * 1024L * 1024L * 1024L,
                 networkPolicy = NetworkPolicy(isOnWifi = true),
             )
-            viewModel.completeModelPackDownload(enDesc.id, enDesc.checksumSha256)
+            core.modelPacks.completeDownload(enDesc.id, enDesc.checksumSha256)
             File(tempDir, enDesc.localFileName).writeBytes(ByteArray(4096) { 9 })
 
             val (installedIds, partialBytesByPackId) = downloader.scanDiskState(ModelPackCatalog.entries)
             assertEquals(setOf(enDesc.id), installedIds)
             assertEquals(mapOf(coreDesc.id to expectedPartialBytes), partialBytesByPackId)
 
-            viewModel.reconcileModelPackStorage(
+            core.modelPacks.reconcileStorage(
                 installedPackIdsOnDisk = installedIds,
                 partialBytesByPackId = partialBytesByPackId,
             )
 
-            val catalogById = viewModel.modelPackCatalog().associateBy { it.descriptor.id }
+            val catalogById = core.modelPacks.catalog().associateBy { it.descriptor.id }
             val coreEntry = requireNotNull(catalogById[coreDesc.id])
             assertEquals(ModelPackStatus.PAUSED, coreEntry.status)
             assertEquals(expectedPartialBytes, coreEntry.downloadedBytes)
@@ -654,7 +656,7 @@ class AndroidModelPackDownloaderTest {
             val enEntry = requireNotNull(catalogById[enDesc.id])
             assertEquals(ModelPackStatus.INSTALLED, enEntry.status)
         } finally {
-            viewModel.close()
+            core.close()
             driver.close()
             tempDir.deleteRecursively()
         }
@@ -664,7 +666,7 @@ class AndroidModelPackDownloaderTest {
     fun `missing mirror URL surfaces Vietnamese notice and Wi-Fi guard respects allowCellularDownload toggle`() =
         runBlocking {
             val tempDir = Files.createTempDirectory("wordway-pack-dl-guards").toFile()
-            val (driver, viewModel) = createInMemoryViewModel()
+            val (driver, core) = createInMemoryCore()
             try {
                 // Verify BuildConfig field exists and defaults cleanly to empty string
                 assertNotNull(BuildConfig.WORDWAY_MODEL_PACK_BASE_URL)
@@ -682,11 +684,11 @@ class AndroidModelPackDownloaderTest {
                 downloaderOfflineWifi
                     .startOrResume(
                         descriptor = pamDesc,
-                        viewModel = viewModel,
+                        modelPacks = core.modelPacks,
                         freeStorageBytes = 10L * 1024L * 1024L * 1024L,
                         allowCellularDownload = true,
                     ).join()
-                val pamEntry = viewModel.modelPackCatalog().first { it.descriptor.id == pamDesc.id }
+                val pamEntry = core.modelPacks.catalog().first { it.descriptor.id == pamDesc.id }
                 assertEquals(ModelPackStatus.FAILED, pamEntry.status)
                 assertEquals(ModelPackCatalog.PAM_CUSTOM_MIRROR_NOTICE_VI, pamEntry.lastErrorReason)
 
@@ -746,7 +748,7 @@ class AndroidModelPackDownloaderTest {
                     assertEquals(ModelPackStatus.INSTALLED, sink.pack(customDesc.id)?.status)
                 }
             } finally {
-                viewModel.close()
+                core.close()
                 driver.close()
                 tempDir.deleteRecursively()
             }
@@ -1129,30 +1131,30 @@ class AndroidModelPackDownloaderTest {
                                 packId: String,
                                 freeStorageBytes: Long,
                                 networkPolicy: NetworkPolicy,
-                            ): CoreResult<ModelPack> =
+                            ): ModelPackMutationOutcome =
                                 guarded { backingSink.startModelPackDownload(packId, freeStorageBytes, networkPolicy) }
 
                             override fun updateModelPackProgress(
                                 packId: String,
                                 downloadedBytes: Long,
-                            ): CoreResult<ModelPack> =
+                            ): ModelPackMutationOutcome =
                                 guarded { backingSink.updateModelPackProgress(packId, downloadedBytes) }
 
-                            override fun pauseModelPackDownload(packId: String): CoreResult<ModelPack> =
+                            override fun pauseModelPackDownload(packId: String): ModelPackMutationOutcome =
                                 guarded { backingSink.pauseModelPackDownload(packId) }
 
                             override fun completeModelPackDownload(
                                 packId: String,
                                 actualChecksumSha256: String,
-                            ): CoreResult<ModelPack> =
+                            ): ModelPackMutationOutcome =
                                 guarded { backingSink.completeModelPackDownload(packId, actualChecksumSha256) }
 
                             override fun failModelPackDownload(
                                 packId: String,
                                 reason: String,
-                            ): CoreResult<ModelPack> = guarded { backingSink.failModelPackDownload(packId, reason) }
+                            ): ModelPackMutationOutcome = guarded { backingSink.failModelPackDownload(packId, reason) }
 
-                            override fun removeModelPack(packId: String): CoreResult<Unit> =
+                            override fun removeModelPack(packId: String): ModelPackRemoveOutcome =
                                 guarded { backingSink.removeModelPack(packId) }
                         }
 

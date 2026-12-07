@@ -47,13 +47,12 @@ import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.shared.contracts.Band
-import com.wordway.shared.core.CoreErrorFormatter
-import com.wordway.shared.core.CoreResult
+import com.wordway.shared.core.ArcadeScoreOutcome
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.PronunciationEvaluationOutcome
 import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
-import com.wordway.shared.core.WordwayUiState
-import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.minigame.MinigameKind
 import com.wordway.shared.core.minigame.MinigameQuestion
 import com.wordway.shared.core.minigame.MinigameRound
@@ -90,15 +89,16 @@ private sealed interface SayWordEvalOutcome {
 
 @Composable
 fun ProgressAndPlayScreen(
-    uiState: WordwayUiState,
-    viewModel: WordwayViewModel,
+    core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
     audioRecorder: AndroidAudioRecorder,
     speechRecognizer: AndroidSpeechRecognizerAdapter,
     onImmersiveChanged: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    var refreshNonce by remember { mutableIntStateOf(0) }
+    val learnerState by core.learner.state.collectAsState()
+    val cardsState by core.cards.state.collectAsState()
+    var answerNonce by remember { mutableIntStateOf(0) }
     var activeRound by remember { mutableStateOf<MinigameRound?>(null) }
     var questionIndex by remember { mutableIntStateOf(0) }
     var streakCount by remember { mutableIntStateOf(0) }
@@ -118,11 +118,11 @@ fun ProgressAndPlayScreen(
         activeRound =
             when {
                 kind == MinigameKind.ARCADE_BLITZ ->
-                    viewModel.startArcadeBlitzRound(maxQuestions = 16)
+                    core.cards.startArcadeBlitzRound(maxQuestions = 16)
                 useDemoCards ->
-                    viewModel.startDemoMinigameRound(kind)
+                    core.cards.startDemoMinigameRound(kind)
                 else ->
-                    viewModel.startMinigameRound(kind)
+                    core.cards.startMinigameRound(kind)
             }
         questionIndex = 0
         streakCount = 0
@@ -131,14 +131,11 @@ fun ProgressAndPlayScreen(
     }
 
     val availability =
-        remember(uiState.savedCardCount, uiState.activeTrack?.id, uiState.processingMode, refreshNonce) {
-            viewModel.minigameAvailability(includeObjectHunt = false)
+        remember(cardsState.activeTrackId, cardsState.revision, learnerState.processingMode) {
+            core.cards.minigameAvailability(includeObjectHunt = false)
         }
-    val dailyPoints = remember(refreshNonce) { viewModel.minigameDailyPoints() }
-    val pronunciationCapability =
-        remember(uiState.activeTrack?.targetLanguage, uiState.processingMode, uiState.modelPacks) {
-            viewModel.pronunciationCapability()
-        }
+    val dailyPoints = remember(cardsState.revision, answerNonce) { core.cards.minigameDailyPoints() }
+    val pronunciationCapability = cardsState.pronunciationCapability
 
     val currentRound = activeRound
 
@@ -161,22 +158,25 @@ fun ProgressAndPlayScreen(
                     item {
                         ArcadeBlitzPlayStage(
                             initialRound = currentRound,
-                            initialBestScore = uiState.activeTrack?.arcadeBestScore ?: 0,
-                            onLoadNextBatch = { viewModel.startArcadeBlitzRound(maxQuestions = 16) },
+                            initialBestScore = learnerState.activeTrack?.arcadeBestScore ?: 0,
+                            onLoadNextBatch = { core.cards.startArcadeBlitzRound(maxQuestions = 16) },
                             onSpeakTerm = { term ->
                                 val lang =
-                                    uiState.activeTrack?.targetLanguage?.isoCode?.let {
+                                    learnerState.activeTrack?.targetLanguage?.isoCode?.let {
                                         LanguageCode.fromIsoCode(it)
                                     } ?: LanguageCode.EN
                                 scope.launch { ttsOrchestrator.speakText(term, lang, slow = false) }
                             },
                             onSubmitAnswer = { q, isCorrect ->
-                                viewModel.submitMinigameAnswer(q, isCorrect)
-                                refreshNonce += 1
+                                core.cards.submitMinigameAnswer(q, isCorrect)
+                                answerNonce += 1
                             },
                             onRecordFinalScore = { finalScore ->
-                                viewModel.recordArcadeBlitzScore(finalScore)
-                                refreshNonce += 1
+                                when (core.cards.recordArcadeBlitzScore(finalScore)) {
+                                    is ArcadeScoreOutcome.Recorded -> Unit
+                                    is ArcadeScoreOutcome.Failed -> Unit
+                                }
+                                answerNonce += 1
                             },
                             onCelebration = { celebrationNonce += 1 },
                             onRequestExit = { isFinished ->
@@ -190,7 +190,7 @@ fun ProgressAndPlayScreen(
                     }
                 } else {
                     val question = currentRound.questions.getOrNull(questionIndex)
-                    val targetLanguage = uiState.activeTrack?.targetLanguage ?: TargetLanguage.EN
+                    val targetLanguage = learnerState.activeTrack?.targetLanguage ?: TargetLanguage.EN
                     val pamAvailable =
                         !currentRound.isDemoRound &&
                             (
@@ -213,13 +213,13 @@ fun ProgressAndPlayScreen(
                             onEvaluatePronunciation = { q, audioUri ->
                                 when (
                                     val res =
-                                        viewModel.evaluateCardPronunciation(
+                                        core.cards.evaluateCardPronunciation(
                                             cardId = q.targetCardId,
                                             audioUri = audioUri,
                                         )
                                 ) {
-                                    is CoreResult.Success ->
-                                        when (val fb = res.value) {
+                                    is PronunciationEvaluationOutcome.Evaluated ->
+                                        when (val fb = res.feedback) {
                                             is PronunciationFeedback.BandEvaluated ->
                                                 if (fb.band == Band.GOOD || fb.band == Band.CLOSE) {
                                                     SayWordEvalOutcome.Passed("Phát âm ${fb.bandLabelVi}!")
@@ -237,20 +237,20 @@ fun ProgressAndPlayScreen(
                                             is PronunciationFeedback.OutOfLexicon,
                                             -> SayWordEvalOutcome.FallbackToAsr
                                         }
-                                    is CoreResult.Failure ->
-                                        SayWordEvalOutcome.Retry(CoreErrorFormatter.formatVi(res.error))
+                                    is PronunciationEvaluationOutcome.Failed ->
+                                        SayWordEvalOutcome.Retry(res.messageVi)
                                 }
                             },
                             onToggleHint = { showHint = !showHint },
                             onSpeakTerm = { term, slow ->
                                 val lang =
-                                    uiState.activeTrack?.targetLanguage?.isoCode?.let {
+                                    learnerState.activeTrack?.targetLanguage?.isoCode?.let {
                                         LanguageCode.fromIsoCode(it)
                                     } ?: LanguageCode.EN
                                 scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
                             },
                             onAnswer = { q, isCorrect ->
-                                val outcome = viewModel.submitMinigameAnswer(q, isCorrect)
+                                val outcome = core.cards.submitMinigameAnswer(q, isCorrect)
                                 streakCount = if (isCorrect) streakCount + 1 else 0
                                 if (isCorrect) celebrationNonce += 1
                                 showHint = false
@@ -261,7 +261,7 @@ fun ProgressAndPlayScreen(
                                         "Chưa đúng. Đáp án là '${q.targetTerm}' (${q.targetSense})."
                                     }
                                 questionIndex += 1
-                                refreshNonce += 1
+                                answerNonce += 1
                             },
                             onSkip = {
                                 streakCount = 0
@@ -310,8 +310,8 @@ fun ProgressAndPlayScreen(
 
                 item {
                     ArcadeBlitzHeroCard(
-                        bestScore = uiState.activeTrack?.arcadeBestScore ?: 0,
-                        savedCardCount = uiState.savedCardCount,
+                        bestScore = learnerState.activeTrack?.arcadeBestScore ?: 0,
+                        savedCardCount = cardsState.savedCardCount,
                         onStartArcade = {
                             launchGame(kind = MinigameKind.ARCADE_BLITZ, useDemoCards = false)
                         },
