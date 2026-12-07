@@ -6,7 +6,7 @@ services:
     environment:
       POSTGRES_DB: "${POSTGRES_DB:-wordway_moments}"
       POSTGRES_USER: "${POSTGRES_USER:-wordway}"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-wordway-local-pg-pass}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-dev-local-pg-pass}"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -39,7 +39,7 @@ services:
     restart: unless-stopped
 
   minio:
-    image: minio/minio:latest
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: "${MINIO_ROOT_USER:-minioadmin}"
@@ -61,7 +61,7 @@ services:
     restart: unless-stopped
 
   minio-init:
-    image: minio/mc:latest
+    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
     depends_on:
       minio:
         condition: service_healthy
@@ -84,7 +84,7 @@ services:
   inference-worker:
     build:
       context: .
-      dockerfile: inference/Dockerfile
+      dockerfile: infra/docker/inference.Dockerfile
     environment:
       WORDWAY_ENV: "${WORDWAY_ENV:-development}"
       WORDWAY_INFERENCE_HOST: "0.0.0.0"
@@ -123,9 +123,10 @@ services:
   cloud-api:
     build:
       context: .
-      dockerfile: server/Dockerfile
+      dockerfile: infra/docker/server.Dockerfile
     environment:
       NODE_ENV: "${NODE_ENV:-development}"
+      WORDWAY_ENV: "${WORDWAY_ENV:-development}"
       WORDWAY_MODULE: "cloud"
       HOST: "0.0.0.0"
       PORT: "8081"
@@ -176,17 +177,24 @@ services:
   moments-api:
     build:
       context: .
-      dockerfile: server/Dockerfile
+      dockerfile: infra/docker/server.Dockerfile
     environment:
       NODE_ENV: "${NODE_ENV:-development}"
+      WORDWAY_ENV: "${WORDWAY_ENV:-development}"
       WORDWAY_MODULE: "moments"
       HOST: "0.0.0.0"
       PORT: "8082"
-      DATABASE_URL: "${DATABASE_URL:-postgresql://wordway:wordway-local-pg-pass@postgres:5432/wordway_moments}"
+      REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
+      DATABASE_URL: "${DATABASE_URL:-postgresql://wordway:dev-local-pg-pass@postgres:5432/wordway_moments}"
       WORDWAY_MODERATOR_SSO_TOKEN: "${WORDWAY_MODERATOR_SSO_TOKEN:-}"
       WORDWAY_MODERATOR_OIDC_JWKS_URL: "${WORDWAY_MODERATOR_OIDC_JWKS_URL:-}"
+      WORDWAY_MODERATOR_OIDC_JWKS_JSON: "${WORDWAY_MODERATOR_OIDC_JWKS_JSON:-}"
       WORDWAY_MODERATOR_OIDC_ISSUER: "${WORDWAY_MODERATOR_OIDC_ISSUER:-}"
       WORDWAY_MODERATOR_OIDC_AUDIENCE: "${WORDWAY_MODERATOR_OIDC_AUDIENCE:-}"
+      WORDWAY_OIDC_ISSUER: "${WORDWAY_OIDC_ISSUER:-}"
+      WORDWAY_OIDC_AUDIENCE: "${WORDWAY_OIDC_AUDIENCE:-}"
+      WORDWAY_OIDC_JWKS_URL: "${WORDWAY_OIDC_JWKS_URL:-}"
+      WORDWAY_OIDC_JWKS_JSON: "${WORDWAY_OIDC_JWKS_JSON:-}"
       WORDWAY_OIDC_ROLE_CLAIM: "${WORDWAY_OIDC_ROLE_CLAIM:-}"
       WORDWAY_OIDC_ADMIN_ROLES: "${WORDWAY_OIDC_ADMIN_ROLES:-}"
       WORDWAY_OIDC_MODERATOR_ROLES: "${WORDWAY_OIDC_MODERATOR_ROLES:-}"
@@ -225,6 +233,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       minio-init:
         condition: service_completed_successfully
     healthcheck:
@@ -247,14 +257,15 @@ services:
   admin-web:
     build:
       context: .
-      dockerfile: server/Dockerfile
+      dockerfile: infra/docker/server.Dockerfile
     environment:
       NODE_ENV: "${NODE_ENV:-development}"
+      WORDWAY_ENV: "${WORDWAY_ENV:-development}"
       WORDWAY_MODULE: "admin-web"
       HOST: "0.0.0.0"
       PORT: "8083"
       REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
-      DATABASE_URL: "${DATABASE_URL:-postgresql://wordway:wordway-local-pg-pass@postgres:5432/wordway_moments}"
+      DATABASE_URL: "${DATABASE_URL:-postgresql://wordway:dev-local-pg-pass@postgres:5432/wordway_moments}"
       WORDWAY_INFERENCE_URL: "${WORDWAY_INFERENCE_URL:-http://inference-worker:8090}"
       WORDWAY_ATTESTATION_SECRET: "${WORDWAY_ATTESTATION_SECRET:-}"
       WORDWAY_ADMIN_SSO_TOKEN: "${WORDWAY_ADMIN_SSO_TOKEN:-}"
@@ -262,12 +273,17 @@ services:
       WORDWAY_PLAY_INTEGRITY_PACKAGE_NAME: "${WORDWAY_PLAY_INTEGRITY_PACKAGE_NAME:-}"
       WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN: "${WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN:-}"
       WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON: "${WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON:-}"
+      WORDWAY_PLAY_INTEGRITY_CERT_DIGESTS: "${WORDWAY_PLAY_INTEGRITY_CERT_DIGESTS:-}"
       WORDWAY_APP_ATTEST_TEAM_ID: "${WORDWAY_APP_ATTEST_TEAM_ID:-}"
       WORDWAY_APP_ATTEST_BUNDLE_ID: "${WORDWAY_APP_ATTEST_BUNDLE_ID:-}"
       WORDWAY_OIDC_ISSUER: "${WORDWAY_OIDC_ISSUER:-}"
       WORDWAY_OIDC_AUDIENCE: "${WORDWAY_OIDC_AUDIENCE:-}"
       WORDWAY_OIDC_JWKS_URL: "${WORDWAY_OIDC_JWKS_URL:-}"
       WORDWAY_OIDC_JWKS_JSON: "${WORDWAY_OIDC_JWKS_JSON:-}"
+      WORDWAY_MODERATOR_OIDC_ISSUER: "${WORDWAY_MODERATOR_OIDC_ISSUER:-}"
+      WORDWAY_MODERATOR_OIDC_AUDIENCE: "${WORDWAY_MODERATOR_OIDC_AUDIENCE:-}"
+      WORDWAY_MODERATOR_OIDC_JWKS_URL: "${WORDWAY_MODERATOR_OIDC_JWKS_URL:-}"
+      WORDWAY_MODERATOR_OIDC_JWKS_JSON: "${WORDWAY_MODERATOR_OIDC_JWKS_JSON:-}"
       WORDWAY_OIDC_ROLE_CLAIM: "${WORDWAY_OIDC_ROLE_CLAIM:-}"
       WORDWAY_OIDC_ADMIN_ROLES: "${WORDWAY_OIDC_ADMIN_ROLES:-}"
       WORDWAY_OIDC_MODERATOR_ROLES: "${WORDWAY_OIDC_MODERATOR_ROLES:-}"
@@ -303,6 +319,7 @@ services:
       start_period: 10s
     networks:
       - internal
+      - public
     restart: unless-stopped
 
 volumes:

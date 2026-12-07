@@ -246,9 +246,9 @@ struct MomentsTabView: View {
             }
             if showDeleteAccountConfirm {
                 WordwayDialogOverlay(
-                    title: "Xóa hồ sơ Moments?",
-                    message: "Hồ sơ, vòng bạn bè và các thẻ đã gửi qua Moments sẽ bị xóa. Bộ thẻ học ngoại tuyến của bạn vẫn giữ nguyên.",
-                    confirmText: "Xóa hồ sơ",
+                    title: "Xóa tài khoản Moments?",
+                    message: "Tài khoản, vòng bạn bè và các thẻ đã gửi qua Moments sẽ bị xóa. Bộ thẻ học ngoại tuyến của bạn vẫn giữ nguyên.",
+                    confirmText: "Xóa tài khoản",
                     confirmTone: .burntOrange,
                     dismissText: "Giữ lại",
                     badgePose: .waveBye,
@@ -677,7 +677,7 @@ struct MomentsTabView: View {
             }
 
             WordwayDivider()
-            WordwayGhostButton(text: "Xóa hồ sơ Moments", icon: .trash, isDanger: true) {
+            WordwayGhostButton(text: "Xóa tài khoản Moments", icon: .trash, isDanger: true) {
                 activeSheet = .none
                 showDeleteAccountConfirm = true
             }
@@ -764,7 +764,7 @@ struct MomentsTabView: View {
             WordwayTextField(label: "Tên hiển thị", placeholder: "Minh", text: $displayName)
             WordwayTextField(label: "Email hoặc mã xác thực", placeholder: "name@example.com", text: $providerToken)
             WordwayTextField(label: "Ngày sinh", placeholder: "VD: 2004-08-15", text: $dateOfBirth)
-            WordwayCheckboxRow(label: "Tôi xác nhận mình từ đủ 16 tuổi trở lên.", isChecked: $attested16Plus)
+            WordwayCheckboxRow(label: "Tôi xác nhận mình từ đủ 16 tuổi trở lên.", checked: $attested16Plus)
             WordwayPrimaryButton(
                 text: "Bật Wordway Moments",
                 tone: .burntOrange,

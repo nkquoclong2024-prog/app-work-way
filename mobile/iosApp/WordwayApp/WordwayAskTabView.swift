@@ -24,6 +24,7 @@ struct AskTabView: View {
     @State private var showScenarioSheet: Bool = false
     @State private var showPersonaSheet: Bool = false
     @State private var showCropSheet: Bool = false
+    @State private var showCloudConsentDialog: Bool = false
     @State private var pickedPhotoItem: PhotosPickerItem? = nil
     @State private var keyboardDraft: String = ""
 
@@ -242,7 +243,8 @@ struct AskTabView: View {
 
     var body: some View {
         let showLive = !showResultOverlay && cameraController.availability == .liveReady && useLiveViewfinder
-        let anyModal = showKeyboardSheet || showScenarioSheet || showPersonaSheet || showCropSheet
+        let anyModal =
+            showKeyboardSheet || showScenarioSheet || showPersonaSheet || showCropSheet || showCloudConsentDialog
         let needsOfflineCoreSetup =
             store.learnerState.processingMode == ProcessingMode.offline && !store.askState.isOfflineCoreReady
 
@@ -293,6 +295,32 @@ struct AskTabView: View {
                         showCropSheet = false
                     },
                     onDismiss: { showCropSheet = false }
+                )
+            }
+            if showCloudConsentDialog {
+                WordwayDialogOverlay(
+                    title: "Bật xử lý AI đám mây?",
+                    message: "Ảnh đã nén và câu hỏi được gửi tạm tới máy chủ Wordway để trả lời nhanh hơn, không lưu lại lịch sử ảnh của bạn.",
+                    confirmText: "Đồng ý bật",
+                    confirmTone: .burntOrange,
+                    dismissText: "Giữ ngoại tuyến",
+                    headerTint: WordwayColors.heroPeachBg,
+                    highlightNote: "Ảnh xóa ngay sau khi xử lý · Có thể đổi lại bất kỳ lúc nào",
+                    onConfirm: {
+                        _ = store.core.learner.recordConsent(
+                            type: ConsentType.cloudProcessing,
+                            decision: ConsentDecision.granted,
+                            policyVersion: WordwayCore.companion.DEFAULT_CONSENT_POLICY_VERSION
+                        )
+                        switch onEnum(of: store.core.learner.setProcessingMode(mode: ProcessingMode.cloud)) {
+                        case .succeeded:
+                            break
+                        case .failed(let failed):
+                            store.lastErrorMessage = failed.messageVi
+                        }
+                        showCloudConsentDialog = false
+                    },
+                    onDismiss: { showCloudConsentDialog = false }
                 )
             }
         }
@@ -1351,18 +1379,15 @@ struct AskTabView: View {
     private func cloudFallbackOnboardingButton() -> some View {
         if store.endpointConfig.isCloudEnabled {
             WordwaySecondaryButton(text: "Dùng ngay bằng AI đám mây", compact: true) {
-                if !store.learnerState.isCloudConsentActive {
-                    _ = store.core.learner.recordConsent(
-                        type: ConsentType.cloudProcessing,
-                        decision: ConsentDecision.granted,
-                        policyVersion: WordwayCore.companion.DEFAULT_CONSENT_POLICY_VERSION
-                    )
-                }
-                switch onEnum(of: store.core.learner.setProcessingMode(mode: ProcessingMode.cloud)) {
-                case .succeeded:
-                    break
-                case .failed(let failed):
-                    store.lastErrorMessage = failed.messageVi
+                if store.learnerState.isCloudConsentActive {
+                    switch onEnum(of: store.core.learner.setProcessingMode(mode: ProcessingMode.cloud)) {
+                    case .succeeded:
+                        break
+                    case .failed(let failed):
+                        store.lastErrorMessage = failed.messageVi
+                    }
+                } else {
+                    showCloudConsentDialog = true
                 }
             }
         }

@@ -785,12 +785,13 @@ extension WordwayEndpointConfig {
         bundle: Bundle = .main,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
+        #if DEBUG
         if let raw = resolveConfigValue(key: "WORDWAY_ENABLE_MOMENTS", bundle: bundle, environment: environment) {
             return raw.lowercased() == "true" || raw == "1"
         }
-        #if DEBUG
         return true
         #else
+        // v1.0 release builds lock Moments off until native Sign in with Apple / Google / Email OTP ships.
         return false
         #endif
     }
