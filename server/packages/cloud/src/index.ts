@@ -7,6 +7,7 @@ export {
   assertProductionCloudEnv,
   buildCloudServiceFromEnv,
   isPlaceholderEnvValue,
+  isProductionRuntimeEnv,
   parseCloudEnv,
   startCloudServerFromEnv,
   type AppAttestEnvConfig,

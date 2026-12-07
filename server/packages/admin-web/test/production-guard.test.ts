@@ -1,4 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
   assertProductionAdminWebEnv,
@@ -97,5 +99,87 @@ describe("@wordway/admin-web fail-fast production startup guard (NODE_ENV=produc
 
     // Non-production dev environment remains allowed cleanly.
     expect(() => parseAdminWebEnv({ NODE_ENV: "development", PORT: "8083" })).not.toThrow();
+  });
+
+  it("treats WORDWAY_ENV=production alone as production (ADR-0006) and rejects wordway-local-* and replace-with-* placeholders", async () => {
+    const valid = makeValidProdAdminEnv();
+    const wordwayEnvOnly: NodeJS.ProcessEnv = {
+      ...valid,
+      NODE_ENV: "development",
+      WORDWAY_ENV: "production",
+    };
+
+    expect(() => assertProductionAdminWebEnv(wordwayEnvOnly)).not.toThrow();
+    expect(() => parseAdminWebEnv(wordwayEnvOnly)).not.toThrow();
+
+    const missingDb = { ...wordwayEnvOnly };
+    delete missingDb["DATABASE_URL"];
+    expect(() => assertProductionAdminWebEnv(missingDb)).toThrow(/DATABASE_URL/i);
+    await expect(startAdminWebServerFromEnv(missingDb)).rejects.toThrow(/DATABASE_URL/i);
+
+    expect(() =>
+      parseAdminWebEnv({
+        ...wordwayEnvOnly,
+        DATABASE_URL: "postgresql://wordway:wordway-local-pg-pass@postgres:5432/wordway_moments",
+      }),
+    ).toThrow(/DATABASE_URL/i);
+
+    expect(() =>
+      parseAdminWebEnv({
+        ...wordwayEnvOnly,
+        DATABASE_URL:
+          "postgresql://wordway:replace-with-strong-postgres-password@postgres:5432/wordway_moments",
+      }),
+    ).toThrow(/DATABASE_URL/i);
+
+    expect(() =>
+      parseAdminWebEnv({
+        ...wordwayEnvOnly,
+        WORDWAY_S3_ACCESS_KEY_ID: "replace-with-r2-access-key-id",
+      }),
+    ).toThrow(/WORDWAY_S3_ACCESS_KEY_ID/i);
+
+    expect(() =>
+      parseAdminWebEnv({
+        ...wordwayEnvOnly,
+        WORDWAY_S3_SECRET_ACCESS_KEY: "wordway-local-secret-key",
+      }),
+    ).toThrow(/WORDWAY_S3_SECRET_ACCESS_KEY/i);
+  });
+
+  it("startAdminWebServerFromEnv awaits listening and rejects immediately on bind failure (EADDRINUSE)", async () => {
+    const devEnv: NodeJS.ProcessEnv = {
+      NODE_ENV: "development",
+      HOST: "127.0.0.1",
+      PORT: "0",
+      WORDWAY_ATTESTATION_SECRET: "test-attest-secret",
+      WORDWAY_ADMIN_SSO_TOKEN: "test-admin-token",
+      WORDWAY_MODERATOR_SSO_TOKEN: "test-mod-token",
+    };
+
+    const started = await startAdminWebServerFromEnv(devEnv);
+    try {
+      expect(started.listening).toBe(true);
+      const addr = started.address() as AddressInfo | null;
+      expect(addr).not.toBeNull();
+      expect(addr?.port).toBeGreaterThan(0);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        started.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+
+    const blocker = createServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const occupiedPort = (blocker.address() as AddressInfo).port;
+    try {
+      await expect(
+        startAdminWebServerFromEnv({ ...devEnv, PORT: String(occupiedPort) }),
+      ).rejects.toMatchObject({ code: "EADDRINUSE" });
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        blocker.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
   });
 });

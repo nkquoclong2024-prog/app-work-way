@@ -143,19 +143,28 @@ export function calculateAgeYears(dateOfBirth: string, now: Date): number | null
 
 export interface DefaultProviderTokenVerifierOptions {
   readonly nodeEnv?: string | undefined;
+  readonly wordwayEnv?: string | undefined;
 }
 
 /**
  * Synthetic token verifier strictly for unit tests and local development.
- * Unconditionally rejects all tokens whenever `NODE_ENV=production`.
+ * Unconditionally rejects all tokens whenever `NODE_ENV=production` or `WORDWAY_ENV=production`.
  */
 export function createDefaultProviderTokenVerifier(
   options: DefaultProviderTokenVerifierOptions = {},
 ): ProviderTokenVerifier {
-  const env = (options.nodeEnv ?? process.env["NODE_ENV"] ?? "").trim().toLowerCase();
+  const nodeEnv = (options.nodeEnv ?? process.env["NODE_ENV"] ?? "").trim().toLowerCase();
+  const wordwayEnv = (
+    options.wordwayEnv ??
+    (options.nodeEnv === undefined ? process.env["WORDWAY_ENV"] : undefined) ??
+    ""
+  )
+    .trim()
+    .toLowerCase();
+  const isProduction = nodeEnv === "production" || wordwayEnv === "production";
   return {
     verify(provider: AuthProvider, token: string): VerifiedProviderIdentity | null {
-      if (env === "production") {
+      if (isProduction) {
         return null;
       }
       const trimmed = token.trim();
@@ -870,6 +879,7 @@ export interface ProductionProviderTokenVerifierOptions {
   readonly googleVerifier?: GoogleIdTokenVerifier;
   readonly appleVerifier?: AppleIdTokenVerifier;
   readonly nodeEnv?: string | undefined;
+  readonly wordwayEnv?: string | undefined;
 }
 
 /**
@@ -886,8 +896,15 @@ export class ProductionProviderTokenVerifier implements ProviderTokenVerifier {
     this.emailOtpProvider = options.emailOtpProvider;
     this.googleVerifier = options.googleVerifier;
     this.appleVerifier = options.appleVerifier;
-    this.isProduction =
-      (options.nodeEnv ?? process.env["NODE_ENV"] ?? "").trim().toLowerCase() === "production";
+    const nodeEnv = (options.nodeEnv ?? process.env["NODE_ENV"] ?? "").trim().toLowerCase();
+    const wordwayEnv = (
+      options.wordwayEnv ??
+      (options.nodeEnv === undefined ? process.env["WORDWAY_ENV"] : undefined) ??
+      ""
+    )
+      .trim()
+      .toLowerCase();
+    this.isProduction = nodeEnv === "production" || wordwayEnv === "production";
   }
 
   async verify(provider: AuthProvider, token: string): Promise<VerifiedProviderIdentity | null> {

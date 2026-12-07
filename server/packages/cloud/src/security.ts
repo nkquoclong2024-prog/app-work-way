@@ -649,9 +649,12 @@ export class AppAttestVerifier implements AppAttestationVerifier {
       .update(`${this.teamId}.${this.bundleId}`, "utf8")
       .digest("hex");
     const effectiveNodeEnv = (options.nodeEnv ?? process.env["NODE_ENV"] ?? "").trim().toLowerCase();
+    const effectiveWordwayEnv =
+      options.nodeEnv === undefined ? (process.env["WORDWAY_ENV"] ?? "").trim().toLowerCase() : "";
+    const effectiveIsProd =
+      effectiveNodeEnv === "production" || effectiveWordwayEnv === "production";
     this.requireProductionEnvironment = options.requireProductionEnvironment ?? true;
-    this.requirePreRegisteredKey =
-      options.requirePreRegisteredKey ?? effectiveNodeEnv === "production";
+    this.requirePreRegisteredKey = options.requirePreRegisteredKey ?? effectiveIsProd;
     this.keyStore = options.keyStore ?? new InMemoryAppAttestKeyStore();
     this.assertionDecoder = options.assertionDecoder ?? null;
   }
@@ -774,7 +777,13 @@ export class CompositeProductionAttestationVerifier implements AppAttestationVer
   constructor(options: CompositeProductionAttestationOptions) {
     this.androidVerifier = options.androidVerifier;
     this.iosVerifier = options.iosVerifier;
-    this.nodeEnv = (options.nodeEnv ?? process.env["NODE_ENV"] ?? "production").trim().toLowerCase();
+    const resolvedEnv = (options.nodeEnv ?? process.env["NODE_ENV"] ?? "").trim().toLowerCase();
+    const fallbackWordwayEnv =
+      options.nodeEnv === undefined ? (process.env["WORDWAY_ENV"] ?? "").trim().toLowerCase() : "";
+    this.nodeEnv =
+      resolvedEnv === "production" || fallbackWordwayEnv === "production"
+        ? "production"
+        : resolvedEnv || "production";
   }
 
   async verify(
