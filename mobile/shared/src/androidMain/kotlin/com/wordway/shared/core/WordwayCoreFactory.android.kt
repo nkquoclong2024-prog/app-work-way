@@ -1,6 +1,10 @@
 package com.wordway.shared.core
 
 import android.content.Context
+import com.wordway.shared.core.ask.AlwaysOnlineConnectivityPort
+import com.wordway.shared.core.ask.ConnectivityPort
+import com.wordway.shared.core.ask.NoOpObjectCutoutPort
+import com.wordway.shared.core.ask.ObjectCutoutPort
 import com.wordway.shared.core.engine.AppAttestationProvider
 import com.wordway.shared.core.engine.CloudEngine
 import com.wordway.shared.core.engine.CloudHttpTransport
@@ -10,6 +14,7 @@ import com.wordway.shared.core.engine.StreamingEngine
 import com.wordway.shared.core.moments.InMemoryDemoMomentsTransport
 import com.wordway.shared.core.moments.MomentsRawHttpClient
 import com.wordway.shared.core.moments.MomentsTransport
+import com.wordway.shared.core.speech.TextToSpeechPort
 import com.wordway.shared.db.createAndroidSqlDriver
 
 fun createAndroidWordwayCore(
@@ -17,11 +22,17 @@ fun createAndroidWordwayCore(
     databaseName: String = "wordway.db",
     engine: Engine? = null,
     momentsTransport: MomentsTransport? = null,
+    textToSpeechPort: TextToSpeechPort? = null,
+    objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
+    connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
 ): WordwayCore =
     WordwayCore(
         driver = createAndroidSqlDriver(context = context, databaseName = databaseName),
         engine = engine,
         momentsTransport = momentsTransport,
+        textToSpeechPort = textToSpeechPort,
+        objectCutoutPort = objectCutoutPort,
+        connectivityPort = connectivityPort,
     )
 
 fun createConfiguredAndroidWordwayCore(
@@ -33,6 +44,9 @@ fun createConfiguredAndroidWordwayCore(
     deviceIdProvider: () -> String,
     attestationProvider: AppAttestationProvider,
     databaseName: String = "wordway.db",
+    textToSpeechPort: TextToSpeechPort? = null,
+    objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
+    connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
 ): WordwayCore {
     val effectiveConfig =
         endpointConfig.copy(
@@ -53,6 +67,9 @@ fun createConfiguredAndroidWordwayCore(
         databaseName = databaseName,
         engine = wiring.engine,
         momentsTransport = wiring.momentsTransport,
+        textToSpeechPort = textToSpeechPort,
+        objectCutoutPort = objectCutoutPort,
+        connectivityPort = connectivityPort,
     )
 }
 

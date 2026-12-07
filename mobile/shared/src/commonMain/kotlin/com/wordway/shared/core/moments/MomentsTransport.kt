@@ -609,10 +609,9 @@ class InMemoryDemoMomentsTransport(
             }
             friendSet(normalizedId).add(friend.accountId)
             friendSet(friend.accountId).add(normalizedId)
-            friendshipMeta.putIfAbsent(
-                pairKey(normalizedId, friend.accountId),
-                friend.friendshipId to friend.createdAtUtcMs,
-            )
+            friendshipMeta.getOrPut(pairKey(normalizedId, friend.accountId)) {
+                friend.friendshipId to friend.createdAtUtcMs
+            }
         }
     }
 

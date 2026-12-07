@@ -5,6 +5,11 @@ import com.wordway.shared.contracts.Band
 import com.wordway.shared.contracts.CardCandidate
 import com.wordway.shared.contracts.PronunciationAssessment
 import com.wordway.shared.contracts.RecallSource
+import com.wordway.shared.core.ask.AlwaysOnlineConnectivityPort
+import com.wordway.shared.core.ask.AskSession
+import com.wordway.shared.core.ask.ConnectivityPort
+import com.wordway.shared.core.ask.NoOpObjectCutoutPort
+import com.wordway.shared.core.ask.ObjectCutoutPort
 import com.wordway.shared.core.cards.AutoSaveOutcome
 import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.CardEdit
@@ -86,6 +91,8 @@ import com.wordway.shared.core.speech.PronunciationBandLabels
 import com.wordway.shared.core.speech.PronunciationCapability
 import com.wordway.shared.core.speech.PronunciationCapabilityResolver
 import com.wordway.shared.core.speech.PronunciationFeedback
+import com.wordway.shared.core.speech.TextToSpeechPort
+import com.wordway.shared.core.speech.TtsOrchestrator
 import com.wordway.shared.core.speech.WordCheckEvaluator
 import com.wordway.shared.core.speech.WordCheckOutcome
 import com.wordway.shared.core.streak.LearningDay
@@ -97,6 +104,7 @@ import com.wordway.shared.db.Model_packs
 import com.wordway.shared.db.Tracks
 import com.wordway.shared.db.WordwayDatabase
 import com.wordway.shared.db.createWordwayDatabase
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -112,19 +120,31 @@ class WordwayCore(
     private val idGenerator: IdGenerator = RandomUuidGenerator,
     private val engine: Engine? = null,
     private val momentsTransport: MomentsTransport? = null,
-) {
+    textToSpeechPort: TextToSpeechPort? = null,
+    objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
+    connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
+    sessionScope: CoroutineScope? = null,
+) : AutoCloseable {
     constructor(
         driver: SqlDriver,
         clock: Clock = systemClock(),
         idGenerator: IdGenerator = RandomUuidGenerator,
         engine: Engine? = null,
         momentsTransport: MomentsTransport? = null,
+        textToSpeechPort: TextToSpeechPort? = null,
+        objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
+        connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
+        sessionScope: CoroutineScope? = null,
     ) : this(
         database = createWordwayDatabase(driver),
         clock = clock,
         idGenerator = idGenerator,
         engine = engine,
         momentsTransport = momentsTransport,
+        textToSpeechPort = textToSpeechPort,
+        objectCutoutPort = objectCutoutPort,
+        connectivityPort = connectivityPort,
+        sessionScope = sessionScope,
     )
 
     private val learnerId: String
@@ -141,6 +161,8 @@ class WordwayCore(
     private val _state: MutableStateFlow<WordwayUiState>
     val state: StateFlow<WordwayUiState>
         get() = _state.asStateFlow()
+    val ttsOrchestrator: TtsOrchestrator? = textToSpeechPort?.let { TtsOrchestrator(port = it) }
+    val askSession: AskSession
 
     init {
         learnerId = ensureLearnerInitialized()
@@ -228,6 +250,24 @@ class WordwayCore(
                 refreshState = { refreshState() },
             )
         _state = MutableStateFlow(loadUiState())
+        askSession =
+            AskSession(
+                askCoordinator = askCoordinator,
+                cardManager = cardManager,
+                objectCutoutPort = objectCutoutPort,
+                connectivityPort = connectivityPort,
+                ttsOrchestrator = ttsOrchestrator,
+                currentLearner = { learner() },
+                activeTrack = { activeTrack() },
+                isOfflineCoreReadyProvider = { isOfflineCoreReady() },
+                onCardsMutated = { refreshState() },
+                onQueueOrSessionMutated = { refreshState() },
+                parentScope = sessionScope,
+            )
+    }
+
+    override fun close() {
+        askSession.close()
     }
 
     fun learner(): Learner = _state.value.learner
@@ -283,6 +323,9 @@ class WordwayCore(
         }
 
         val updatedState = refreshState()
+        if (shouldActivate) {
+            askSession.onActiveTrackSwitched()
+        }
         val created = requireNotNull(updatedState.tracks.firstOrNull { it.id == trackId })
         return CoreResult.Success(created)
     }
@@ -301,6 +344,7 @@ class WordwayCore(
         )
 
         val updatedState = refreshState()
+        askSession.onActiveTrackSwitched()
         val active = requireNotNull(updatedState.activeTrack)
         return CoreResult.Success(active)
     }
@@ -427,6 +471,7 @@ class WordwayCore(
 
         val cancelledHandles =
             if (isCloudWithdrawal) {
+                askSession.onCloudConsentWithdrawn()
                 askCoordinator.cancelInFlightCloudHandlesSync()
             } else {
                 emptyList()
@@ -1461,6 +1506,7 @@ class WordwayCore(
     private fun refreshState(): WordwayUiState {
         val next = loadUiState()
         _state.value = next
+        askSession.syncExternalState()
         stateListeners.toList().forEach { listener -> listener(next) }
         return next
     }

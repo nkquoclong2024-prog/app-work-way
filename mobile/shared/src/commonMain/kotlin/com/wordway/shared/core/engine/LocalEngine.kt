@@ -195,6 +195,10 @@ class LocalEngine(
         followUpHistory.clear()
     }
 
+    override fun resetFollowUpSessions() {
+        resetFollowUpSession()
+    }
+
     override fun streamAsk(request: EngineAskRequest): Flow<EngineAskEvent> =
         flow {
             if (request.processingMode != ProcessingMode.OFFLINE) {
@@ -284,6 +288,7 @@ class LocalEngine(
                                 ),
                             )
                         }
+                        is EngineAskEvent.RuntimeFallback -> emit(event)
                         is EngineAskEvent.Failed -> emit(event)
                     }
                 }
@@ -312,6 +317,7 @@ class LocalEngine(
                 is EngineAskEvent.Segment -> Unit
                 is EngineAskEvent.ResponseCompleted -> response = event.response
                 is EngineAskEvent.CardCandidatesReady -> candidates = event.candidates
+                is EngineAskEvent.RuntimeFallback -> Unit
                 is EngineAskEvent.Failed -> failure = event.failure
             }
         }

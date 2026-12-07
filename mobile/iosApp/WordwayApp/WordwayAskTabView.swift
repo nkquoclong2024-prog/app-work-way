@@ -17,12 +17,6 @@ struct AskTabView: View {
     var onSheetPresentedChanged: (Bool) -> Void = { _ in }
 
     @State private var useLiveViewfinder: Bool = true
-    @State private var showResultOverlay: Bool = false
-    @State private var selectedCandidateIndex: Int = 0
-    @State private var activeSourcePhotoUri: String? = nil
-    @State private var activeCroppedPhotoUri: String? = nil
-    @State private var activeStickerPhotoUri: String? = nil
-    @State private var stickerTask: Task<Void, Never>? = nil
     @State private var thinkingPulse: Bool = false
     @State private var isRecordingAudioFallback: Bool = false
     @State private var flashActive: Bool = false
@@ -32,6 +26,9 @@ struct AskTabView: View {
     @State private var showCropSheet: Bool = false
     @State private var pickedPhotoItem: PhotosPickerItem? = nil
     @State private var keyboardDraft: String = ""
+
+    private var askState: AskSessionState { store.askState }
+    private var showResultOverlay: Bool { askState.showResultOverlay }
 
     private var isListeningAny: Bool {
         speechRecognizer.isListening || isRecordingAudioFallback
@@ -44,14 +41,6 @@ struct AskTabView: View {
     private var targetLanguageName: String {
         let lang = store.uiState.activeTrack?.targetLanguage ?? TargetLanguageCode.en
         return WordwayDisplayLabels.shared.targetLanguageNameVi(language: lang)
-    }
-
-    private func defaultPointAndSpeakQuestion() -> String {
-        if let code = store.activeScenarioCode,
-           let sc = store.viewModel.curatedScenarios().first(where: { $0.code == code }) {
-            return sc.starterQuestionVi
-        }
-        return "Vật trong ảnh này \(targetLanguageName.lowercased()) gọi là gì?"
     }
 
     private func autoCropObjectPhoto(from rawPhotoUri: String?) -> String? {
@@ -78,38 +67,41 @@ struct AskTabView: View {
     }
 
     private func submitPointAndSpeakAsk(
-        question: String,
+        question: String? = nil,
         capturedPhotoUri: String? = nil,
         audioUri: String? = nil,
         keepCurrentFrame: Bool = false
     ) {
-        let cleaned = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveQuestion: String = {
-            if !cleaned.isEmpty { return cleaned }
-            if audioUri != nil { return "" }
-            return defaultPointAndSpeakQuestion()
-        }()
-
-        let rawUri = capturedPhotoUri ?? (keepCurrentFrame ? activeSourcePhotoUri : store.selectedPhotoUri)
-        if !keepCurrentFrame || activeSourcePhotoUri == nil {
-            activeSourcePhotoUri = rawUri
-            activeCroppedPhotoUri = autoCropObjectPhoto(from: rawUri)
-            launchStickerCutout(from: rawUri)
+        let cleaned = question?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveQuestion = (cleaned?.isEmpty == false) ? cleaned : nil
+        if keepCurrentFrame {
+            store.askSession.askFollowUp(
+                questionText: effectiveQuestion,
+                audioUri: audioUri,
+                includePhoto: askState.activeScenarioSession == nil
+            )
+            return
         }
+        let rawUri = capturedPhotoUri ?? store.selectedPhotoUri
         if let rawUri {
             store.selectedPhotoUri = rawUri
+            let cropped = autoCropObjectPhoto(from: rawUri)
+            store.askSession.askPhoto(
+                questionText: effectiveQuestion,
+                audioUri: audioUri,
+                rawPhotoUri: rawUri,
+                croppedPhotoUri: cropped,
+                includePhoto: askState.activeScenarioSession == nil
+            )
+        } else {
+            store.askSession.askPhoto(
+                questionText: effectiveQuestion,
+                audioUri: audioUri,
+                rawPhotoUri: nil,
+                croppedPhotoUri: nil,
+                includePhoto: askState.activeScenarioSession == nil
+            )
         }
-        selectedCandidateIndex = 0
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-            showResultOverlay = true
-        }
-        store.streamAsk(
-            questionText: effectiveQuestion,
-            usePhoto: store.activeScenarioSessionId == nil,
-            photoUriOverride: rawUri,
-            photoLabel: nil,
-            audioUri: audioUri
-        )
     }
 
     private func captureFrameIfLive(completion: @escaping (String?) -> Void) {
@@ -127,11 +119,11 @@ struct AskTabView: View {
     }
 
     private func triggerSilentShutter() {
-        guard !store.isStreaming && !cameraController.isCapturing else { return }
+        guard !askState.isStreaming && !cameraController.isCapturing else { return }
         WordwayHaptics.impact(.medium)
         captureFrameIfLive { capturedUri in
             submitPointAndSpeakAsk(
-                question: defaultPointAndSpeakQuestion(),
+                question: nil,
                 capturedPhotoUri: capturedUri,
                 audioUri: nil,
                 keepCurrentFrame: false
@@ -140,7 +132,7 @@ struct AskTabView: View {
     }
 
     private func triggerTapToSpeak(isFollowUp: Bool) {
-        guard !store.isStreaming else { return }
+        guard !askState.isStreaming else { return }
         WordwayHaptics.impact(.medium)
 
         if speechRecognizer.isListening {
@@ -173,7 +165,7 @@ struct AskTabView: View {
                     startAudioFallbackCapture(frameUri: frameUri, isFollowUp: isFollowUp)
                 } else {
                     submitPointAndSpeakAsk(
-                        question: defaultPointAndSpeakQuestion(),
+                        question: nil,
                         capturedPhotoUri: frameUri,
                         audioUri: nil,
                         keepCurrentFrame: isFollowUp
@@ -186,7 +178,7 @@ struct AskTabView: View {
         }
 
         if isFollowUp {
-            beginVoiceCapture(activeSourcePhotoUri)
+            beginVoiceCapture(askState.rawPhotoUri)
         } else {
             captureFrameIfLive(completion: beginVoiceCapture)
         }
@@ -197,7 +189,7 @@ struct AskTabView: View {
         isRecordingAudioFallback = true
         let waitSec = startedMic ? 3.2 : 0.85
         DispatchQueue.main.asyncAfter(deadline: .now() + waitSec) {
-            if isRecordingAudioFallback && !store.isStreaming {
+            if isRecordingAudioFallback && !askState.isStreaming {
                 isRecordingAudioFallback = false
                 let rec = startedMic ? audioRecorder.stopRecording() : nil
                 finishVoiceTurn(
@@ -216,50 +208,20 @@ struct AskTabView: View {
         isFollowUp: Bool,
         frameUriOverride: String? = nil
     ) {
-        let q = (transcript?.isEmpty == false) ? transcript! : (audioUri != nil ? "" : defaultPointAndSpeakQuestion())
         submitPointAndSpeakAsk(
-            question: q,
-            capturedPhotoUri: frameUriOverride ?? activeSourcePhotoUri,
+            question: transcript,
+            capturedPhotoUri: frameUriOverride ?? askState.rawPhotoUri,
             audioUri: audioUri,
             keepCurrentFrame: isFollowUp
         )
     }
 
-    private func launchStickerCutout(from rawPhotoUri: String?) {
-        stickerTask?.cancel()
-        activeStickerPhotoUri = nil
-        guard let rawPhotoUri, !rawPhotoUri.isEmpty else { return }
-        let batterySaver = store.uiState.learner.batterySaver
-        stickerTask = Task {
-            let uri = await IosMagicTouchStickerProcessor.segmentToSticker(
-                sourceUriString: rawPhotoUri,
-                tapNormalizedX: 0.5,
-                tapNormalizedY: 0.5,
-                batterySaver: batterySaver
-            )
-            if !Task.isCancelled, let uri {
-                await MainActor.run {
-                    activeStickerPhotoUri = uri
-                }
-            }
-        }
-    }
-
     private func resetToLiveCamera() {
         WordwayHaptics.selection()
-        stickerTask?.cancel()
-        stickerTask = nil
         speechRecognizer.cancel()
         audioRecorder.cancelAndRelease()
         isRecordingAudioFallback = false
-        store.clearChat()
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-            showResultOverlay = false
-        }
-        activeSourcePhotoUri = nil
-        activeCroppedPhotoUri = nil
-        activeStickerPhotoUri = nil
-        selectedCandidateIndex = 0
+        store.askSession.resetToViewfinder()
         if useLiveViewfinder && cameraController.availability == .liveReady {
             cameraController.startSession()
         }
@@ -322,17 +284,37 @@ struct AskTabView: View {
             if showPersonaSheet {
                 personaPickerSheet()
             }
-            if showCropSheet, let srcUri = activeSourcePhotoUri ?? store.selectedPhotoUri {
+            if showCropSheet, let srcUri = askState.rawPhotoUri ?? store.selectedPhotoUri {
                 WordwayPhotoCropSheet(
                     sourcePhotoUri: srcUri,
                     batterySaver: store.uiState.learner.batterySaver,
                     onApplyCroppedUri: { cropped in
-                        activeStickerPhotoUri = nil
-                        activeCroppedPhotoUri = cropped
+                        store.askSession.applyManualCrop(croppedPhotoUri: cropped)
                         showCropSheet = false
                     },
                     onDismiss: { showCropSheet = false }
                 )
+            }
+        }
+        .alert(
+            "Từ '\(askState.pendingDuplicate?.existingTerm ?? "")' đã có trong Bộ thẻ",
+            isPresented: Binding(
+                get: { askState.pendingDuplicate != nil },
+                set: { if !$0 { store.askSession.dismissPendingDuplicate() } }
+            )
+        ) {
+            Button("Tạo thẻ nghĩa mới") {
+                _ = store.askSession.resolvePendingDuplicate(createSeparateSense: true)
+            }
+            Button("Gộp vào thẻ cũ") {
+                _ = store.askSession.resolvePendingDuplicate(createSeparateSense: false)
+            }
+            Button("Hủy", role: .cancel) {
+                store.askSession.dismissPendingDuplicate()
+            }
+        } message: {
+            if let dup = askState.pendingDuplicate {
+                Text("Thẻ hiện có mang nghĩa '\(dup.existingSense)'. Bạn muốn tạo thẻ riêng cho nghĩa '\(dup.candidate.sense)' hay gộp ảnh vào thẻ cũ?")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -370,20 +352,25 @@ struct AskTabView: View {
                        ) {
                         loaded = true
                         await MainActor.run {
-                            store.endScenario()
+                            _ = store.askSession.endScenario()
                             useLiveViewfinder = false
                             let uri = savedUrl.absoluteString
                             store.selectedPhotoUri = uri
-                            activeSourcePhotoUri = uri
-                            activeCroppedPhotoUri = autoCropObjectPhoto(from: uri)
-                            launchStickerCutout(from: uri)
+                            let cropped = autoCropObjectPhoto(from: uri)
+                            store.askSession.attachCapturedPhoto(
+                                rawPhotoUri: uri,
+                                croppedPhotoUri: cropped,
+                                tapNormalizedX: 0.5,
+                                tapNormalizedY: 0.5,
+                                triggerCutout: true
+                            )
                         }
                     }
                     #endif
                 }
                 await MainActor.run {
                     if !loaded {
-                        store.statusNotice = "Không đọc được ảnh vừa chọn. Hãy thử ảnh khác."
+                        store.askSession.setStatusNotice(messageVi: "Không đọc được ảnh vừa chọn. Hãy thử ảnh khác.")
                     }
                     pickedPhotoItem = nil
                 }
@@ -402,7 +389,7 @@ struct AskTabView: View {
             #endif
         } else {
             #if canImport(UIKit)
-            if let img = loadLocalImage(activeSourcePhotoUri ?? store.selectedPhotoUri) {
+            if let img = loadLocalImage(askState.rawPhotoUri ?? store.selectedPhotoUri) {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
@@ -507,12 +494,11 @@ struct AskTabView: View {
                 .buttonStyle(.plain)
             }
 
-            if let code = store.activeScenarioCode {
-                let title = store.viewModel.curatedScenarios().first(where: { $0.code == code })?.titleVi ?? code
-                Button { store.endScenario() } label: {
+            if let scenario = askState.activeScenario {
+                Button { _ = store.askSession.endScenario() } label: {
                     HStack(spacing: 7) {
                         Circle().fill(WordwayColors.brandTangerine).frame(width: 8, height: 8)
-                        Text("Tình huống: \(title) · Thoát")
+                        Text("Tình huống: \(scenario.titleVi) · Thoát")
                             .font(WordwayFonts.labelChip)
                             .foregroundColor(WordwayColors.inkOnDark)
                             .lineLimit(1)
@@ -651,7 +637,7 @@ struct AskTabView: View {
                 dockSecondaryButton(
                     glyph: .scenarios,
                     label: "Tình huống",
-                    highlighted: store.activeScenarioCode != nil
+                    highlighted: askState.activeScenario != nil
                 ) {
                     showScenarioSheet = true
                 }
@@ -716,8 +702,8 @@ struct AskTabView: View {
 
     @ViewBuilder
     private func resultOverlayLayer() -> some View {
-        let candidates = store.candidates
-        let safeIndex = candidates.isEmpty ? 0 : min(selectedCandidateIndex, candidates.count - 1)
+        let candidates = askState.candidates
+        let safeIndex = candidates.isEmpty ? 0 : min(Int(askState.selectedCandidateIndex), candidates.count - 1)
         let activeCandidate = candidates.isEmpty ? nil : candidates[safeIndex]
 
         VStack(spacing: 12) {
@@ -725,7 +711,7 @@ struct AskTabView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let q = store.lastAskedQuestion, !q.isEmpty {
+                    if let q = askState.askedQuestion, !q.isEmpty {
                         HStack {
                             Spacer()
                             Text(q)
@@ -739,24 +725,28 @@ struct AskTabView: View {
                         }
                     }
 
-                    let isThinkingBeforeCard = store.isStreaming && candidates.isEmpty
+                    let isThinkingBeforeCard = askState.isThinkingBeforeCard
 
-                    if let notice = store.statusNotice {
+                    if let fallbackNotice = askState.runtimeFallbackNoticeVi {
+                        WordwayNoticeBanner(text: fallbackNotice)
+                    }
+
+                    if let notice = askState.statusNoticeVi {
                         WordwayNoticeBanner(text: notice)
                     }
 
-                    if !store.streamedSegments.isEmpty {
+                    if !askState.segments.isEmpty {
                         inlineBilingualBubble(
-                            segments: store.streamedSegments,
-                            response: store.completedResponse,
-                            isStreaming: store.isStreaming
+                            segments: askState.segments,
+                            response: askState.completedResponse,
+                            isStreaming: askState.isStreaming
                         )
                     }
 
                     if isThinkingBeforeCard {
                         thinkingStageBanner(
-                            detected: store.detectedObject,
-                            stickerUri: activeStickerPhotoUri
+                            detected: askState.detectedObject,
+                            stickerUri: askState.stickerPhotoUri
                         )
                     } else if let candidate = activeCandidate {
                         vocabFoundCompactCard(
@@ -772,7 +762,7 @@ struct AskTabView: View {
             }
 
             // Follow-up bar pinned above bottom nav bar (hidden while Thinking stage is active)
-            if !(store.isStreaming && candidates.isEmpty) {
+            if !askState.isThinkingBeforeCard {
                 HStack(spacing: 10) {
                     Button { triggerTapToSpeak(isFollowUp: true) } label: {
                         HStack(spacing: 6) {
@@ -847,7 +837,7 @@ struct AskTabView: View {
 
             if let resp = response {
                 HStack(spacing: 8) {
-                    Button { store.tts.speakResponse(resp, slow: false) } label: {
+                    Button { store.askSession.replayResponse(slow: false) } label: {
                         HStack(spacing: 5) {
                             WordwayIcon(glyph: .speaker, tint: WordwayColors.inkPrimary, size: 14)
                             Text("Nghe")
@@ -861,7 +851,7 @@ struct AskTabView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Button { store.tts.speakResponse(resp, slow: true) } label: {
+                    Button { store.askSession.replayResponse(slow: true) } label: {
                         Text("Nghe chậm")
                             .font(WordwayFonts.labelChip)
                             .foregroundColor(WordwayColors.inkOnDark)
@@ -995,7 +985,8 @@ struct AskTabView: View {
         allCandidates: [CardCandidate],
         selectedIndex: Int
     ) -> some View {
-        let displayPhotoUri = activeStickerPhotoUri ?? activeCroppedPhotoUri ?? activeSourcePhotoUri ?? store.selectedPhotoUri
+        let displayPhotoUri = askState.activeCardPhotoUri ?? store.selectedPhotoUri
+        let isSaved = askState.savedCardIdsByTerm[candidate.term] != nil
 
         WordwayCard(cornerRadius: 24, padding: 16, showBottomLip: true) {
             HStack {
@@ -1015,7 +1006,7 @@ struct AskTabView: View {
                     HStack(spacing: 8) {
                         ForEach(Array(allCandidates.enumerated()), id: \.offset) { idx, item in
                             WordwayTonalChip(text: item.term, selected: idx == selectedIndex) {
-                                selectedCandidateIndex = idx
+                                store.askSession.selectCandidate(index: Int32(idx))
                             }
                         }
                     }
@@ -1062,7 +1053,7 @@ struct AskTabView: View {
 
                 Button {
                     let lang = LanguageCode.companion.fromIsoCode(isoCode: candidate.targetLanguage.isoCode)
-                    store.tts.speak(text: candidate.term, language: lang)
+                    store.askSession.speakText(text: candidate.term, language: lang, slow: false)
                 } label: {
                     WordwayIcon(glyph: .speaker, tint: WordwayColors.actionOrangePrimary, size: 18)
                         .frame(width: 44, height: 44)
@@ -1087,8 +1078,18 @@ struct AskTabView: View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(WordwayColors.borderCrisp, lineWidth: 1))
 
-            WordwayPrimaryButton(text: "Lưu vào Bộ thẻ", icon: .check, tone: .success, compact: true) {
-                store.saveCandidate(candidate, photoUriOverride: displayPhotoUri)
+            WordwayPrimaryButton(
+                text: isSaved ? "Đã lưu vào Bộ thẻ" : "Lưu vào Bộ thẻ",
+                icon: .check,
+                tone: .success,
+                enabled: !isSaved,
+                compact: true
+            ) {
+                _ = store.askSession.saveCandidate(
+                    candidate: candidate,
+                    resolution: DuplicateResolutionPromptOnSenseMismatch.shared,
+                    photoUriOverride: displayPhotoUri
+                )
             }
         }
     }
@@ -1238,10 +1239,10 @@ struct AskTabView: View {
             headerTint: WordwayColors.heroPeachBg,
             onDismiss: { showScenarioSheet = false }
         ) {
-            ForEach(store.viewModel.curatedScenarios(), id: \.code) { scenario in
-                let isCurrent = store.activeScenarioCode == scenario.code
+            ForEach(store.askSession.curatedScenarios(), id: \.code) { scenario in
+                let isCurrent = askState.activeScenario?.code == scenario.code
                 Button {
-                    store.startScenario(scenario)
+                    _ = store.askSession.startScenario(scenarioCode: scenario.code)
                     showScenarioSheet = false
                     submitPointAndSpeakAsk(question: scenario.starterQuestionVi, keepCurrentFrame: false)
                 } label: {
@@ -1284,11 +1285,11 @@ struct AskTabView: View {
                 .buttonStyle(.plain)
             }
         } footerContent: {
-            if store.activeScenarioCode != nil {
+            if askState.activeScenario != nil {
                 VStack(spacing: 0) {
                     WordwayDivider()
                     WordwaySecondaryButton(text: "Kết thúc tình huống hiện tại", compact: true) {
-                        store.endScenario()
+                        _ = store.askSession.endScenario()
                         showScenarioSheet = false
                     }
                     .padding(.horizontal, 20)

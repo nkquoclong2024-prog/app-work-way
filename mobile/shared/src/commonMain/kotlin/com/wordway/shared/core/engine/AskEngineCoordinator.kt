@@ -248,6 +248,10 @@ internal class AskEngineCoordinator(
         }
     }
 
+    fun resetEngineFollowUpSessions() {
+        engine?.resetFollowUpSessions()
+    }
+
     fun streamAsk(
         questionText: String?,
         audioUri: String?,
@@ -256,6 +260,7 @@ internal class AskEngineCoordinator(
         trackId: String?,
         processingMode: ProcessingMode,
         isOffline: Boolean,
+        autoSavePhotoUriProvider: (() -> String?)? = null,
     ): Flow<AskStreamEvent> =
         channelFlow {
             val prepared =
@@ -389,6 +394,14 @@ internal class AskEngineCoordinator(
                                     ),
                                 )
                             }
+                            is EngineAskEvent.RuntimeFallback ->
+                                send(
+                                    AskStreamEvent.RuntimeFallback(
+                                        askId = event.askId,
+                                        reason = event.reason,
+                                        noticeVi = event.noticeVi,
+                                    ),
+                                )
                             is EngineAskEvent.Failed -> {
                                 streamFailure = event.failure
                             }
@@ -476,12 +489,13 @@ internal class AskEngineCoordinator(
                         }
                     }
                     completedResponse != null -> {
+                        val effectiveAutoSavePhoto = autoSavePhotoUriProvider?.invoke() ?: prepared.photoUri
                         val outcome =
                             completeAskWithAutoSave(
                                 askId = askId,
                                 track = prepared.track,
                                 scenarioId = prepared.scenarioId,
-                                photoUri = prepared.photoUri,
+                                photoUri = effectiveAutoSavePhoto,
                                 response = completedResponse!!,
                                 cardCandidates = receivedCandidates,
                             )

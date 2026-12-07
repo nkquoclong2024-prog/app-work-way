@@ -42,7 +42,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -76,7 +75,6 @@ import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.platform.CameraAvailabilityState
-import com.wordway.android.platform.MagicTouchStickerCompositor
 import com.wordway.android.platform.NormalizedCropRect
 import com.wordway.android.platform.SpeechDictationPolicy
 import com.wordway.android.platform.WordwayLiveCameraPreview
@@ -85,8 +83,6 @@ import com.wordway.shared.contracts.Response
 import com.wordway.shared.contracts.ResponseSegment
 import com.wordway.shared.core.ConsentDecision
 import com.wordway.shared.core.ConsentType
-import com.wordway.shared.core.CoreErrorFormatter
-import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.Persona
@@ -95,50 +91,24 @@ import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
-import com.wordway.shared.core.cards.AutoSaveOutcome
-import com.wordway.shared.core.cards.DuplicateResolution
-import com.wordway.shared.core.cards.SaveCardOutcome
-import com.wordway.shared.core.engine.AskStreamEvent
-import com.wordway.shared.core.engine.ScenarioSession
+import com.wordway.shared.core.ask.DetectedObjectPreview
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.scenarios.CuratedScenario
-import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URI
 
-private data class PendingDuplicateDialog(
-    val candidate: CardCandidate,
-    val photoUri: String?,
-    val existingCardId: String,
-    val existingTerm: String,
-    val existingSense: String,
-)
-
-private data class DetectedObjectPreview(
-    val term: String,
-    val senseVi: String,
-    val phonetic: String?,
-)
-
 /**
  * Unified Point & Speak Camera screen (M9):
- * - Single live viewfinder where learners point at an object and speak directly (on-device ASR with
- *   live partial transcript + automatic fallback to Gemma 4 Content.AudioBytes per ADR-0007).
- * - 1-tap Learner Persona switcher (Buddy / Coach / Traveler), Silent Quick Shutter, Keyboard sheet,
- *   and 12 Curated Scenarios accessible right from the viewfinder.
- * - Floating inline-highlighted bilingual response bubble + compact `Vocab found` card with circular
- *   cropped object photo + interactive pencil crop editor + follow-up & next-object controls.
+ * Thin Compose view over KMP [com.wordway.shared.core.ask.AskSession] (Candidate 1).
  */
 @Composable
 fun AskScreen(
     uiState: WordwayUiState,
     viewModel: WordwayViewModel,
-    ttsOrchestrator: TtsOrchestrator,
     cameraController: AndroidCameraController,
     audioRecorder: AndroidAudioRecorder,
     speechRecognizer: AndroidSpeechRecognizerAdapter,
@@ -150,16 +120,14 @@ fun AskScreen(
     selectedPhotoUri: String?,
     onSelectPhotoUri: (String?) -> Unit,
     onPickGalleryPhoto: () -> Unit,
-    onResetFollowUp: () -> Unit,
-    runtimeFallbackNotice: String? = null,
-    onDismissRuntimeFallbackNotice: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onDarkStageChanged: (Boolean) -> Unit = {},
     onResultsSheetOpenChanged: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val ttsState by ttsOrchestrator.state.collectAsState()
+    val askSession = viewModel.askSession
+    val askState by askSession.state.collectAsState()
     val speechState by speechRecognizer.state.collectAsState()
 
     var cameraAvailability by remember { mutableStateOf(cameraController.currentAvailability()) }
@@ -167,12 +135,6 @@ fun AskScreen(
     var isCapturingPhoto by remember { mutableStateOf(false) }
     var flashActive by remember { mutableStateOf(false) }
 
-    // Session photo tracking: raw captured frame + 1:1 cropped context photo + MagicTouch PNG sticker
-    var sessionRawPhotoUri by remember { mutableStateOf<String?>(null) }
-    var sessionCroppedPhotoUri by remember { mutableStateOf<String?>(null) }
-    var sessionStickerPhotoUri by remember { mutableStateOf<String?>(null) }
-    var activeAskJob by remember { mutableStateOf<Job?>(null) }
-    var activeStickerJob by remember { mutableStateOf<Job?>(null) }
     var activeCropRect by remember { mutableStateOf(NormalizedCropRect.DEFAULT_CENTER_OBJECT) }
     var showCropSheet by remember { mutableStateOf(false) }
 
@@ -190,23 +152,10 @@ fun AskScreen(
     val transferMetricsByPackId by modelPackDownloader.transferMetrics.collectAsState()
     val allowCellularDownload by modelPackDownloader.allowCellularDownload.collectAsState()
 
-    // Active Ask & Result state
-    var isStreaming by remember { mutableStateOf(false) }
-    var showResultOverlay by remember { mutableStateOf(false) }
-    var detectedObject by remember { mutableStateOf<DetectedObjectPreview?>(null) }
-    var streamedSegments by remember { mutableStateOf<List<ResponseSegment>>(emptyList()) }
-    var completedResponse by remember { mutableStateOf<Response?>(null) }
-    var candidates by remember { mutableStateOf<List<CardCandidate>>(emptyList()) }
-    var selectedCandidateIndex by remember { mutableIntStateOf(0) }
-    var savedCardIdsByTerm by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var lastAskedQuestion by remember { mutableStateOf<String?>(null) }
-    var statusNotice by remember { mutableStateOf<String?>(null) }
-    var pendingDuplicate by remember { mutableStateOf<PendingDuplicateDialog?>(null) }
-    var saveBurstNonce by remember { mutableIntStateOf(0) }
-
-    var activeScenario by remember { mutableStateOf<CuratedScenario?>(null) }
-    var activeScenarioSession by remember { mutableStateOf<ScenarioSession?>(null) }
-    val curatedScenarios = remember { viewModel.curatedScenarios() }
+    val curatedScenarios = remember(askSession) { askSession.curatedScenarios() }
+    val showResultOverlay = askState.showResultOverlay
+    val isStreaming = askState.isStreaming
+    val activeScenario = askState.activeScenario
 
     val cameraPermissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -247,41 +196,15 @@ fun AskScreen(
         }
     }
 
-    fun launchMagicTouchStickerCutout(
-        sourceUri: String,
-        tapX: Float = 0.5f,
-        tapY: Float = 0.5f,
-    ) {
-        activeStickerJob?.cancel()
-        sessionStickerPhotoUri = null
-        activeStickerJob =
-            scope.launch {
-                val res =
-                    stickerProcessor.segmentToSticker(
-                        sourceUriString = sourceUri,
-                        tapNormalizedX = tapX,
-                        tapNormalizedY = tapY,
-                        batterySaver = uiState.learner.batterySaver,
-                    )
-                if (res.stickerUri != null) {
-                    sessionStickerPhotoUri = res.stickerUri
-                    // If auto-save already created a Card for this object, upgrade its cover to the sticker!
-                    savedCardIdsByTerm.values.forEach { cardId ->
-                        viewModel.addPhotoToCard(cardId = cardId, uri = res.stickerUri, setAsCover = true)
-                    }
-                }
-            }
-    }
-
-    // Keep gallery-picked photos synchronized with the crop + MagicTouch sticker session
+    // Keep gallery-picked photos synchronized with AskSession's crop + ObjectSticker epoch
     LaunchedEffect(selectedPhotoUri) {
         val uri = selectedPhotoUri?.trim()
         if (!uri.isNullOrEmpty() &&
             !uri.startsWith("demo://", ignoreCase = true) &&
-            uri != sessionCroppedPhotoUri &&
-            uri != sessionStickerPhotoUri
+            uri != askState.rawPhotoUri &&
+            uri != askState.croppedPhotoUri &&
+            uri != askState.stickerPhotoUri
         ) {
-            sessionRawPhotoUri = uri
             val cropped =
                 withContext(Dispatchers.IO) {
                     photoCompressor.cropSquareObjectPhoto(
@@ -290,17 +213,19 @@ fun AskScreen(
                         batterySaver = uiState.learner.batterySaver,
                     )
                 }
-            sessionCroppedPhotoUri = cropped ?: uri
             activeCropRect = NormalizedCropRect.DEFAULT_CENTER_OBJECT
-            launchMagicTouchStickerCutout(uri)
+            askSession.attachCapturedPhoto(
+                rawPhotoUri = uri,
+                croppedPhotoUri = cropped ?: uri,
+            )
         }
     }
 
-    val activeDisplayPhotoUri = sessionCroppedPhotoUri ?: selectedPhotoUri
-    val activeCardPhotoUri = sessionStickerPhotoUri ?: activeDisplayPhotoUri
-    val isActiveCardSticker = MagicTouchStickerCompositor.isStickerPhotoUri(activeCardPhotoUri)
-    val frozenFrameBitmap by rememberDecodedPhotoBitmap(sessionRawPhotoUri ?: activeDisplayPhotoUri)
-    val stickerPreviewBitmap by rememberDecodedPhotoBitmap(sessionStickerPhotoUri)
+    val activeDisplayPhotoUri = askState.activeDisplayPhotoUri ?: selectedPhotoUri
+    val activeCardPhotoUri = askState.activeCardPhotoUri ?: selectedPhotoUri
+    val isActiveCardSticker = askState.isActiveCardSticker
+    val frozenFrameBitmap by rememberDecodedPhotoBitmap(askState.rawPhotoUri ?: activeDisplayPhotoUri)
+    val stickerPreviewBitmap by rememberDecodedPhotoBitmap(askState.stickerPhotoUri)
     val circularObjectBitmap by rememberDecodedPhotoBitmap(activeCardPhotoUri)
 
     val isListening = speechState.isListening || isRecordingAudioFallback
@@ -308,12 +233,8 @@ fun AskScreen(
     val targetLanguage = uiState.activeTrack?.targetLanguage ?: TargetLanguage.EN
     val targetLanguageName = WordwayDisplayLabels.targetLanguageNameVi(targetLanguage)
 
-    fun defaultQuestionForObject(): String =
-        activeScenario?.starterQuestionVi
-            ?: "Vật trong ảnh này $targetLanguageName gọi là gì?"
-
-    suspend fun captureAndCropCurrentFrameIfLive(): String? {
-        if (activeScenarioSession != null) return null
+    suspend fun captureAndAttachCurrentFrameIfLive(): Boolean {
+        if (askState.activeScenarioSession != null) return false
         if (cameraAvailability == CameraAvailabilityState.LIVE_READY && useLiveViewfinder) {
             isCapturingPhoto = true
             flashActive = true
@@ -321,7 +242,6 @@ fun AskScreen(
             isCapturingPhoto = false
             val rawUri = capture.photoUri
             if (rawUri != null) {
-                sessionRawPhotoUri = rawUri
                 activeCropRect = NormalizedCropRect.DEFAULT_CENTER_OBJECT
                 val cropped =
                     withContext(Dispatchers.IO) {
@@ -331,160 +251,34 @@ fun AskScreen(
                             batterySaver = uiState.learner.batterySaver,
                         )
                     }
-                sessionCroppedPhotoUri = cropped ?: rawUri
-                onSelectPhotoUri(sessionCroppedPhotoUri)
-                launchMagicTouchStickerCutout(rawUri)
-                return sessionCroppedPhotoUri
+                val resolvedCropped = cropped ?: rawUri
+                onSelectPhotoUri(resolvedCropped)
+                askSession.attachCapturedPhoto(
+                    rawPhotoUri = rawUri,
+                    croppedPhotoUri = resolvedCropped,
+                )
+                return true
             }
         }
-        return activeDisplayPhotoUri
-    }
-
-    fun submitPointAndSpeakAsk(
-        questionText: String?,
-        audioUri: String? = null,
-        photoUri: String?,
-        keepPreviousPhotoForFollowUp: Boolean = false,
-    ) {
-        val cleanedText = questionText?.trim()?.takeIf { it.isNotEmpty() }
-        val finalQuestion =
-            cleanedText
-                ?: if (audioUri == null) defaultQuestionForObject() else null
-        activeAskJob?.cancel()
-        activeAskJob =
-            scope.launch {
-                isStreaming = true
-                showResultOverlay = true
-                detectedObject = null
-                streamedSegments = emptyList()
-                completedResponse = null
-                candidates = emptyList()
-                selectedCandidateIndex = 0
-                if (!keepPreviousPhotoForFollowUp) {
-                    savedCardIdsByTerm = emptyMap()
-                }
-                lastAskedQuestion = cleanedText ?: if (audioUri != null) "Câu hỏi giọng nói" else finalQuestion
-                statusNotice = null
-                ttsOrchestrator.clearWarnings()
-
-                val activeSessionId = activeScenarioSession?.id
-                val effectivePhotoUri = if (activeSessionId != null) null else photoUri
-
-                val liveSegmentsBySeq = linkedMapOf<Int, ResponseSegment>()
-                var finalResponse: Response? = null
-                var finalCandidates: List<CardCandidate> = emptyList()
-
-                try {
-                    ttsOrchestrator
-                        .streamAndSpeakAsync(
-                            events =
-                                viewModel.streamAsk(
-                                    questionText = finalQuestion,
-                                    audioUri = audioUri,
-                                    photoUri = effectivePhotoUri,
-                                    scenarioId = activeSessionId,
-                                ),
-                            playbackScope = scope,
-                        ).collect { event ->
-                            when (event) {
-                                is AskStreamEvent.ObjectDetected -> {
-                                    detectedObject =
-                                        DetectedObjectPreview(
-                                            term = event.term,
-                                            senseVi = event.senseVi,
-                                            phonetic = event.phonetic,
-                                        )
-                                }
-                                is AskStreamEvent.TextDelta -> {
-                                    val existing = liveSegmentsBySeq[event.seq]
-                                    val updatedText = (existing?.text ?: "") + event.delta
-                                    liveSegmentsBySeq[event.seq] =
-                                        ResponseSegment(
-                                            seq = event.seq,
-                                            lang = event.lang,
-                                            text = updatedText,
-                                        )
-                                    streamedSegments = liveSegmentsBySeq.values.sortedBy { it.seq }
-                                }
-                                is AskStreamEvent.Segment -> {
-                                    liveSegmentsBySeq[event.segment.seq] = event.segment
-                                    streamedSegments = liveSegmentsBySeq.values.sortedBy { it.seq }
-                                }
-                                is AskStreamEvent.ResponseCompleted -> {
-                                    finalResponse = event.response
-                                    completedResponse = event.response
-                                    if (liveSegmentsBySeq.isEmpty()) {
-                                        event.response.segments.forEach { seg -> liveSegmentsBySeq[seg.seq] = seg }
-                                        streamedSegments = liveSegmentsBySeq.values.sortedBy { it.seq }
-                                    }
-                                }
-                                is AskStreamEvent.CardCandidatesReady -> {
-                                    finalCandidates = event.candidates
-                                    candidates = event.candidates
-                                }
-                                is AskStreamEvent.Completed -> {
-                                    finalResponse = event.outcome.response
-                                    finalCandidates = event.outcome.cardCandidates
-                                    if (liveSegmentsBySeq.isEmpty()) {
-                                        val fallbackSegments = event.outcome.response.segments
-                                        fallbackSegments.forEach { seg -> liveSegmentsBySeq[seg.seq] = seg }
-                                        streamedSegments = liveSegmentsBySeq.values.sortedBy { it.seq }
-                                    }
-                                    completedResponse = finalResponse
-                                    candidates = finalCandidates
-                                    statusNotice =
-                                        when (val auto = event.outcome.autoSaveOutcome) {
-                                            is AutoSaveOutcome.AutoSaved -> {
-                                                savedCardIdsByTerm =
-                                                    savedCardIdsByTerm + (auto.card.term to auto.card.id)
-                                                sessionStickerPhotoUri?.let { stickerUri ->
-                                                    viewModel.addPhotoToCard(
-                                                        cardId = auto.card.id,
-                                                        uri = stickerUri,
-                                                        setAsCover = true,
-                                                    )
-                                                }
-                                                "Đã tự động lưu thẻ '${auto.card.term}'."
-                                            }
-                                            is AutoSaveOutcome.ManualConfirmationRequired ->
-                                                null
-                                            null -> null
-                                        }
-                                }
-                                is AskStreamEvent.Queued -> {
-                                    statusNotice = "Đang ngoại tuyến. Câu hỏi sẽ tự gửi khi có mạng."
-                                }
-                                is AskStreamEvent.Failed -> {
-                                    statusNotice = CoreErrorFormatter.formatVi(event.error)
-                                }
-                            }
-                        }
-                } finally {
-                    isStreaming = false
-                }
-            }
+        return false
     }
 
     fun startMultimodalAudioFallback(isFollowUp: Boolean) {
         scope.launch {
-            val photoForAsk =
-                if (isFollowUp) {
-                    activeDisplayPhotoUri
-                } else {
-                    captureAndCropCurrentFrameIfLive()
-                }
+            if (!isFollowUp) {
+                captureAndAttachCurrentFrameIfLive()
+            }
             val started =
                 audioRecorder.startRecording { level ->
                     fallbackMicAmplitude = level
                 }
             if (!started) {
                 // Neither OS ASR nor live mic hardware available (e.g. muted emulator): still ask cleanly
-                submitPointAndSpeakAsk(
-                    questionText = defaultQuestionForObject(),
-                    audioUri = null,
-                    photoUri = photoForAsk,
-                    keepPreviousPhotoForFollowUp = isFollowUp,
-                )
+                if (isFollowUp) {
+                    askSession.askFollowUp()
+                } else {
+                    askSession.askPhoto()
+                }
                 return@launch
             }
             isRecordingAudioFallback = true
@@ -493,12 +287,11 @@ fun AskScreen(
                 isRecordingAudioFallback = false
                 fallbackMicAmplitude = 0f
                 val rec = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
-                submitPointAndSpeakAsk(
-                    questionText = null,
-                    audioUri = rec.audioUri,
-                    photoUri = photoForAsk,
-                    keepPreviousPhotoForFollowUp = isFollowUp,
-                )
+                if (isFollowUp) {
+                    askSession.askFollowUp(questionText = null, audioUri = rec.audioUri)
+                } else {
+                    askSession.askPhoto(questionText = null, audioUri = rec.audioUri)
+                }
             }
         }
     }
@@ -512,13 +305,14 @@ fun AskScreen(
             fallbackMicAmplitude = 0f
             scope.launch {
                 val rec = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
-                val photo = if (isFollowUp) activeDisplayPhotoUri else captureAndCropCurrentFrameIfLive()
-                submitPointAndSpeakAsk(
-                    questionText = null,
-                    audioUri = rec.audioUri,
-                    photoUri = photo,
-                    keepPreviousPhotoForFollowUp = isFollowUp,
-                )
+                if (!isFollowUp) {
+                    captureAndAttachCurrentFrameIfLive()
+                }
+                if (isFollowUp) {
+                    askSession.askFollowUp(questionText = null, audioUri = rec.audioUri)
+                } else {
+                    askSession.askPhoto(questionText = null, audioUri = rec.audioUri)
+                }
             }
             return
         }
@@ -541,23 +335,19 @@ fun AskScreen(
                 scope.launch {
                     val spoken = result.transcript?.trim()?.takeIf { it.isNotEmpty() }
                     if (spoken != null) {
-                        val photo =
-                            if (pendingFollowUpVoice) {
-                                activeDisplayPhotoUri
-                            } else {
-                                captureAndCropCurrentFrameIfLive()
-                            }
-                        submitPointAndSpeakAsk(
-                            questionText = spoken,
-                            audioUri = null,
-                            photoUri = photo,
-                            keepPreviousPhotoForFollowUp = pendingFollowUpVoice,
-                        )
+                        if (!pendingFollowUpVoice) {
+                            captureAndAttachCurrentFrameIfLive()
+                        }
+                        if (pendingFollowUpVoice) {
+                            askSession.askFollowUp(questionText = spoken)
+                        } else {
+                            askSession.askPhoto(questionText = spoken)
+                        }
                     } else if (result.shouldFallbackToAudioCapture) {
                         // ADR-0007 automatic fallback to WAV + Gemma 4 Content.AudioBytes
                         startMultimodalAudioFallback(isFollowUp = pendingFollowUpVoice)
                     } else {
-                        statusNotice = "Chưa nghe rõ câu hỏi. Hãy thử nói lại hoặc bấm nút chụp."
+                        askSession.setStatusNotice("Chưa nghe rõ câu hỏi. Hãy thử nói lại hoặc bấm nút chụp.")
                     }
                 }
             }
@@ -571,90 +361,18 @@ fun AskScreen(
         if (isStreaming || isCapturingPhoto) return
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         scope.launch {
-            val photoUri = captureAndCropCurrentFrameIfLive()
-            submitPointAndSpeakAsk(
-                questionText = defaultQuestionForObject(),
-                audioUri = null,
-                photoUri = photoUri,
-                keepPreviousPhotoForFollowUp = false,
-            )
+            captureAndAttachCurrentFrameIfLive()
+            askSession.askPhoto()
         }
     }
 
     fun resetToLiveViewfinder() {
-        activeAskJob?.cancel()
-        activeAskJob = null
-        activeStickerJob?.cancel()
-        activeStickerJob = null
-        isStreaming = false
-        ttsOrchestrator.stop()
         speechRecognizer.cancel()
         audioRecorder.cancelAndRelease()
         isRecordingAudioFallback = false
         fallbackMicAmplitude = 0f
-        showResultOverlay = false
-        detectedObject = null
-        sessionStickerPhotoUri = null
-        streamedSegments = emptyList()
-        completedResponse = null
-        candidates = emptyList()
-        selectedCandidateIndex = 0
-        savedCardIdsByTerm = emptyMap()
-        lastAskedQuestion = null
-        statusNotice = null
-        onResetFollowUp()
+        askSession.resetToViewfinder()
         useLiveViewfinder = true
-    }
-
-    fun saveCandidate(
-        candidate: CardCandidate,
-        photoUri: String?,
-        resolution: DuplicateResolution = DuplicateResolution.PromptOnSenseMismatch,
-    ) {
-        when (
-            val result =
-                viewModel.saveCardCandidate(
-                    candidate = candidate,
-                    photoUri = photoUri,
-                    resolution = resolution,
-                )
-        ) {
-            is CoreResult.Success -> {
-                when (val outcome = result.value) {
-                    is SaveCardOutcome.Created -> {
-                        saveBurstNonce += 1
-                        savedCardIdsByTerm = savedCardIdsByTerm + (candidate.term to outcome.card.id)
-                        statusNotice = "Đã lưu thẻ '${outcome.card.term}' vào Bộ thẻ."
-                    }
-                    is SaveCardOutcome.AutoMerged -> {
-                        saveBurstNonce += 1
-                        savedCardIdsByTerm = savedCardIdsByTerm + (candidate.term to outcome.card.id)
-                        statusNotice = "Đã cập nhật ảnh vào thẻ '${outcome.card.term}'."
-                    }
-                    is SaveCardOutcome.MergedIntoExisting -> {
-                        saveBurstNonce += 1
-                        savedCardIdsByTerm = savedCardIdsByTerm + (candidate.term to outcome.card.id)
-                        statusNotice = "Đã gộp ảnh vào thẻ '${outcome.card.term}'."
-                    }
-                    is SaveCardOutcome.DuplicateMatch -> {
-                        val firstExisting = outcome.existingCards.firstOrNull()
-                        if (firstExisting != null) {
-                            pendingDuplicate =
-                                PendingDuplicateDialog(
-                                    candidate = candidate,
-                                    photoUri = photoUri,
-                                    existingCardId = firstExisting.id,
-                                    existingTerm = firstExisting.term,
-                                    existingSense = firstExisting.sense.orEmpty(),
-                                )
-                        }
-                    }
-                }
-            }
-            is CoreResult.Failure -> {
-                statusNotice = CoreErrorFormatter.formatVi(result.error)
-            }
-        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.CameraDark)) {
@@ -830,12 +548,8 @@ fun AskScreen(
             activeScenario = activeScenario,
             onOpenPersonaPicker = { showPersonaSheet = true },
             onOpenSettings = onOpenSettings,
-            onDrainQueued = { scope.launch { viewModel.drainQueuedAsks() } },
-            onExitScenario = {
-                activeScenarioSession?.let { viewModel.completeScenarioSession(it.id) }
-                activeScenario = null
-                activeScenarioSession = null
-            },
+            onDrainQueued = { scope.launch { askSession.drainQueuedAsks() } },
+            onExitScenario = { askSession.endScenario() },
             modifier = Modifier.align(Alignment.TopCenter),
         )
 
@@ -844,32 +558,33 @@ fun AskScreen(
             PointAndSpeakResultOverlay(
                 uiState = uiState,
                 isStreaming = isStreaming,
+                isThinkingBeforeCard = askState.isThinkingBeforeCard,
                 isListeningFollowUp = isListening,
                 liveTranscript = speechState.partialTranscript,
                 liveWaveformLevel = liveWaveformLevel,
-                askedQuestion = lastAskedQuestion,
-                detectedObject = detectedObject,
-                segments = streamedSegments,
-                completedResponse = completedResponse,
-                candidates = candidates,
-                selectedCandidateIndex = selectedCandidateIndex,
-                savedCardIdsByTerm = savedCardIdsByTerm,
+                askedQuestion = askState.askedQuestion,
+                detectedObject = askState.detectedObject,
+                segments = askState.segments,
+                completedResponse = askState.completedResponse,
+                candidates = askState.candidates,
+                selectedCandidateIndex = askState.selectedCandidateIndex,
+                savedCardIdsByTerm = askState.savedCardIdsByTerm,
                 circularObjectBitmap = circularObjectBitmap,
                 stickerPreviewBitmap = stickerPreviewBitmap,
                 isStickerCardVisual = isActiveCardSticker,
-                canEditCrop = sessionRawPhotoUri != null,
-                statusNotice = statusNotice,
-                runtimeFallbackNotice = runtimeFallbackNotice,
-                hasTtsWarning = ttsState.warnings.isNotEmpty(),
-                onSelectCandidateIndex = { selectedCandidateIndex = it },
+                canEditCrop = askState.rawPhotoUri != null,
+                statusNotice = askState.statusNoticeVi,
+                runtimeFallbackNotice = askState.runtimeFallbackNoticeVi,
+                hasTtsWarning = askState.ttsState.warnings.isNotEmpty(),
+                onSelectCandidateIndex = { askSession.selectCandidate(it) },
                 onEditCrop = { showCropSheet = true },
-                onDismissRuntimeFallback = onDismissRuntimeFallbackNotice,
-                onDismissTtsWarning = { ttsOrchestrator.clearWarnings() },
-                onReplay = { resp, slow -> scope.launch { ttsOrchestrator.replayResponse(resp, slow = slow) } },
-                onSpeakWord = { text, lang -> scope.launch { ttsOrchestrator.speakText(text, lang, slow = false) } },
-                onStopTts = { ttsOrchestrator.stop() },
+                onDismissRuntimeFallback = { askSession.dismissRuntimeFallbackNotice() },
+                onDismissTtsWarning = { askSession.clearTtsWarnings() },
+                onReplay = { _, slow -> askSession.replayResponse(slow = slow) },
+                onSpeakWord = { text, lang -> askSession.speakText(text, lang, slow = false) },
+                onStopTts = { askSession.stopTts() },
                 onSaveCandidate = { candidate ->
-                    saveCandidate(candidate = candidate, photoUri = activeCardPhotoUri)
+                    askSession.saveCandidate(candidate = candidate)
                 },
                 onAskFollowUpVoice = { triggerPointAndSpeakVoice(isFollowUp = true) },
                 onOpenFollowUpKeyboard = {
@@ -887,7 +602,7 @@ fun AskScreen(
                 liveWaveformLevel = liveWaveformLevel,
                 handsFreeEnabled = uiState.learner.handsFree,
                 hasActiveScenario = activeScenario != null,
-                statusNotice = statusNotice,
+                statusNotice = askState.statusNoticeVi,
                 onCancelListening = {
                     speechRecognizer.cancel()
                     audioRecorder.cancelAndRelease()
@@ -909,7 +624,7 @@ fun AskScreen(
             )
         }
 
-        WordwayCelebrationBurst(triggerKey = saveBurstNonce)
+        WordwayCelebrationBurst(triggerKey = askState.saveBurstNonce)
     }
 
     // Persona Picker Bottom Sheet
@@ -998,20 +713,15 @@ fun AskScreen(
                         keyboardQuestion = ""
                         showKeyboardSheet = false
                         scope.launch {
-                            val photo =
-                                if (!keyboardIncludePhoto || activeScenario != null) {
-                                    null
-                                } else if (showResultOverlay) {
-                                    activeDisplayPhotoUri
-                                } else {
-                                    captureAndCropCurrentFrameIfLive()
-                                }
-                            submitPointAndSpeakAsk(
-                                questionText = prompt,
-                                audioUri = null,
-                                photoUri = photo,
-                                keepPreviousPhotoForFollowUp = showResultOverlay,
-                            )
+                            val include = keyboardIncludePhoto && activeScenario == null
+                            if (include && !showResultOverlay) {
+                                captureAndAttachCurrentFrameIfLive()
+                            }
+                            if (showResultOverlay) {
+                                askSession.askFollowUp(questionText = prompt, includePhoto = include)
+                            } else {
+                                askSession.askPhoto(questionText = prompt, includePhoto = include)
+                            }
                         }
                     },
                 )
@@ -1060,7 +770,7 @@ fun AskScreen(
     }
 
     // Interactive MagicTouch Sticker & Object Crop Sheet (launched from Pencil badge on Vocab found)
-    val rawUriForCrop = sessionRawPhotoUri
+    val rawUriForCrop = askState.rawPhotoUri
     if (showCropSheet && rawUriForCrop != null) {
         WordwayPhotoCropSheet(
             sourcePhotoUri = rawUriForCrop,
@@ -1071,31 +781,14 @@ fun AskScreen(
             onDismiss = { showCropSheet = false },
             onCropApplied = { croppedUri, appliedRect ->
                 showCropSheet = false
-                sessionStickerPhotoUri = null
-                sessionCroppedPhotoUri = croppedUri
                 activeCropRect = appliedRect
                 onSelectPhotoUri(croppedUri)
-                val activeCandidate = candidates.getOrNull(selectedCandidateIndex)
-                val savedId = activeCandidate?.let { savedCardIdsByTerm[it.term] }
-                if (savedId != null) {
-                    viewModel.addPhotoToCard(cardId = savedId, uri = croppedUri, setAsCover = true)
-                    statusNotice = "Đã cập nhật ảnh cắt mới cho thẻ '${activeCandidate.term}'."
-                } else {
-                    statusNotice = "Đã cập nhật vùng cắt ảnh vật thể."
-                }
+                askSession.applyManualCrop(croppedUri)
             },
             onStickerApplied = { stickerUri, appliedRect ->
                 showCropSheet = false
-                sessionStickerPhotoUri = stickerUri
                 activeCropRect = appliedRect
-                val activeCandidate = candidates.getOrNull(selectedCandidateIndex)
-                val savedId = activeCandidate?.let { savedCardIdsByTerm[it.term] }
-                if (savedId != null) {
-                    viewModel.addPhotoToCard(cardId = savedId, uri = stickerUri, setAsCover = true)
-                    statusNotice = "Đã tách sticker MagicTouch mới cho thẻ '${activeCandidate.term}'."
-                } else {
-                    statusNotice = "Đã tách vật thể thành sticker MagicTouch."
-                }
+                askSession.applyManualSticker(stickerUri)
             },
         )
     }
@@ -1114,9 +807,7 @@ fun AskScreen(
                         WordwaySecondaryButton(
                             text = "Kết thúc tình huống hiện tại",
                             onClick = {
-                                activeScenarioSession?.let { viewModel.completeScenarioSession(it.id) }
-                                activeScenario = null
-                                activeScenarioSession = null
+                                askSession.endScenario()
                                 showScenarioSheet = false
                             },
                             compact = true,
@@ -1139,19 +830,8 @@ fun AskScreen(
                             .background(cardBg)
                             .border(if (isCurrent) 2.dp else 1.5.dp, cardBorder, RoundedCornerShape(18.dp))
                             .clickable {
-                                when (val started = viewModel.startScenarioSession(scenario.code)) {
-                                    is CoreResult.Success -> {
-                                        activeScenario = scenario
-                                        activeScenarioSession = started.value
-                                        showScenarioSheet = false
-                                        statusNotice =
-                                            "Đã mở tình huống '${scenario.titleVi}'. Bấm micro để bắt đầu nói."
-                                    }
-                                    is CoreResult.Failure -> {
-                                        statusNotice = CoreErrorFormatter.formatVi(started.error)
-                                        showScenarioSheet = false
-                                    }
-                                }
+                                askSession.startScenario(scenario.code)
+                                showScenarioSheet = false
                             }.padding(14.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1181,29 +861,15 @@ fun AskScreen(
     }
 
     // Duplicate Sense Confirmation Dialog
-    pendingDuplicate?.let { dup ->
+    askState.pendingDuplicate?.let { dup ->
         WordwayDialog(
             title = "Từ '${dup.existingTerm}' đã có trong Bộ thẻ",
-            onDismissRequest = { pendingDuplicate = null },
+            onDismissRequest = { askSession.dismissPendingDuplicate() },
             confirmText = "Tạo thẻ nghĩa mới",
             confirmTone = WordwayButtonTone.BURNT_ORANGE,
-            onConfirm = {
-                pendingDuplicate = null
-                saveCandidate(
-                    candidate = dup.candidate,
-                    photoUri = dup.photoUri,
-                    resolution = DuplicateResolution.CreateSeparateSense,
-                )
-            },
+            onConfirm = { askSession.resolvePendingDuplicate(createSeparateSense = true) },
             dismissText = "Gộp vào thẻ cũ",
-            onDismissAction = {
-                pendingDuplicate = null
-                saveCandidate(
-                    candidate = dup.candidate,
-                    photoUri = dup.photoUri,
-                    resolution = DuplicateResolution.MergeIntoExisting(dup.existingCardId),
-                )
-            },
+            onDismissAction = { askSession.resolvePendingDuplicate(createSeparateSense = false) },
             badgePose = WordwayMascotPose.CARDS,
             headerTint = WordwayColors.HeroPeachBg,
         ) {
@@ -1569,6 +1235,7 @@ private fun CameraDockRoundAction(
 private fun PointAndSpeakResultOverlay(
     uiState: WordwayUiState,
     isStreaming: Boolean,
+    isThinkingBeforeCard: Boolean,
     isListeningFollowUp: Boolean,
     liveTranscript: String,
     liveWaveformLevel: Float,
@@ -1613,8 +1280,6 @@ private fun PointAndSpeakResultOverlay(
                 .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val isThinkingBeforeCard = isStreaming && candidates.isEmpty()
-
         // 1. Floating inline-highlighted bilingual response bubble (visible as soon as live text streams or completed)
         if (!isThinkingBeforeCard || segments.isNotEmpty()) {
             Box(

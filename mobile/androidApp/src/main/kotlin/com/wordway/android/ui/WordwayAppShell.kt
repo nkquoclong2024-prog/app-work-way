@@ -51,8 +51,6 @@ import com.wordway.shared.core.WordwayUiState
 import com.wordway.shared.core.WordwayViewModel
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import com.wordway.shared.core.speech.TtsOrchestrator
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 
 enum class WordwayNavTab(
     val shortLabel: String,
@@ -86,18 +84,14 @@ fun WordwayAppShell(
     selectedPhotoUri: String?,
     onSelectPhotoUri: (String?) -> Unit,
     onPickGalleryPhoto: () -> Unit,
-    onResetFollowUp: () -> Unit,
     freeStorageBytesProvider: () -> Long,
     onRunModelBenchmark: suspend (packId: String) -> OfflineBenchmarkMetrics? = { null },
-    runtimeFallbackNoticeFlow: StateFlow<String?> = MutableStateFlow(null),
-    onDismissRuntimeFallbackNotice: () -> Unit = {},
     requestedTab: WordwayNavTab? = null,
     onConsumedRequestedTab: () -> Unit = {},
     enableMoments: Boolean = true,
     isCloudConfigured: Boolean = false,
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val runtimeFallbackNotice by runtimeFallbackNoticeFlow.collectAsState()
     val context = LocalContext.current
 
     // Camera is the default launch screen for instant Point & Speak without artificial splash delays.
@@ -254,7 +248,6 @@ fun WordwayAppShell(
                                     AskScreen(
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        ttsOrchestrator = ttsOrchestrator,
                                         cameraController = cameraController,
                                         audioRecorder = audioRecorder,
                                         speechRecognizer = speechRecognizer,
@@ -266,9 +259,6 @@ fun WordwayAppShell(
                                         selectedPhotoUri = selectedPhotoUri,
                                         onSelectPhotoUri = onSelectPhotoUri,
                                         onPickGalleryPhoto = onPickGalleryPhoto,
-                                        onResetFollowUp = onResetFollowUp,
-                                        runtimeFallbackNotice = runtimeFallbackNotice,
-                                        onDismissRuntimeFallbackNotice = onDismissRuntimeFallbackNotice,
                                         onOpenSettings = openSettings,
                                         onDarkStageChanged = { isCameraDarkStage = it },
                                         onResultsSheetOpenChanged = { isCameraSheetOpen = it },

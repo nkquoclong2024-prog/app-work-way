@@ -2,13 +2,7 @@ import Foundation
 import SwiftUI
 import WordwayShared
 
-struct DetectedObjectPreview: Equatable {
-    let term: String
-    let senseVi: String
-    let phonetic: String?
-}
-
-/// Thin SwiftUI state bridge subscribing to KMP `WordwayViewModel.uiState` via SKIE (ADR-0001).
+/// Thin SwiftUI state bridge subscribing to KMP `WordwayViewModel.uiState` and `AskSession.state` via SKIE (ADR-0001).
 @MainActor
 final class WordwayStore: ObservableObject {
     let viewModel: WordwayViewModel
@@ -17,6 +11,8 @@ final class WordwayStore: ObservableObject {
     private let httpTransport: IosHttpTransport
     private let attestationProvider: IosDeviceCheckAttestationProvider
     private let liteRtAdapter: IosLiteRtInferenceAdapter
+    private let cutoutAdapter = IosObjectCutoutAdapter()
+    private let connectivityAdapter = IosConnectivityAdapter()
     let tts = IosTextToSpeechAdapter()
     let cameraController = IosCameraController()
     let audioRecorder = IosAudioRecorderAdapter()
@@ -24,19 +20,12 @@ final class WordwayStore: ObservableObject {
     let modelPackDownloader: IosModelPackDownloader
     private let deviceProbe = IosDeviceCapabilityProbe()
     private var stateTask: Task<Void, Never>?
-    private var activeAskTask: Task<Void, Never>?
+    private var askStateTask: Task<Void, Never>?
 
     @Published var uiState: WordwayUiState
+    @Published var askState: AskSessionState
     @Published var selectedPhotoUri: String? = nil
-    @Published var activeScenarioCode: String?
-    @Published var activeScenarioSessionId: String?
-    @Published var detectedObject: DetectedObjectPreview? = nil
-    @Published var streamedSegments: [ResponseSegment] = []
-    @Published var completedResponse: Response?
-    @Published var candidates: [CardCandidate] = []
-    @Published var lastAskedQuestion: String?
     @Published var statusNotice: String?
-    @Published var isStreaming: Bool = false
     @Published var isProcessingPrivacyBlur: Bool = false
     @Published var latestInviteCode: String?
     @Published var sentMoments: [SentMomentItem] = []
@@ -85,6 +74,9 @@ final class WordwayStore: ObservableObject {
             attestationBridge: attestation,
             onDeviceInferenceBridge: inferenceAdapter,
             onDeviceInferencePort: nil,
+            objectCutoutBridge: cutoutAdapter,
+            textToSpeechBridge: tts,
+            connectivityBridge: connectivityAdapter,
             allowDemoFallback: false,
             allowDemoMomentsFallback: allowDemoMomentsFallback,
             localPhotoBytesLoader: { uri in
@@ -101,6 +93,7 @@ final class WordwayStore: ObservableObject {
         let vm = handle.viewModel
         self.viewModel = vm
         self.uiState = vm.uiState.value
+        self.askState = vm.askSession.state.value
 
         let diskState = downloader.scanDiskState(descriptors: ModelPackCatalog.shared.entries)
         vm.reconcileModelPackStorage(
@@ -129,163 +122,29 @@ final class WordwayStore: ObservableObject {
                 self.syncWidgetCache(nextState.latestWidgetMoment)
             }
         }
+        askStateTask = Task { [weak self] in
+            guard let self else { return }
+            for await nextAsk in vm.askSession.state {
+                self.askState = nextAsk
+            }
+        }
     }
 
     deinit {
         modelPackDownloader.cancelAll()
         liteRtAdapter.close()
         stateTask?.cancel()
+        askStateTask?.cancel()
         viewModel.close()
     }
 
-    func startScenario(_ scenario: CuratedScenario) {
-        let res = viewModel.startScenarioSession(scenarioCode: scenario.code, trackId: nil)
-        if let ok = res as? CoreResultSuccess<ScenarioSession> {
-            activeScenarioCode = scenario.code
-            activeScenarioSessionId = ok.value?.id
-            statusNotice = "Đã mở tình huống '\(scenario.titleVi)'."
-        } else if let fail = res as? CoreResultFailure {
-            statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
-        }
-    }
-
-    func endScenario() {
-        if let sid = activeScenarioSessionId {
-            _ = viewModel.completeScenarioSession(sessionId: sid)
-        }
-        activeScenarioCode = nil
-        activeScenarioSessionId = nil
+    var askSession: AskSession {
+        viewModel.askSession
     }
 
     func drainQueuedAsks() {
         Task {
-            _ = try? await viewModel.drainQueuedAsks()
-        }
-    }
-
-    func clearChat() {
-        activeAskTask?.cancel()
-        activeAskTask = nil
-        isStreaming = false
-        backendHandle.resetFollowUpSessions()
-        detectedObject = nil
-        streamedSegments = []
-        completedResponse = nil
-        candidates = []
-        lastAskedQuestion = nil
-        statusNotice = nil
-    }
-
-    func streamAsk(
-        questionText: String,
-        usePhoto: Bool = true,
-        photoUriOverride: String? = nil,
-        photoLabel: String? = nil,
-        audioUri: String? = nil
-    ) {
-        let cleaned = questionText.trimmingCharacters(in: .whitespacesAndNewlines)
-        activeAskTask?.cancel()
-        activeAskTask = Task {
-            isStreaming = true
-            detectedObject = nil
-            streamedSegments = []
-            completedResponse = nil
-            candidates = []
-            lastAskedQuestion = cleaned
-            statusNotice = nil
-            tts.missingVoiceWarnings = []
-
-            let resolvedPhoto = (activeScenarioSessionId == nil && usePhoto) ? (photoUriOverride ?? selectedPhotoUri) : nil
-            let flow = viewModel.streamAsk(
-                questionText: cleaned,
-                audioUri: audioUri,
-                photoUri: resolvedPhoto,
-                scenarioId: activeScenarioSessionId,
-                trackId: nil,
-                processingMode: uiState.processingMode,
-                isOffline: false
-            )
-
-            var segmentsBySeq: [Int32: ResponseSegment] = [:]
-            var finalResponse: Response? = nil
-            var finalCandidates: [CardCandidate] = []
-
-            for await event in flow {
-                switch onEnum(of: event) {
-                case .objectDetected(let objEvent):
-                    detectedObject = DetectedObjectPreview(
-                        term: objEvent.term,
-                        senseVi: objEvent.senseVi,
-                        phonetic: objEvent.phonetic
-                    )
-                case .textDelta(let deltaEvent):
-                    let existing = segmentsBySeq[deltaEvent.seq]
-                    let updatedText = (existing?.text ?? "") + deltaEvent.delta
-                    segmentsBySeq[deltaEvent.seq] = ResponseSegment(
-                        seq: deltaEvent.seq,
-                        lang: deltaEvent.lang,
-                        text: updatedText
-                    )
-                    streamedSegments = segmentsBySeq.values.sorted { $0.seq < $1.seq }
-                case .segment(let segEvent):
-                    segmentsBySeq[segEvent.segment.seq] = segEvent.segment
-                    streamedSegments = segmentsBySeq.values.sorted { $0.seq < $1.seq }
-                    if tts.autoPlay {
-                        tts.speak(text: segEvent.segment.text, language: segEvent.segment.lang)
-                    }
-                case .responseCompleted(let respEvent):
-                    finalResponse = respEvent.response
-                    completedResponse = respEvent.response
-                    if segmentsBySeq.isEmpty {
-                        for seg in respEvent.response.segments {
-                            segmentsBySeq[seg.seq] = seg
-                        }
-                        streamedSegments = segmentsBySeq.values.sorted { $0.seq < $1.seq }
-                    }
-                case .cardCandidatesReady(let candEvent):
-                    finalCandidates = candEvent.candidates
-                    candidates = candEvent.candidates
-                case .completed(let doneEvent):
-                    finalResponse = doneEvent.outcome.response
-                    finalCandidates = doneEvent.outcome.cardCandidates
-                    if segmentsBySeq.isEmpty {
-                        for seg in doneEvent.outcome.response.segments {
-                            segmentsBySeq[seg.seq] = seg
-                        }
-                        streamedSegments = segmentsBySeq.values.sorted { $0.seq < $1.seq }
-                    }
-                    completedResponse = finalResponse
-                    candidates = finalCandidates
-                case .queued:
-                    statusNotice = "Đang ngoại tuyến. Câu hỏi sẽ tự gửi khi có mạng."
-                case .failed(let failEvent):
-                    statusNotice = CoreErrorFormatter.shared.formatVi(error: failEvent.error)
-                }
-            }
-
-            isStreaming = false
-        }
-    }
-
-    func saveCandidate(_ candidate: CardCandidate, photoUriOverride: String? = nil) {
-        let result = viewModel.saveCardCandidate(
-            candidate: candidate,
-            photoUri: photoUriOverride ?? selectedPhotoUri,
-            tripId: nil,
-            origin: CardOrigin.ai,
-            sourceSender: nil,
-            resolution: DuplicateResolutionPromptOnSenseMismatch.shared
-        )
-        if let ok = result as? CoreResultSuccess<SaveCardOutcome>, let outcome = ok.value {
-            if outcome is SaveCardOutcomeSaved {
-                statusNotice = "Đã lưu thẻ '\(candidate.term)'."
-            } else if outcome is SaveCardOutcomeDuplicateMatch {
-                statusNotice = "Thẻ '\(candidate.term)' đã có trong Bộ sưu tập."
-            } else {
-                statusNotice = "Thẻ '\(candidate.term)' đã có nghĩa khác trong Bộ sưu tập."
-            }
-        } else if let fail = result as? CoreResultFailure {
-            statusNotice = CoreErrorFormatter.shared.formatVi(error: fail.error)
+            _ = try? await viewModel.askSession.drainQueuedAsks()
         }
     }
 

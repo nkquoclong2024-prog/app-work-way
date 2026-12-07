@@ -27,6 +27,8 @@ interface Engine {
     suspend fun cancelPronunciation(attemptId: String) {
         cancelAsk(attemptId)
     }
+
+    fun resetFollowUpSessions() {}
 }
 
 /**
@@ -126,6 +128,12 @@ sealed interface EngineAskEvent {
         val askId: String,
         val responseId: String,
         val candidates: List<CardCandidateContract>,
+    ) : EngineAskEvent
+
+    data class RuntimeFallback(
+        val askId: String,
+        val reason: String,
+        val noticeVi: String,
     ) : EngineAskEvent
 
     data class Failed(

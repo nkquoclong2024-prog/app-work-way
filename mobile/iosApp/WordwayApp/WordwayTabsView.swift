@@ -2658,8 +2658,15 @@ struct PacksSettingsTabView: View {
                             Spacer()
                             WordwayToggle(
                                 isOn: Binding(
-                                    get: { store.tts.autoPlay },
-                                    set: { store.tts.autoPlay = $0 }
+                                    get: { store.askState.ttsPreferences.autoPlay },
+                                    set: {
+                                        store.tts.autoPlay = $0
+                                        _ = store.askSession.updateTtsPreferences(
+                                            speechRate: nil,
+                                            autoPlay: KotlinBoolean(value: $0),
+                                            voiceForLanguage: nil
+                                        )
+                                    }
                                 )
                             )
                         }

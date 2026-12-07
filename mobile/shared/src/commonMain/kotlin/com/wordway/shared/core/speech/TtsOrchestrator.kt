@@ -78,6 +78,14 @@ class TtsOrchestrator(
 
     private var activeQueueJob: Job? = null
     private var activeSegmentChannel: Channel<ResponseSegmentContract>? = null
+    internal var onStateListener: ((TtsPlaybackState) -> Unit)? = null
+    internal var onPreferencesListener: ((TtsPreferences) -> Unit)? = null
+
+    private fun updateState(transform: (TtsPlaybackState) -> TtsPlaybackState) {
+        val next = transform(_state.value)
+        _state.value = next
+        onStateListener?.invoke(next)
+    }
 
     fun updatePreferences(
         speechRate: Float? = null,
@@ -104,12 +112,13 @@ class TtsOrchestrator(
                 preferredVoices = nextVoices,
             )
         _preferences.value = updated
-        _state.value = _state.value.copy(speechRate = clampedRate)
+        onPreferencesListener?.invoke(updated)
+        updateState { it.copy(speechRate = clampedRate) }
         return updated
     }
 
     fun clearWarnings() {
-        _state.value = _state.value.copy(warnings = emptyList())
+        updateState { it.copy(warnings = emptyList()) }
     }
 
     suspend fun speakSegment(
@@ -137,14 +146,15 @@ class TtsOrchestrator(
             )
         }
 
-        _state.value =
-            _state.value.copy(
+        updateState {
+            it.copy(
                 isSpeaking = true,
                 activeSegmentSeq = segment.seq,
                 activeLanguage = segment.lang,
                 speechRate = rate,
                 warnings = warnings,
             )
+        }
         try {
             port.speak(
                 text = text,
@@ -153,12 +163,13 @@ class TtsOrchestrator(
                 voiceId = prefs.preferredVoices[segment.lang],
             )
         } finally {
-            _state.value =
-                _state.value.copy(
+            updateState {
+                it.copy(
                     isSpeaking = false,
                     activeSegmentSeq = null,
                     activeLanguage = null,
                 )
+            }
         }
     }
 
@@ -260,11 +271,12 @@ class TtsOrchestrator(
         activeSegmentChannel?.close()
         activeSegmentChannel = null
         port.stop()
-        _state.value =
-            _state.value.copy(
+        updateState {
+            it.copy(
                 isSpeaking = false,
                 activeSegmentSeq = null,
                 activeLanguage = null,
             )
+        }
     }
 }

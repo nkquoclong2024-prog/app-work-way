@@ -188,6 +188,10 @@ class CloudEngine(
         visualHistory.clear()
     }
 
+    override fun resetFollowUpSessions() {
+        resetVisualSession()
+    }
+
     fun resetScenarioHistory(scenarioId: String) {
         scenarioHistories.remove(scenarioId)
     }
@@ -401,6 +405,7 @@ class CloudEngine(
                 is EngineAskEvent.Segment -> Unit
                 is EngineAskEvent.ResponseCompleted -> response = event.response
                 is EngineAskEvent.CardCandidatesReady -> candidates = event.candidates
+                is EngineAskEvent.RuntimeFallback -> Unit
                 is EngineAskEvent.Failed -> failure = event.failure
             }
         }

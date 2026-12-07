@@ -62,6 +62,11 @@ class HybridEngine(
         }
     }
 
+    override fun resetFollowUpSessions() {
+        localEngine.resetFollowUpSessions()
+        cloudEngine.resetFollowUpSessions()
+    }
+
     private fun engineFor(processingMode: ProcessingMode): StreamingEngine =
         when (processingMode) {
             ProcessingMode.OFFLINE -> localEngine

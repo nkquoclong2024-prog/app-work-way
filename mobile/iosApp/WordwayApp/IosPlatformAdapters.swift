@@ -65,16 +65,54 @@ final class IosDeviceCapabilityProbe {
     }
 }
 
-/// Native iOS `AVSpeechSynthesizer` TTS bridge (PRD F-16..F-20, EC-09).
-@MainActor
-final class IosTextToSpeechAdapter: NSObject {
+/// Native iOS `AVSpeechSynthesizer` TTS bridge satisfying KMP `IosTextToSpeechBridge` (PRD F-16..F-20, EC-09).
+final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
+    private let lock = NSLock()
+    private var pendingCompletions: [ObjectIdentifier: () -> Void] = [:]
     var speechRate: Float = AVSpeechUtteranceDefaultSpeechRate
     var autoPlay: Bool = true
     var missingVoiceWarnings: [String] = []
 
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
     func hasVoice(for language: LanguageCode) -> Bool {
         AVSpeechSynthesisVoice(language: bcp47Tag(for: language)) != nil
+    }
+
+    func hasVoiceFor(language: LanguageCode) -> Bool {
+        hasVoice(for: language)
+    }
+
+    func speak(
+        text: String,
+        language: LanguageCode,
+        speechRate: Float,
+        voiceId: String?,
+        completion: @escaping () -> Void
+    ) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            completion()
+            return
+        }
+        let tag = bcp47Tag(for: language)
+        let utterance = AVSpeechUtterance(string: trimmed)
+        if let voiceId, !voiceId.isEmpty, let matched = AVSpeechSynthesisVoice(identifier: voiceId) {
+            utterance.voice = matched
+        } else {
+            utterance.voice = AVSpeechSynthesisVoice(language: tag)
+        }
+        let scaledRate = AVSpeechUtteranceDefaultSpeechRate * speechRate
+        utterance.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, scaledRate))
+        let key = ObjectIdentifier(utterance)
+        lock.lock()
+        pendingCompletions[key] = completion
+        lock.unlock()
+        synthesizer.speak(utterance)
     }
 
     func speak(text: String, language: LanguageCode, slow: Bool = false) {
@@ -112,6 +150,27 @@ final class IosTextToSpeechAdapter: NSObject {
 
     func stop() {
         synthesizer.stopSpeaking(at: .immediate)
+        lock.lock()
+        let callbacks = Array(pendingCompletions.values)
+        pendingCompletions.removeAll()
+        lock.unlock()
+        callbacks.forEach { $0() }
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        finishUtterance(utterance)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        finishUtterance(utterance)
+    }
+
+    private func finishUtterance(_ utterance: AVSpeechUtterance) {
+        let key = ObjectIdentifier(utterance)
+        lock.lock()
+        let callback = pendingCompletions.removeValue(forKey: key)
+        lock.unlock()
+        callback?()
     }
 
     private func bcp47Tag(for language: LanguageCode) -> String {
@@ -124,6 +183,63 @@ final class IosTextToSpeechAdapter: NSObject {
         case .fr: return "fr-FR"
         default: return "en-US"
         }
+    }
+}
+
+/// Thin iOS Vision cutout bridge for KMP `ObjectCutoutPort`.
+final class IosObjectCutoutAdapter: NSObject, IosObjectCutoutBridge {
+    func segmentToSticker(
+        sourcePhotoUri: String,
+        tapNormalizedX: Float,
+        tapNormalizedY: Float,
+        batterySaver: Bool,
+        completion: @escaping (String?) -> Void
+    ) {
+        Task {
+            let uri = await IosMagicTouchStickerProcessor.segmentToSticker(
+                sourceUriString: sourcePhotoUri,
+                tapNormalizedX: CGFloat(tapNormalizedX),
+                tapNormalizedY: CGFloat(tapNormalizedY),
+                batterySaver: batterySaver
+            )
+            completion(uri)
+        }
+    }
+}
+
+/// Thin iOS `NWPathMonitor` bridge for KMP `ConnectivityPort`.
+final class IosConnectivityAdapter: NSObject, IosConnectivityBridge {
+    private let lock = NSLock()
+    private var offlineFlag: Bool = false
+    #if canImport(Network)
+    private let monitor = NWPathMonitor()
+    private let queue = DispatchQueue(label: "com.wordway.ios.connectivity")
+    #endif
+
+    override init() {
+        super.init()
+        #if canImport(Network)
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            self.lock.lock()
+            self.offlineFlag = path.status != .satisfied
+            self.lock.unlock()
+        }
+        monitor.start(queue: queue)
+        #endif
+    }
+
+    deinit {
+        #if canImport(Network)
+        monitor.cancel()
+        #endif
+    }
+
+    func isOffline() -> Bool {
+        lock.lock()
+        let current = offlineFlag
+        lock.unlock()
+        return current
     }
 }
 

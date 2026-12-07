@@ -13,6 +13,8 @@ import com.google.mediapipe.framework.image.ByteBufferExtractor
 import com.google.mediapipe.tasks.components.containers.NormalizedKeypoint
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.interactivesegmenterlegacy.InteractiveSegmenterLegacy
+import com.wordway.shared.core.ask.ObjectCutoutPort
+import com.wordway.shared.core.ask.ObjectStickerResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -644,6 +646,29 @@ class AndroidMagicTouchStickerProcessor(
             }
         }.getOrDefault(bitmap)
     }
+
+    fun asObjectCutoutPort(): ObjectCutoutPort =
+        object : ObjectCutoutPort {
+            override suspend fun segmentToSticker(
+                sourcePhotoUri: String,
+                tapNormalizedX: Float,
+                tapNormalizedY: Float,
+                batterySaver: Boolean,
+            ): ObjectStickerResult {
+                val res =
+                    this@AndroidMagicTouchStickerProcessor.segmentToSticker(
+                        sourceUriString = sourcePhotoUri,
+                        tapNormalizedX = tapNormalizedX,
+                        tapNormalizedY = tapNormalizedY,
+                        batterySaver = batterySaver,
+                    )
+                return ObjectStickerResult(
+                    stickerUri = res.stickerUri,
+                    usedOnDeviceSegmenter = res.usedMagicTouch,
+                    foregroundCoverage = res.foregroundCoverage,
+                )
+            }
+        }
 
     override fun close() {
         synchronized(segmenterLock) {

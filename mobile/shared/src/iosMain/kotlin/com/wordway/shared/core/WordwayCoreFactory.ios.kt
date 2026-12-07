@@ -1,5 +1,10 @@
 package com.wordway.shared.core
 
+import com.wordway.shared.core.ask.AlwaysOnlineConnectivityPort
+import com.wordway.shared.core.ask.ConnectivityPort
+import com.wordway.shared.core.ask.NoOpObjectCutoutPort
+import com.wordway.shared.core.ask.ObjectCutoutPort
+import com.wordway.shared.core.ask.ObjectStickerResult
 import com.wordway.shared.core.engine.AppAttestationProvider
 import com.wordway.shared.core.engine.CloudEngine
 import com.wordway.shared.core.engine.CloudHttpRequest
@@ -17,6 +22,7 @@ import com.wordway.shared.core.moments.MomentsRawHttpClient
 import com.wordway.shared.core.moments.MomentsRawHttpRequest
 import com.wordway.shared.core.moments.MomentsRawHttpResponse
 import com.wordway.shared.core.moments.MomentsTransport
+import com.wordway.shared.core.speech.TextToSpeechPort
 import com.wordway.shared.db.createNativeSqlDriver
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -90,17 +96,47 @@ interface IosOnDeviceInferenceBridge {
     fun cancel(askId: String)
 }
 
+/**
+ * Callback-based iOS Vision subject-cutout bridge for [ObjectCutoutPort].
+ */
+interface IosObjectCutoutBridge {
+    fun segmentToSticker(
+        sourcePhotoUri: String,
+        tapNormalizedX: Float,
+        tapNormalizedY: Float,
+        batterySaver: Boolean,
+        completion: (String?) -> Unit,
+    )
+}
+
+/**
+ * Callback-based iOS AVSpeechSynthesizer bridge for [TextToSpeechPort].
+ */
+interface IosTextToSpeechBridge {
+    fun hasVoiceFor(language: LanguageCode): Boolean
+
+    fun speak(
+        text: String,
+        language: LanguageCode,
+        speechRate: Float,
+        voiceId: String?,
+        completion: () -> Unit,
+    )
+
+    fun stop()
+}
+
+/**
+ * Thin iOS connectivity bridge for [ConnectivityPort].
+ */
+interface IosConnectivityBridge {
+    fun isOffline(): Boolean
+}
+
 class WordwayIosBackendHandle(
     val viewModel: WordwayViewModel,
-    val localEngine: LocalEngine,
-    val cloudEngine: CloudEngine?,
     val endpointConfig: WordwayEndpointConfig,
-) {
-    fun resetFollowUpSessions() {
-        localEngine.resetFollowUpSession()
-        cloudEngine?.resetVisualSession()
-    }
-}
+)
 
 private class BridgedIosCloudTransport(
     private val bridge: IosCloudHttpBridge,
@@ -246,25 +282,109 @@ private class BridgedIosOnDeviceInferencePort(
     }
 }
 
+private class BridgedIosObjectCutoutPort(
+    private val bridge: IosObjectCutoutBridge,
+) : ObjectCutoutPort {
+    override suspend fun segmentToSticker(
+        sourcePhotoUri: String,
+        tapNormalizedX: Float,
+        tapNormalizedY: Float,
+        batterySaver: Boolean,
+    ): ObjectStickerResult =
+        suspendCancellableCoroutine { cont ->
+            bridge.segmentToSticker(
+                sourcePhotoUri = sourcePhotoUri,
+                tapNormalizedX = tapNormalizedX,
+                tapNormalizedY = tapNormalizedY,
+                batterySaver = batterySaver,
+            ) { stickerUri ->
+                if (cont.isActive) {
+                    cont.resume(
+                        ObjectStickerResult(
+                            stickerUri = stickerUri,
+                            usedOnDeviceSegmenter = !stickerUri.isNullOrBlank(),
+                        ),
+                    )
+                }
+            }
+        }
+}
+
+private class BridgedIosTextToSpeechPort(
+    private val bridge: IosTextToSpeechBridge,
+) : TextToSpeechPort {
+    override fun hasVoiceFor(language: LanguageCode): Boolean = bridge.hasVoiceFor(language)
+
+    override suspend fun speak(
+        text: String,
+        language: LanguageCode,
+        speechRate: Float,
+        voiceId: String?,
+    ) {
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                bridge.stop()
+            }
+            bridge.speak(
+                text = text,
+                language = language,
+                speechRate = speechRate,
+                voiceId = voiceId,
+            ) {
+                if (cont.isActive) {
+                    cont.resume(Unit)
+                }
+            }
+        }
+    }
+
+    override fun stop() {
+        bridge.stop()
+    }
+}
+
+private class BridgedIosConnectivityPort(
+    private val bridge: IosConnectivityBridge,
+) : ConnectivityPort {
+    override fun isOffline(): Boolean = bridge.isOffline()
+}
+
 object WordwayIosFactory {
     fun createCore(
         databaseName: String = "wordway.db",
         engine: Engine? = null,
         momentsTransport: MomentsTransport? = null,
+        textToSpeechPort: TextToSpeechPort? = null,
+        objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
+        connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
     ): WordwayCore =
         WordwayCore(
             driver = createNativeSqlDriver(databaseName = databaseName),
             engine = engine,
             momentsTransport = momentsTransport,
+            textToSpeechPort = textToSpeechPort,
+            objectCutoutPort = objectCutoutPort,
+            connectivityPort = connectivityPort,
         )
 
     fun createViewModel(
         databaseName: String = "wordway.db",
         engine: Engine? = null,
         momentsTransport: MomentsTransport? = null,
+        textToSpeechPort: TextToSpeechPort? = null,
+        objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
+        connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
     ): WordwayViewModel =
         WordwayViewModel(
-            core = createCore(databaseName = databaseName, engine = engine, momentsTransport = momentsTransport),
+            core =
+                createCore(
+                    databaseName = databaseName,
+                    engine = engine,
+                    momentsTransport = momentsTransport,
+                    textToSpeechPort = textToSpeechPort,
+                    objectCutoutPort = objectCutoutPort,
+                    connectivityPort = connectivityPort,
+                ),
         )
 
     fun createOfflineDemoViewModel(databaseName: String = "wordway.db"): WordwayViewModel =
@@ -287,6 +407,9 @@ object WordwayIosFactory {
         attestationBridge: IosAttestationBridge?,
         onDeviceInferenceBridge: IosOnDeviceInferenceBridge? = null,
         onDeviceInferencePort: OnDeviceInferencePort? = null,
+        objectCutoutBridge: IosObjectCutoutBridge? = null,
+        textToSpeechBridge: IosTextToSpeechBridge? = null,
+        connectivityBridge: IosConnectivityBridge? = null,
         allowDemoFallback: Boolean = false,
         allowDemoMomentsFallback: Boolean = false,
         localPhotoBytesLoader: (String) -> ByteArray? = { null },
@@ -336,13 +459,17 @@ object WordwayIosFactory {
                 databaseName = databaseName,
                 engine = wiring.engine,
                 momentsTransport = wiring.momentsTransport,
+                textToSpeechPort = textToSpeechBridge?.let { BridgedIosTextToSpeechPort(it) },
+                objectCutoutPort =
+                    objectCutoutBridge?.let { BridgedIosObjectCutoutPort(it) } ?: NoOpObjectCutoutPort,
+                connectivityPort =
+                    connectivityBridge?.let { BridgedIosConnectivityPort(it) }
+                        ?: AlwaysOnlineConnectivityPort,
             )
         readyCheck = { core.isOfflineCoreReady() }
 
         return WordwayIosBackendHandle(
             viewModel = WordwayViewModel(core = core),
-            localEngine = localEngine,
-            cloudEngine = wiring.cloudEngine,
             endpointConfig = effectiveConfig,
         )
     }

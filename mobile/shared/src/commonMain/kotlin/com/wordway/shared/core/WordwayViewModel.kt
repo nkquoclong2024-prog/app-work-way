@@ -4,6 +4,7 @@ import com.wordway.shared.contracts.Band
 import com.wordway.shared.contracts.CardCandidate
 import com.wordway.shared.contracts.PronunciationAssessment
 import com.wordway.shared.contracts.RecallSource
+import com.wordway.shared.core.ask.AskSession
 import com.wordway.shared.core.cards.AutoSaveOutcome
 import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.CardEdit
@@ -85,6 +86,8 @@ class WordwayViewModel(
 ) : AutoCloseable {
     private val _uiState = MutableStateFlow(core.state.value)
     val uiState: StateFlow<WordwayUiState> = _uiState.asStateFlow()
+    val askSession: AskSession
+        get() = core.askSession
 
     private val unsubscribe: () -> Unit =
         core.addStateListener { updatedCoreState ->
@@ -774,6 +777,7 @@ class WordwayViewModel(
 
     override fun close() {
         unsubscribe()
+        core.close()
     }
 
     private fun <T> applyResult(result: CoreResult<T>) {

@@ -1,6 +1,9 @@
 package com.wordway.android
 
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.StatFs
 import androidx.activity.ComponentActivity
@@ -32,11 +35,11 @@ import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayEndpointConfig
 import com.wordway.shared.core.WordwayViewModel
+import com.wordway.shared.core.ask.ConnectivityPort
 import com.wordway.shared.core.createAndroidWordwayCore
 import com.wordway.shared.core.engine.CloudEngine
 import com.wordway.shared.core.engine.LocalEngine
 import com.wordway.shared.core.packs.ModelPackCatalog
-import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,9 +49,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private var viewModel: WordwayViewModel? = null
     private var ttsAdapter: AndroidTextToSpeechAdapter? = null
-    private var localEngine: LocalEngine? = null
     private var liteRtInferencePort: AndroidLiteRtInferencePort? = null
-    private var cloudEngine: CloudEngine? = null
     private var cameraController: AndroidCameraController? = null
     private var audioRecorder: AndroidAudioRecorder? = null
     private var speechRecognizer: AndroidSpeechRecognizerAdapter? = null
@@ -102,7 +103,6 @@ class MainActivity : ComponentActivity() {
         val probe = AndroidDeviceCapabilityProbe(applicationContext)
         val adapter = AndroidTextToSpeechAdapter(applicationContext)
         ttsAdapter = adapter
-        val ttsOrchestrator = TtsOrchestrator(port = adapter)
 
         val endpointConfig =
             WordwayEndpointConfig.fromRaw(
@@ -144,7 +144,6 @@ class MainActivity : ComponentActivity() {
                 isCorePackReady = { readyCheck() },
                 allowDemoFallback = false,
             )
-        localEngine = engine
         val deviceIdStore = AndroidDeviceIdStore(applicationContext)
         val cloudProjectNumber =
             BuildConfig.WORDWAY_PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER
@@ -169,15 +168,30 @@ class MainActivity : ComponentActivity() {
                 isDebugBuild = BuildConfig.DEBUG,
                 attestationProvider = attestationProvider,
             )
-        cloudEngine = backendWiring.cloudEngine
+
+        val connectivityPort =
+            object : ConnectivityPort {
+                override fun isOffline(): Boolean {
+                    val manager =
+                        applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                            ?: return false
+                    val network = manager.activeNetwork ?: return true
+                    val capabilities = manager.getNetworkCapabilities(network) ?: return true
+                    return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                }
+            }
 
         val core =
             createAndroidWordwayCore(
                 context = applicationContext,
                 engine = backendWiring.engine,
                 momentsTransport = backendWiring.momentsTransport,
+                textToSpeechPort = adapter,
+                objectCutoutPort = magicTouchProcessor.asObjectCutoutPort(),
+                connectivityPort = connectivityPort,
             )
         readyCheck = { core.isOfflineCoreReady() }
+        val ttsOrchestrator = requireNotNull(core.ttsOrchestrator)
 
         val vm = WordwayViewModel(core)
         viewModel = vm
@@ -225,8 +239,6 @@ class MainActivity : ComponentActivity() {
                         metrics
                     }.getOrNull()
                 },
-                runtimeFallbackNoticeFlow = inferencePort.runtimeFallbackNotice,
-                onDismissRuntimeFallbackNotice = { inferencePort.dismissRuntimeFallbackNotice() },
                 requestedTab = requestedTabState.value,
                 onConsumedRequestedTab = { requestedTabState.value = null },
                 enableMoments = BuildConfig.WORDWAY_ENABLE_MOMENTS,
@@ -237,10 +249,6 @@ class MainActivity : ComponentActivity() {
                     pickPhotoLauncher.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                     )
-                },
-                onResetFollowUp = {
-                    engine.resetFollowUpSession()
-                    cloudEngine?.resetVisualSession()
                 },
                 freeStorageBytesProvider = { StatFs(filesDir.absolutePath).availableBytes },
             )
@@ -266,8 +274,6 @@ class MainActivity : ComponentActivity() {
         ttsAdapter = null
         viewModel?.close()
         viewModel = null
-        cloudEngine = null
-        localEngine = null
         super.onDestroy()
     }
 

@@ -971,6 +971,13 @@ class AndroidLiteRtInferencePort(
                         onRuntimeFallback(err)
                         if (allowDemoFallback) {
                             _runtimeFallbackNotice.value = noticeVi
+                            send(
+                                EngineAskEvent.RuntimeFallback(
+                                    askId = req.askId,
+                                    reason = err::class.simpleName ?: "RuntimeError",
+                                    noticeVi = noticeVi,
+                                ),
+                            )
                             fallbackPort.streamInference(input).collect { send(it) }
                         } else {
                             send(

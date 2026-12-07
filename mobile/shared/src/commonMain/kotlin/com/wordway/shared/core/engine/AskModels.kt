@@ -129,6 +129,12 @@ sealed interface AskStreamEvent {
         val outcome: AskSubmissionOutcome.Queued,
     ) : AskStreamEvent
 
+    data class RuntimeFallback(
+        val askId: String,
+        val reason: String,
+        val noticeVi: String,
+    ) : AskStreamEvent
+
     data class Failed(
         val error: CoreError,
     ) : AskStreamEvent
