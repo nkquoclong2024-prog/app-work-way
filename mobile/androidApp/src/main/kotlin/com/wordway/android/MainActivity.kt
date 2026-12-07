@@ -27,6 +27,7 @@ import com.wordway.android.platform.GooglePlayIntegritySdkBridge
 import com.wordway.android.ui.WordwayAppShell
 import com.wordway.android.ui.WordwayNavTab
 import com.wordway.shared.core.Level
+import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayEndpointConfig
 import com.wordway.shared.core.WordwayViewModel
@@ -35,6 +36,11 @@ import com.wordway.shared.core.engine.CloudEngine
 import com.wordway.shared.core.engine.LocalEngine
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.speech.TtsOrchestrator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var viewModel: WordwayViewModel? = null
@@ -46,6 +52,7 @@ class MainActivity : ComponentActivity() {
     private var audioRecorder: AndroidAudioRecorder? = null
     private var speechRecognizer: AndroidSpeechRecognizerAdapter? = null
     private var modelPackDownloader: AndroidModelPackDownloader? = null
+    private var prewarmJob: Job? = null
     private val selectedPhotoUriState = mutableStateOf<String?>(null)
     private val requestedTabState = mutableStateOf<WordwayNavTab?>(null)
 
@@ -185,6 +192,14 @@ class MainActivity : ComponentActivity() {
                 ?.ttftMs
         vm.assessDevice(probe.probe().copy(benchmarkLatencyMs = savedBenchmarkTtftMs))
 
+        // Background pre-warm eliminates cold-start weight loading on the first photo capture.
+        if (vm.uiState.value.processingMode == ProcessingMode.OFFLINE && vm.isOfflineCoreReady()) {
+            prewarmJob =
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    inferencePort.prewarmIfReady()
+                }
+        }
+
         setContent {
             WordwayAppShell(
                 viewModel = vm,
@@ -228,6 +243,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        prewarmJob?.cancel()
+        prewarmJob = null
         modelPackDownloader?.cancelAll()
         modelPackDownloader = null
         liteRtInferencePort?.close()

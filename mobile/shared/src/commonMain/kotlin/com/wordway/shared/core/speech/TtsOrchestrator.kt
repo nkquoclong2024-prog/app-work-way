@@ -4,11 +4,16 @@ import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.engine.AskStreamEvent
 import com.wordway.shared.core.engine.ResponseContract
 import com.wordway.shared.core.engine.ResponseSegmentContract
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 /**
@@ -70,6 +75,9 @@ class TtsOrchestrator(
 
     private val _state = MutableStateFlow(TtsPlaybackState(speechRate = initialPreferences.speechRate))
     val state: StateFlow<TtsPlaybackState> = _state.asStateFlow()
+
+    private var activeQueueJob: Job? = null
+    private var activeSegmentChannel: Channel<ResponseSegmentContract>? = null
 
     fun updatePreferences(
         speechRate: Float? = null,
@@ -216,7 +224,41 @@ class TtsOrchestrator(
             }
         }
 
+    /**
+     * Attaches non-blocking streaming auto-playback to [WordwayViewModel.streamAsk] so UI
+     * receives [AskStreamEvent.ObjectDetected], [AskStreamEvent.TextDelta], [AskStreamEvent.Segment],
+     * and [AskStreamEvent.CardCandidatesReady] immediately with zero TTS blocking while segments
+     * play sequentially in [playbackScope].
+     */
+    fun streamAndSpeakAsync(
+        events: Flow<AskStreamEvent>,
+        playbackScope: CoroutineScope,
+    ): Flow<AskStreamEvent> {
+        activeQueueJob?.cancel()
+        activeSegmentChannel?.close()
+        val channel = Channel<ResponseSegmentContract>(Channel.UNLIMITED)
+        activeSegmentChannel = channel
+        activeQueueJob =
+            playbackScope.launch {
+                for (segment in channel) {
+                    speakSegment(segment)
+                }
+            }
+        return events
+            .onEach { event ->
+                if (event is AskStreamEvent.Segment && _preferences.value.autoPlay) {
+                    channel.trySend(event.segment)
+                }
+            }.onCompletion {
+                channel.close()
+            }
+    }
+
     fun stop() {
+        activeQueueJob?.cancel()
+        activeQueueJob = null
+        activeSegmentChannel?.close()
+        activeSegmentChannel = null
         port.stop()
         _state.value =
             _state.value.copy(

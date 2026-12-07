@@ -712,9 +712,11 @@ struct AskTabView: View {
 
                     if store.isStreaming && store.streamedSegments.isEmpty {
                         WordwayMascotThinkingBanner(
-                            text: "Đang quan sát ảnh...",
+                            text: store.detectedObject != nil
+                                ? "Đã nhận diện '\(store.detectedObject!.term)', đang viết giải thích..."
+                                : "Đang nhận diện vật thể trong ảnh...",
                             pose: .thinking,
-                            progress: 0.72
+                            progress: store.detectedObject != nil ? 0.82 : 0.55
                         )
                     }
 
@@ -725,7 +727,8 @@ struct AskTabView: View {
                     if !store.streamedSegments.isEmpty {
                         inlineBilingualBubble(
                             segments: store.streamedSegments,
-                            response: store.completedResponse
+                            response: store.completedResponse,
+                            isStreaming: store.isStreaming
                         )
                     }
 
@@ -735,6 +738,30 @@ struct AskTabView: View {
                             allCandidates: candidates,
                             selectedIndex: safeIndex
                         )
+                    } else if store.isStreaming, let detected = store.detectedObject {
+                        WordwayCard(cornerRadius: 24, padding: 16, showBottomLip: true) {
+                            HStack(spacing: 12) {
+                                WordwayIcon(glyph: .check, tint: WordwayColors.actionGreenPrimary, size: 22)
+                                    .frame(width: 48, height: 48)
+                                    .background(WordwayColors.heroMintBg)
+                                    .clipShape(Circle())
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(detected.term)
+                                        .font(WordwayFonts.headlineSmall)
+                                        .foregroundColor(WordwayColors.inkPrimary)
+                                    Text([detected.senseVi, detected.phonetic].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                                        .font(WordwayFonts.bodySmall)
+                                        .foregroundColor(WordwayColors.inkSecondary)
+                                        .lineLimit(1)
+                                    WordwayPillTag(
+                                        text: "Đang tạo thẻ từ vựng...",
+                                        background: WordwayColors.heroPeachBg,
+                                        foreground: WordwayColors.actionOrangeInk
+                                    )
+                                }
+                                Spacer()
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -791,11 +818,12 @@ struct AskTabView: View {
     @ViewBuilder
     private func inlineBilingualBubble(
         segments: [ResponseSegment],
-        response: Response?
+        response: Response?,
+        isStreaming: Bool = false
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Inline bilingual flowing text highlighting target language phrases
-            segments.reduce(Text("")) { acc, seg in
+            // Inline bilingual flowing text highlighting target language phrases, streamed real-time
+            let baseText = segments.reduce(Text("")) { acc, seg in
                 let isTarget = seg.lang != LanguageCode.vi
                 let prefix = acc == Text("") ? Text("") : Text(" ")
                 let styled = isTarget
@@ -803,8 +831,12 @@ struct AskTabView: View {
                     : Text(seg.text).font(WordwayFonts.bodyLarge).foregroundColor(WordwayColors.inkOnDark)
                 return acc + prefix + styled
             }
-            .lineSpacing(4)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            let renderedText = isStreaming
+                ? baseText + Text(" ▍").font(WordwayFonts.titleMedium).foregroundColor(WordwayColors.brandTangerine)
+                : baseText
+            renderedText
+                .lineSpacing(4)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             if let resp = response {
                 HStack(spacing: 8) {

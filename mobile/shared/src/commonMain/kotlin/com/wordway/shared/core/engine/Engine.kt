@@ -96,6 +96,22 @@ data class EngineAskRequest(
 )
 
 sealed interface EngineAskEvent {
+    data class ObjectDetected(
+        val askId: String,
+        val responseId: String,
+        val term: String,
+        val senseVi: String,
+        val phonetic: String? = null,
+    ) : EngineAskEvent
+
+    data class TextDelta(
+        val askId: String,
+        val responseId: String,
+        val seq: Int,
+        val lang: LanguageCode,
+        val delta: String,
+    ) : EngineAskEvent
+
     data class Segment(
         val askId: String,
         val responseId: String,

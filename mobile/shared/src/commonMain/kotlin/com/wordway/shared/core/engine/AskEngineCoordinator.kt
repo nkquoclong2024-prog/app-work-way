@@ -347,6 +347,26 @@ internal class AskEngineCoordinator(
                             throw CancellationException("Cloud consent withdrawn")
                         }
                         when (event) {
+                            is EngineAskEvent.ObjectDetected ->
+                                send(
+                                    AskStreamEvent.ObjectDetected(
+                                        askId = event.askId,
+                                        responseId = event.responseId,
+                                        term = event.term,
+                                        senseVi = event.senseVi,
+                                        phonetic = event.phonetic,
+                                    ),
+                                )
+                            is EngineAskEvent.TextDelta ->
+                                send(
+                                    AskStreamEvent.TextDelta(
+                                        askId = event.askId,
+                                        responseId = event.responseId,
+                                        seq = event.seq,
+                                        lang = event.lang,
+                                        delta = event.delta,
+                                    ),
+                                )
                             is EngineAskEvent.Segment ->
                                 send(
                                     AskStreamEvent.Segment(

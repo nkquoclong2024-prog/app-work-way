@@ -396,6 +396,8 @@ class CloudEngine(
 
         streamAsk(request).collect { event ->
             when (event) {
+                is EngineAskEvent.ObjectDetected -> Unit
+                is EngineAskEvent.TextDelta -> Unit
                 is EngineAskEvent.Segment -> Unit
                 is EngineAskEvent.ResponseCompleted -> response = event.response
                 is EngineAskEvent.CardCandidatesReady -> candidates = event.candidates

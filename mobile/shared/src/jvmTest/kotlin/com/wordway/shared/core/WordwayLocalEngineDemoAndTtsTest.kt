@@ -288,4 +288,53 @@ class WordwayLocalEngineDemoAndTtsTest {
                 assertIs<AskStreamEvent.Completed>(demoEvents.last())
             }
         }
+
+    @Test
+    fun streamAndSpeakAsyncDeliversAllEventsImmediatelyWithoutBlockingOnSlowTts() =
+        runTest {
+            val releaseTts = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val spokenTexts = mutableListOf<String>()
+            val slowPort =
+                object : TextToSpeechPort {
+                    override fun hasVoiceFor(language: LanguageCode): Boolean = true
+
+                    override suspend fun speak(
+                        text: String,
+                        language: LanguageCode,
+                        speechRate: Float,
+                        voiceId: String?,
+                    ) {
+                        releaseTts.await()
+                        spokenTexts.add(text)
+                    }
+
+                    override fun stop() = Unit
+                }
+            val tts = TtsOrchestrator(port = slowPort)
+            val driver = createInMemorySqlDriver()
+            driver.use {
+                val core = WordwayCore(driver = it, engine = LocalEngine.demo())
+                core.createTrack(TargetLanguage.EN, Level.A1).getOrThrow()
+
+                // Collect entire Ask stream WHILE TTS is still suspended on `releaseTts`!
+                val received =
+                    tts
+                        .streamAndSpeakAsync(
+                            events =
+                                core.streamAsk(
+                                    questionText = "Cốc cà phê này tiếng Anh là gì?",
+                                    photoUri = "demo://photos/cup.jpg",
+                                ),
+                            playbackScope = backgroundScope,
+                        ).toList()
+
+                assertTrue(received.any { ev -> ev is AskStreamEvent.Segment })
+                assertTrue(received.any { ev -> ev is AskStreamEvent.CardCandidatesReady })
+                assertIs<AskStreamEvent.Completed>(received.last())
+                assertEquals(0, spokenTexts.size)
+
+                releaseTts.complete(Unit)
+                tts.stop()
+            }
+        }
 }

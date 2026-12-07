@@ -246,6 +246,8 @@ class LocalEngine(
             try {
                 inferencePort.streamInference(input).collect { event ->
                     when (event) {
+                        is EngineAskEvent.ObjectDetected -> emit(event)
+                        is EngineAskEvent.TextDelta -> emit(event)
                         is EngineAskEvent.Segment -> emit(event)
                         is EngineAskEvent.ResponseCompleted -> {
                             val validated = validateResponse(event.response)
@@ -305,6 +307,8 @@ class LocalEngine(
 
         streamAsk(request).collect { event ->
             when (event) {
+                is EngineAskEvent.ObjectDetected -> Unit
+                is EngineAskEvent.TextDelta -> Unit
                 is EngineAskEvent.Segment -> Unit
                 is EngineAskEvent.ResponseCompleted -> response = event.response
                 is EngineAskEvent.CardCandidatesReady -> candidates = event.candidates

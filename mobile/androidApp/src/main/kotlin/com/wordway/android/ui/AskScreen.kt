@@ -108,6 +108,12 @@ private data class PendingDuplicateDialog(
     val existingSense: String,
 )
 
+private data class DetectedObjectPreview(
+    val term: String,
+    val senseVi: String,
+    val phonetic: String?,
+)
+
 /**
  * Unified Point & Speak Camera screen (M9):
  * - Single live viewfinder where learners point at an object and speak directly (on-device ASR with
@@ -172,6 +178,7 @@ fun AskScreen(
     // Active Ask & Result state
     var isStreaming by remember { mutableStateOf(false) }
     var showResultOverlay by remember { mutableStateOf(false) }
+    var detectedObject by remember { mutableStateOf<DetectedObjectPreview?>(null) }
     var streamedSegments by remember { mutableStateOf<List<ResponseSegment>>(emptyList()) }
     var completedResponse by remember { mutableStateOf<Response?>(null) }
     var candidates by remember { mutableStateOf<List<CardCandidate>>(emptyList()) }
@@ -296,6 +303,7 @@ fun AskScreen(
         scope.launch {
             isStreaming = true
             showResultOverlay = true
+            detectedObject = null
             streamedSegments = emptyList()
             completedResponse = null
             candidates = emptyList()
@@ -310,27 +318,52 @@ fun AskScreen(
             val activeSessionId = activeScenarioSession?.id
             val effectivePhotoUri = if (activeSessionId != null) null else photoUri
 
-            var finalSegments: List<ResponseSegment> = emptyList()
+            val liveSegmentsBySeq = linkedMapOf<Int, ResponseSegment>()
             var finalResponse: Response? = null
             var finalCandidates: List<CardCandidate> = emptyList()
 
             ttsOrchestrator
-                .streamAndSpeak(
-                    viewModel.streamAsk(
-                        questionText = finalQuestion,
-                        audioUri = audioUri,
-                        photoUri = effectivePhotoUri,
-                        scenarioId = activeSessionId,
-                    ),
+                .streamAndSpeakAsync(
+                    events =
+                        viewModel.streamAsk(
+                            questionText = finalQuestion,
+                            audioUri = audioUri,
+                            photoUri = effectivePhotoUri,
+                            scenarioId = activeSessionId,
+                        ),
+                    playbackScope = scope,
                 ).collect { event ->
                     when (event) {
+                        is AskStreamEvent.ObjectDetected -> {
+                            detectedObject =
+                                DetectedObjectPreview(
+                                    term = event.term,
+                                    senseVi = event.senseVi,
+                                    phonetic = event.phonetic,
+                                )
+                        }
+                        is AskStreamEvent.TextDelta -> {
+                            val existing = liveSegmentsBySeq[event.seq]
+                            val updatedText = (existing?.text ?: "") + event.delta
+                            liveSegmentsBySeq[event.seq] =
+                                ResponseSegment(
+                                    seq = event.seq,
+                                    lang = event.lang,
+                                    text = updatedText,
+                                )
+                            streamedSegments = liveSegmentsBySeq.values.sortedBy { it.seq }
+                        }
                         is AskStreamEvent.Segment -> {
-                            finalSegments = finalSegments + event.segment
-                            streamedSegments = finalSegments
+                            liveSegmentsBySeq[event.segment.seq] = event.segment
+                            streamedSegments = liveSegmentsBySeq.values.sortedBy { it.seq }
                         }
                         is AskStreamEvent.ResponseCompleted -> {
                             finalResponse = event.response
                             completedResponse = event.response
+                            if (liveSegmentsBySeq.isEmpty()) {
+                                event.response.segments.forEach { seg -> liveSegmentsBySeq[seg.seq] = seg }
+                                streamedSegments = liveSegmentsBySeq.values.sortedBy { it.seq }
+                            }
                         }
                         is AskStreamEvent.CardCandidatesReady -> {
                             finalCandidates = event.candidates
@@ -339,9 +372,10 @@ fun AskScreen(
                         is AskStreamEvent.Completed -> {
                             finalResponse = event.outcome.response
                             finalCandidates = event.outcome.cardCandidates
-                            if (finalSegments.isEmpty()) {
-                                finalSegments = event.outcome.response.segments
-                                streamedSegments = finalSegments
+                            if (liveSegmentsBySeq.isEmpty()) {
+                                val fallbackSegments = event.outcome.response.segments
+                                fallbackSegments.forEach { seg -> liveSegmentsBySeq[seg.seq] = seg }
+                                streamedSegments = liveSegmentsBySeq.values.sortedBy { it.seq }
                             }
                             completedResponse = finalResponse
                             candidates = finalCandidates
@@ -745,6 +779,7 @@ fun AskScreen(
                 liveTranscript = speechState.partialTranscript,
                 liveWaveformLevel = liveWaveformLevel,
                 askedQuestion = lastAskedQuestion,
+                detectedObject = detectedObject,
                 segments = streamedSegments,
                 completedResponse = completedResponse,
                 candidates = candidates,
@@ -1452,6 +1487,7 @@ private fun PointAndSpeakResultOverlay(
     liveTranscript: String,
     liveWaveformLevel: Float,
     askedQuestion: String?,
+    detectedObject: DetectedObjectPreview?,
     segments: List<ResponseSegment>,
     completedResponse: Response?,
     candidates: List<CardCandidate>,
@@ -1588,12 +1624,17 @@ private fun PointAndSpeakResultOverlay(
 
                 if (isStreaming && segments.isEmpty()) {
                     WordwayText(
-                        text = "Đang quan sát ảnh và chuẩn bị giải thích song ngữ...",
+                        text =
+                            if (detectedObject != null) {
+                                "Đã nhận diện '${detectedObject.term}', đang viết giải thích song ngữ..."
+                            } else {
+                                "Đang nhận diện vật thể trong ảnh..."
+                            },
                         style = WordwayDesign.typography.bodyMedium,
                         color = WordwayColors.InkSecondary,
                     )
                 } else {
-                    // Single cohesive inline-highlighted bilingual paragraph
+                    // Single cohesive inline-highlighted bilingual paragraph streamed live token-by-token
                     val inlineText =
                         buildAnnotatedString {
                             segments.forEachIndexed { idx, seg ->
@@ -1611,6 +1652,16 @@ private fun PointAndSpeakResultOverlay(
                                     withStyle(SpanStyle(color = WordwayColors.InkPrimary)) {
                                         append(seg.text)
                                     }
+                                }
+                            }
+                            if (isStreaming) {
+                                withStyle(
+                                    SpanStyle(
+                                        color = WordwayColors.ActionOrangePrimary,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                ) {
+                                    append(" ▍")
                                 }
                             }
                         }
@@ -1680,10 +1731,13 @@ private fun PointAndSpeakResultOverlay(
             ) {
                 WordwayText(
                     text =
-                        if (candidates.size > 1) {
-                            "Từ vựng tìm thấy (${selectedCandidateIndex + 1}/${candidates.size})"
-                        } else {
-                            "Từ vựng tìm thấy"
+                        when {
+                            candidates.size > 1 ->
+                                "Từ vựng tìm thấy (${selectedCandidateIndex + 1}/${candidates.size})"
+                            activeCandidate != null -> "Từ vựng tìm thấy"
+                            detectedObject != null && isStreaming -> "Đã nhận diện · Đang tạo thẻ..."
+                            isStreaming -> "Đang nhận diện vật thể..."
+                            else -> "Từ vựng tìm thấy"
                         },
                     style = WordwayDesign.typography.titleMedium,
                     color = WordwayColors.InkPrimary,
@@ -1869,6 +1923,66 @@ private fun PointAndSpeakResultOverlay(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { onSaveCandidate(activeCandidate) },
                 )
+            } else if (isStreaming && detectedObject != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.size(64.dp)) {
+                        if (circularObjectBitmap != null) {
+                            Image(
+                                bitmap = circularObjectBitmap,
+                                contentDescription = detectedObject.term,
+                                contentScale = ContentScale.Crop,
+                                modifier =
+                                    Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                        .border(2.dp, WordwayColors.ActionGreenPrimary, CircleShape),
+                            )
+                        } else {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                        .background(WordwayColors.HeroMintBg)
+                                        .border(2.dp, WordwayColors.ActionGreenPrimary, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WordwayIcon(
+                                    glyph = WordwayIconGlyph.CHECK,
+                                    tint = WordwayColors.ActionGreenPrimary,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        WordwayText(
+                            text = detectedObject.term,
+                            style = WordwayDesign.typography.headlineSmall,
+                            color = WordwayColors.InkPrimary,
+                        )
+                        WordwayText(
+                            text =
+                                listOfNotNull(
+                                    detectedObject.senseVi.takeIf { it.isNotBlank() },
+                                    detectedObject.phonetic?.takeIf { it.isNotBlank() },
+                                ).joinToString(" · "),
+                            style = WordwayDesign.typography.bodySmall,
+                            color = WordwayColors.InkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        WordwayPillTag(
+                            text = "Đang tạo thẻ từ vựng...",
+                            background = WordwayColors.HeroPeachBg,
+                            contentColor = WordwayColors.ActionOrangeInk,
+                        )
+                    }
+                }
             } else if (!isStreaming) {
                 WordwayText(
                     text = "Chưa tách được từ vựng mới. Bạn có thể hỏi tiếp hoặc chụp gần vật thể hơn.",

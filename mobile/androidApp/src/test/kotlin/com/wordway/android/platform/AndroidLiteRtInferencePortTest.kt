@@ -963,4 +963,107 @@ class AndroidLiteRtInferencePortTest {
             val crashFailed = assertIs<EngineAskEvent.Failed>(crashEvents.single())
             assertIs<EngineFailure.InvalidRequest>(crashFailed.failure)
         }
+
+    @Test
+    fun streamsEventsBeforeOnDoneAndDownscalesOversizedJpegForVision() =
+        runBlocking<Unit> {
+            val modelFile = createTempModelFile()
+            val sawEventBeforeDone = AtomicBoolean(false)
+            val allowDoneLatch = CountDownLatch(1)
+            val receivedPreDoneCount = AtomicInteger(0)
+
+            val streamingAdapter =
+                GoogleAiEdgeLiteRtAdapter(
+                    closeDispatcher = Dispatchers.IO,
+                    engineInitializer = { _, _ ->
+                        object : LiteRtNativeEngine {
+                            override fun isInitialized(): Boolean = true
+
+                            override fun createConversation(): LiteRtNativeConversation =
+                                object : LiteRtNativeConversation {
+                                    override fun sendMessageAsync(
+                                        prompt: String,
+                                        photoBytes: ByteArray?,
+                                        audioBytes: ByteArray?,
+                                        onChunk: (String) -> Unit,
+                                        onDone: () -> Unit,
+                                        onError: (Throwable) -> Unit,
+                                    ) {
+                                        Thread {
+                                            onChunk("OBJ: coffee mug | cốc cà phê | /ˈkɒf.i mʌɡ/\n")
+                                            onChunk("VI: Đây là ")
+                                            onChunk("cốc cà phê nóng.\n")
+                                            onChunk("EN: coffee mug\n")
+                                            // Wait up to 400ms to prove downstream received live events BEFORE onDone()
+                                            allowDoneLatch.await(400, TimeUnit.MILLISECONDS)
+                                            onChunk(
+                                                "CARD: noun | Đồ uống | A1 | I love this coffee mug. | Tôi thích chiếc cốc cà phê này.\n",
+                                            )
+                                            onChunk("NEXT: Bạn muốn học thêm từ nào?\n")
+                                            onDone()
+                                        }.start()
+                                    }
+
+                                    override fun cancelProcess() = Unit
+
+                                    override fun close() = Unit
+                                }
+
+                            override fun close() = Unit
+                        }
+                    },
+                )
+
+            val normalizerCalled = AtomicBoolean(false)
+            val oversizedPhotoFile = File(modelFile.parentFile, "oversized-960.jpg")
+            // Valid JPEG header + payload > 0 simulating a 960x960 cropped JPEG on disk
+            val oversizedJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4)
+            oversizedPhotoFile.writeBytes(oversizedJpeg)
+            oversizedPhotoFile.deleteOnExit()
+            val downscaledJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 9, 9)
+
+            val port =
+                AndroidLiteRtInferencePort(
+                    modelFileProvider = { modelFile },
+                    runtimeAdapter = streamingAdapter,
+                    photoNormalizer = { bytes ->
+                        normalizerCalled.set(true)
+                        if (bytes.contentEquals(oversizedJpeg)) downscaledJpeg else bytes
+                    },
+                    allowDemoFallback = false,
+                )
+
+            val events = mutableListOf<EngineAskEvent>()
+            port
+                .streamInference(
+                    sampleInput(
+                        askId = "ask-live-stream",
+                        effectivePhotoUri = oversizedPhotoFile.toURI().toString(),
+                    ),
+                ).collect { event ->
+                    events.add(event)
+                    if (allowDoneLatch.count > 0L) {
+                        sawEventBeforeDone.set(true)
+                        receivedPreDoneCount.incrementAndGet()
+                        allowDoneLatch.countDown()
+                    }
+                }
+
+            streamingAdapter.close()
+
+            assertTrue(
+                sawEventBeforeDone.get(),
+                "Expected real-time streaming events BEFORE LiteRT onDone(), but 0 events arrived before completion",
+            )
+            assertTrue(
+                normalizerCalled.get(),
+                "Expected vision photo normalizer/downscaler to run on JPEG photos instead of bypassing resizing",
+            )
+            assertIs<EngineAskEvent.ObjectDetected>(events.first())
+            assertTrue(events.any { it is EngineAskEvent.TextDelta })
+            assertTrue(events.any { it is EngineAskEvent.Segment })
+            assertTrue(events.any { it is EngineAskEvent.ResponseCompleted })
+            val cardsReady = assertIs<EngineAskEvent.CardCandidatesReady>(events.last())
+            assertEquals("coffee mug", cardsReady.candidates.single().canonicalTerm)
+        }
 }

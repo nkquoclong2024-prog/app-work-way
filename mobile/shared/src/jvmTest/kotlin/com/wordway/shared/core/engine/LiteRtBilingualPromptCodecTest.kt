@@ -664,4 +664,109 @@ class LiteRtBilingualPromptCodecTest {
         assertEquals("laptop", repaired.cardCandidates.single().canonicalTerm)
         assertEquals("máy tính xách tay", repaired.cardCandidates.single().sense)
     }
+
+    @Test
+    fun incrementalStreamParserEmitsObjectDetectedLiveTextDeltasAndMultiCardsBeforeCompletion() {
+        val req = sampleRequest(askId = "ask-stream-1", targetLanguage = TargetLanguage.EN, level = Level.A2)
+        val prompt =
+            LiteRtBilingualPromptCodec.buildStreamingAskPrompt(
+                OnDeviceInferenceInput(
+                    request = req,
+                    effectivePhotoUri = "file:///photos/mug.jpg",
+                    followUpHistory = emptyList(),
+                ),
+            )
+        assertTrue(prompt.contains("OBJ:"))
+        assertTrue(prompt.contains("CARD:"))
+        assertTrue(
+            prompt.length <
+                LiteRtBilingualPromptCodec
+                    .buildAskPrompt(
+                        OnDeviceInferenceInput(req, "file:///photos/mug.jpg", emptyList()),
+                    ).length,
+        )
+
+        val parser = LiteRtBilingualPromptCodec.createStreamParser(req, "gemma-4-e2b-litert-lm")
+        val chunks =
+            listOf(
+                "O",
+                "BJ: ceramic mug | cốc sứ có quai | /səˈræm.ɪk mʌɡ/\n",
+                "V",
+                "I: Đây là ",
+                "cốc sứ có quai.\n",
+                "EN: ceramic ",
+                "mug — I drink hot tea from a mug.\n",
+                "CARD: noun | Đồ dùng | A1 | I drink hot tea from a ceramic mug. | Tôi uống trà nóng bằng cốc sứ.\n",
+                "CARD2: saucer | đĩa lót tách | /ˈsɔː.sər/ | noun | Đồ dùng | A2 | Place the cup on the saucer. | Đặt tách lên đĩa lót.\n",
+                "NEXT: Bạn muốn học thêm từ về đồ bếp không?\n",
+            )
+
+        val streamedBeforeFinish = mutableListOf<EngineAskEvent>()
+        chunks.forEach { chunk ->
+            streamedBeforeFinish.addAll(parser.pushChunk(chunk))
+        }
+
+        // Stage 1: ObjectDetected arrived first!
+        val detected = assertIs<EngineAskEvent.ObjectDetected>(streamedBeforeFinish.first())
+        assertEquals("ceramic mug", detected.term)
+        assertEquals("cốc sứ có quai", detected.senseVi)
+        assertEquals("/səˈræm.ɪk mʌɡ/", detected.phonetic)
+
+        // Stage 2: Live token TextDeltas arrived before Segment completion and never leaked CARD/NEXT metadata!
+        val deltas = streamedBeforeFinish.filterIsInstance<EngineAskEvent.TextDelta>()
+        assertTrue(deltas.size >= 4)
+        assertEquals("Đây là cốc sứ có quai.", deltas.filter { it.seq == 0 }.joinToString("") { it.delta })
+        assertEquals(
+            "ceramic mug — I drink hot tea from a mug.",
+            deltas.filter { it.seq == 1 }.joinToString("") { it.delta },
+        )
+        assertFalse(deltas.any { it.delta.contains("CARD:") || it.delta.contains("NEXT:") })
+
+        val segments = streamedBeforeFinish.filterIsInstance<EngineAskEvent.Segment>()
+        assertEquals(2, segments.size)
+        assertEquals(LanguageCode.VI, segments[0].segment.lang)
+        assertEquals(LanguageCode.EN, segments[1].segment.lang)
+
+        // Stage 3: finish() emits contract-validated ResponseCompleted + 2 CardCandidates!
+        val tail = parser.finish()
+        val completed = assertIs<EngineAskEvent.ResponseCompleted>(tail[0])
+        assertEquals("Bạn muốn học thêm từ về đồ bếp không?", completed.response.followUpSuggestion)
+        assertEquals(
+            completed.response,
+            ContractCodec.decodeResponse(ContractCodec.encodeResponse(completed.response)),
+        )
+
+        val cardsEvent = assertIs<EngineAskEvent.CardCandidatesReady>(tail[1])
+        assertEquals(2, cardsEvent.candidates.size)
+        assertEquals("ceramic mug", cardsEvent.candidates[0].canonicalTerm)
+        assertEquals("saucer", cardsEvent.candidates[1].canonicalTerm)
+        cardsEvent.candidates.forEach { cand ->
+            assertEquals(cand, ContractCodec.decodeCardCandidate(ContractCodec.encodeCardCandidate(cand)))
+        }
+    }
+
+    @Test
+    fun incrementalStreamParserRespectsLowConfidenceAndSynthesizesCardIfModelStopsEarly() {
+        val req = sampleRequest(askId = "ask-stream-edge")
+
+        // 1. Low confidence suppresses all CardCandidates
+        val lowParser = LiteRtBilingualPromptCodec.createStreamParser(req)
+        lowParser.pushChunk("LOW_CONFIDENCE: true\nVI: Ảnh quá mờ, bạn chụp rõ hơn nhé.\n")
+        val lowTail = lowParser.finish()
+        val lowResp = assertIs<EngineAskEvent.ResponseCompleted>(lowTail[0])
+        assertTrue(lowResp.response.isLowConfidence)
+        val lowCards = assertIs<EngineAskEvent.CardCandidatesReady>(lowTail[1])
+        assertTrue(lowCards.candidates.isEmpty())
+
+        // 2. Early stop after OBJ + VI + EN still produces a valid CardCandidate without waiting for CARD:
+        val earlyParser = LiteRtBilingualPromptCodec.createStreamParser(req)
+        earlyParser.pushChunk(
+            "OBJ: keyboard | bàn phím | /ˈkiː.bɔːrd/\nVI: Đây là bàn phím.\nEN: mechanical keyboard\n",
+        )
+        val earlyTail = earlyParser.finish()
+        val earlyCards = assertIs<EngineAskEvent.CardCandidatesReady>(earlyTail[1])
+        assertEquals(1, earlyCards.candidates.size)
+        assertEquals("keyboard", earlyCards.candidates.single().canonicalTerm)
+        assertEquals("bàn phím", earlyCards.candidates.single().sense)
+    }
 }

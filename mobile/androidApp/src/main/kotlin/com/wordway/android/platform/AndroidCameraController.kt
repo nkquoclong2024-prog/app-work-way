@@ -139,7 +139,11 @@ class AndroidCameraController(
                         Preview.Builder().build().also { preview ->
                             preview.surfaceProvider = previewView.surfaceProvider
                         }
-                    val captureUseCase = ImageCapture.Builder().build()
+                    val captureUseCase =
+                        ImageCapture
+                            .Builder()
+                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                            .build()
 
                     provider.unbindAll()
                     provider.bindToLifecycle(lifecycleOwner, selector, previewUseCase, captureUseCase)

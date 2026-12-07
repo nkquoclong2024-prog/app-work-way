@@ -1,6 +1,7 @@
 package com.wordway.shared.core.engine
 
 import com.wordway.shared.core.CoreError
+import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.cards.AutoSaveOutcome
 import com.wordway.shared.core.cards.Card
@@ -87,6 +88,22 @@ sealed interface AskSubmissionOutcome {
 }
 
 sealed interface AskStreamEvent {
+    data class ObjectDetected(
+        val askId: String,
+        val responseId: String,
+        val term: String,
+        val senseVi: String,
+        val phonetic: String? = null,
+    ) : AskStreamEvent
+
+    data class TextDelta(
+        val askId: String,
+        val responseId: String,
+        val seq: Int,
+        val lang: LanguageCode,
+        val delta: String,
+    ) : AskStreamEvent
+
     data class Segment(
         val askId: String,
         val responseId: String,

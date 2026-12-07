@@ -2084,6 +2084,16 @@ typealias LiteRtSwiftEngineHandler = (
     _ askId: String
 ) async throws -> String
 
+/// Streaming hook delivering live token chunks as LiteRT-LM decodes on physical iOS devices.
+typealias LiteRtSwiftStreamingEngineHandler = (
+    _ modelUrl: URL,
+    _ prompt: String,
+    _ photoData: Data?,
+    _ audioData: Data?,
+    _ askId: String,
+    _ onChunk: @escaping (String) -> Void
+) async throws -> String
+
 struct IosSpeechDictationResult {
     let transcript: String?
     let usedOnDeviceAsr: Bool
@@ -2297,6 +2307,7 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
 
     private let modelFileProvider: () -> URL?
     private let engineHandler: LiteRtSwiftEngineHandler?
+    private let streamingEngineHandler: LiteRtSwiftStreamingEngineHandler?
     private let modelVersion: String
     private let lock = NSLock()
     private var activeTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -2305,10 +2316,12 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
     init(
         modelFileProvider: @escaping () -> URL?,
         engineHandler: LiteRtSwiftEngineHandler? = nil,
+        streamingEngineHandler: LiteRtSwiftStreamingEngineHandler? = nil,
         modelVersion: String = IosLiteRtInferenceAdapter.defaultModelVersion
     ) {
         self.modelFileProvider = modelFileProvider
         self.engineHandler = engineHandler
+        self.streamingEngineHandler = streamingEngineHandler
         self.modelVersion = modelVersion
         super.init()
     }
@@ -2316,6 +2329,7 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
     convenience init(
         modelPackDownloader: IosModelPackDownloader,
         engineHandler: LiteRtSwiftEngineHandler? = nil,
+        streamingEngineHandler: LiteRtSwiftStreamingEngineHandler? = nil,
         modelVersion: String = IosLiteRtInferenceAdapter.defaultModelVersion
     ) {
         self.init(
@@ -2328,6 +2342,7 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
                 return modelPackDownloader.installedModelFile(descriptor: descriptor)
             },
             engineHandler: engineHandler,
+            streamingEngineHandler: streamingEngineHandler,
             modelVersion: modelVersion
         )
     }
@@ -2351,7 +2366,7 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
             return
         }
 
-        guard let activeHandler = resolveEngineHandler() else {
+        guard let activeStreamHandler = resolveStreamingEngineHandler() else {
             if consumePreCancellation(askId) {
                 emitCancelled(askId: askId, idempotencyKey: req.idempotencyKey, onEvent: onEvent, onComplete: onComplete)
                 return
@@ -2360,7 +2375,7 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
             return
         }
 
-        let prompt = LiteRtBilingualPromptCodec.shared.buildAskPrompt(input: input)
+        let prompt = LiteRtBilingualPromptCodec.shared.buildStreamingAskPrompt(input: input)
         let targetVersion = modelVersion
         let taskToken = UUID()
 
@@ -2394,9 +2409,24 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
 
             let photoData = Self.loadPhotoDataIfApplicable(input: input)
             let audioData = Self.loadAudioFallbackDataIfApplicable(input: input)
+            let parser = LiteRtBilingualPromptCodec.shared.createStreamParser(
+                request: req,
+                modelVersion: targetVersion
+            )
+            let parserLock = NSLock()
+            var streamedAnyChunk = false
 
             do {
-                let rawOutput = try await activeHandler(modelUrl, prompt, photoData, audioData, askId)
+                let rawOutput = try await activeStreamHandler(modelUrl, prompt, photoData, audioData, askId) { chunk in
+                    guard !chunk.isEmpty, !self.isCancelled(askId) else { return }
+                    parserLock.lock()
+                    streamedAnyChunk = true
+                    let liveEvents = parser.pushChunk(chunk: chunk)
+                    parserLock.unlock()
+                    for ev in liveEvents {
+                        onEvent(ev)
+                    }
+                }
                 if Task.isCancelled || self.isCancelled(askId) {
                     self.emitCancelled(
                         askId: askId,
@@ -2407,13 +2437,15 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
                     return
                 }
 
-                let parsed = LiteRtBilingualPromptCodec.shared.parseAskOutput(
-                    rawText: rawOutput,
-                    request: req,
-                    modelVersion: targetVersion
-                )
+                parserLock.lock()
+                var finalEvents: [EngineAskEvent] = []
+                if !streamedAnyChunk && !rawOutput.isEmpty {
+                    finalEvents.append(contentsOf: parser.pushChunk(chunk: rawOutput))
+                }
+                finalEvents.append(contentsOf: parser.finish())
+                parserLock.unlock()
 
-                for segment in parsed.response.segments {
+                for ev in finalEvents {
                     if Task.isCancelled || self.isCancelled(askId) {
                         self.emitCancelled(
                             askId: askId,
@@ -2423,23 +2455,8 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
                         )
                         return
                     }
-                    onEvent(
-                        EngineAskEventSegment(
-                            askId: askId,
-                            responseId: parsed.response.responseId,
-                            segment: segment
-                        )
-                    )
+                    onEvent(ev)
                 }
-
-                onEvent(EngineAskEventResponseCompleted(response: parsed.response))
-                onEvent(
-                    EngineAskEventCardCandidatesReady(
-                        askId: askId,
-                        responseId: parsed.response.responseId,
-                        candidates: parsed.cardCandidates
-                    )
-                )
                 onComplete()
             } catch is CancellationError {
                 self.emitCancelled(
@@ -2498,6 +2515,22 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
             )
         )
         onComplete()
+    }
+
+    private func resolveStreamingEngineHandler() -> LiteRtSwiftStreamingEngineHandler? {
+        if let injectedStream = streamingEngineHandler {
+            return injectedStream
+        }
+        if let fallback = resolveEngineHandler() {
+            return { modelUrl, prompt, photoData, audioData, askId, onChunk in
+                let full = try await fallback(modelUrl, prompt, photoData, audioData, askId)
+                if !full.isEmpty {
+                    onChunk(full)
+                }
+                return full
+            }
+        }
+        return nil
     }
 
     private func resolveEngineHandler() -> LiteRtSwiftEngineHandler? {
@@ -2610,7 +2643,7 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
         guard let data = rawData, !data.isEmpty else {
             return nil
         }
-        return normalizeImageDataForLiteRt(data)
+        return normalizeImageDataForLiteRt(data, maxLongEdge: input.request.batterySaver ? 384 : 448)
     }
 
     private static func isSupportedLiteRtImageData(_ data: Data) -> Bool {
@@ -2629,25 +2662,24 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
         return false
     }
 
-    private static func normalizeImageDataForLiteRt(_ data: Data) -> Data? {
-        if isSupportedLiteRtImageData(data) {
-            return data
-        }
+    private static func normalizeImageDataForLiteRt(_ data: Data, maxLongEdge: CGFloat = 448) -> Data? {
         #if canImport(UIKit)
-        guard let image = UIImage(data: data) else {
-            return nil
+        if let image = UIImage(data: data) {
+            let maxDim = max(image.size.width * image.scale, image.size.height * image.scale)
+            if isSupportedLiteRtImageData(data) && maxDim <= maxLongEdge {
+                return data
+            }
+            let targetSize = IosPhotoCompressor.computeTargetSize(size: image.size, maxLongEdge: maxLongEdge)
+            let format = UIGraphicsImageRendererFormat.default()
+            format.scale = 1.0
+            let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+            let resized = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: targetSize))
+            }
+            return resized.jpegData(compressionQuality: 0.80)
         }
-        let targetSize = IosPhotoCompressor.computeTargetSize(size: image.size, maxLongEdge: 768)
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1.0
-        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
-        let resized = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }
-        return resized.jpegData(compressionQuality: 0.88)
-        #else
-        return nil
         #endif
+        return isSupportedLiteRtImageData(data) ? data : nil
     }
 
     private func consumePreCancellation(_ askId: String) -> Bool {

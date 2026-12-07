@@ -56,6 +56,96 @@ object LiteRtBilingualPromptCodec {
     private val TRAILING_COMMA_REGEX = Regex(",\\s*([}\\]])")
     private val MISSING_TEXT_KEY_REGEX = Regex(""""lang"\s*:\s*"([^"]+)"\s*:\s*"""")
 
+    fun buildStreamingAskPrompt(input: OnDeviceInferenceInput): String {
+        val req = input.request
+        val nativeIso = req.nativeLanguage.isoCode
+        val targetIso = req.targetLanguage.isoCode
+        val nativeTag = nativeIso.uppercase()
+        val targetTag = targetIso.uppercase()
+        val nativeName = languageDisplayName(req.nativeLanguage)
+        val targetName = targetLanguageDisplayName(req.targetLanguage)
+        val phoneticGuide = phoneticHintFor(req.targetLanguage)
+        val brevityLine =
+            if (req.batterySaver) {
+                "BatterySaver: 1 short sentence per line, max 1 card."
+            } else {
+                "Keep answers natural, concise, and tailored to CEFR ${req.level.name}."
+            }
+
+        val lines = mutableListOf<String>()
+        lines.add(
+            "You are Wordway, an offline $nativeName ($nativeIso) tutor teaching $targetName ($targetIso) at CEFR ${req.level.name}.",
+        )
+        lines.add(personaInstruction(req.persona))
+        lines.add(brevityLine)
+        lines.add("Reply ONLY in these exact tagged lines (no markdown, no JSON, no extra lines):")
+        lines.add("OBJ: <key $targetIso word/phrase> | <$nativeIso meaning> | <$phoneticGuide>")
+        lines.add("$nativeTag: <1-2 natural $nativeIso sentences answering directly>")
+        lines.add("$targetTag: <key $targetIso phrase — 1 short natural example>")
+        lines.add(
+            "CARD: <noun|verb|adjective|adverb|phrase|other> | <short $nativeIso topic> | <A1|A2|B1|B2|C1|C2> | <$targetIso example> | <$nativeIso translation>",
+        )
+        lines.add("NEXT: <1 short $nativeIso follow-up question>")
+        lines.add("Example:")
+        lines.add("OBJ: mug | cốc sứ có quai | /mʌɡ/")
+        lines.add("$nativeTag: Trong tiếng Anh, cốc sứ có quai gọi là 'mug' (còn 'cup' là cốc nói chung).")
+        lines.add("$targetTag: coffee mug — I drink hot tea from a ceramic mug every morning.")
+        lines.add(
+            "CARD: noun | Đồ dùng | A1 | I drink coffee from a ceramic mug. | Tôi uống cà phê bằng cốc sứ có quai.",
+        )
+        lines.add("NEXT: Bạn có muốn học thêm từ về đồ uống không?")
+        lines.add(
+            "Rules: Identify the primary object/text directly right away. Never repeat the question. If the photo is completely unreadable, output LOW_CONFIDENCE: true and $nativeTag: <short apology> without OBJ/CARD. For multi-item photos (e.g. menu), you may add CARD2: <term> | <sense> | <phonetic> | <pos> | <topic> | <CEFR> | <$targetIso example> | <$nativeIso translation>.",
+        )
+
+        val scenarioId = req.scenarioId?.trim()?.takeIf { it.isNotEmpty() }
+        if (scenarioId != null) {
+            val matchedScenario = findMatchingScenario(scenarioId)
+            if (matchedScenario != null) {
+                lines.add("Scenario ($scenarioId): ${matchedScenario.titleVi} — ${matchedScenario.objectiveVi}")
+            } else {
+                lines.add("Scenario: $scenarioId")
+            }
+        }
+
+        val effectivePhotoUri = input.effectivePhotoUri?.trim()
+        if (!effectivePhotoUri.isNullOrEmpty() &&
+            !effectivePhotoUri.startsWith("demo://", ignoreCase = true) &&
+            scenarioId == null
+        ) {
+            lines.add("Photo attached: identify the main object or text in the photo.")
+        }
+
+        val boundedHistory = input.followUpHistory.takeLast(MAX_FOLLOW_UP_HISTORY)
+        if (boundedHistory.isNotEmpty()) {
+            lines.add("Recent history (${boundedHistory.size} turns):")
+            boundedHistory.forEachIndexed { idx, turn ->
+                val q = turn.questionText.trim().ifEmpty { "(audio)" }
+                val a = turn.responseSummary.trim().take(160)
+                lines.add("T${idx + 1}: Q: $q | A: $a")
+            }
+        }
+
+        val question =
+            req.questionText?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (!req.audioUri.isNullOrBlank()) {
+                    "(listen to the attached learner spoken audio question and answer it directly)"
+                } else {
+                    "(spoken audio question)"
+                }
+        lines.add("Learner question: $question")
+        return lines.joinToString("\n")
+    }
+
+    fun createStreamParser(
+        request: EngineAskRequest,
+        modelVersion: String = DEFAULT_MODEL_VERSION,
+    ): LiteRtIncrementalStreamParser =
+        LiteRtIncrementalStreamParser(
+            request = request,
+            modelVersion = modelVersion.trim().ifEmpty { DEFAULT_MODEL_VERSION },
+        )
+
     fun buildAskPrompt(input: OnDeviceInferenceInput): String {
         val req = input.request
         val nativeIso = req.nativeLanguage.isoCode
@@ -144,9 +234,14 @@ object LiteRtBilingualPromptCodec {
         modelVersion: String = DEFAULT_MODEL_VERSION,
     ): LiteRtParsedAsk {
         val normalizedModelVersion = modelVersion.trim().ifEmpty { DEFAULT_MODEL_VERSION }
-        val rootObject =
-            extractJsonObject(rawText)
-                ?: return buildPlainTextFallback(rawText, request, normalizedModelVersion)
+        val rootObject = extractJsonObject(rawText)
+        if (rootObject == null) {
+            val taggedParsed = tryParseTaggedStreamingOutput(rawText, request, normalizedModelVersion)
+            if (taggedParsed != null) {
+                return taggedParsed
+            }
+            return buildPlainTextFallback(rawText, request, normalizedModelVersion)
+        }
 
         val responseObj = (rootObject["response"] as? JsonObject) ?: rootObject
         val segments = parseSegments(responseObj, request)
@@ -615,6 +710,633 @@ object LiteRtBilingualPromptCodec {
         }
     }
 
+    private fun tryParseTaggedStreamingOutput(
+        rawText: String,
+        request: EngineAskRequest,
+        modelVersion: String,
+    ): LiteRtParsedAsk? {
+        if (!looksLikeTaggedStreamingText(rawText)) return null
+        val parser = createStreamParser(request = request, modelVersion = modelVersion)
+        val events = mutableListOf<EngineAskEvent>()
+        events.addAll(parser.pushChunk(rawText))
+        events.addAll(parser.finish())
+        val completed = events.filterIsInstance<EngineAskEvent.ResponseCompleted>().lastOrNull() ?: return null
+        val candidates =
+            events
+                .filterIsInstance<EngineAskEvent.CardCandidatesReady>()
+                .lastOrNull()
+                ?.candidates
+                .orEmpty()
+        return LiteRtParsedAsk(
+            response = completed.response,
+            cardCandidates = candidates,
+            usedPlainTextFallback = false,
+        )
+    }
+
+    internal fun looksLikeTaggedStreamingText(rawText: String): Boolean =
+        rawText.lineSequence().any { rawLine ->
+            val cleaned = stripLeadingLineDecoration(rawLine)
+            val colonIdx = cleaned.indexOf(':')
+            if (colonIdx !in 1..18) return@any false
+            val tag = cleaned.substring(0, colonIdx).trim().uppercase()
+            tag in KNOWN_STREAM_TAGS
+        }
+
+    internal fun stripLeadingLineDecoration(line: String): String {
+        var s = line.trimStart()
+        while (s.startsWith("*") || s.startsWith("-") || s.startsWith("•")) {
+            s = s.drop(1).trimStart()
+        }
+        return s
+    }
+
+    internal fun buildTaggedCardCandidate(
+        term: String,
+        sense: String,
+        phonetic: String?,
+        partOfSpeechRaw: String?,
+        topicRaw: String?,
+        difficultyRaw: String?,
+        exampleTargetRaw: String?,
+        exampleNativeRaw: String?,
+        request: EngineAskRequest,
+        confidence: Double,
+    ): CardCandidate? {
+        val cleanTerm = term.trim().trim('"', '\'', '*')
+        val cleanSense = sense.trim().trim('"', '\'', '*')
+        if (cleanTerm.isEmpty() || cleanSense.isEmpty()) return null
+        val cleanPhonetic = phonetic?.trim()?.trim('"', '\'', '*')?.takeIf { it.isNotEmpty() } ?: cleanTerm
+        val cleanExampleTarget = exampleTargetRaw?.trim()?.takeIf { it.isNotEmpty() } ?: cleanTerm
+        val cleanExampleNative = exampleNativeRaw?.trim()?.takeIf { it.isNotEmpty() } ?: cleanSense
+        val cleanTopic = topicRaw?.trim()?.takeIf { it.isNotEmpty() } ?: "Đời sống"
+        val canonical =
+            TermNormalizer
+                .normalizeCanonicalTerm(cleanTerm, request.targetLanguage)
+                .ifBlank { cleanTerm.lowercase() }
+        val candidate =
+            CardCandidate(
+                term = cleanTerm,
+                canonicalTerm = canonical,
+                partOfSpeech = parsePartOfSpeech(partOfSpeechRaw),
+                sense = cleanSense,
+                phonetic = cleanPhonetic,
+                example = CardExample(target = cleanExampleTarget, native = cleanExampleNative),
+                topic = cleanTopic,
+                difficulty = parseDifficulty(difficultyRaw, request.level),
+                targetLanguage = request.targetLanguage,
+                nativeLanguage = request.nativeLanguage,
+                confidence = confidence.coerceIn(0.0, 1.0),
+            )
+        return validateCandidateThroughContract(candidate)
+    }
+
+    internal fun validateStreamResponse(response: Response): Response? = validateResponseThroughContract(response)
+
+    internal fun fallbackPlainAsk(
+        rawText: String,
+        request: EngineAskRequest,
+        modelVersion: String,
+    ): LiteRtParsedAsk = buildPlainTextFallback(rawText, request, modelVersion)
+
+    internal fun detectStreamLanguage(
+        text: String,
+        request: EngineAskRequest,
+    ): LanguageCode = detectFallbackLanguage(text, request)
+
+    private val KNOWN_STREAM_TAGS: Set<String> =
+        setOf(
+            "OBJ",
+            "OBJECT",
+            "TERM",
+            "VI",
+            "EN",
+            "JA",
+            "KO",
+            "ZH",
+            "FR",
+            "NATIVE",
+            "TARGET",
+            "CARD",
+            "CARD1",
+            "CARD2",
+            "CARD3",
+            "NEXT",
+            "FOLLOW_UP",
+            "FOLLOWUP",
+            "LOW_CONFIDENCE",
+            "LOWCONFIDENCE",
+            "CONFIDENCE",
+        )
+
     private val VIETNAMESE_MARKER_CHARS: Set<Char> =
         "ăĂâÂđĐêÊôÔơƠưƯáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ".toSet()
+}
+
+/**
+ * Pure-Kotlin incremental streaming parser shared by Android & iOS LiteRT-LM adapters (ADR-0001).
+ *
+ * Emits:
+ * 1. [EngineAskEvent.ObjectDetected] the moment `OBJ: term | sense | phonetic` completes,
+ * 2. Real-time [EngineAskEvent.TextDelta] on every token chunk of explanation lines (`VI:` / `EN:` ...),
+ * 3. Finalized [EngineAskEvent.Segment] on each completed explanation line (so TTS starts immediately),
+ * 4. Contract-validated [EngineAskEvent.ResponseCompleted] + [EngineAskEvent.CardCandidatesReady] on [finish].
+ *
+ * Automatically falls back to legacy JSON (`{...}`) or plain text if the model ignores line tags.
+ */
+class LiteRtIncrementalStreamParser internal constructor(
+    private val request: EngineAskRequest,
+    private val modelVersion: String,
+) {
+    private enum class StreamFormat {
+        UNKNOWN,
+        TAGGED,
+        JSON,
+    }
+
+    private enum class MetaTag {
+        OBJ,
+        CARD,
+        NEXT,
+        LOW_CONFIDENCE,
+        CONFIDENCE,
+    }
+
+    private sealed interface LineState {
+        data object Undecided : LineState
+
+        data class StreamingSegment(
+            val seq: Int,
+            val lang: LanguageCode,
+            val content: StringBuilder = StringBuilder(),
+            var leadingSpaceTrimmed: Boolean = false,
+        ) : LineState
+
+        data class BufferingMeta(
+            val tag: MetaTag,
+            val content: StringBuilder = StringBuilder(),
+        ) : LineState
+    }
+
+    private data class DetectedObjectState(
+        val term: String,
+        val senseVi: String,
+        val phonetic: String?,
+    )
+
+    private val responseId: String = "litert-resp-${request.askId}"
+    private val rawAll = StringBuilder()
+    private val pendingLine = StringBuilder()
+    private var streamFormat: StreamFormat = StreamFormat.UNKNOWN
+    private var lineState: LineState = LineState.Undecided
+    private var nextSeq: Int = 0
+    private var detectedObject: DetectedObjectState? = null
+    private val finalizedSegments = mutableListOf<ResponseSegment>()
+    private val parsedCandidates = mutableListOf<CardCandidate>()
+    private var followUpSuggestion: String? = null
+    private var explicitLowConfidence: Boolean? = null
+    private var parsedConfidence: Double? = null
+    private var finished: Boolean = false
+
+    fun pushChunk(chunk: String): List<EngineAskEvent> {
+        if (finished || chunk.isEmpty()) return emptyList()
+        rawAll.append(chunk)
+
+        if (streamFormat == StreamFormat.JSON) {
+            return emptyList()
+        }
+
+        val events = mutableListOf<EngineAskEvent>()
+        var idx = 0
+        while (idx < chunk.length) {
+            val ch = chunk[idx]
+            if (ch == '\r') {
+                idx++
+                continue
+            }
+
+            if (streamFormat == StreamFormat.UNKNOWN) {
+                if (ch.isWhitespace()) {
+                    idx++
+                    continue
+                }
+                if (ch == '{' || ch == '`') {
+                    streamFormat = StreamFormat.JSON
+                    return events
+                }
+                streamFormat = StreamFormat.TAGGED
+            }
+
+            if (ch == '\n') {
+                finalizeCurrentLine(events)
+                idx++
+                continue
+            }
+
+            // Fast-path: when already streaming a segment line, grab the entire contiguous run until newline
+            val activeStreaming = lineState as? LineState.StreamingSegment
+            if (activeStreaming != null) {
+                val nlIdx = chunk.indexOf('\n', startIndex = idx)
+                val endIdx = if (nlIdx == -1) chunk.length else nlIdx
+                val slice = chunk.substring(idx, endIdx).replace("\r", "")
+                emitSegmentSlice(activeStreaming, slice, events)
+                idx = endIdx
+                continue
+            }
+
+            val activeMeta = lineState as? LineState.BufferingMeta
+            if (activeMeta != null) {
+                val nlIdx = chunk.indexOf('\n', startIndex = idx)
+                val endIdx = if (nlIdx == -1) chunk.length else nlIdx
+                activeMeta.content.append(chunk.substring(idx, endIdx).replace("\r", ""))
+                idx = endIdx
+                continue
+            }
+
+            // Undecided line prefix: accumulate until ':' or threshold
+            pendingLine.append(ch)
+            val current = pendingLine.toString()
+            val cleaned = LiteRtBilingualPromptCodec.stripLeadingLineDecoration(current)
+            val colonIdx = cleaned.indexOf(':')
+            if (colonIdx in 1..18) {
+                val rawTag =
+                    cleaned
+                        .substring(0, colonIdx)
+                        .trim()
+                        .trim('*')
+                        .uppercase()
+                val afterColon = cleaned.substring(colonIdx + 1)
+                val matched = resolveTag(rawTag)
+                if (matched != null) {
+                    pendingLine.clear()
+                    lineState = matched
+                    if (matched is LineState.StreamingSegment && afterColon.isNotEmpty()) {
+                        emitSegmentSlice(matched, afterColon, events)
+                    } else if (matched is LineState.BufferingMeta && afterColon.isNotEmpty()) {
+                        matched.content.append(afterColon)
+                    }
+                } else {
+                    // Unrecognized prefix before ':' -> treat line as live plain-text segment
+                    promoteUndecidedToPlainText(events)
+                }
+            } else if (cleaned.length >= 20) {
+                promoteUndecidedToPlainText(events)
+            }
+            idx++
+        }
+        return events
+    }
+
+    fun finish(): List<EngineAskEvent> {
+        if (finished) return emptyList()
+        finished = true
+        val events = mutableListOf<EngineAskEvent>()
+
+        if (streamFormat == StreamFormat.JSON) {
+            val parsed =
+                LiteRtBilingualPromptCodec.parseAskOutput(
+                    rawText = rawAll.toString(),
+                    request = request,
+                    modelVersion = modelVersion,
+                )
+            for (seg in parsed.response.segments) {
+                events.add(EngineAskEvent.Segment(request.askId, parsed.response.responseId, seg))
+            }
+            events.add(EngineAskEvent.ResponseCompleted(parsed.response))
+            events.add(
+                EngineAskEvent.CardCandidatesReady(
+                    askId = request.askId,
+                    responseId = parsed.response.responseId,
+                    candidates = parsed.cardCandidates,
+                ),
+            )
+            return events
+        }
+
+        // Flush any remaining partial line at EOF
+        if (pendingLine.isNotEmpty() || lineState !is LineState.Undecided) {
+            finalizeCurrentLine(events)
+        }
+
+        if (finalizedSegments.isEmpty()) {
+            val fallback =
+                LiteRtBilingualPromptCodec.fallbackPlainAsk(
+                    rawText = rawAll.toString(),
+                    request = request,
+                    modelVersion = modelVersion,
+                )
+            for (seg in fallback.response.segments) {
+                events.add(EngineAskEvent.Segment(request.askId, fallback.response.responseId, seg))
+            }
+            events.add(EngineAskEvent.ResponseCompleted(fallback.response))
+            events.add(
+                EngineAskEvent.CardCandidatesReady(
+                    askId = request.askId,
+                    responseId = fallback.response.responseId,
+                    candidates = fallback.cardCandidates,
+                ),
+            )
+            return events
+        }
+
+        val confidence =
+            (parsedConfidence ?: if (explicitLowConfidence == true) 0.35 else 0.88).coerceIn(0.0, 1.0)
+        val isLowConfidence = explicitLowConfidence ?: (confidence < 0.6)
+
+        val response =
+            Response(
+                responseId = responseId,
+                askId = request.askId,
+                nativeLanguage = request.nativeLanguage,
+                targetLanguage = request.targetLanguage,
+                processingMode = ProcessingMode.OFFLINE,
+                confidence = confidence,
+                isLowConfidence = isLowConfidence,
+                modelVersion = modelVersion,
+                segments = finalizedSegments.toList(),
+                followUpSuggestion = followUpSuggestion,
+            )
+        val validatedResponse =
+            LiteRtBilingualPromptCodec.validateStreamResponse(response)
+                ?: LiteRtBilingualPromptCodec
+                    .fallbackPlainAsk(rawAll.toString(), request, modelVersion)
+                    .response
+
+        val finalCandidates =
+            if (validatedResponse.isLowConfidence) {
+                emptyList()
+            } else {
+                val collected = parsedCandidates.toMutableList()
+                if (collected.isEmpty()) {
+                    val obj = detectedObject
+                    if (obj != null) {
+                        val targetSegText =
+                            finalizedSegments
+                                .firstOrNull { it.lang == request.targetLanguage.languageCode }
+                                ?.text
+                        val nativeSegText =
+                            finalizedSegments
+                                .firstOrNull { it.lang == request.nativeLanguage }
+                                ?.text
+                        LiteRtBilingualPromptCodec
+                            .buildTaggedCardCandidate(
+                                term = obj.term,
+                                sense = obj.senseVi,
+                                phonetic = obj.phonetic,
+                                partOfSpeechRaw = "noun",
+                                topicRaw = "Đời sống",
+                                difficultyRaw = null,
+                                exampleTargetRaw = targetSegText ?: obj.term,
+                                exampleNativeRaw = nativeSegText ?: obj.senseVi,
+                                request = request,
+                                confidence = confidence,
+                            )?.let { collected.add(it) }
+                    }
+                }
+                collected.distinctBy { "${it.canonicalTerm}::${it.sense.lowercase()}" }
+            }
+
+        events.add(EngineAskEvent.ResponseCompleted(validatedResponse))
+        events.add(
+            EngineAskEvent.CardCandidatesReady(
+                askId = request.askId,
+                responseId = validatedResponse.responseId,
+                candidates = finalCandidates,
+            ),
+        )
+        return events
+    }
+
+    private fun resolveTag(rawTag: String): LineState? =
+        when (rawTag) {
+            "OBJ", "OBJECT", "TERM" -> LineState.BufferingMeta(MetaTag.OBJ)
+            "CARD", "CARD1", "CARD2", "CARD3" -> LineState.BufferingMeta(MetaTag.CARD)
+            "NEXT", "FOLLOW_UP", "FOLLOWUP" -> LineState.BufferingMeta(MetaTag.NEXT)
+            "LOW_CONFIDENCE", "LOWCONFIDENCE" -> LineState.BufferingMeta(MetaTag.LOW_CONFIDENCE)
+            "CONFIDENCE" -> LineState.BufferingMeta(MetaTag.CONFIDENCE)
+            "NATIVE" -> LineState.StreamingSegment(seq = nextSeq, lang = request.nativeLanguage)
+            "TARGET" -> LineState.StreamingSegment(seq = nextSeq, lang = request.targetLanguage.languageCode)
+            else -> {
+                val lang = LanguageCode.entries.firstOrNull { it.isoCode.equals(rawTag, ignoreCase = true) }
+                if (lang != null) {
+                    LineState.StreamingSegment(seq = nextSeq, lang = lang)
+                } else {
+                    null
+                }
+            }
+        }
+
+    private fun promoteUndecidedToPlainText(events: MutableList<EngineAskEvent>) {
+        val text = pendingLine.toString()
+        pendingLine.clear()
+        val lang = LiteRtBilingualPromptCodec.detectStreamLanguage(text, request)
+        val streaming = LineState.StreamingSegment(seq = nextSeq, lang = lang, leadingSpaceTrimmed = true)
+        lineState = streaming
+        if (text.isNotEmpty()) {
+            streaming.content.append(text)
+            events.add(
+                EngineAskEvent.TextDelta(
+                    askId = request.askId,
+                    responseId = responseId,
+                    seq = streaming.seq,
+                    lang = streaming.lang,
+                    delta = text,
+                ),
+            )
+        }
+    }
+
+    private fun emitSegmentSlice(
+        mode: LineState.StreamingSegment,
+        rawSlice: String,
+        events: MutableList<EngineAskEvent>,
+    ) {
+        var slice = rawSlice
+        if (!mode.leadingSpaceTrimmed) {
+            val trimmedStart = slice.trimStart(' ', '\t', '*')
+            if (trimmedStart.isEmpty()) return
+            mode.leadingSpaceTrimmed = true
+            slice = trimmedStart
+        }
+        if (slice.isEmpty()) return
+        mode.content.append(slice)
+        events.add(
+            EngineAskEvent.TextDelta(
+                askId = request.askId,
+                responseId = responseId,
+                seq = mode.seq,
+                lang = mode.lang,
+                delta = slice,
+            ),
+        )
+    }
+
+    private fun finalizeCurrentLine(events: MutableList<EngineAskEvent>) {
+        when (val mode = lineState) {
+            is LineState.Undecided -> {
+                val leftover = pendingLine.toString().trim()
+                pendingLine.clear()
+                if (leftover.isNotEmpty()) {
+                    val cleaned = LiteRtBilingualPromptCodec.stripLeadingLineDecoration(leftover)
+                    val colonIdx = cleaned.indexOf(':')
+                    if (colonIdx in 1..18) {
+                        val rawTag =
+                            cleaned
+                                .substring(0, colonIdx)
+                                .trim()
+                                .trim('*')
+                                .uppercase()
+                        val value = cleaned.substring(colonIdx + 1).trim()
+                        val resolved = resolveTag(rawTag)
+                        when (resolved) {
+                            is LineState.BufferingMeta -> handleMetaLine(resolved.tag, value, events)
+                            is LineState.StreamingSegment -> {
+                                if (value.isNotEmpty()) {
+                                    events.add(
+                                        EngineAskEvent.TextDelta(
+                                            askId = request.askId,
+                                            responseId = responseId,
+                                            seq = resolved.seq,
+                                            lang = resolved.lang,
+                                            delta = value,
+                                        ),
+                                    )
+                                    val seg = ResponseSegment(seq = resolved.seq, lang = resolved.lang, text = value)
+                                    finalizedSegments.add(seg)
+                                    events.add(EngineAskEvent.Segment(request.askId, responseId, seg))
+                                    nextSeq += 1
+                                }
+                            }
+                            else -> emitPlainTextLine(leftover, events)
+                        }
+                    } else {
+                        emitPlainTextLine(leftover, events)
+                    }
+                }
+            }
+            is LineState.StreamingSegment -> {
+                val finalText = mode.content.toString().trim()
+                if (finalText.isNotEmpty()) {
+                    val seg = ResponseSegment(seq = mode.seq, lang = mode.lang, text = finalText)
+                    finalizedSegments.add(seg)
+                    events.add(EngineAskEvent.Segment(request.askId, responseId, seg))
+                    nextSeq += 1
+                }
+            }
+            is LineState.BufferingMeta -> {
+                handleMetaLine(mode.tag, mode.content.toString().trim(), events)
+            }
+        }
+        pendingLine.clear()
+        lineState = LineState.Undecided
+    }
+
+    private fun emitPlainTextLine(
+        text: String,
+        events: MutableList<EngineAskEvent>,
+    ) {
+        val lang = LiteRtBilingualPromptCodec.detectStreamLanguage(text, request)
+        val seq = nextSeq
+        events.add(EngineAskEvent.TextDelta(request.askId, responseId, seq, lang, text))
+        val seg = ResponseSegment(seq = seq, lang = lang, text = text)
+        finalizedSegments.add(seg)
+        events.add(EngineAskEvent.Segment(request.askId, responseId, seg))
+        nextSeq += 1
+    }
+
+    private fun handleMetaLine(
+        tag: MetaTag,
+        rawValue: String,
+        events: MutableList<EngineAskEvent>,
+    ) {
+        val value = rawValue.trim()
+        if (value.isEmpty()) return
+        when (tag) {
+            MetaTag.OBJ -> {
+                val parts = value.split('|').map { it.trim().trim('*') }
+                val term = parts.getOrNull(0).orEmpty()
+                if (term.isEmpty() ||
+                    term.equals("none", ignoreCase = true) ||
+                    term.equals("unknown", ignoreCase = true) ||
+                    term.equals("n/a", ignoreCase = true)
+                ) {
+                    return
+                }
+                val sense = parts.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: term
+                val phonetic = parts.getOrNull(2)?.takeIf { it.isNotEmpty() }
+                detectedObject = DetectedObjectState(term = term, senseVi = sense, phonetic = phonetic)
+                events.add(
+                    EngineAskEvent.ObjectDetected(
+                        askId = request.askId,
+                        responseId = responseId,
+                        term = term,
+                        senseVi = sense,
+                        phonetic = phonetic,
+                    ),
+                )
+            }
+            MetaTag.CARD -> {
+                val parts = value.split('|').map { it.trim().trim('*') }
+                val confidence = (parsedConfidence ?: 0.90).coerceIn(0.0, 1.0)
+                val candidate =
+                    if (parts.size >= 8) {
+                        // Full 8-field CARD2: term | sense | phonetic | pos | topic | difficulty | exTarget | exNative
+                        LiteRtBilingualPromptCodec.buildTaggedCardCandidate(
+                            term = parts[0],
+                            sense = parts[1],
+                            phonetic = parts[2],
+                            partOfSpeechRaw = parts[3],
+                            topicRaw = parts[4],
+                            difficultyRaw = parts[5],
+                            exampleTargetRaw = parts[6],
+                            exampleNativeRaw = parts[7],
+                            request = request,
+                            confidence = confidence,
+                        )
+                    } else if (parts.size >= 3 && detectedObject != null) {
+                        // Compact 5-field CARD reusing OBJ: pos | topic | difficulty | exTarget | exNative
+                        val obj = detectedObject!!
+                        LiteRtBilingualPromptCodec.buildTaggedCardCandidate(
+                            term = obj.term,
+                            sense = obj.senseVi,
+                            phonetic = obj.phonetic,
+                            partOfSpeechRaw = parts.getOrNull(0),
+                            topicRaw = parts.getOrNull(1),
+                            difficultyRaw = parts.getOrNull(2),
+                            exampleTargetRaw = parts.getOrNull(3),
+                            exampleNativeRaw = parts.getOrNull(4),
+                            request = request,
+                            confidence = confidence,
+                        )
+                    } else if (parts.size >= 2) {
+                        LiteRtBilingualPromptCodec.buildTaggedCardCandidate(
+                            term = parts[0],
+                            sense = parts[1],
+                            phonetic = parts.getOrNull(2),
+                            partOfSpeechRaw = parts.getOrNull(3),
+                            topicRaw = parts.getOrNull(4),
+                            difficultyRaw = parts.getOrNull(5),
+                            exampleTargetRaw = parts.getOrNull(6),
+                            exampleNativeRaw = parts.getOrNull(7),
+                            request = request,
+                            confidence = confidence,
+                        )
+                    } else {
+                        null
+                    }
+                if (candidate != null) {
+                    parsedCandidates.add(candidate)
+                }
+            }
+            MetaTag.NEXT -> {
+                followUpSuggestion = value.trim('"', '\'')
+            }
+            MetaTag.LOW_CONFIDENCE -> {
+                explicitLowConfidence = value.equals("true", ignoreCase = true) || value.startsWith("yes", true)
+            }
+            MetaTag.CONFIDENCE -> {
+                parsedConfidence = value.toDoubleOrNull()?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
+            }
+        }
+    }
 }

@@ -2,6 +2,12 @@ import Foundation
 import SwiftUI
 import WordwayShared
 
+struct DetectedObjectPreview: Equatable {
+    let term: String
+    let senseVi: String
+    let phonetic: String?
+}
+
 /// Thin SwiftUI state bridge subscribing to KMP `WordwayViewModel.uiState` via SKIE (ADR-0001).
 @MainActor
 final class WordwayStore: ObservableObject {
@@ -23,6 +29,7 @@ final class WordwayStore: ObservableObject {
     @Published var selectedPhotoUri: String? = nil
     @Published var activeScenarioCode: String?
     @Published var activeScenarioSessionId: String?
+    @Published var detectedObject: DetectedObjectPreview? = nil
     @Published var streamedSegments: [ResponseSegment] = []
     @Published var completedResponse: Response?
     @Published var candidates: [CardCandidate] = []
@@ -157,6 +164,7 @@ final class WordwayStore: ObservableObject {
 
     func clearChat() {
         backendHandle.resetFollowUpSessions()
+        detectedObject = nil
         streamedSegments = []
         completedResponse = nil
         candidates = []
@@ -174,6 +182,7 @@ final class WordwayStore: ObservableObject {
         let cleaned = questionText.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             isStreaming = true
+            detectedObject = nil
             streamedSegments = []
             completedResponse = nil
             candidates = []
@@ -192,30 +201,53 @@ final class WordwayStore: ObservableObject {
                 isOffline: false
             )
 
-            var finalSegments: [ResponseSegment] = []
+            var segmentsBySeq: [Int32: ResponseSegment] = [:]
             var finalResponse: Response? = nil
             var finalCandidates: [CardCandidate] = []
 
             for await event in flow {
                 switch onEnum(of: event) {
+                case .objectDetected(let objEvent):
+                    detectedObject = DetectedObjectPreview(
+                        term: objEvent.term,
+                        senseVi: objEvent.senseVi,
+                        phonetic: objEvent.phonetic
+                    )
+                case .textDelta(let deltaEvent):
+                    let existing = segmentsBySeq[deltaEvent.seq]
+                    let updatedText = (existing?.text ?? "") + deltaEvent.delta
+                    segmentsBySeq[deltaEvent.seq] = ResponseSegment(
+                        seq: deltaEvent.seq,
+                        lang: deltaEvent.lang,
+                        text: updatedText
+                    )
+                    streamedSegments = segmentsBySeq.values.sorted { $0.seq < $1.seq }
                 case .segment(let segEvent):
-                    finalSegments.append(segEvent.segment)
-                    streamedSegments = finalSegments
+                    segmentsBySeq[segEvent.segment.seq] = segEvent.segment
+                    streamedSegments = segmentsBySeq.values.sorted { $0.seq < $1.seq }
                     if tts.autoPlay {
                         tts.speak(text: segEvent.segment.text, language: segEvent.segment.lang)
                     }
                 case .responseCompleted(let respEvent):
                     finalResponse = respEvent.response
                     completedResponse = respEvent.response
+                    if segmentsBySeq.isEmpty {
+                        for seg in respEvent.response.segments {
+                            segmentsBySeq[seg.seq] = seg
+                        }
+                        streamedSegments = segmentsBySeq.values.sorted { $0.seq < $1.seq }
+                    }
                 case .cardCandidatesReady(let candEvent):
                     finalCandidates = candEvent.candidates
                     candidates = candEvent.candidates
                 case .completed(let doneEvent):
                     finalResponse = doneEvent.outcome.response
                     finalCandidates = doneEvent.outcome.cardCandidates
-                    if finalSegments.isEmpty {
-                        finalSegments = doneEvent.outcome.response.segments
-                        streamedSegments = finalSegments
+                    if segmentsBySeq.isEmpty {
+                        for seg in doneEvent.outcome.response.segments {
+                            segmentsBySeq[seg.seq] = seg
+                        }
+                        streamedSegments = segmentsBySeq.values.sorted { $0.seq < $1.seq }
                     }
                     completedResponse = finalResponse
                     candidates = finalCandidates

@@ -33,8 +33,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -60,6 +59,28 @@ interface LiteRtRuntimeAdapter : AutoCloseable {
         askId: String,
         audioBytes: ByteArray? = null,
     ): String
+
+    suspend fun generateStreaming(
+        modelFile: File,
+        prompt: String,
+        photoBytes: ByteArray?,
+        askId: String,
+        audioBytes: ByteArray? = null,
+        onChunk: (String) -> Unit,
+    ): String =
+        generate(
+            modelFile = modelFile,
+            prompt = prompt,
+            photoBytes = photoBytes,
+            askId = askId,
+            audioBytes = audioBytes,
+        ).also { fullOutput ->
+            if (fullOutput.isNotEmpty()) {
+                onChunk(fullOutput)
+            }
+        }
+
+    suspend fun prewarm(modelFile: File) = Unit
 
     suspend fun runBenchmark(
         modelFile: File,
@@ -259,12 +280,38 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
     private val cancelledAskIds = ConcurrentHashMap.newKeySet<String>()
     private val closeScope = CoroutineScope(SupervisorJob() + closeDispatcher)
 
+    @Volatile
+    private var preferredBackend: BackendStrategy? = null
+
+    private enum class BackendStrategy {
+        GPU,
+        CPU_WITH_AUDIO,
+        CPU_VISION_ONLY,
+    }
+
     override suspend fun generate(
         modelFile: File,
         prompt: String,
         photoBytes: ByteArray?,
         askId: String,
         audioBytes: ByteArray?,
+    ): String =
+        generateStreaming(
+            modelFile = modelFile,
+            prompt = prompt,
+            photoBytes = photoBytes,
+            askId = askId,
+            audioBytes = audioBytes,
+            onChunk = {},
+        )
+
+    override suspend fun generateStreaming(
+        modelFile: File,
+        prompt: String,
+        photoBytes: ByteArray?,
+        askId: String,
+        audioBytes: ByteArray?,
+        onChunk: (String) -> Unit,
     ): String {
         if (askId in cancelledAskIds) {
             cancelledAskIds.remove(askId)
@@ -309,6 +356,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 photoBytes = photoBytes,
                 audioBytes = audioBytes,
                 askId = askId,
+                onChunk = onChunk,
             )
         } finally {
             if (conversation != null) {
@@ -320,6 +368,14 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 runCatching { conversation.close() }
             }
             cancelledAskIds.remove(askId)
+            releaseEngineLease(slot)
+        }
+    }
+
+    override suspend fun prewarm(modelFile: File) {
+        val prewarmId = "prewarm-${System.currentTimeMillis()}"
+        runCatching {
+            val slot = acquireEngineLease(modelFile = modelFile, askId = prewarmId)
             releaseEngineLease(slot)
         }
     }
@@ -599,49 +655,64 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         modelPath: String,
         cacheDir: String?,
     ): LiteRtEngine {
-        val gpuAttempt =
-            runCatching {
-                createAndInitializeEngine(
-                    modelPath = modelPath,
-                    backend = Backend.GPU(),
-                    visionBackend = Backend.GPU(),
-                    audioBackend = Backend.CPU(),
-                    cacheDir = cacheDir,
-                )
+        val candidates =
+            when (preferredBackend) {
+                BackendStrategy.CPU_WITH_AUDIO ->
+                    listOf(BackendStrategy.CPU_WITH_AUDIO, BackendStrategy.CPU_VISION_ONLY)
+                BackendStrategy.CPU_VISION_ONLY ->
+                    listOf(BackendStrategy.CPU_VISION_ONLY)
+                else ->
+                    listOf(
+                        BackendStrategy.GPU,
+                        BackendStrategy.CPU_WITH_AUDIO,
+                        BackendStrategy.CPU_VISION_ONLY,
+                    )
             }
-        gpuAttempt.getOrNull()?.let { return it }
 
-        val gpuError = gpuAttempt.exceptionOrNull()
-        diagnosticLogger(
-            "LiteRT GPU backend init unavailable (${gpuError?.javaClass?.simpleName}: ${gpuError?.message}); retrying CPU backend.",
-            gpuError,
-        )
-
-        val cpuWithAudio =
-            runCatching {
-                createAndInitializeEngine(
-                    modelPath = modelPath,
-                    backend = Backend.CPU(),
-                    visionBackend = Backend.CPU(),
-                    audioBackend = Backend.CPU(),
-                    cacheDir = cacheDir,
-                )
+        var lastError: Throwable? = null
+        for (strategy in candidates) {
+            val attempt =
+                runCatching {
+                    when (strategy) {
+                        BackendStrategy.GPU ->
+                            createAndInitializeEngine(
+                                modelPath = modelPath,
+                                backend = Backend.GPU(),
+                                visionBackend = Backend.GPU(),
+                                audioBackend = Backend.CPU(),
+                                cacheDir = cacheDir,
+                            )
+                        BackendStrategy.CPU_WITH_AUDIO ->
+                            createAndInitializeEngine(
+                                modelPath = modelPath,
+                                backend = Backend.CPU(),
+                                visionBackend = Backend.CPU(),
+                                audioBackend = Backend.CPU(),
+                                cacheDir = cacheDir,
+                            )
+                        BackendStrategy.CPU_VISION_ONLY ->
+                            createAndInitializeEngine(
+                                modelPath = modelPath,
+                                backend = Backend.CPU(),
+                                visionBackend = Backend.CPU(),
+                                audioBackend = null,
+                                cacheDir = cacheDir,
+                            )
+                    }
+                }
+            val engine = attempt.getOrNull()
+            if (engine != null) {
+                preferredBackend = strategy
+                return engine
             }
-        cpuWithAudio.getOrNull()?.let { return it }
-
-        val cpuAudioErr = cpuWithAudio.exceptionOrNull()
-        diagnosticLogger(
-            "LiteRT CPU+Audio init unavailable (${cpuAudioErr?.javaClass?.simpleName}: ${cpuAudioErr?.message}); retrying CPU vision-only.",
-            cpuAudioErr,
-        )
-
-        return createAndInitializeEngine(
-            modelPath = modelPath,
-            backend = Backend.CPU(),
-            visionBackend = Backend.CPU(),
-            audioBackend = null,
-            cacheDir = cacheDir,
-        )
+            val err = attempt.exceptionOrNull()
+            lastError = err
+            diagnosticLogger(
+                "LiteRT $strategy backend init unavailable (${err?.javaClass?.simpleName}: ${err?.message}); trying next fallback.",
+                err,
+            )
+        }
+        throw lastError ?: IllegalStateException("No LiteRT backend could be initialized")
     }
 
     private fun createAndInitializeEngine(
@@ -676,6 +747,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         photoBytes: ByteArray?,
         audioBytes: ByteArray?,
         askId: String,
+        onChunk: (String) -> Unit = {},
     ): String =
         suspendCancellableCoroutine { cont ->
             val buffer = StringBuilder()
@@ -696,6 +768,9 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                     onChunk = { chunk ->
                         synchronized(buffer) {
                             buffer.append(chunk)
+                        }
+                        if (!finished.get() && askId !in cancelledAskIds) {
+                            runCatching { onChunk(chunk) }
                         }
                     },
                     onDone = {
@@ -728,7 +803,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         const val DEFAULT_TOP_K = 40
         const val DEFAULT_TOP_P = 0.95
         const val DEFAULT_TEMPERATURE = 0.3
-        const val DEFAULT_MAX_NUM_TOKENS = 2048
+        const val DEFAULT_MAX_NUM_TOKENS = 1280
 
         private fun readProcessRssMb(): Int {
             val procRssKb =
@@ -796,12 +871,12 @@ class AndroidLiteRtInferencePort(
     }
 
     override fun streamInference(input: OnDeviceInferenceInput): Flow<EngineAskEvent> =
-        flow {
+        channelFlow {
             val req = input.request
             try {
                 if (req.askId in cancelledAskIds || closed.get()) {
-                    emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                    return@flow
+                    send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
+                    return@channelFlow
                 }
 
                 val modelFile =
@@ -810,9 +885,9 @@ class AndroidLiteRtInferencePort(
                         ?.takeIf { it.isFile && it.canRead() && it.length() > 0L }
                 if (modelFile == null) {
                     if (allowDemoFallback) {
-                        emitAll(fallbackPort.streamInference(input))
+                        fallbackPort.streamInference(input).collect { send(it) }
                     } else {
-                        emit(
+                        send(
                             EngineAskEvent.Failed(
                                 askId = req.askId,
                                 idempotencyKey = req.idempotencyKey,
@@ -823,10 +898,10 @@ class AndroidLiteRtInferencePort(
                             ),
                         )
                     }
-                    return@flow
+                    return@channelFlow
                 }
 
-                val prompt = LiteRtBilingualPromptCodec.buildAskPrompt(input)
+                val prompt = LiteRtBilingualPromptCodec.buildStreamingAskPrompt(input)
                 val photoBytes =
                     withContext(ioDispatcher) {
                         loadPhotoBytesIfApplicable(input)
@@ -837,9 +912,17 @@ class AndroidLiteRtInferencePort(
                     }
 
                 if (req.askId in cancelledAskIds || closed.get()) {
-                    emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                    return@flow
+                    send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
+                    return@channelFlow
                 }
+
+                val parser =
+                    LiteRtBilingualPromptCodec.createStreamParser(
+                        request = req,
+                        modelVersion = modelVersion,
+                    )
+                val parserLock = Any()
+                val streamedAnyChunk = AtomicBoolean(false)
 
                 val rawOutput =
                     try {
@@ -847,17 +930,25 @@ class AndroidLiteRtInferencePort(
                         activeJobs[req.askId] = childJob
                         if (req.askId in cancelledAskIds || closed.get()) {
                             childJob.cancel()
-                            emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                            return@flow
+                            send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
+                            return@channelFlow
                         }
                         try {
                             withContext(ioDispatcher + childJob) {
-                                runtimeAdapter.generate(
+                                runtimeAdapter.generateStreaming(
                                     modelFile = modelFile,
                                     prompt = prompt,
                                     photoBytes = photoBytes,
                                     askId = req.askId,
                                     audioBytes = audioBytes,
+                                    onChunk = { chunk ->
+                                        if (chunk.isEmpty() || req.askId in cancelledAskIds || closed.get()) {
+                                            return@generateStreaming
+                                        }
+                                        streamedAnyChunk.set(true)
+                                        val liveEvents = synchronized(parserLock) { parser.pushChunk(chunk) }
+                                        liveEvents.forEach { ev -> trySend(ev) }
+                                    },
                                 )
                             }
                         } finally {
@@ -866,23 +957,23 @@ class AndroidLiteRtInferencePort(
                         }
                     } catch (cancelled: CancellationException) {
                         if ((req.askId in cancelledAskIds || closed.get()) && currentCoroutineContext().isActive) {
-                            emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                            return@flow
+                            send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
+                            return@channelFlow
                         }
                         throw cancelled
                     } catch (err: Throwable) {
                         if ((req.askId in cancelledAskIds || closed.get()) && currentCoroutineContext().isActive) {
-                            emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                            return@flow
+                            send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
+                            return@channelFlow
                         }
                         val noticeVi = describeRuntimeFallbackNoticeVi(err)
                         runCatching { runtimeAdapter.reset() }
                         onRuntimeFallback(err)
                         if (allowDemoFallback) {
                             _runtimeFallbackNotice.value = noticeVi
-                            emitAll(fallbackPort.streamInference(input))
+                            fallbackPort.streamInference(input).collect { send(it) }
                         } else {
-                            emit(
+                            send(
                                 EngineAskEvent.Failed(
                                     askId = req.askId,
                                     idempotencyKey = req.idempotencyKey,
@@ -890,46 +981,49 @@ class AndroidLiteRtInferencePort(
                                 ),
                             )
                         }
-                        return@flow
+                        return@channelFlow
                     }
 
                 if (req.askId in cancelledAskIds || closed.get()) {
-                    emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                    return@flow
+                    send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
+                    return@channelFlow
                 }
 
                 _runtimeFallbackNotice.value = null
-                val parsed =
-                    LiteRtBilingualPromptCodec.parseAskOutput(
-                        rawText = rawOutput,
-                        request = req,
-                        modelVersion = modelVersion,
-                    )
-                for (segment in parsed.response.segments) {
-                    if (req.askId in cancelledAskIds || closed.get()) {
-                        emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                        return@flow
+                val finalEvents =
+                    synchronized(parserLock) {
+                        val trailing = mutableListOf<EngineAskEvent>()
+                        if (!streamedAnyChunk.get() && rawOutput.isNotEmpty()) {
+                            trailing.addAll(parser.pushChunk(rawOutput))
+                        }
+                        trailing.addAll(parser.finish())
+                        trailing
                     }
-                    emit(
-                        EngineAskEvent.Segment(
-                            askId = req.askId,
-                            responseId = parsed.response.responseId,
-                            segment = segment,
-                        ),
-                    )
+                for (event in finalEvents) {
+                    if (req.askId in cancelledAskIds || closed.get()) {
+                        send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
+                        return@channelFlow
+                    }
+                    send(event)
                 }
-                emit(EngineAskEvent.ResponseCompleted(parsed.response))
-                emit(
-                    EngineAskEvent.CardCandidatesReady(
-                        askId = req.askId,
-                        responseId = parsed.response.responseId,
-                        candidates = parsed.cardCandidates,
-                    ),
-                )
             } finally {
                 cancelledAskIds.remove(req.askId)
             }
         }
+
+    suspend fun prewarmIfReady() {
+        if (closed.get()) return
+        val modelFile =
+            runCatching { modelFileProvider() }
+                .getOrNull()
+                ?.takeIf { it.isFile && it.canRead() && it.length() > 0L }
+                ?: return
+        withContext(ioDispatcher) {
+            if (!closed.get()) {
+                runtimeAdapter.prewarm(modelFile)
+            }
+        }
+    }
 
     override suspend fun cancel(askId: String) {
         cancelledAskIds.add(askId)
@@ -963,12 +1057,16 @@ class AndroidLiteRtInferencePort(
                 .getOrNull()
                 ?.takeIf { it.isNotEmpty() }
                 ?: return null
-        if (isSupportedLiteRtImageBytes(raw)) {
-            return raw
+        // Always downscale oversized JPEGs/PNGs (and transcode WebP/HEIF) to ~448px (384px under
+        // BatterySaver) in-memory for fast Gemma 4 vision prefill while preserving full-res Card photos on disk.
+        val normalized =
+            runCatching { photoNormalizer(raw) }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() && isSupportedLiteRtImageBytes(it) }
+        if (normalized != null) {
+            return normalized
         }
-        return runCatching { photoNormalizer(raw) }
-            .getOrNull()
-            ?.takeIf { it.isNotEmpty() && isSupportedLiteRtImageBytes(it) }
+        return raw.takeIf { isSupportedLiteRtImageBytes(it) }
     }
 
     /**
@@ -989,8 +1087,8 @@ class AndroidLiteRtInferencePort(
 
     companion object {
         private const val TAG = "WordwayLiteRtPort"
-        private const val LITERT_VISION_MAX_LONG_EDGE_PX = 768
-        private const val LITERT_VISION_JPEG_QUALITY = 88
+        internal const val LITERT_VISION_MAX_LONG_EDGE_PX = 448
+        private const val LITERT_VISION_JPEG_QUALITY = 80
         const val DEFAULT_MODEL_VERSION = LiteRtBilingualPromptCodec.DEFAULT_MODEL_VERSION
         const val OOM_FALLBACK_NOTICE_VI =
             "RAM thiết bị chưa đủ cho Gemma 4 — đang dùng bản mẫu ngoại tuyến"
@@ -1040,6 +1138,13 @@ class AndroidLiteRtInferencePort(
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            // Fast-path: if already JPEG/PNG/BMP and <= 448px on long edge, pass raw bytes without re-encoding
+            if (isSupportedLiteRtImageBytes(rawBytes) &&
+                maxOf(bounds.outWidth, bounds.outHeight) <= LITERT_VISION_MAX_LONG_EDGE_PX
+            ) {
+                return rawBytes
+            }
 
             val decodeOpts =
                 BitmapFactory.Options().apply {
