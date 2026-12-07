@@ -283,16 +283,19 @@ internal class ModelPackManager(
     private val currentPacks: () -> List<ModelPack>,
     private val refreshState: () -> Unit,
     private val refreshProgressOnly: () -> Unit = refreshState,
+    private val catalogDescriptors: List<ModelPackDescriptor> = ModelPackCatalog.entries,
 ) {
     @Volatile
     private var failureReasonsByPackId: Map<String, String> = emptyMap()
+
+    private fun descriptorFor(packId: String): ModelPackDescriptor? = catalogDescriptors.firstOrNull { it.id == packId }
 
     fun catalog(): List<ModelPackEntry> = catalog(currentPacks())
 
     fun catalog(persistedPacks: List<ModelPack>): List<ModelPackEntry> {
         val persistedById = persistedPacks.associateBy { it.id }
         val reasonsSnapshot = failureReasonsByPackId
-        return ModelPackCatalog.entries.map { descriptor ->
+        return catalogDescriptors.map { descriptor ->
             val state = persistedById[descriptor.id]
             val errorReason =
                 if (state?.status == ModelPackStatus.FAILED) {
@@ -314,7 +317,7 @@ internal class ModelPackManager(
         networkPolicy: NetworkPolicy = NetworkPolicy(isOnWifi = true),
     ): CoreResult<ModelPack> {
         val descriptor =
-            ModelPackCatalog.descriptorFor(packId)
+            descriptorFor(packId)
                 ?: return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
 
         if (!networkPolicy.isOnWifi && !networkPolicy.allowCellularDownload) {
@@ -363,7 +366,7 @@ internal class ModelPackManager(
         downloadedBytes: Long,
     ): CoreResult<ModelPack> {
         val descriptor =
-            ModelPackCatalog.descriptorFor(packId)
+            descriptorFor(packId)
                 ?: return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
 
         if (downloadedBytes !in 0L..descriptor.sizeBytes) {
@@ -387,7 +390,7 @@ internal class ModelPackManager(
 
     fun pauseDownload(packId: String): CoreResult<ModelPack> {
         val descriptor =
-            ModelPackCatalog.descriptorFor(packId)
+            descriptorFor(packId)
                 ?: return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
         val existing =
             currentPacks().firstOrNull { it.id == packId }
@@ -412,7 +415,7 @@ internal class ModelPackManager(
         actualChecksumSha256: String,
     ): CoreResult<ModelPack> {
         val descriptor =
-            ModelPackCatalog.descriptorFor(packId)
+            descriptorFor(packId)
                 ?: return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
 
         val matches = actualChecksumSha256.trim().equals(descriptor.checksumSha256, ignoreCase = true)
@@ -443,7 +446,7 @@ internal class ModelPackManager(
         reason: String = "",
     ): CoreResult<ModelPack> {
         val descriptor =
-            ModelPackCatalog.descriptorFor(packId)
+            descriptorFor(packId)
                 ?: return CoreResult.Failure(CoreError.ModelPackNotFound(packId))
         val existing = currentPacks().firstOrNull { it.id == packId }
         val normalizedReason = reason.trim()
@@ -470,7 +473,7 @@ internal class ModelPackManager(
         var changed = false
         database.transaction {
             for (pack in persisted) {
-                val descriptor = ModelPackCatalog.descriptorFor(pack.id)
+                val descriptor = descriptorFor(pack.id)
                 val sizeBytes = descriptor?.sizeBytes ?: pack.sizeBytes
                 val checksum = descriptor?.checksumSha256 ?: pack.checksumSha256
                 val version = descriptor?.version ?: pack.version
@@ -551,7 +554,7 @@ internal class ModelPackManager(
     }
 
     fun removePack(packId: String): CoreResult<Unit> {
-        if (ModelPackCatalog.descriptorFor(packId) == null &&
+        if (descriptorFor(packId) == null &&
             currentPacks().none { it.id == packId }
         ) {
             return CoreResult.Failure(CoreError.ModelPackNotFound(packId))

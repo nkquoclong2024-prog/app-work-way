@@ -4,6 +4,8 @@ import com.wordway.shared.core.packs.DeviceCapabilities
 import com.wordway.shared.core.packs.DeviceLimitation
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.NetworkPolicy
+import com.wordway.shared.core.packs.PackPauseOutcome
+import com.wordway.shared.core.packs.PackRemoveOutcome
 import com.wordway.shared.core.packs.PlatformOs
 import com.wordway.shared.db.createInMemorySqlDriver
 import kotlin.test.Test
@@ -168,11 +170,17 @@ class WordwayModelPacksAndDeviceTest {
                 core.modelPacks.updateDownloadProgress(coreDesc.id, halfBytes),
             )
             val paused =
-                assertIs<ModelPackMutationOutcome.Succeeded>(
+                assertIs<PackPauseOutcome.Paused>(
                     core.modelPacks.pauseDownload(coreDesc.id),
-                ).pack
-            assertEquals(ModelPackStatus.PAUSED, paused.status)
+                )
             assertEquals(halfBytes, paused.downloadedBytes)
+            assertEquals(
+                ModelPackStatus.PAUSED,
+                core.modelPacks
+                    .packs()
+                    .first { it.id == coreDesc.id }
+                    .status,
+            )
 
             // Resuming with remaining bytes available succeeds and keeps progress.
             val resumed =
@@ -225,7 +233,7 @@ class WordwayModelPacksAndDeviceTest {
             assertTrue(core.modelPacks.isPronunciationPamReady())
 
             // 7. Removing CORE_OFFLINE returns catalog entry to NOT_DOWNLOADED.
-            assertIs<ModelPackRemoveOutcome.Removed>(core.modelPacks.removePack(coreDesc.id))
+            assertIs<PackRemoveOutcome.Removed>(core.modelPacks.removePack(coreDesc.id))
             assertFalse(core.modelPacks.isOfflineCoreReady())
             val coreCatalogEntry =
                 core.modelPacks.state.value.catalog

@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
-import android.os.StatFs
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -20,7 +19,9 @@ import com.wordway.android.platform.AndroidDeviceCapabilityProbe
 import com.wordway.android.platform.AndroidDeviceIdStore
 import com.wordway.android.platform.AndroidLiteRtInferencePort
 import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
-import com.wordway.android.platform.AndroidModelPackDownloader
+import com.wordway.android.platform.AndroidModelPackBenchmarkAdapter
+import com.wordway.android.platform.AndroidModelPackStorageAdapter
+import com.wordway.android.platform.AndroidModelPackTransferAdapter
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPlayIntegrityProvider
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
@@ -39,12 +40,13 @@ import com.wordway.shared.core.ask.ConnectivityPort
 import com.wordway.shared.core.createAndroidWordwayCore
 import com.wordway.shared.core.engine.CloudEngine
 import com.wordway.shared.core.engine.LocalEngine
-import com.wordway.shared.core.packs.ModelPackCatalog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private var core: WordwayCore? = null
@@ -53,8 +55,9 @@ class MainActivity : ComponentActivity() {
     private var cameraController: AndroidCameraController? = null
     private var audioRecorder: AndroidAudioRecorder? = null
     private var speechRecognizer: AndroidSpeechRecognizerAdapter? = null
-    private var modelPackDownloader: AndroidModelPackDownloader? = null
     private var stickerProcessor: AndroidMagicTouchStickerProcessor? = null
+    private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prewarmLock = Any()
     private var prewarmJob: Job? = null
     private val selectedPhotoUriState = mutableStateOf<String?>(null)
     private val requestedTabState = mutableStateOf<WordwayNavTab?>(null)
@@ -111,22 +114,16 @@ class MainActivity : ComponentActivity() {
                 attestationPlatform = CloudEngine.ATTESTATION_PLATFORM_ANDROID,
                 modelPackBaseUrl = BuildConfig.WORDWAY_MODEL_PACK_BASE_URL,
             )
-        val downloader =
-            AndroidModelPackDownloader(
-                context = applicationContext,
-                mirrorBaseUrl = endpointConfig.modelPackBaseUrl,
-            )
-        modelPackDownloader = downloader
+        val transferAdapter = AndroidModelPackTransferAdapter(applicationContext)
+        val storageAdapter = AndroidModelPackStorageAdapter(applicationContext)
 
         val inferencePort =
             AndroidLiteRtInferencePort(
                 modelFileProvider = {
-                    val activeDescriptor =
-                        core?.modelPacks?.activeCoreDescriptor()
-                            ?: ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
-                    activeDescriptor?.let { descriptor ->
-                        downloader.installedModelFile(descriptor)
-                    }
+                    core
+                        ?.modelPacks
+                        ?.activeInstalledCoreFilePath()
+                        ?.let(::File)
                 },
                 runtimeAdapter =
                     GoogleAiEdgeLiteRtAdapter(
@@ -135,6 +132,14 @@ class MainActivity : ComponentActivity() {
                 allowDemoFallback = false,
             )
         liteRtInferencePort = inferencePort
+
+        val benchmarkAdapter =
+            AndroidModelPackBenchmarkAdapter(
+                deviceProbe = probe,
+                benchmarkRunner = { modelFile, packId ->
+                    inferencePort.runBenchmark(modelFile = modelFile, packId = packId)
+                },
+            )
 
         var readyCheck: () -> Boolean = { false }
         val engine =
@@ -188,16 +193,17 @@ class MainActivity : ComponentActivity() {
                 textToSpeechPort = adapter,
                 objectCutoutPort = magicTouchProcessor.asObjectCutoutPort(),
                 connectivityPort = connectivityPort,
+                modelPackTransferPort = transferAdapter,
+                modelPackStoragePort = storageAdapter,
+                modelPackBenchmarkPort = benchmarkAdapter,
+                modelPackMirrorBaseUrl = endpointConfig.modelPackBaseUrl,
+                onOfflineCoreInstalled = { _, _ -> launchPrewarm() },
             )
         core = wordwayCore
         readyCheck = { wordwayCore.modelPacks.isOfflineCoreReady() }
         val ttsOrchestrator = requireNotNull(wordwayCore.ttsOrchestrator)
 
-        val (installedPackIds, partialBytesByPackId) = downloader.scanDiskState(ModelPackCatalog.entries)
-        wordwayCore.modelPacks.reconcileStorage(
-            installedPackIdsOnDisk = installedPackIds,
-            partialBytesByPackId = partialBytesByPackId,
-        )
+        wordwayCore.modelPacks.reconcileOnStartup()
 
         if (wordwayCore.learner.activeTrack() == null) {
             wordwayCore.learner.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
@@ -210,14 +216,7 @@ class MainActivity : ComponentActivity() {
         wordwayCore.learner.assessDevice(probe.probe().copy(benchmarkLatencyMs = savedBenchmarkTtftMs))
 
         // Background pre-warm eliminates cold-start weight loading on the first photo capture.
-        if (wordwayCore.learner.current().processingMode == ProcessingMode.OFFLINE &&
-            wordwayCore.modelPacks.isOfflineCoreReady()
-        ) {
-            prewarmJob =
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    inferencePort.prewarmIfReady()
-                }
-        }
+        launchPrewarm()
 
         setContent {
             WordwayAppShell(
@@ -229,17 +228,6 @@ class MainActivity : ComponentActivity() {
                 photoCompressor = photoCompressor,
                 stickerProcessor = magicTouchProcessor,
                 privacyBlurProcessor = privacyBlurProcessor,
-                modelPackDownloader = downloader,
-                onRunModelBenchmark = { packId ->
-                    val descriptor = ModelPackCatalog.descriptorFor(packId) ?: return@WordwayAppShell null
-                    val file = downloader.installedModelFile(descriptor) ?: return@WordwayAppShell null
-                    runCatching {
-                        val metrics = inferencePort.runBenchmark(modelFile = file, packId = packId)
-                        wordwayCore.learner.recordOfflineBenchmark(metrics)
-                        wordwayCore.learner.assessDevice(probe.probe().copy(benchmarkLatencyMs = metrics.ttftMs))
-                        metrics
-                    }.getOrNull()
-                },
                 requestedTab = requestedTabState.value,
                 onConsumedRequestedTab = { requestedTabState.value = null },
                 enableMoments = BuildConfig.WORDWAY_ENABLE_MOMENTS,
@@ -251,16 +239,35 @@ class MainActivity : ComponentActivity() {
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                     )
                 },
-                freeStorageBytesProvider = { StatFs(filesDir.absolutePath).availableBytes },
             )
         }
     }
 
+    private fun launchPrewarm() {
+        val currentCore = core ?: return
+        val currentInference = liteRtInferencePort ?: return
+        if (currentCore.learner.current().processingMode != ProcessingMode.OFFLINE ||
+            !currentCore.modelPacks.isOfflineCoreReady()
+        ) {
+            return
+        }
+        synchronized(prewarmLock) {
+            if (prewarmJob?.isActive == true) return
+            prewarmJob =
+                prewarmScope.launch {
+                    currentInference.prewarmIfReady()
+                }
+        }
+    }
+
     override fun onDestroy() {
-        prewarmJob?.cancel()
-        prewarmJob = null
-        modelPackDownloader?.cancelAll()
-        modelPackDownloader = null
+        prewarmScope.cancel()
+        synchronized(prewarmLock) {
+            prewarmJob?.cancel()
+            prewarmJob = null
+        }
+        core?.close()
+        core = null
         liteRtInferencePort?.close()
         liteRtInferencePort = null
         stickerProcessor?.close()
@@ -273,8 +280,6 @@ class MainActivity : ComponentActivity() {
         speechRecognizer = null
         ttsAdapter?.shutdown()
         ttsAdapter = null
-        core?.close()
-        core = null
         super.onDestroy()
     }
 

@@ -71,7 +71,6 @@ import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
-import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.platform.CameraAvailabilityState
@@ -86,7 +85,6 @@ import com.wordway.shared.core.ConsentType
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.LearnerMutationOutcome
 import com.wordway.shared.core.LearnerSlice
-import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.Persona
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
@@ -94,7 +92,8 @@ import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.ask.DetectedObjectPreview
 import com.wordway.shared.core.ask.DrainQueuedAsksOutcome
-import com.wordway.shared.core.packs.ModelPackCatalog
+import com.wordway.shared.core.packs.OfflineSetupBannerState
+import com.wordway.shared.core.packs.PackDownloadOutcome
 import com.wordway.shared.core.scenarios.CuratedScenario
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -102,6 +101,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URI
+import java.util.Locale
 
 /**
  * Unified Point & Speak Camera screen (M9):
@@ -115,8 +115,6 @@ fun AskScreen(
     speechRecognizer: AndroidSpeechRecognizerAdapter,
     photoCompressor: AndroidPhotoCompressor,
     stickerProcessor: AndroidMagicTouchStickerProcessor,
-    modelPackDownloader: AndroidModelPackDownloader,
-    freeStorageBytesProvider: () -> Long,
     isCloudConfigured: Boolean = false,
     selectedPhotoUri: String?,
     onSelectPhotoUri: (String?) -> Unit,
@@ -445,8 +443,6 @@ fun AskScreen(
             if (needsOfflineCoreSetup) {
                 FirstRunOfflineModelOnboardingCard(
                     core = core,
-                    modelPackDownloader = modelPackDownloader,
-                    freeStorageBytesProvider = freeStorageBytesProvider,
                     isCloudConfigured = isCloudConfigured,
                     onOpenSettings = onOpenSettings,
                     onShowError = onShowError,
@@ -1955,8 +1951,6 @@ private fun ViewfinderReticleCanvas(accentColor: Color) {
 @Composable
 private fun FirstRunOfflineModelOnboardingCard(
     core: WordwayCore,
-    modelPackDownloader: AndroidModelPackDownloader,
-    freeStorageBytesProvider: () -> Long,
     isCloudConfigured: Boolean,
     onOpenSettings: () -> Unit,
     onShowError: (String) -> Unit,
@@ -1966,44 +1960,25 @@ private fun FirstRunOfflineModelOnboardingCard(
     // never the outer AskScreen camera stage.
     val modelPacksState by core.modelPacks.state.collectAsState()
     val learnerState by core.learner.state.collectAsState()
-    val transferMetricsByPackId by modelPackDownloader.transferMetrics.collectAsState()
-    val allowCellularDownload by modelPackDownloader.allowCellularDownload.collectAsState()
 
-    val defaultCoreEntry =
-        modelPacksState.catalog.firstOrNull {
-            it.descriptor.id == ModelPackCatalog.CORE_OFFLINE_PACK_ID
-        }
-    val coreDesc =
-        defaultCoreEntry?.descriptor
-            ?: ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
-    val coreTransfer = coreDesc?.let { transferMetricsByPackId[it.id] }
-    val status = defaultCoreEntry?.status ?: ModelPackStatus.NOT_DOWNLOADED
-    val totalBytes = coreTransfer?.totalBytes?.takeIf { it > 0L } ?: coreDesc?.sizeBytes ?: 2_580_000_000L
-    val downloadedBytes =
-        when {
-            defaultCoreEntry?.status == ModelPackStatus.DOWNLOADING && coreTransfer != null ->
-                coreTransfer.downloadedBytes
-            coreTransfer != null && coreTransfer.downloadedBytes > 0L -> coreTransfer.downloadedBytes
-            else -> defaultCoreEntry?.downloadedBytes ?: 0L
-        }
-    val progressFraction =
-        if (totalBytes > 0L) {
-            (downloadedBytes.toDouble() / totalBytes.toDouble())
-                .toFloat()
-                .coerceIn(0f, 1f)
-        } else {
-            defaultCoreEntry?.progressFraction ?: 0f
-        }
-    val speedBytesPerSec = coreTransfer?.bytesPerSecond ?: 0L
-    val failureReason =
-        defaultCoreEntry?.lastErrorReason?.takeIf { it.isNotBlank() }
-            ?: coreTransfer?.errorMessage?.takeIf { it.isNotBlank() }
+    ModelPackPromptDialog(
+        prompt = modelPacksState.activePrompt,
+        onResolve = { choice -> core.modelPacks.resolvePrompt(choice) },
+    )
 
+    val banner = modelPacksState.offlineSetupBanner
+    if (banner is OfflineSetupBannerState.Hidden) {
+        return
+    }
+
+    val totalBytes =
+        when (banner) {
+            is OfflineSetupBannerState.NeedsDownload -> banner.totalBytes
+            is OfflineSetupBannerState.Downloading -> banner.totalBytes
+            is OfflineSetupBannerState.Verifying -> banner.totalBytes
+            OfflineSetupBannerState.Hidden -> 0L
+        }
     val sizeGb = totalBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
-    val downloadedMb = downloadedBytes / (1024L * 1024L)
-    val totalMb = (totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
-    val isDownloading = status == ModelPackStatus.DOWNLOADING
-    val isPaused = status == ModelPackStatus.PAUSED
 
     Column(
         modifier =
@@ -2030,74 +2005,109 @@ private fun FirstRunOfflineModelOnboardingCard(
         )
         WordwayText(
             text =
-                "Tải một lần qua Wi-Fi (~${String.format(java.util.Locale.US, "%.1f", sizeGb)} GB) " +
+                "Tải một lần qua Wi-Fi (~${String.format(Locale.US, "%.1f", sizeGb)} GB) " +
                     "để chỉ camera hỏi từ và học mọi lúc không cần mạng.",
             style = WordwayDesign.typography.bodySmall,
             color = WordwayColors.InkSecondary,
             textAlign = TextAlign.Center,
         )
 
-        if (isDownloading || isPaused || progressFraction > 0f) {
-            WordwayProgressBar(
-                progress = progressFraction.coerceIn(0f, 1f),
-                fillColor = WordwayColors.ActionOrangePrimary,
-            )
-            val speedText =
-                if (isDownloading && speedBytesPerSec > 0L) {
-                    " · ${String.format(java.util.Locale.US, "%.1f", speedBytesPerSec / (1024.0 * 1024.0))} MB/s"
-                } else {
-                    ""
+        when (banner) {
+            OfflineSetupBannerState.Hidden -> Unit
+            is OfflineSetupBannerState.Verifying -> {
+                WordwayProgressBar(
+                    progress = 1f,
+                    fillColor = WordwayColors.ActionGreenPrimary,
+                )
+                WordwayText(
+                    text = "Đang xác minh tệp tải về...",
+                    style = WordwayDesign.typography.labelChip,
+                    color = WordwayColors.PamGoodInk,
+                )
+                WordwaySecondaryButton(
+                    text = "Tạm dừng tải",
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { core.modelPacks.pauseDownload(banner.packId) },
+                )
+            }
+            is OfflineSetupBannerState.Downloading -> {
+                val downloadedMb = banner.downloadedBytes / (1024L * 1024L)
+                val totalMb = (banner.totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                WordwayProgressBar(
+                    progress = banner.progressFraction,
+                    fillColor = WordwayColors.ActionOrangePrimary,
+                )
+                val speedText =
+                    if (banner.speedBytesPerSec > 0L) {
+                        val mbPerSec = banner.speedBytesPerSec / (1024.0 * 1024.0)
+                        " · ${String.format(Locale.US, "%.1f", mbPerSec)} MB/s"
+                    } else {
+                        ""
+                    }
+                val etaText = banner.etaSeconds?.let { " · còn ${formatEtaVi(it)}" }.orEmpty()
+                WordwayText(
+                    text = "$downloadedMb / $totalMb MB (${banner.percent}%)$speedText$etaText",
+                    style = WordwayDesign.typography.labelChip,
+                    color = WordwayColors.InkSecondary,
+                )
+                WordwaySecondaryButton(
+                    text = "Tạm dừng tải",
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { core.modelPacks.pauseDownload(banner.packId) },
+                )
+            }
+            is OfflineSetupBannerState.NeedsDownload -> {
+                if (banner.downloadedBytes > 0L && banner.totalBytes > 0L) {
+                    val downloadedMb = banner.downloadedBytes / (1024L * 1024L)
+                    val totalMb = (banner.totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                    val resumeFraction =
+                        (banner.downloadedBytes.toDouble() / banner.totalBytes.toDouble())
+                            .toFloat()
+                            .coerceIn(0f, 1f)
+                    WordwayProgressBar(
+                        progress = resumeFraction,
+                        fillColor = WordwayColors.ActionOrangePrimary,
+                    )
+                    WordwayText(
+                        text = "$downloadedMb / $totalMb MB (${(resumeFraction * 100f).toInt()}%)",
+                        style = WordwayDesign.typography.labelChip,
+                        color = WordwayColors.InkSecondary,
+                    )
                 }
-            WordwayText(
-                text = "$downloadedMb / $totalMb MB (${(progressFraction * 100f).toInt()}%)$speedText",
-                style = WordwayDesign.typography.labelChip,
-                color = WordwayColors.InkSecondary,
-            )
-        }
-
-        if (!failureReason.isNullOrBlank()) {
-            WordwayText(
-                text = failureReason,
-                style = WordwayDesign.typography.bodySmall,
-                color = WordwayColors.DangerInk,
-                textAlign = TextAlign.Center,
-            )
-        }
-
-        if (isDownloading) {
-            WordwaySecondaryButton(
-                text = "Tạm dừng tải",
-                compact = true,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    coreDesc?.let { desc ->
-                        modelPackDownloader.pause(desc.id, core.modelPacks)
-                    }
-                },
-            )
-        } else {
-            WordwayPrimaryButton(
-                text =
+                banner.errorMessageVi?.takeIf { it.isNotBlank() }?.let { err ->
+                    WordwayText(
+                        text = err,
+                        style = WordwayDesign.typography.bodySmall,
+                        color = WordwayColors.DangerInk,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                val ctaText =
                     when {
-                        isPaused -> "Tiếp tục tải gói AI"
-                        status == ModelPackStatus.FAILED -> "Thử tải lại gói AI"
-                        else -> "Tải gói AI (~${String.format(java.util.Locale.US, "%.1f", sizeGb)} GB)"
-                    },
-                icon = WordwayIconGlyph.FORWARD,
-                tone = WordwayButtonTone.TANGERINE,
-                compact = true,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    coreDesc?.let { desc ->
-                        modelPackDownloader.startOrResume(
-                            descriptor = desc,
-                            modelPacks = core.modelPacks,
-                            freeStorageBytes = freeStorageBytesProvider(),
-                            allowCellularDownload = allowCellularDownload,
-                        )
+                        banner.isResume -> "Tiếp tục tải gói AI"
+                        !banner.errorMessageVi.isNullOrBlank() -> "Thử tải lại gói AI"
+                        else -> "Tải gói AI (~${String.format(Locale.US, "%.1f", sizeGb)} GB)"
                     }
-                },
-            )
+                WordwayPrimaryButton(
+                    text = ctaText,
+                    icon = WordwayIconGlyph.FORWARD,
+                    tone = WordwayButtonTone.TANGERINE,
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        when (val res = core.modelPacks.downloadPack(banner.packId)) {
+                            is PackDownloadOutcome.Failed -> onShowError(res.messageVi)
+                            is PackDownloadOutcome.Started,
+                            is PackDownloadOutcome.AlreadyInstalled,
+                            is PackDownloadOutcome.AlreadyDownloading,
+                            is PackDownloadOutcome.PromptRequired,
+                            -> Unit
+                        }
+                    },
+                )
+            }
         }
 
         if (isCloudConfigured) {

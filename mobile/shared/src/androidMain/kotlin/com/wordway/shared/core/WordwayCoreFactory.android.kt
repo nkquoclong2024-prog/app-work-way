@@ -14,6 +14,11 @@ import com.wordway.shared.core.engine.StreamingEngine
 import com.wordway.shared.core.moments.InMemoryDemoMomentsTransport
 import com.wordway.shared.core.moments.MomentsRawHttpClient
 import com.wordway.shared.core.moments.MomentsTransport
+import com.wordway.shared.core.packs.ModelPackBenchmarkPort
+import com.wordway.shared.core.packs.ModelPackStoragePort
+import com.wordway.shared.core.packs.ModelPackTransferPort
+import com.wordway.shared.core.packs.NoOpModelPackStoragePort
+import com.wordway.shared.core.packs.NoOpModelPackTransferPort
 import com.wordway.shared.core.speech.TextToSpeechPort
 import com.wordway.shared.db.createAndroidSqlDriver
 
@@ -25,6 +30,11 @@ fun createAndroidWordwayCore(
     textToSpeechPort: TextToSpeechPort? = null,
     objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
     connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
+    modelPackTransferPort: ModelPackTransferPort = NoOpModelPackTransferPort,
+    modelPackStoragePort: ModelPackStoragePort = NoOpModelPackStoragePort,
+    modelPackBenchmarkPort: ModelPackBenchmarkPort? = null,
+    modelPackMirrorBaseUrl: String = "",
+    onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
 ): WordwayCore =
     WordwayCore(
         driver = createAndroidSqlDriver(context = context, databaseName = databaseName),
@@ -33,6 +43,11 @@ fun createAndroidWordwayCore(
         textToSpeechPort = textToSpeechPort,
         objectCutoutPort = objectCutoutPort,
         connectivityPort = connectivityPort,
+        modelPackTransferPort = modelPackTransferPort,
+        modelPackStoragePort = modelPackStoragePort,
+        modelPackBenchmarkPort = modelPackBenchmarkPort,
+        modelPackMirrorBaseUrl = modelPackMirrorBaseUrl,
+        onOfflineCoreInstalled = onOfflineCoreInstalled,
     )
 
 fun createConfiguredAndroidWordwayCore(

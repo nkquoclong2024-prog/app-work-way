@@ -13,8 +13,14 @@ import com.wordway.shared.core.engine.Engine
 import com.wordway.shared.core.minigame.MinigameEngine
 import com.wordway.shared.core.moments.MomentsManager
 import com.wordway.shared.core.moments.MomentsTransport
+import com.wordway.shared.core.packs.ModelPackBenchmarkPort
 import com.wordway.shared.core.packs.ModelPackCatalog
+import com.wordway.shared.core.packs.ModelPackDescriptor
 import com.wordway.shared.core.packs.ModelPackManager
+import com.wordway.shared.core.packs.ModelPackStoragePort
+import com.wordway.shared.core.packs.ModelPackTransferPort
+import com.wordway.shared.core.packs.NoOpModelPackStoragePort
+import com.wordway.shared.core.packs.NoOpModelPackTransferPort
 import com.wordway.shared.core.progress.ProgressTracker
 import com.wordway.shared.core.review.ReviewScheduler
 import com.wordway.shared.core.speech.TextToSpeechPort
@@ -40,6 +46,15 @@ class WordwayCore(
     textToSpeechPort: TextToSpeechPort? = null,
     objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
     connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
+    modelPackTransferPort: ModelPackTransferPort = NoOpModelPackTransferPort,
+    modelPackStoragePort: ModelPackStoragePort = NoOpModelPackStoragePort,
+    modelPackBenchmarkPort: ModelPackBenchmarkPort? = null,
+    modelPackMirrorBaseUrl: String = "",
+    modelPackCatalogDescriptors: List<ModelPackDescriptor> = ModelPackCatalog.entries,
+    onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
+    monotonicTimeMs: (() -> Long)? = null,
+    modelPackProgressEmitIntervalMs: Long = ModelPacksModule.DEFAULT_PROGRESS_EMIT_INTERVAL_MS,
+    modelPackCheckpointIntervalBytes: Long = ModelPacksModule.DEFAULT_CHECKPOINT_INTERVAL_BYTES,
     sessionScope: CoroutineScope? = null,
 ) : AutoCloseable {
     constructor(
@@ -51,6 +66,15 @@ class WordwayCore(
         textToSpeechPort: TextToSpeechPort? = null,
         objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
         connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
+        modelPackTransferPort: ModelPackTransferPort = NoOpModelPackTransferPort,
+        modelPackStoragePort: ModelPackStoragePort = NoOpModelPackStoragePort,
+        modelPackBenchmarkPort: ModelPackBenchmarkPort? = null,
+        modelPackMirrorBaseUrl: String = "",
+        modelPackCatalogDescriptors: List<ModelPackDescriptor> = ModelPackCatalog.entries,
+        onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
+        monotonicTimeMs: (() -> Long)? = null,
+        modelPackProgressEmitIntervalMs: Long = ModelPacksModule.DEFAULT_PROGRESS_EMIT_INTERVAL_MS,
+        modelPackCheckpointIntervalBytes: Long = ModelPacksModule.DEFAULT_CHECKPOINT_INTERVAL_BYTES,
         sessionScope: CoroutineScope? = null,
     ) : this(
         database = createWordwayDatabase(driver),
@@ -61,6 +85,15 @@ class WordwayCore(
         textToSpeechPort = textToSpeechPort,
         objectCutoutPort = objectCutoutPort,
         connectivityPort = connectivityPort,
+        modelPackTransferPort = modelPackTransferPort,
+        modelPackStoragePort = modelPackStoragePort,
+        modelPackBenchmarkPort = modelPackBenchmarkPort,
+        modelPackMirrorBaseUrl = modelPackMirrorBaseUrl,
+        modelPackCatalogDescriptors = modelPackCatalogDescriptors,
+        onOfflineCoreInstalled = onOfflineCoreInstalled,
+        monotonicTimeMs = monotonicTimeMs,
+        modelPackProgressEmitIntervalMs = modelPackProgressEmitIntervalMs,
+        modelPackCheckpointIntervalBytes = modelPackCheckpointIntervalBytes,
         sessionScope = sessionScope,
     )
 
@@ -155,6 +188,7 @@ class WordwayCore(
                 currentPacks = { modelPacksModuleRef.loadPersistedModelPacks() },
                 refreshState = { invalidator.invalidate(DomainChange.MODEL_PACKS_LIFECYCLE) },
                 refreshProgressOnly = { invalidator.invalidate(DomainChange.MODEL_PACKS_PROGRESS) },
+                catalogDescriptors = modelPackCatalogDescriptors,
             )
 
         val minigameEngine =
@@ -217,6 +251,22 @@ class WordwayCore(
                 modelPackManager = modelPackManager,
                 currentLearner = { learnerModuleRef.current() },
                 invalidator = invalidator,
+                transferPort = modelPackTransferPort,
+                storagePort = modelPackStoragePort,
+                benchmarkPort = modelPackBenchmarkPort,
+                mirrorBaseUrl = modelPackMirrorBaseUrl,
+                catalogDescriptors = modelPackCatalogDescriptors,
+                onDeviceCalibrated = { metrics, capabilities ->
+                    learnerModuleRef.recordOfflineBenchmark(metrics)
+                    if (capabilities != null) {
+                        learnerModuleRef.assessDevice(capabilities.copy(benchmarkLatencyMs = metrics.ttftMs))
+                    }
+                },
+                onOfflineCoreInstalled = onOfflineCoreInstalled,
+                monotonicTimeMs = monotonicTimeMs ?: ModelPacksModule.defaultMonotonicTimeProvider(),
+                progressEmitIntervalMs = modelPackProgressEmitIntervalMs,
+                checkpointIntervalBytes = modelPackCheckpointIntervalBytes,
+                parentScope = sessionScope,
             )
 
         askSessionRef =
@@ -276,6 +326,7 @@ class WordwayCore(
     }
 
     override fun close() {
+        modelPacks.close()
         ask.close()
     }
 

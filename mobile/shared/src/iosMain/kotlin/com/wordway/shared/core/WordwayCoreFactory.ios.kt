@@ -22,6 +22,17 @@ import com.wordway.shared.core.moments.MomentsRawHttpClient
 import com.wordway.shared.core.moments.MomentsRawHttpRequest
 import com.wordway.shared.core.moments.MomentsRawHttpResponse
 import com.wordway.shared.core.moments.MomentsTransport
+import com.wordway.shared.core.packs.DeviceCapabilities
+import com.wordway.shared.core.packs.ModelPackBenchmarkPort
+import com.wordway.shared.core.packs.ModelPackStoragePort
+import com.wordway.shared.core.packs.ModelPackTransferPort
+import com.wordway.shared.core.packs.NoOpModelPackStoragePort
+import com.wordway.shared.core.packs.NoOpModelPackTransferPort
+import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
+import com.wordway.shared.core.packs.SingleHopHeaders
+import com.wordway.shared.core.packs.SingleHopOutcome
+import com.wordway.shared.core.packs.SingleHopRequest
+import com.wordway.shared.core.packs.TransferCancellationToken
 import com.wordway.shared.core.speech.TextToSpeechPort
 import com.wordway.shared.db.createNativeSqlDriver
 import kotlinx.coroutines.channels.awaitClose
@@ -131,6 +142,36 @@ interface IosTextToSpeechBridge {
  */
 interface IosConnectivityBridge {
     fun isOffline(): Boolean
+}
+
+/**
+ * Callback-based iOS URLSession single-hop bridge for [ModelPackTransferPort] (ADR-0008).
+ * Auto-redirects MUST be disabled in `URLSessionTaskDelegate` so KMP owns redirect policy.
+ */
+interface IosModelPackTransferBridge {
+    fun isOnWifi(): Boolean
+
+    fun executeSingleHop(
+        request: SingleHopRequest,
+        cancellation: TransferCancellationToken,
+        onHeaders: (SingleHopHeaders) -> Boolean,
+        onChunk: (ByteArray, Int) -> Unit,
+        onComplete: (SingleHopOutcome) -> Unit,
+    )
+}
+
+/**
+ * Callback-based iOS hardware probe + LiteRT benchmark bridge for [ModelPackBenchmarkPort].
+ */
+interface IosModelPackBenchmarkBridge {
+    fun probeDeviceCapabilities(): DeviceCapabilities?
+
+    fun runBenchmark(
+        packId: String,
+        installedFilePath: String,
+        cancellation: TransferCancellationToken,
+        completion: (OfflineBenchmarkMetrics?) -> Unit,
+    )
 }
 
 class WordwayIosBackendHandle(
@@ -349,6 +390,61 @@ private class BridgedIosConnectivityPort(
     override fun isOffline(): Boolean = bridge.isOffline()
 }
 
+private class BridgedIosModelPackTransferPort(
+    private val bridge: IosModelPackTransferBridge,
+) : ModelPackTransferPort {
+    override fun isOnWifi(): Boolean = bridge.isOnWifi()
+
+    override suspend fun executeSingleHop(
+        request: SingleHopRequest,
+        cancellation: TransferCancellationToken,
+        onHeaders: (SingleHopHeaders) -> Boolean,
+        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+    ): SingleHopOutcome =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                cancellation.cancel()
+            }
+            bridge.executeSingleHop(
+                request = request,
+                cancellation = cancellation,
+                onHeaders = onHeaders,
+                onChunk = onChunk,
+                onComplete = { outcome ->
+                    if (cont.isActive) {
+                        cont.resume(outcome)
+                    }
+                },
+            )
+        }
+}
+
+private class BridgedIosModelPackBenchmarkPort(
+    private val bridge: IosModelPackBenchmarkBridge,
+) : ModelPackBenchmarkPort {
+    override fun probeDeviceCapabilities(): DeviceCapabilities? = bridge.probeDeviceCapabilities()
+
+    override suspend fun runBenchmark(
+        packId: String,
+        installedFilePath: String,
+        cancellation: TransferCancellationToken,
+    ): OfflineBenchmarkMetrics? =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                cancellation.cancel()
+            }
+            bridge.runBenchmark(
+                packId = packId,
+                installedFilePath = installedFilePath,
+                cancellation = cancellation,
+            ) { metrics ->
+                if (cont.isActive) {
+                    cont.resume(metrics)
+                }
+            }
+        }
+}
+
 object WordwayIosFactory {
     fun createCore(
         databaseName: String = "wordway.db",
@@ -357,6 +453,11 @@ object WordwayIosFactory {
         textToSpeechPort: TextToSpeechPort? = null,
         objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
         connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
+        modelPackTransferPort: ModelPackTransferPort = NoOpModelPackTransferPort,
+        modelPackStoragePort: ModelPackStoragePort = NoOpModelPackStoragePort,
+        modelPackBenchmarkPort: ModelPackBenchmarkPort? = null,
+        modelPackMirrorBaseUrl: String = "",
+        onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
     ): WordwayCore =
         WordwayCore(
             driver = createNativeSqlDriver(databaseName = databaseName),
@@ -365,6 +466,11 @@ object WordwayIosFactory {
             textToSpeechPort = textToSpeechPort,
             objectCutoutPort = objectCutoutPort,
             connectivityPort = connectivityPort,
+            modelPackTransferPort = modelPackTransferPort,
+            modelPackStoragePort = modelPackStoragePort,
+            modelPackBenchmarkPort = modelPackBenchmarkPort,
+            modelPackMirrorBaseUrl = modelPackMirrorBaseUrl,
+            onOfflineCoreInstalled = onOfflineCoreInstalled,
         )
 
     fun createOfflineDemoCore(databaseName: String = "wordway.db"): WordwayCore =
@@ -390,6 +496,10 @@ object WordwayIosFactory {
         objectCutoutBridge: IosObjectCutoutBridge? = null,
         textToSpeechBridge: IosTextToSpeechBridge? = null,
         connectivityBridge: IosConnectivityBridge? = null,
+        modelPackTransferBridge: IosModelPackTransferBridge? = null,
+        modelPackStoragePort: ModelPackStoragePort? = null,
+        modelPackBenchmarkBridge: IosModelPackBenchmarkBridge? = null,
+        onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
         allowDemoFallback: Boolean = false,
         allowDemoMomentsFallback: Boolean = false,
         localPhotoBytesLoader: (String) -> ByteArray? = { null },
@@ -445,6 +555,14 @@ object WordwayIosFactory {
                 connectivityPort =
                     connectivityBridge?.let { BridgedIosConnectivityPort(it) }
                         ?: AlwaysOnlineConnectivityPort,
+                modelPackTransferPort =
+                    modelPackTransferBridge?.let { BridgedIosModelPackTransferPort(it) }
+                        ?: NoOpModelPackTransferPort,
+                modelPackStoragePort = modelPackStoragePort ?: NoOpModelPackStoragePort,
+                modelPackBenchmarkPort =
+                    modelPackBenchmarkBridge?.let { BridgedIosModelPackBenchmarkPort(it) },
+                modelPackMirrorBaseUrl = effectiveConfig.modelPackBaseUrl,
+                onOfflineCoreInstalled = onOfflineCoreInstalled,
             )
         readyCheck = { core.modelPacks.isOfflineCoreReady() }
 

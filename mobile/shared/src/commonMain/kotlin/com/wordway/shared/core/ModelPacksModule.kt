@@ -1,19 +1,60 @@
 package com.wordway.shared.core
 
+import com.wordway.shared.core.ask.SessionLock
+import com.wordway.shared.core.packs.BenchmarkTriggerOutcome
+import com.wordway.shared.core.packs.BenchmarkUiState
+import com.wordway.shared.core.packs.DeviceCapabilities
+import com.wordway.shared.core.packs.ModelPackBenchmarkPort
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackDescriptor
 import com.wordway.shared.core.packs.ModelPackEntry
+import com.wordway.shared.core.packs.ModelPackHttpProtocol
+import com.wordway.shared.core.packs.ModelPackItemUi
 import com.wordway.shared.core.packs.ModelPackManager
+import com.wordway.shared.core.packs.ModelPackStoragePort
+import com.wordway.shared.core.packs.ModelPackTransferPort
+import com.wordway.shared.core.packs.ModelPacksUiState
 import com.wordway.shared.core.packs.NetworkPolicy
+import com.wordway.shared.core.packs.NoOpModelPackStoragePort
+import com.wordway.shared.core.packs.NoOpModelPackTransferPort
+import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
+import com.wordway.shared.core.packs.OfflineSetupBannerState
+import com.wordway.shared.core.packs.PackDownloadOutcome
+import com.wordway.shared.core.packs.PackPauseOutcome
+import com.wordway.shared.core.packs.PackPrompt
+import com.wordway.shared.core.packs.PackPromptChoice
+import com.wordway.shared.core.packs.PackRemoveOutcome
+import com.wordway.shared.core.packs.PackStage
+import com.wordway.shared.core.packs.PartFileWriter
+import com.wordway.shared.core.packs.SingleHopOutcome
+import com.wordway.shared.core.packs.SingleHopRequest
+import com.wordway.shared.core.packs.TransferCancellationToken
 import com.wordway.shared.db.Model_packs
 import com.wordway.shared.db.WordwayDatabase
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+import kotlin.time.TimeSource
 
 /**
- * Deep KMP domain module owning ModelPack catalog, lifecycle, and active-core selection behind
- * an isolated [StateFlow] slice so 350ms progress ticks never recompose unrelated screens.
+ * Deep KMP domain module owning ModelPack catalog, resumable HTTP Range transfers (`200`/`206`/`416`,
+ * 8-hop RFC 3986 redirects), SHA-256 verification, atomic commits, crash-window startup disk
+ * reconciliation, two-cadence persistence (350ms in-memory EMA ticks vs >=2 MB SQLite checkpoints),
+ * and automatic post-install `DeviceTier` benchmark calibration per ADR-0008.
  */
 class ModelPacksModule internal constructor(
     private val database: WordwayDatabase,
@@ -22,15 +63,87 @@ class ModelPacksModule internal constructor(
     private val modelPackManager: ModelPackManager,
     private val currentLearner: () -> Learner,
     private val invalidator: SliceInvalidator,
-) {
-    private val _state: MutableStateFlow<ModelPacksSlice>
-    val state: StateFlow<ModelPacksSlice>
+    private val transferPort: ModelPackTransferPort = NoOpModelPackTransferPort,
+    private val storagePort: ModelPackStoragePort = NoOpModelPackStoragePort,
+    private val benchmarkPort: ModelPackBenchmarkPort? = null,
+    val mirrorBaseUrl: String = "",
+    private val catalogDescriptors: List<ModelPackDescriptor> = ModelPackCatalog.entries,
+    private val onDeviceCalibrated: (OfflineBenchmarkMetrics, DeviceCapabilities?) -> Unit = { _, _ -> },
+    private val onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
+    private val monotonicTimeMs: () -> Long = defaultMonotonicTimeProvider(),
+    private val progressEmitIntervalMs: Long = DEFAULT_PROGRESS_EMIT_INTERVAL_MS,
+    private val checkpointIntervalBytes: Long = DEFAULT_CHECKPOINT_INTERVAL_BYTES,
+    parentScope: CoroutineScope? = null,
+) : AutoCloseable {
+    private data class LiveTransferTelemetry(
+        val downloadedBytes: Long = 0L,
+        val totalBytes: Long = 0L,
+        val speedBytesPerSec: Long = 0L,
+        val etaSeconds: Long? = null,
+        val isVerifying: Boolean = false,
+        val errorMessageVi: String? = null,
+    )
+
+    private data class ActiveTransfer(
+        val token: Long,
+        val job: Job,
+        val cancellation: TransferCancellationToken,
+    )
+
+    private sealed interface HopStepOutcome {
+        data class StreamCompleted(
+            val downloadedBytes: Long,
+            val totalBytes: Long,
+        ) : HopStepOutcome
+
+        data object RetryFromZeroOn416 : HopStepOutcome
+
+        data class AlreadyCompleteOnDisk(
+            val totalBytes: Long,
+        ) : HopStepOutcome
+
+        data class Failed(
+            val reasonVi: String,
+        ) : HopStepOutcome
+
+        data object Stopped : HopStepOutcome
+    }
+
+    // Lock ordering invariant: dbLock -> stateLock (stateLock is strictly a leaf lock;
+    // never invokes SQLite, storagePort, or transferPort).
+    private val dbLock = SessionLock()
+    private val stateLock = SessionLock()
+
+    private val ownsScope: Boolean = parentScope == null
+    private val moduleScope: CoroutineScope =
+        parentScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private var shuttingDown: Boolean = false
+    private var nextTransferToken: Long = 0L
+    private val activeTransfers = mutableMapOf<String, ActiveTransfer>()
+    private val pausedPacks = mutableSetOf<String>()
+    private val removedPacks = mutableSetOf<String>()
+    private val liveTelemetryByPackId = mutableMapOf<String, LiveTransferTelemetry>()
+    private var allowCellularDownload: Boolean = false
+    private var activePrompt: PackPrompt? = null
+    private var benchmarkUiState: BenchmarkUiState = BenchmarkUiState.Idle
+    private var activeBenchmarkJob: Job? = null
+    private var activeBenchmarkCancellation: TransferCancellationToken? = null
+    private var cachedPersistedPacks: List<ModelPack>
+
+    private val _state: MutableStateFlow<ModelPacksUiState>
+    val state: StateFlow<ModelPacksUiState>
         get() = _state.asStateFlow()
 
     init {
         val persisted = loadPersistedModelPacks()
-        _state = MutableStateFlow(buildSlice(persisted, currentLearner().activeCorePackId))
+        cachedPersistedPacks = persisted
+        _state = MutableStateFlow(buildUiState(persisted, currentLearner().activeCorePackId))
     }
+
+    // -----------------------------------------------------------------------
+    // Read Queries
+    // -----------------------------------------------------------------------
 
     fun packs(): List<ModelPack> = _state.value.packs
 
@@ -56,9 +169,367 @@ class ModelPacksModule internal constructor(
 
     fun activeCoreDescriptor(): ModelPackDescriptor? = _state.value.activeCorePackDescriptor
 
-    fun selectActiveCorePack(packId: String): CorePackActivationOutcome {
+    fun activeInstalledCoreFilePath(): String? {
+        val descriptor = activeCoreDescriptor() ?: return null
+        val isInstalledInDb =
+            _state.value.packs.any { it.id == descriptor.id && it.status == ModelPackStatus.INSTALLED }
+        val filePath = storagePort.installedFilePath(descriptor)
+        return if (isInstalledInDb && filePath != null) filePath else null
+    }
+
+    private fun descriptorFor(packId: String): ModelPackDescriptor? = catalogDescriptors.firstOrNull { it.id == packId }
+
+    fun installedFilePathFor(packId: String): String? {
+        val descriptor = descriptorFor(packId) ?: return null
+        return storagePort.installedFilePath(descriptor)
+    }
+
+    // -----------------------------------------------------------------------
+    // High-Level Learner-Intent API (ADR-0008)
+    // -----------------------------------------------------------------------
+
+    fun setAllowCellularDownload(allowed: Boolean) {
+        stateLock.withLock {
+            allowCellularDownload = allowed
+            if (allowed && activePrompt is PackPrompt.WifiRequired) {
+                activePrompt = null
+            }
+        }
+        emitUiStateInMemory()
+    }
+
+    fun resolvePrompt(choice: PackPromptChoice): PackDownloadOutcome? {
+        val prompt =
+            stateLock.withLock {
+                val current = activePrompt
+                activePrompt = null
+                if (choice == PackPromptChoice.ALLOW_CELLULAR_AND_RETRY && current is PackPrompt.WifiRequired) {
+                    allowCellularDownload = true
+                }
+                current
+            }
+        emitUiStateInMemory()
+        if (choice == PackPromptChoice.ALLOW_CELLULAR_AND_RETRY && prompt is PackPrompt.WifiRequired) {
+            return downloadPack(packId = prompt.packId, allowCellularOverride = true)
+        }
+        return null
+    }
+
+    fun downloadPack(
+        packId: String,
+        allowCellularOverride: Boolean? = null,
+    ): PackDownloadOutcome {
         val descriptor =
-            ModelPackCatalog.descriptorFor(packId)
+            descriptorFor(packId)
+                ?: return PackDownloadOutcome.Failed(CoreError.ModelPackNotFound(packId))
+
+        val alreadyActive =
+            stateLock.withLock {
+                val existing = activeTransfers[packId]
+                existing != null &&
+                    existing.job.isActive &&
+                    packId !in pausedPacks &&
+                    packId !in removedPacks
+            }
+        if (alreadyActive) {
+            return PackDownloadOutcome.AlreadyDownloading(packId)
+        }
+
+        val resolvedUrl = descriptor.resolveDownloadUrl(mirrorBaseUrl)
+        if (resolvedUrl == null || !ModelPackHttpProtocol.isHttpOrHttpsUrl(resolvedUrl)) {
+            val notice =
+                if (resolvedUrl == null) {
+                    descriptor.customMirrorNoticeVi
+                        ?: "Gói model này cần máy chủ mirror nội bộ để tải về."
+                } else {
+                    "URL tải gói model không hợp lệ — chỉ hỗ trợ HTTP/HTTPS."
+                }
+            val error = CoreError.InvalidModelPack(notice)
+            dbLock.withLock {
+                modelPackManager.failModelPackDownload(packId, notice)
+                stateLock.withLock {
+                    if (activeTransfers[packId]?.job?.isActive != true) {
+                        liveTelemetryByPackId[packId] =
+                            LiveTransferTelemetry(
+                                downloadedBytes = storagePort.partFileSize(descriptor),
+                                totalBytes = descriptor.sizeBytes,
+                                errorMessageVi = notice,
+                            )
+                    }
+                }
+            }
+            emitUiStateInMemory()
+            return PackDownloadOutcome.Failed(error, notice)
+        }
+
+        val effectiveAllowCellular =
+            allowCellularOverride ?: stateLock.withLock { allowCellularDownload }
+        val onWifi = transferPort.isOnWifi()
+        val freeBytes = storagePort.freeStorageBytes()
+        val existingOnDiskPath = storagePort.installedFilePath(descriptor)
+        val existingPack = _state.value.packs.firstOrNull { it.id == packId }
+        if (existingPack?.status == ModelPackStatus.INSTALLED && existingOnDiskPath != null) {
+            stateLock.withLock {
+                liveTelemetryByPackId.remove(packId)
+                if (activePrompt?.packIdOrNull() == packId) activePrompt = null
+            }
+            emitUiStateInMemory()
+            return PackDownloadOutcome.AlreadyInstalled(packId)
+        }
+
+        val diskPartSize = storagePort.partFileSize(descriptor).coerceIn(0L, descriptor.sizeBytes)
+        val expectedResumeBytes =
+            if (diskPartSize > 0L) {
+                diskPartSize
+            } else if (existingPack != null &&
+                existingPack.version == descriptor.version &&
+                existingPack.checksumSha256.equals(descriptor.checksumSha256, ignoreCase = true)
+            ) {
+                existingPack.downloadedBytes.coerceIn(0L, descriptor.sizeBytes)
+            } else {
+                0L
+            }
+        val remainingBytes = (descriptor.sizeBytes - expectedResumeBytes).coerceAtLeast(0L)
+
+        // Non-destructive guard prompts (do NOT flip persisted status to FAILED)
+        if (!onWifi && !effectiveAllowCellular) {
+            val prompt =
+                PackPrompt.WifiRequired(
+                    packId = packId,
+                    displayName = descriptor.displayName,
+                    remainingBytes = remainingBytes,
+                    messageVi = ModelPackHttpProtocol.formatCoreErrorVi(CoreError.WifiRequiredForModelPack(packId)),
+                )
+            stateLock.withLock { activePrompt = prompt }
+            emitUiStateInMemory()
+            return PackDownloadOutcome.PromptRequired(prompt)
+        }
+
+        if (freeBytes < remainingBytes) {
+            val storageError =
+                CoreError.InsufficientStorageForModelPack(
+                    packId = packId,
+                    requiredBytes = remainingBytes,
+                    availableBytes = freeBytes,
+                )
+            val prompt =
+                PackPrompt.InsufficientStorage(
+                    packId = packId,
+                    displayName = descriptor.displayName,
+                    requiredBytes = remainingBytes,
+                    availableBytes = freeBytes,
+                    messageVi = ModelPackHttpProtocol.formatCoreErrorVi(storageError),
+                )
+            stateLock.withLock { activePrompt = prompt }
+            emitUiStateInMemory()
+            return PackDownloadOutcome.PromptRequired(prompt)
+        }
+
+        val networkPolicy =
+            NetworkPolicy(
+                isOnWifi = onWifi,
+                allowCellularDownload = effectiveAllowCellular,
+            )
+        val startResult =
+            dbLock.withLock {
+                modelPackManager.startDownload(
+                    packId = packId,
+                    freeStorageBytes = freeBytes,
+                    networkPolicy = networkPolicy,
+                )
+            }
+        when (startResult) {
+            is CoreResult.Failure -> {
+                val msg = ModelPackHttpProtocol.formatCoreErrorVi(startResult.error)
+                return PackDownloadOutcome.Failed(startResult.error, msg)
+            }
+            is CoreResult.Success -> {
+                if (startResult.value.status == ModelPackStatus.INSTALLED && existingOnDiskPath != null) {
+                    stateLock.withLock { liveTelemetryByPackId.remove(packId) }
+                    emitUiStateInMemory()
+                    return PackDownloadOutcome.AlreadyInstalled(packId)
+                }
+            }
+        }
+
+        val launchPlan: Triple<PackDownloadOutcome?, ActiveTransfer?, ActiveTransfer?> =
+            stateLock.withLock {
+                if (shuttingDown) {
+                    Triple(
+                        PackDownloadOutcome.Failed(
+                            CoreError.InvalidModelPack("ModelPacksModule đã đóng"),
+                            "Trình tải gói AI đã tạm đóng.",
+                        ),
+                        null,
+                        null,
+                    )
+                } else {
+                    val existing = activeTransfers[packId]
+                    if (existing != null &&
+                        existing.job.isActive &&
+                        packId !in pausedPacks &&
+                        packId !in removedPacks
+                    ) {
+                        Triple(PackDownloadOutcome.AlreadyDownloading(packId), null, null)
+                    } else {
+                        pausedPacks.remove(packId)
+                        removedPacks.remove(packId)
+                        if (activePrompt?.packIdOrNull() == packId) {
+                            activePrompt = null
+                        }
+                        val myToken = ++nextTransferToken
+                        val cancelToken = TransferCancellationToken()
+                        liveTelemetryByPackId[packId] =
+                            LiveTransferTelemetry(
+                                downloadedBytes = diskPartSize,
+                                totalBytes = descriptor.sizeBytes,
+                            )
+                        val previousJobToDrain = existing?.job
+                        val job =
+                            moduleScope.launch(start = CoroutineStart.LAZY) {
+                                runTransferWithPriorDrain(
+                                    descriptor = descriptor,
+                                    initialUrl = resolvedUrl,
+                                    transferToken = myToken,
+                                    cancellation = cancelToken,
+                                    priorJob = previousJobToDrain,
+                                )
+                            }
+                        val created = ActiveTransfer(token = myToken, job = job, cancellation = cancelToken)
+                        activeTransfers[packId] = created
+                        Triple(null, existing, created)
+                    }
+                }
+            }
+        val immediateOutcome = launchPlan.first
+        if (immediateOutcome != null) {
+            return immediateOutcome
+        }
+        val priorTransfer = launchPlan.second
+        val newTransfer = requireNotNull(launchPlan.third)
+
+        priorTransfer?.cancellation?.cancel()
+        priorTransfer?.job?.cancel()
+        emitUiStateInMemory()
+
+        newTransfer.job.invokeOnCompletion {
+            stateLock.withLock {
+                if (activeTransfers[packId]?.token == newTransfer.token) {
+                    activeTransfers.remove(packId)
+                }
+            }
+        }
+        newTransfer.job.start()
+        return PackDownloadOutcome.Started(packId = packId, resumeOffsetBytes = diskPartSize)
+    }
+
+    fun pauseDownload(packId: String): PackPauseOutcome {
+        val descriptor =
+            descriptorFor(packId)
+                ?: return PackPauseOutcome.Failed(CoreError.ModelPackNotFound(packId))
+
+        val transferToCancel =
+            stateLock.withLock {
+                pausedPacks.add(packId)
+                activeTransfers[packId]
+            }
+        transferToCancel?.cancellation?.cancel()
+        transferToCancel?.job?.cancel()
+
+        val dbResult =
+            dbLock.withLock {
+                val stillPaused =
+                    stateLock.withLock {
+                        packId in pausedPacks && packId !in removedPacks && !shuttingDown
+                    }
+                if (!stillPaused) {
+                    null
+                } else {
+                    val diskBytes = storagePort.partFileSize(descriptor).coerceIn(0L, descriptor.sizeBytes)
+                    if (diskBytes > 0L) {
+                        modelPackManager.updateDownloadProgress(packId, diskBytes)
+                    }
+                    modelPackManager.pauseDownload(packId)
+                }
+            } ?: return PackPauseOutcome.NotDownloading(packId)
+        return when (dbResult) {
+            is CoreResult.Success -> {
+                val bytes = dbResult.value.downloadedBytes
+                stateLock.withLock {
+                    if (packId in pausedPacks && packId !in removedPacks) {
+                        liveTelemetryByPackId[packId] =
+                            LiveTransferTelemetry(
+                                downloadedBytes = bytes,
+                                totalBytes = descriptor.sizeBytes,
+                            )
+                    }
+                }
+                emitUiStateInMemory()
+                PackPauseOutcome.Paused(packId = packId, downloadedBytes = bytes)
+            }
+            is CoreResult.Failure -> {
+                if (dbResult.error is CoreError.ModelPackNotFound) {
+                    PackPauseOutcome.NotDownloading(packId)
+                } else {
+                    PackPauseOutcome.Failed(dbResult.error)
+                }
+            }
+        }
+    }
+
+    fun removePack(packId: String): PackRemoveOutcome {
+        val descriptor = descriptorFor(packId)
+        val transferToCancel =
+            stateLock.withLock {
+                removedPacks.add(packId)
+                pausedPacks.remove(packId)
+                liveTelemetryByPackId.remove(packId)
+                if (activePrompt?.packIdOrNull() == packId) {
+                    activePrompt = null
+                }
+                activeTransfers.remove(packId)
+            }
+        transferToCancel?.cancellation?.cancel()
+        transferToCancel?.job?.cancel()
+
+        val result =
+            dbLock.withLock {
+                if (descriptor != null) {
+                    runCatching {
+                        storagePort.deletePackFiles(descriptor, deleteInstalled = true, deletePart = true)
+                    }
+                }
+                invalidator.batch {
+                    val removed = modelPackManager.removePack(packId)
+                    if (removed is CoreResult.Success && currentLearner().activeCorePackId == packId) {
+                        val remaining = loadPersistedModelPacks()
+                        val nextInstalledCoreId =
+                            remaining
+                                .firstOrNull {
+                                    it.tier == ModelPackTier.CORE_OFFLINE &&
+                                        it.status == ModelPackStatus.INSTALLED &&
+                                        it.id != packId
+                                }?.id
+                                ?: ModelPackCatalog.CORE_OFFLINE_PACK_ID
+                        database.learnerProfileQueries.updateActiveCorePackId(
+                            active_core_pack_id = nextInstalledCoreId,
+                            updated_at_utc_ms = clock.utcMs,
+                            id = learnerId,
+                        )
+                        invalidator.invalidate(DomainChange.LEARNER_PROFILE)
+                    }
+                    removed
+                }
+            }
+        return when (result) {
+            is CoreResult.Success -> PackRemoveOutcome.Removed(packId)
+            is CoreResult.Failure -> PackRemoveOutcome.Failed(result.error)
+        }
+    }
+
+    fun activateCorePack(packId: String): CorePackActivationOutcome {
+        val descriptor =
+            descriptorFor(packId)
                 ?: return CorePackActivationOutcome.Failed(CoreError.ModelPackNotFound(packId))
         if (descriptor.tier != ModelPackTier.CORE_OFFLINE) {
             return CorePackActivationOutcome.Failed(
@@ -71,14 +542,167 @@ class ModelPacksModule internal constructor(
                 CoreError.InvalidModelPack("Model pack '$packId' must be installed before activation"),
             )
         }
-        database.learnerProfileQueries.updateActiveCorePackId(
-            active_core_pack_id = descriptor.id,
-            updated_at_utc_ms = clock.utcMs,
-            id = learnerId,
-        )
-        invalidator.invalidate(DomainChange.LEARNER_PROFILE)
+        dbLock.withLock {
+            database.learnerProfileQueries.updateActiveCorePackId(
+                active_core_pack_id = descriptor.id,
+                updated_at_utc_ms = clock.utcMs,
+                id = learnerId,
+            )
+            invalidator.invalidate(DomainChange.LEARNER_PROFILE)
+        }
         return CorePackActivationOutcome.Activated(currentLearner())
     }
+
+    /**
+     * Alias preserving clean compatibility with callers invoking `selectActiveCorePack`.
+     */
+    fun selectActiveCorePack(packId: String): CorePackActivationOutcome = activateCorePack(packId)
+
+    /**
+     * Startup disk reconciliation:
+     * 1. Scans real `.litertlm` and `.part` files via [storagePort].
+     * 2. Crash-window recovery: if an installed file already exists on disk while SQLite is missing
+     *    or still `DOWNLOADING`/`PAUSED`/`FAILED`/`NOT_DOWNLOADED` (process crashed between
+     *    [ModelPackStoragePort.atomicCommitPart] and SQLite commit), verifies its SHA-256 and
+     *    promotes straight to `INSTALLED` (or purges the corrupted artifact).
+     * 3. Reconciles missing installed files (`INSTALLED -> NOT_DOWNLOADED`) and interrupted transfers
+     *    (`DOWNLOADING -> PAUSED` with exact `.part` byte length).
+     */
+    fun reconcileOnStartup() {
+        val scan = storagePort.scanFiles(catalogDescriptors)
+        val validInstalledIds = scan.installedPackIds.toMutableSet()
+        val partialBytes = scan.partialBytesByPackId.toMutableMap()
+
+        dbLock.withLock {
+            val persistedById = loadPersistedModelPacks().associateBy { it.id }
+            for (descriptor in catalogDescriptors) {
+                if (descriptor.id in scan.installedPackIds) {
+                    val existing = persistedById[descriptor.id]
+                    if (existing == null || existing.status != ModelPackStatus.INSTALLED) {
+                        val actualSha =
+                            storagePort.computeSha256Hex(
+                                descriptor = descriptor,
+                                fromPartFile = false,
+                            )
+                        if (actualSha != null &&
+                            actualSha.trim().equals(descriptor.checksumSha256.trim(), ignoreCase = true)
+                        ) {
+                            modelPackManager.completeDownload(descriptor.id, actualSha)
+                            runCatching {
+                                storagePort.deletePackFiles(
+                                    descriptor = descriptor,
+                                    deleteInstalled = false,
+                                    deletePart = true,
+                                )
+                            }
+                            partialBytes.remove(descriptor.id)
+                        } else {
+                            validInstalledIds.remove(descriptor.id)
+                            runCatching {
+                                storagePort.deletePackFiles(
+                                    descriptor = descriptor,
+                                    deleteInstalled = true,
+                                    deletePart = true,
+                                )
+                            }
+                            partialBytes.remove(descriptor.id)
+                        }
+                    }
+                }
+            }
+            modelPackManager.reconcileModelPackStorage(
+                installedPackIdsOnDisk = validInstalledIds,
+                partialBytesByPackId = partialBytes,
+            )
+        }
+        stateLock.withLock {
+            val activeIds = activeTransfers.keys
+            liveTelemetryByPackId.keys.retainAll(activeIds)
+        }
+        emitUiStateInMemory()
+    }
+
+    fun runBenchmark(packId: String? = null): BenchmarkTriggerOutcome {
+        val runner = benchmarkPort ?: return BenchmarkTriggerOutcome.Unavailable
+        val targetPackId =
+            packId
+                ?: activeCoreDescriptor()?.id
+                ?: ModelPackCatalog.CORE_OFFLINE_PACK_ID
+        val descriptor =
+            descriptorFor(targetPackId)
+                ?: return BenchmarkTriggerOutcome.Failed(CoreError.ModelPackNotFound(targetPackId))
+        val installedPath =
+            storagePort.installedFilePath(descriptor)
+                ?: return BenchmarkTriggerOutcome.NotInstalled(targetPackId)
+        val isInstalled =
+            _state.value.packs.any { it.id == targetPackId && it.status == ModelPackStatus.INSTALLED }
+        if (!isInstalled) {
+            return BenchmarkTriggerOutcome.NotInstalled(targetPackId)
+        }
+
+        val cancelToken = TransferCancellationToken()
+        val benchmarkLaunch: Pair<BenchmarkTriggerOutcome?, Job?> =
+            stateLock.withLock {
+                if (shuttingDown) {
+                    BenchmarkTriggerOutcome.Unavailable to null
+                } else {
+                    val current = benchmarkUiState
+                    if (current is BenchmarkUiState.Running && activeBenchmarkJob?.isActive == true) {
+                        BenchmarkTriggerOutcome.AlreadyRunning(current.packId) to null
+                    } else {
+                        benchmarkUiState = BenchmarkUiState.Running(targetPackId)
+                        activeBenchmarkCancellation = cancelToken
+                        val job =
+                            moduleScope.launch(start = CoroutineStart.LAZY) {
+                                executeBenchmark(
+                                    runner = runner,
+                                    packId = targetPackId,
+                                    installedPath = installedPath,
+                                    cancellation = cancelToken,
+                                    updateUiState = true,
+                                )
+                            }
+                        activeBenchmarkJob = job
+                        null to job
+                    }
+                }
+            }
+        val earlyBenchmarkOutcome = benchmarkLaunch.first
+        if (earlyBenchmarkOutcome != null) {
+            return earlyBenchmarkOutcome
+        }
+        val jobToStart = requireNotNull(benchmarkLaunch.second)
+        emitUiStateInMemory()
+        jobToStart.start()
+        return BenchmarkTriggerOutcome.Started(targetPackId)
+    }
+
+    override fun close() {
+        val shutdownTargets =
+            stateLock.withLock {
+                shuttingDown = true
+                val transfers = activeTransfers.values.toList()
+                activeTransfers.clear()
+                val bCancel = activeBenchmarkCancellation
+                activeBenchmarkCancellation = null
+                val bJob = activeBenchmarkJob
+                activeBenchmarkJob = null
+                Triple(transfers, bCancel, bJob)
+            }
+        shutdownTargets.first.forEach { transfer ->
+            transfer.cancellation.cancel()
+            transfer.job.cancel()
+        }
+        shutdownTargets.second?.cancel()
+        shutdownTargets.third?.cancel()
+        if (ownsScope) {
+            moduleScope.cancel()
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Low-Level Persisted State Helpers (for direct catalog / DB tests)
+    // -----------------------------------------------------------------------
 
     fun startDownload(
         packId: String,
@@ -87,11 +711,13 @@ class ModelPacksModule internal constructor(
     ): ModelPackMutationOutcome =
         when (
             val result =
-                modelPackManager.startDownload(
-                    packId = packId,
-                    freeStorageBytes = freeStorageBytes,
-                    networkPolicy = networkPolicy,
-                )
+                dbLock.withLock {
+                    modelPackManager.startDownload(
+                        packId = packId,
+                        freeStorageBytes = freeStorageBytes,
+                        networkPolicy = networkPolicy,
+                    )
+                }
         ) {
             is CoreResult.Success -> ModelPackMutationOutcome.Succeeded(result.value)
             is CoreResult.Failure -> ModelPackMutationOutcome.Failed(result.error)
@@ -103,17 +729,13 @@ class ModelPacksModule internal constructor(
     ): ModelPackMutationOutcome =
         when (
             val result =
-                modelPackManager.updateDownloadProgress(
-                    packId = packId,
-                    downloadedBytes = downloadedBytes,
-                )
+                dbLock.withLock {
+                    modelPackManager.updateDownloadProgress(
+                        packId = packId,
+                        downloadedBytes = downloadedBytes,
+                    )
+                }
         ) {
-            is CoreResult.Success -> ModelPackMutationOutcome.Succeeded(result.value)
-            is CoreResult.Failure -> ModelPackMutationOutcome.Failed(result.error)
-        }
-
-    fun pauseDownload(packId: String): ModelPackMutationOutcome =
-        when (val result = modelPackManager.pauseDownload(packId)) {
             is CoreResult.Success -> ModelPackMutationOutcome.Succeeded(result.value)
             is CoreResult.Failure -> ModelPackMutationOutcome.Failed(result.error)
         }
@@ -124,10 +746,12 @@ class ModelPacksModule internal constructor(
     ): ModelPackMutationOutcome =
         when (
             val result =
-                modelPackManager.completeDownload(
-                    packId = packId,
-                    actualChecksumSha256 = actualChecksumSha256,
-                )
+                dbLock.withLock {
+                    modelPackManager.completeDownload(
+                        packId = packId,
+                        actualChecksumSha256 = actualChecksumSha256,
+                    )
+                }
         ) {
             is CoreResult.Success -> ModelPackMutationOutcome.Succeeded(result.value)
             is CoreResult.Failure -> ModelPackMutationOutcome.Failed(result.error)
@@ -138,10 +762,12 @@ class ModelPacksModule internal constructor(
         reason: String? = null,
     ): ModelPackMutationOutcome {
         val result =
-            if (reason == null) {
-                modelPackManager.failModelPackDownload(packId)
-            } else {
-                modelPackManager.failModelPackDownload(packId = packId, reason = reason)
+            dbLock.withLock {
+                if (reason == null) {
+                    modelPackManager.failModelPackDownload(packId)
+                } else {
+                    modelPackManager.failModelPackDownload(packId = packId, reason = reason)
+                }
             }
         return when (result) {
             is CoreResult.Success -> ModelPackMutationOutcome.Succeeded(result.value)
@@ -153,38 +779,11 @@ class ModelPacksModule internal constructor(
         installedPackIdsOnDisk: Set<String>,
         partialBytesByPackId: Map<String, Long> = emptyMap(),
     ) {
-        modelPackManager.reconcileModelPackStorage(
-            installedPackIdsOnDisk = installedPackIdsOnDisk,
-            partialBytesByPackId = partialBytesByPackId,
-        )
-    }
-
-    fun removePack(packId: String): ModelPackRemoveOutcome {
-        val result =
-            invalidator.batch {
-                val removed = modelPackManager.removePack(packId)
-                if (removed is CoreResult.Success && currentLearner().activeCorePackId == packId) {
-                    val remaining = loadPersistedModelPacks()
-                    val nextInstalledCoreId =
-                        remaining
-                            .firstOrNull {
-                                it.tier == ModelPackTier.CORE_OFFLINE &&
-                                    it.status == ModelPackStatus.INSTALLED &&
-                                    it.id != packId
-                            }?.id
-                            ?: ModelPackCatalog.CORE_OFFLINE_PACK_ID
-                    database.learnerProfileQueries.updateActiveCorePackId(
-                        active_core_pack_id = nextInstalledCoreId,
-                        updated_at_utc_ms = clock.utcMs,
-                        id = learnerId,
-                    )
-                    invalidator.invalidate(DomainChange.LEARNER_PROFILE)
-                }
-                removed
-            }
-        return when (result) {
-            is CoreResult.Success -> ModelPackRemoveOutcome.Removed(packId)
-            is CoreResult.Failure -> ModelPackRemoveOutcome.Failed(result.error)
+        dbLock.withLock {
+            modelPackManager.reconcileModelPackStorage(
+                installedPackIdsOnDisk = installedPackIdsOnDisk,
+                partialBytesByPackId = partialBytesByPackId,
+            )
         }
     }
 
@@ -217,74 +816,990 @@ class ModelPacksModule internal constructor(
             )
         }
 
-        database.modelPacksQueries.upsertModelPack(
-            id = normalizedId,
-            learner_id = learnerId,
-            tier = tier.name,
-            target_language = targetLanguage?.isoCode,
-            version = normalizedVersion,
-            size_bytes = sizeBytes,
-            downloaded_bytes = downloadedBytes,
-            checksum_sha256 = checksumSha256,
-            status = status.name,
-            updated_at_utc_ms = clock.utcMs,
-        )
-        invalidator.invalidate(DomainChange.MODEL_PACKS_LIFECYCLE)
+        dbLock.withLock {
+            database.modelPacksQueries.upsertModelPack(
+                id = normalizedId,
+                learner_id = learnerId,
+                tier = tier.name,
+                target_language = targetLanguage?.isoCode,
+                version = normalizedVersion,
+                size_bytes = sizeBytes,
+                downloaded_bytes = downloadedBytes,
+                checksum_sha256 = checksumSha256,
+                status = status.name,
+                updated_at_utc_ms = clock.utcMs,
+            )
+            invalidator.invalidate(DomainChange.MODEL_PACKS_LIFECYCLE)
+        }
         val saved = requireNotNull(_state.value.packs.firstOrNull { it.id == normalizedId })
         return ModelPackMutationOutcome.Succeeded(saved)
     }
 
     fun deletePack(id: String) {
-        database.modelPacksQueries.deleteModelPackById(
-            id = id,
-            learner_id = learnerId,
+        dbLock.withLock {
+            database.modelPacksQueries.deleteModelPackById(
+                id = id,
+                learner_id = learnerId,
+            )
+            invalidator.invalidate(DomainChange.MODEL_PACKS_LIFECYCLE)
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Internal Transfer Execution Engine
+    // -----------------------------------------------------------------------
+
+    private suspend fun runTransferWithPriorDrain(
+        descriptor: ModelPackDescriptor,
+        initialUrl: String,
+        transferToken: Long,
+        cancellation: TransferCancellationToken,
+        priorJob: Job?,
+    ) {
+        if (priorJob != null) {
+            priorJob.cancel()
+            withContext(NonCancellable) {
+                priorJob.join()
+            }
+        }
+        val packId = descriptor.id
+        if (!isCurrentToken(packId, transferToken)) {
+            cleanupFilesIfRemoved(descriptor)
+            return
+        }
+        if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
+            handleStopOrRemoval(descriptor, transferToken)
+            return
+        }
+        executeTransfer(
+            descriptor = descriptor,
+            initialUrl = initialUrl,
+            transferToken = transferToken,
+            cancellation = cancellation,
         )
-        invalidator.invalidate(DomainChange.MODEL_PACKS_LIFECYCLE)
+    }
+
+    private suspend fun executeTransfer(
+        descriptor: ModelPackDescriptor,
+        initialUrl: String,
+        transferToken: Long,
+        cancellation: TransferCancellationToken,
+    ) {
+        val packId = descriptor.id
+        try {
+            var initialOffset = storagePort.partFileSize(descriptor).coerceAtLeast(0L)
+            if (descriptor.sizeBytes > 0L && initialOffset > descriptor.sizeBytes) {
+                storagePort.deletePackFiles(descriptor, deleteInstalled = false, deletePart = true)
+                initialOffset = 0L
+            }
+
+            setTelemetryIfCurrent(
+                packId = packId,
+                transferToken = transferToken,
+                telemetry =
+                    LiveTransferTelemetry(
+                        downloadedBytes = initialOffset,
+                        totalBytes = descriptor.sizeBytes,
+                    ),
+            )
+
+            var downloaded = initialOffset
+            var effectiveTotal = descriptor.sizeBytes
+
+            if (!(descriptor.sizeBytes > 0L && initialOffset == descriptor.sizeBytes)) {
+                var currentOffset = initialOffset
+                var completedStream = false
+                for (attempt in 0..MAX_416_RETRIES) {
+                    when (
+                        val hopResult =
+                            executeRedirectLoop(
+                                descriptor = descriptor,
+                                initialUrl = initialUrl,
+                                initialOffset = currentOffset,
+                                transferToken = transferToken,
+                                cancellation = cancellation,
+                            )
+                    ) {
+                        is HopStepOutcome.StreamCompleted -> {
+                            downloaded = hopResult.downloadedBytes
+                            effectiveTotal = hopResult.totalBytes
+                            completedStream = true
+                            break
+                        }
+                        is HopStepOutcome.AlreadyCompleteOnDisk -> {
+                            downloaded = hopResult.totalBytes
+                            effectiveTotal = hopResult.totalBytes
+                            completedStream = true
+                            break
+                        }
+                        HopStepOutcome.RetryFromZeroOn416 -> {
+                            if (attempt < MAX_416_RETRIES) {
+                                storagePort.deletePackFiles(
+                                    descriptor = descriptor,
+                                    deleteInstalled = false,
+                                    deletePart = true,
+                                )
+                                currentOffset = 0L
+                                setTelemetryIfCurrent(
+                                    packId = packId,
+                                    transferToken = transferToken,
+                                    telemetry =
+                                        LiveTransferTelemetry(
+                                            downloadedBytes = 0L,
+                                            totalBytes = descriptor.sizeBytes,
+                                        ),
+                                )
+                                continue
+                            } else {
+                                recordFailure(
+                                    descriptor = descriptor,
+                                    reasonVi = "Dải byte tải tiếp không hợp lệ (HTTP 416).",
+                                    transferToken = transferToken,
+                                )
+                                return
+                            }
+                        }
+                        is HopStepOutcome.Failed -> {
+                            recordFailure(
+                                descriptor = descriptor,
+                                reasonVi = hopResult.reasonVi,
+                                transferToken = transferToken,
+                            )
+                            return
+                        }
+                        HopStepOutcome.Stopped -> {
+                            handleStopOrRemoval(descriptor, transferToken)
+                            return
+                        }
+                    }
+                }
+                if (!completedStream) {
+                    recordFailure(
+                        descriptor = descriptor,
+                        reasonVi = "Dải byte tải tiếp không hợp lệ (HTTP 416).",
+                        transferToken = transferToken,
+                    )
+                    return
+                }
+            }
+
+            if (!isCurrentToken(packId, transferToken)) {
+                cleanupFilesIfRemoved(descriptor)
+                return
+            }
+            if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
+                recordPause(descriptor, effectiveTotal, transferToken)
+                return
+            }
+            if (effectiveTotal > 0L && downloaded < effectiveTotal) {
+                recordFailure(
+                    descriptor = descriptor,
+                    reasonVi = "Kết nối kết thúc sớm ($downloaded/$effectiveTotal byte) — nhấn tiếp tục tải.",
+                    transferToken = transferToken,
+                )
+                return
+            }
+
+            // SHA-256 verification phase (in-memory UI stage only — 0 SQLite writes)
+            setTelemetryIfCurrent(
+                packId = packId,
+                transferToken = transferToken,
+                telemetry =
+                    LiveTransferTelemetry(
+                        downloadedBytes = downloaded,
+                        totalBytes = effectiveTotal,
+                        isVerifying = true,
+                    ),
+            )
+
+            val actualSha256 =
+                storagePort.computeSha256Hex(
+                    descriptor = descriptor,
+                    fromPartFile = true,
+                    cancellation = cancellation,
+                )
+
+            if (!isCurrentToken(packId, transferToken)) {
+                cleanupFilesIfRemoved(descriptor)
+                return
+            }
+            if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
+                recordPause(descriptor, effectiveTotal, transferToken)
+                return
+            }
+
+            if (actualSha256 != null &&
+                actualSha256.trim().equals(descriptor.checksumSha256.trim(), ignoreCase = true)
+            ) {
+                val installedPath =
+                    dbLock.withLock {
+                        if (!isCurrentToken(packId, transferToken) || isPaused(packId) || isShuttingDown()) {
+                            cleanupFilesIfRemovedLocked(descriptor)
+                            null
+                        } else {
+                            val committed = storagePort.atomicCommitPart(descriptor)
+                            modelPackManager.completeDownload(packId, actualSha256)
+                            stateLock.withLock {
+                                if (activeTransfers[packId]?.token == transferToken) {
+                                    liveTelemetryByPackId.remove(packId)
+                                }
+                            }
+                            committed
+                        }
+                    } ?: return
+                emitUiStateInMemory()
+
+                if (descriptor.tier == ModelPackTier.CORE_OFFLINE) {
+                    runCatching { onOfflineCoreInstalled(packId, installedPath) }
+                    schedulePostInstallCalibration(packId = packId, installedPath = installedPath)
+                }
+            } else {
+                val mismatchMsg = "Tệp tải về bị lỗi kiểm tra SHA-256 — nhấn thử lại."
+                val recordedMismatch =
+                    dbLock.withLock {
+                        if (!isCurrentToken(packId, transferToken) || isShuttingDown()) {
+                            cleanupFilesIfRemovedLocked(descriptor)
+                            false
+                        } else {
+                            storagePort.deletePackFiles(
+                                descriptor = descriptor,
+                                deleteInstalled = false,
+                                deletePart = true,
+                            )
+                            modelPackManager.updateDownloadProgress(packId, 0L)
+                            modelPackManager.failModelPackDownload(packId, mismatchMsg)
+                            true
+                        }
+                    }
+                if (!recordedMismatch) return
+                setTelemetryIfCurrent(
+                    packId = packId,
+                    transferToken = transferToken,
+                    telemetry =
+                        LiveTransferTelemetry(
+                            downloadedBytes = 0L,
+                            totalBytes = descriptor.sizeBytes,
+                            errorMessageVi = mismatchMsg,
+                        ),
+                )
+            }
+        } catch (_: CancellationException) {
+            handleStopOrRemoval(descriptor, transferToken)
+        } catch (ex: Exception) {
+            if (isShuttingDown() ||
+                !isCurrentToken(packId, transferToken) ||
+                isPaused(packId) ||
+                cancellation.isCancelled ||
+                !currentCoroutineContext().isActive
+            ) {
+                handleStopOrRemoval(descriptor, transferToken)
+            } else {
+                val reason = "Lỗi tải gói (${ex.message ?: "không xác định"}) — nhấn thử lại."
+                recordFailure(descriptor, reason, transferToken)
+            }
+        } finally {
+            cleanupFilesIfRemoved(descriptor)
+        }
+    }
+
+    private suspend fun executeRedirectLoop(
+        descriptor: ModelPackDescriptor,
+        initialUrl: String,
+        initialOffset: Long,
+        transferToken: Long,
+        cancellation: TransferCancellationToken,
+    ): HopStepOutcome {
+        val packId = descriptor.id
+        var currentUrl = initialUrl
+
+        for (hop in 0..ModelPackHttpProtocol.MAX_REDIRECT_HOPS) {
+            if (!isActiveTransfer(packId, transferToken) || cancellation.isCancelled) {
+                return HopStepOutcome.Stopped
+            }
+            if (!ModelPackHttpProtocol.isHttpOrHttpsUrl(currentUrl)) {
+                return HopStepOutcome.Failed("URL tải xuống không hợp lệ ($currentUrl).")
+            }
+
+            val request =
+                SingleHopRequest(
+                    url = currentUrl,
+                    rangeHeader = if (initialOffset > 0L) "bytes=$initialOffset-" else null,
+                    headers =
+                        mapOf(
+                            "Accept-Encoding" to "identity",
+                            "User-Agent" to ModelPackHttpProtocol.USER_AGENT,
+                        ),
+                )
+
+            var writer: PartFileWriter? = null
+            var downloaded = initialOffset
+            var effectiveTotal = descriptor.sizeBytes
+            var protocolErrorVi: String? = null
+            var lastCheckpointedBytes = initialOffset
+
+            var windowStartMs = monotonicTimeMs()
+            var windowBytes = 0L
+            var smoothedBps = 0L
+            var lastEmitMs = windowStartMs
+
+            val hopOutcome =
+                try {
+                    transferPort.executeSingleHop(
+                        request = request,
+                        cancellation = cancellation,
+                        onHeaders = { headers ->
+                            when (headers.statusCode) {
+                                in ModelPackHttpProtocol.REDIRECT_STATUS_CODES -> false
+                                ModelPackHttpProtocol.HTTP_PARTIAL -> {
+                                    val parsed = ModelPackHttpProtocol.parseContentRange(headers.contentRange)
+                                    val writeOffset =
+                                        when {
+                                            parsed == null -> initialOffset
+                                            parsed.start == initialOffset -> initialOffset
+                                            parsed.start == 0L -> 0L
+                                            else -> {
+                                                protocolErrorVi =
+                                                    "Máy chủ trả về Content-Range không khớp (${headers.contentRange})."
+                                                return@executeSingleHop false
+                                            }
+                                        }
+                                    effectiveTotal =
+                                        parsed?.total?.takeIf { it > 0L }
+                                            ?: headers.contentLength?.takeIf { it > 0L }?.let { writeOffset + it }
+                                            ?: descriptor.sizeBytes
+                                    downloaded = writeOffset
+                                    lastCheckpointedBytes = writeOffset
+                                    writer = storagePort.openPartWriter(descriptor, writeOffset)
+                                    true
+                                }
+                                ModelPackHttpProtocol.HTTP_OK -> {
+                                    effectiveTotal =
+                                        headers.contentLength?.takeIf { it > 0L } ?: descriptor.sizeBytes
+                                    downloaded = 0L
+                                    lastCheckpointedBytes = 0L
+                                    writer = storagePort.openPartWriter(descriptor, 0L)
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
+                        onChunk = { buffer, length ->
+                            if (length <= 0) return@executeSingleHop
+                            if (!isActiveTransfer(packId, transferToken) || cancellation.isCancelled) {
+                                cancellation.cancel()
+                                return@executeSingleHop
+                            }
+                            val activeWriter = writer ?: return@executeSingleHop
+                            activeWriter.write(buffer, 0, length)
+                            downloaded += length
+                            windowBytes += length
+
+                            val nowMs = monotonicTimeMs()
+                            if (nowMs - lastEmitMs >= progressEmitIntervalMs) {
+                                val elapsedMs = (nowMs - windowStartMs).coerceAtLeast(1L)
+                                val instantBps = (windowBytes * 1000L) / elapsedMs
+                                smoothedBps =
+                                    if (smoothedBps == 0L) {
+                                        instantBps
+                                    } else {
+                                        (smoothedBps * 6L + instantBps * 4L) / 10L
+                                    }
+                                val etaSeconds =
+                                    if (smoothedBps > 0L && effectiveTotal > downloaded) {
+                                        ((effectiveTotal - downloaded) + smoothedBps - 1L) / smoothedBps
+                                    } else {
+                                        null
+                                    }
+                                // Cadence 1: 350ms RAM-only telemetry (0 SQLite reads/writes!)
+                                setTelemetryIfCurrent(
+                                    packId = packId,
+                                    transferToken = transferToken,
+                                    telemetry =
+                                        LiveTransferTelemetry(
+                                            downloadedBytes = downloaded,
+                                            totalBytes = effectiveTotal,
+                                            speedBytesPerSec = smoothedBps,
+                                            etaSeconds = etaSeconds,
+                                        ),
+                                )
+                                windowStartMs = nowMs
+                                windowBytes = 0L
+                                lastEmitMs = nowMs
+                            }
+
+                            // Cadence 2: Coarse >= 2 MB SQLite resume checkpoint
+                            if (downloaded - lastCheckpointedBytes >= checkpointIntervalBytes) {
+                                dbLock.withLock {
+                                    if (isActiveTransfer(packId, transferToken) && !isShuttingDown()) {
+                                        val clamped = downloaded.coerceIn(0L, descriptor.sizeBytes)
+                                        modelPackManager.updateDownloadProgress(packId, clamped)
+                                        lastCheckpointedBytes = downloaded
+                                    }
+                                }
+                            }
+                        },
+                    )
+                } finally {
+                    writer?.let { activeWriter ->
+                        runCatching { activeWriter.sync() }
+                        runCatching { activeWriter.close() }
+                    }
+                }
+
+            when (hopOutcome) {
+                SingleHopOutcome.Cancelled -> return HopStepOutcome.Stopped
+                is SingleHopOutcome.TransportError -> {
+                    if (!isActiveTransfer(packId, transferToken) || cancellation.isCancelled) {
+                        return HopStepOutcome.Stopped
+                    }
+                    return HopStepOutcome.Failed(
+                        "Mất kết nối khi tải (${hopOutcome.message}) — nhấn tiếp tục tải.",
+                    )
+                }
+                is SingleHopOutcome.Completed -> {
+                    val headers = hopOutcome.headers
+                    if (headers.statusCode in ModelPackHttpProtocol.REDIRECT_STATUS_CODES) {
+                        val location = headers.location?.trim()
+                        if (location.isNullOrEmpty()) {
+                            return HopStepOutcome.Failed(
+                                "Phản hồi chuyển hướng HTTP ${headers.statusCode} thiếu Location header.",
+                            )
+                        }
+                        if (hop == ModelPackHttpProtocol.MAX_REDIRECT_HOPS) {
+                            return HopStepOutcome.Failed(
+                                "Quá số lần chuyển hướng tối đa (${ModelPackHttpProtocol.MAX_REDIRECT_HOPS}).",
+                            )
+                        }
+                        val nextUrl =
+                            ModelPackHttpProtocol.resolveRedirectUrl(currentUrl, location)
+                                ?: return HopStepOutcome.Failed(
+                                    "Chuyển hướng sang giao thức hoặc URL không hợp lệ ($location).",
+                                )
+                        currentUrl = nextUrl
+                        continue
+                    }
+
+                    val err = protocolErrorVi
+                    if (err != null) {
+                        return HopStepOutcome.Failed(err)
+                    }
+
+                    return when (headers.statusCode) {
+                        ModelPackHttpProtocol.HTTP_OK,
+                        ModelPackHttpProtocol.HTTP_PARTIAL,
+                        -> {
+                            if (!isActiveTransfer(packId, transferToken) || cancellation.isCancelled) {
+                                HopStepOutcome.Stopped
+                            } else {
+                                HopStepOutcome.StreamCompleted(
+                                    downloadedBytes = downloaded,
+                                    totalBytes = effectiveTotal,
+                                )
+                            }
+                        }
+                        ModelPackHttpProtocol.HTTP_RANGE_NOT_SATISFIABLE -> {
+                            if (initialOffset > 0L && initialOffset == descriptor.sizeBytes) {
+                                HopStepOutcome.AlreadyCompleteOnDisk(descriptor.sizeBytes)
+                            } else {
+                                HopStepOutcome.RetryFromZeroOn416
+                            }
+                        }
+                        else ->
+                            HopStepOutcome.Failed(
+                                "Máy chủ trả về lỗi HTTP ${headers.statusCode} — nhấn thử lại.",
+                            )
+                    }
+                }
+            }
+        }
+        return HopStepOutcome.Failed(
+            "Quá số lần chuyển hướng tối đa (${ModelPackHttpProtocol.MAX_REDIRECT_HOPS}).",
+        )
+    }
+
+    private fun schedulePostInstallCalibration(
+        packId: String,
+        installedPath: String,
+    ) {
+        val runner = benchmarkPort ?: return
+        val cancelToken = TransferCancellationToken()
+        val jobToStart =
+            stateLock.withLock {
+                if (shuttingDown || activeBenchmarkJob?.isActive == true) {
+                    null
+                } else {
+                    activeBenchmarkCancellation = cancelToken
+                    val job =
+                        moduleScope.launch(start = CoroutineStart.LAZY) {
+                            executeBenchmark(
+                                runner = runner,
+                                packId = packId,
+                                installedPath = installedPath,
+                                cancellation = cancelToken,
+                                updateUiState = false,
+                            )
+                        }
+                    activeBenchmarkJob = job
+                    job
+                }
+            } ?: return
+        jobToStart.start()
+    }
+
+    private suspend fun executeBenchmark(
+        runner: ModelPackBenchmarkPort,
+        packId: String,
+        installedPath: String,
+        cancellation: TransferCancellationToken,
+        updateUiState: Boolean,
+    ) {
+        try {
+            val metrics =
+                runCatching {
+                    runner.runBenchmark(
+                        packId = packId,
+                        installedFilePath = installedPath,
+                        cancellation = cancellation,
+                    )
+                }.getOrNull()
+
+            if (cancellation.isCancelled || isShuttingDown()) return
+
+            if (metrics != null) {
+                val capabilities = runCatching { runner.probeDeviceCapabilities() }.getOrNull()
+                // Updates recommendedProcessingMode only — never overrides Learner's chosen ProcessingMode.
+                onDeviceCalibrated(metrics, capabilities)
+                if (updateUiState) {
+                    val passed = metrics.passedLatencyThreshold()
+                    val summary = ModelPackHttpProtocol.formatBenchmarkSummaryVi(metrics, passed)
+                    stateLock.withLock {
+                        benchmarkUiState =
+                            BenchmarkUiState.Completed(
+                                metrics = metrics,
+                                passed = passed,
+                                summaryVi = summary,
+                            )
+                    }
+                    emitUiStateInMemory()
+                }
+            } else if (updateUiState) {
+                stateLock.withLock {
+                    benchmarkUiState =
+                        BenchmarkUiState.Failed(
+                            packId = packId,
+                            messageVi = "Chưa thể đo tốc độ. Hãy đảm bảo gói AI ngoại tuyến đã tải xong.",
+                        )
+                }
+                emitUiStateInMemory()
+            }
+        } catch (_: CancellationException) {
+            if (updateUiState && !isShuttingDown()) {
+                stateLock.withLock { benchmarkUiState = BenchmarkUiState.Idle }
+                emitUiStateInMemory()
+            }
+        } finally {
+            stateLock.withLock {
+                if (activeBenchmarkCancellation === cancellation) {
+                    activeBenchmarkCancellation = null
+                    activeBenchmarkJob = null
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Stop / Pause / Failure / Refresh Helpers
+    // -----------------------------------------------------------------------
+
+    private fun handleStopOrRemoval(
+        descriptor: ModelPackDescriptor,
+        transferToken: Long,
+    ) {
+        val packId = descriptor.id
+        if (isShuttingDown()) return
+        if (!isCurrentToken(packId, transferToken)) {
+            cleanupFilesIfRemoved(descriptor)
+            return
+        }
+        if (isPaused(packId)) {
+            recordPause(descriptor, descriptor.sizeBytes, transferToken)
+        }
+    }
+
+    private fun recordPause(
+        descriptor: ModelPackDescriptor,
+        totalBytes: Long,
+        transferToken: Long,
+    ) {
+        val packId = descriptor.id
+        if (isShuttingDown() || !isCurrentToken(packId, transferToken)) return
+        val savedBytes = storagePort.partFileSize(descriptor).coerceIn(0L, descriptor.sizeBytes)
+        val persisted =
+            dbLock.withLock {
+                if (!isCurrentToken(packId, transferToken) || isShuttingDown()) {
+                    false
+                } else {
+                    modelPackManager.updateDownloadProgress(packId, savedBytes)
+                    modelPackManager.pauseDownload(packId)
+                    true
+                }
+            }
+        if (!persisted) return
+        setTelemetryIfCurrent(
+            packId = packId,
+            transferToken = transferToken,
+            telemetry =
+                LiveTransferTelemetry(
+                    downloadedBytes = savedBytes,
+                    totalBytes = totalBytes.takeIf { it > 0L } ?: descriptor.sizeBytes,
+                ),
+        )
+    }
+
+    private fun recordFailure(
+        descriptor: ModelPackDescriptor,
+        reasonVi: String,
+        transferToken: Long,
+    ) {
+        val packId = descriptor.id
+        if (isShuttingDown() || !isCurrentToken(packId, transferToken)) return
+        val savedBytes = storagePort.partFileSize(descriptor).coerceIn(0L, descriptor.sizeBytes)
+        val persisted =
+            dbLock.withLock {
+                if (!isCurrentToken(packId, transferToken) || isShuttingDown()) {
+                    false
+                } else {
+                    if (savedBytes > 0L) {
+                        modelPackManager.updateDownloadProgress(packId, savedBytes)
+                    }
+                    modelPackManager.failModelPackDownload(packId, reasonVi)
+                    true
+                }
+            }
+        if (!persisted) return
+        setTelemetryIfCurrent(
+            packId = packId,
+            transferToken = transferToken,
+            telemetry =
+                LiveTransferTelemetry(
+                    downloadedBytes = savedBytes,
+                    totalBytes = descriptor.sizeBytes,
+                    errorMessageVi = reasonVi,
+                ),
+        )
+    }
+
+    private fun isCurrentToken(
+        packId: String,
+        transferToken: Long,
+    ): Boolean =
+        stateLock.withLock {
+            activeTransfers[packId]?.token == transferToken && packId !in removedPacks
+        }
+
+    private fun isActiveTransfer(
+        packId: String,
+        transferToken: Long,
+    ): Boolean =
+        stateLock.withLock {
+            activeTransfers[packId]?.token == transferToken &&
+                packId !in pausedPacks &&
+                packId !in removedPacks &&
+                !shuttingDown
+        }
+
+    private fun isPaused(packId: String): Boolean = stateLock.withLock { packId in pausedPacks }
+
+    private fun isShuttingDown(): Boolean = stateLock.withLock { shuttingDown }
+
+    private fun cleanupFilesIfRemoved(descriptor: ModelPackDescriptor) {
+        dbLock.withLock {
+            cleanupFilesIfRemovedLocked(descriptor)
+        }
+    }
+
+    private fun cleanupFilesIfRemovedLocked(descriptor: ModelPackDescriptor) {
+        val removed = stateLock.withLock { descriptor.id in removedPacks }
+        if (removed) {
+            runCatching {
+                storagePort.deletePackFiles(descriptor, deleteInstalled = true, deletePart = true)
+            }
+        }
+    }
+
+    private fun setTelemetryIfCurrent(
+        packId: String,
+        transferToken: Long,
+        telemetry: LiveTransferTelemetry,
+    ) {
+        val updated =
+            stateLock.withLock {
+                if (activeTransfers[packId]?.token != transferToken || packId in removedPacks || shuttingDown) {
+                    false
+                } else {
+                    liveTelemetryByPackId[packId] = telemetry
+                    true
+                }
+            }
+        if (updated) {
+            emitUiStateInMemory()
+        }
     }
 
     internal fun refresh(changes: Set<DomainChange>) {
-        val current = _state.value
         val activeCoreId = currentLearner().activeCorePackId
         val needDbReload =
             DomainChange.MODEL_PACKS_LIFECYCLE in changes ||
                 DomainChange.MODEL_PACKS_PROGRESS in changes
-        val packs = if (needDbReload) loadPersistedModelPacks() else current.packs
-        val updated = buildSlice(packs, activeCoreId)
-        if (updated != current) {
-            _state.value = updated
+        val packs =
+            if (needDbReload) {
+                loadPersistedModelPacks().also { loaded ->
+                    stateLock.withLock { cachedPersistedPacks = loaded }
+                }
+            } else {
+                stateLock.withLock { cachedPersistedPacks }
+            }
+        val next = buildUiState(packs, activeCoreId)
+        if (next != _state.value) {
+            _state.value = next
         }
     }
 
-    private fun buildSlice(
+    private fun emitUiStateInMemory() {
+        val packs = stateLock.withLock { cachedPersistedPacks }
+        val activeCoreId = currentLearner().activeCorePackId
+        val next = buildUiState(packs, activeCoreId)
+        if (next != _state.value) {
+            _state.value = next
+        }
+    }
+
+    private fun buildUiState(
         packs: List<ModelPack>,
         activeCorePackId: String,
-    ): ModelPacksSlice {
+    ): ModelPacksUiState {
         val catalog = modelPackManager.catalog(packs)
         val installedCoreIds =
             packs
                 .filter { it.tier == ModelPackTier.CORE_OFFLINE && it.status == ModelPackStatus.INSTALLED }
                 .map { it.id }
                 .toSet()
-        val descriptor =
+        val effectiveActiveCoreId =
             when {
-                activeCorePackId in installedCoreIds -> ModelPackCatalog.descriptorFor(activeCorePackId)
-                installedCoreIds.isNotEmpty() -> ModelPackCatalog.descriptorFor(installedCoreIds.first())
-                else -> ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
+                activeCorePackId in installedCoreIds -> activeCorePackId
+                installedCoreIds.isNotEmpty() -> installedCoreIds.first()
+                else -> activeCorePackId
             }
-        return ModelPacksSlice(
+        val activeDescriptor =
+            descriptorFor(effectiveActiveCoreId)
+                ?: descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
+                ?: catalogDescriptors.firstOrNull { it.tier == ModelPackTier.CORE_OFFLINE }
+
+        val (telemetrySnapshot, allowCellularSnapshot, promptSnapshot, benchmarkSnapshot) =
+            stateLock.withLock {
+                UiSnapshot(
+                    telemetry = liveTelemetryByPackId.toMap(),
+                    allowCellular = allowCellularDownload,
+                    prompt = activePrompt,
+                    benchmark = benchmarkUiState,
+                )
+            }
+
+        val items =
+            catalog.map { entry ->
+                projectItem(
+                    entry = entry,
+                    telemetry = telemetrySnapshot[entry.descriptor.id],
+                    isActiveCore =
+                        entry.descriptor.tier == ModelPackTier.CORE_OFFLINE &&
+                            entry.status == ModelPackStatus.INSTALLED &&
+                            entry.descriptor.id == activeDescriptor?.id,
+                )
+            }
+        val visibleV1 = items.filter { ModelPackCatalog.isVisibleInV1Release(it.descriptor) }
+        val offlineReady = installedCoreIds.isNotEmpty()
+        val banner = projectOfflineSetupBanner(offlineReady, items, activeCorePackId)
+
+        return ModelPacksUiState(
+            items = items,
+            visibleV1Items = visibleV1,
             packs = packs,
             catalog = catalog,
             activeCorePackId = activeCorePackId,
-            activeCorePackDescriptor = descriptor,
+            activeCorePackDescriptor = activeDescriptor,
+            allowCellularDownload = allowCellularSnapshot,
+            offlineSetupBanner = banner,
+            activePrompt = promptSnapshot,
+            benchmark = benchmarkSnapshot,
         )
     }
+
+    private fun projectItem(
+        entry: ModelPackEntry,
+        telemetry: LiveTransferTelemetry?,
+        isActiveCore: Boolean,
+    ): ModelPackItemUi {
+        val desc = entry.descriptor
+        val totalBytes = telemetry?.totalBytes?.takeIf { it > 0L } ?: desc.sizeBytes
+        val downloadedBytes =
+            when {
+                entry.status == ModelPackStatus.INSTALLED -> desc.sizeBytes
+                entry.status == ModelPackStatus.DOWNLOADING && telemetry != null -> telemetry.downloadedBytes
+                entry.status == ModelPackStatus.PAUSED && entry.downloadedBytes > 0L -> entry.downloadedBytes
+                telemetry != null && telemetry.downloadedBytes > 0L -> telemetry.downloadedBytes
+                else -> entry.downloadedBytes
+            }
+        val progress =
+            if (totalBytes > 0L) {
+                (downloadedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+            } else {
+                entry.progressFraction
+            }
+        val percent = (progress * 100f).roundToInt().coerceIn(0, 100)
+        val needsCustomMirror =
+            desc.requiresCustomMirror &&
+                desc.resolveDownloadUrl(mirrorBaseUrl) == null &&
+                entry.status != ModelPackStatus.INSTALLED
+        val errorMessageVi =
+            entry.lastErrorReason?.takeIf { it.isNotBlank() }
+                ?: telemetry?.errorMessageVi?.takeIf { it.isNotBlank() }
+                ?: if (needsCustomMirror) desc.customMirrorNoticeVi else null
+
+        val stage =
+            when {
+                entry.status == ModelPackStatus.INSTALLED ->
+                    PackStage.Installed(totalBytes = desc.sizeBytes, isActiveCore = isActiveCore)
+                needsCustomMirror ->
+                    PackStage.MirrorUnavailable(
+                        noticeVi =
+                            desc.customMirrorNoticeVi
+                                ?: "Gói model này cần máy chủ mirror nội bộ để tải về.",
+                    )
+                entry.status == ModelPackStatus.DOWNLOADING && telemetry?.isVerifying == true ->
+                    PackStage.Verifying(totalBytes = totalBytes)
+                entry.status == ModelPackStatus.DOWNLOADING ->
+                    PackStage.Downloading(
+                        downloadedBytes = downloadedBytes,
+                        totalBytes = totalBytes,
+                        speedBytesPerSec = telemetry?.speedBytesPerSec ?: 0L,
+                        etaSeconds = telemetry?.etaSeconds,
+                    )
+                entry.status == ModelPackStatus.PAUSED ->
+                    PackStage.Paused(downloadedBytes = downloadedBytes, totalBytes = totalBytes)
+                entry.status == ModelPackStatus.FAILED ->
+                    PackStage.Failed(
+                        downloadedBytes = downloadedBytes,
+                        totalBytes = totalBytes,
+                        messageVi = errorMessageVi ?: "Tải gói AI thất bại — nhấn thử lại.",
+                    )
+                else -> PackStage.NotDownloaded
+            }
+
+        return ModelPackItemUi(
+            descriptor = desc,
+            stage = stage,
+            status = entry.status,
+            downloadedBytes = downloadedBytes,
+            totalBytes = totalBytes,
+            progressFraction = progress,
+            percent = percent,
+            speedBytesPerSec = if (stage is PackStage.Downloading) stage.speedBytesPerSec else 0L,
+            etaSeconds = if (stage is PackStage.Downloading) stage.etaSeconds else null,
+            errorMessageVi = errorMessageVi,
+            isActiveCore = isActiveCore,
+        )
+    }
+
+    private fun projectOfflineSetupBanner(
+        isOfflineCoreReady: Boolean,
+        items: List<ModelPackItemUi>,
+        activeCorePackId: String,
+    ): OfflineSetupBannerState {
+        if (isOfflineCoreReady) return OfflineSetupBannerState.Hidden
+        val primary =
+            items.firstOrNull { it.descriptor.id == activeCorePackId }
+                ?: items.firstOrNull { it.descriptor.id == ModelPackCatalog.CORE_OFFLINE_PACK_ID }
+                ?: return OfflineSetupBannerState.Hidden
+
+        return when (val stage = primary.stage) {
+            is PackStage.Verifying ->
+                OfflineSetupBannerState.Verifying(
+                    packId = primary.descriptor.id,
+                    displayName = primary.descriptor.displayName,
+                    totalBytes = stage.totalBytes,
+                )
+            is PackStage.Downloading ->
+                OfflineSetupBannerState.Downloading(
+                    packId = primary.descriptor.id,
+                    displayName = primary.descriptor.displayName,
+                    downloadedBytes = stage.downloadedBytes,
+                    totalBytes = stage.totalBytes,
+                    progressFraction = primary.progressFraction,
+                    percent = primary.percent,
+                    speedBytesPerSec = stage.speedBytesPerSec,
+                    etaSeconds = stage.etaSeconds,
+                )
+            is PackStage.Paused ->
+                OfflineSetupBannerState.NeedsDownload(
+                    packId = primary.descriptor.id,
+                    displayName = primary.descriptor.displayName,
+                    totalBytes = stage.totalBytes,
+                    isResume = true,
+                    downloadedBytes = stage.downloadedBytes,
+                )
+            is PackStage.Failed ->
+                OfflineSetupBannerState.NeedsDownload(
+                    packId = primary.descriptor.id,
+                    displayName = primary.descriptor.displayName,
+                    totalBytes = stage.totalBytes,
+                    isResume = stage.downloadedBytes > 0L,
+                    downloadedBytes = stage.downloadedBytes,
+                    errorMessageVi = stage.messageVi,
+                )
+            is PackStage.NotDownloaded,
+            is PackStage.MirrorUnavailable,
+            is PackStage.Installed,
+            ->
+                OfflineSetupBannerState.NeedsDownload(
+                    packId = primary.descriptor.id,
+                    displayName = primary.descriptor.displayName,
+                    totalBytes = primary.totalBytes,
+                    isResume = false,
+                    errorMessageVi = primary.errorMessageVi,
+                )
+        }
+    }
+
+    private data class UiSnapshot(
+        val telemetry: Map<String, LiveTransferTelemetry>,
+        val allowCellular: Boolean,
+        val prompt: PackPrompt?,
+        val benchmark: BenchmarkUiState,
+    )
 
     internal fun loadPersistedModelPacks(): List<ModelPack> =
         database.modelPacksQueries
             .selectModelPacksByLearner(learnerId)
             .executeAsList()
             .map { it.toDomain() }
+
+    companion object {
+        const val DEFAULT_PROGRESS_EMIT_INTERVAL_MS = 350L
+        const val DEFAULT_CHECKPOINT_INTERVAL_BYTES = 2L * 1024L * 1024L
+        private const val MAX_416_RETRIES = 1
+
+        internal fun defaultMonotonicTimeProvider(): () -> Long {
+            val origin = TimeSource.Monotonic.markNow()
+            return { origin.elapsedNow().inWholeMilliseconds }
+        }
+    }
 }
+
+private fun PackPrompt.packIdOrNull(): String =
+    when (this) {
+        is PackPrompt.WifiRequired -> packId
+        is PackPrompt.InsufficientStorage -> packId
+    }
 
 private fun Model_packs.toDomain(): ModelPack =
     ModelPack(

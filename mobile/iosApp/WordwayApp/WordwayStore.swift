@@ -15,12 +15,14 @@ final class WordwayStore {
     private let liteRtAdapter: IosLiteRtInferenceAdapter
     private let cutoutAdapter = IosObjectCutoutAdapter()
     private let connectivityAdapter = IosConnectivityAdapter()
+    private let modelPackTransferAdapter: IosModelPackTransferAdapter
+    private let modelPackStorageAdapter: IosModelPackStorageAdapter
+    private let modelPackBenchmarkAdapter: IosModelPackBenchmarkAdapter
     let tts = IosTextToSpeechAdapter()
     let cameraController = IosCameraController()
     let audioRecorder = IosAudioRecorderAdapter()
     let speechRecognizer = IosSpeechRecognizerAdapter()
-    let modelPackDownloader: IosModelPackDownloader
-    private let deviceProbe = IosDeviceCapabilityProbe()
+    private let deviceProbe: IosDeviceCapabilityProbe
 
     @ObservationIgnored private var learnerStateTask: Task<Void, Never>?
     @ObservationIgnored private var askStateTask: Task<Void, Never>?
@@ -31,7 +33,7 @@ final class WordwayStore {
     var learnerState: LearnerSlice
     var askState: AskSessionState
     var cardsState: CardsSlice
-    var modelPacksState: ModelPacksSlice
+    var modelPacksState: ModelPacksUiState
     var momentsState: MomentsSlice
     var selectedPhotoUri: String? = nil
     var statusNotice: String?
@@ -56,15 +58,18 @@ final class WordwayStore {
             cloudBaseUrl: resolvedConfig.cloudBaseUrl ?? "",
             attestationPlatform: resolvedConfig.attestationPlatform ?? attestation.attestationPlatform
         )
-        let downloader = IosModelPackDownloader(mirrorBaseUrl: resolvedConfig.modelPackBaseUrl)
+        let probe = IosDeviceCapabilityProbe()
+        let transferAdapter = IosModelPackTransferAdapter()
+        let storageAdapter = IosModelPackStorageAdapter()
         weak var resolvedCoreRef: WordwayCore? = nil
         let inferenceAdapter = IosLiteRtInferenceAdapter(
             modelFileProvider: {
-                let descriptor = resolvedCoreRef?.modelPacks.activeCoreDescriptor()
-                    ?? ModelPackCatalog.shared.descriptorFor(packId: ModelPackCatalog.shared.CORE_OFFLINE_PACK_ID)
-                guard let descriptor else { return nil }
-                return downloader.installedModelFile(descriptor: descriptor)
+                resolvedCoreRef?.modelPacks.activeInstalledCoreFilePath().map { URL(fileURLWithPath: $0) }
             }
+        )
+        let benchmarkAdapter = IosModelPackBenchmarkAdapter(
+            deviceProbe: probe,
+            inferenceAdapter: inferenceAdapter
         )
         #if DEBUG
         let allowDemoMomentsFallback = true
@@ -83,6 +88,14 @@ final class WordwayStore {
             objectCutoutBridge: cutoutAdapter,
             textToSpeechBridge: tts,
             connectivityBridge: connectivityAdapter,
+            modelPackTransferBridge: transferAdapter,
+            modelPackStoragePort: storageAdapter,
+            modelPackBenchmarkBridge: benchmarkAdapter,
+            onOfflineCoreInstalled: { _, installedFilePath in
+                Task.detached(priority: .utility) {
+                    await inferenceAdapter.prewarm(modelUrl: URL(fileURLWithPath: installedFilePath))
+                }
+            },
             allowDemoFallback: false,
             allowDemoMomentsFallback: allowDemoMomentsFallback,
             localPhotoBytesLoader: { uri in
@@ -96,7 +109,10 @@ final class WordwayStore {
         self.httpTransport = transport
         self.attestationProvider = attestation
         self.liteRtAdapter = inferenceAdapter
-        self.modelPackDownloader = downloader
+        self.modelPackTransferAdapter = transferAdapter
+        self.modelPackStorageAdapter = storageAdapter
+        self.modelPackBenchmarkAdapter = benchmarkAdapter
+        self.deviceProbe = probe
         self.core = core
 
         self.learnerState = core.learner.state.value
@@ -105,11 +121,7 @@ final class WordwayStore {
         self.modelPacksState = core.modelPacks.state.value
         self.momentsState = core.moments.state.value
 
-        let diskState = downloader.scanDiskState(descriptors: ModelPackCatalog.shared.entries)
-        core.modelPacks.reconcileStorage(
-            installedPackIdsOnDisk: diskState.installedIds,
-            partialBytesByPackId: diskState.partialBytes
-        )
+        core.modelPacks.reconcileOnStartup()
 
         if core.learner.state.value.activeTrack == nil {
             _ = core.learner.createTrack(
@@ -120,9 +132,20 @@ final class WordwayStore {
             )
         }
         _ = core.learner.assessDevice(
-            capabilities: deviceProbe.probe(),
+            capabilities: probe.probe(
+                benchmarkLatencyMs: core.learner.state.value.learner.lastBenchmark.map {
+                    KotlinLong(value: $0.ttftMs)
+                }
+            ),
             thresholds: DeviceTierThresholds.companion.DEFAULT
         )
+
+        if core.learner.state.value.processingMode == ProcessingMode.offline &&
+            core.modelPacks.isOfflineCoreReady() {
+            Task.detached(priority: .utility) {
+                await inferenceAdapter.prewarmIfReady()
+            }
+        }
 
         self.learnerState = core.learner.state.value
         self.askState = core.ask.state.value
@@ -165,7 +188,6 @@ final class WordwayStore {
     }
 
     deinit {
-        modelPackDownloader.cancelAll()
         liteRtAdapter.close()
         learnerStateTask?.cancel()
         askStateTask?.cancel()
@@ -190,36 +212,12 @@ final class WordwayStore {
     }
 
     func selectActiveCorePack(packId: String) {
-        switch onEnum(of: core.modelPacks.selectActiveCorePack(packId: packId)) {
+        switch onEnum(of: core.modelPacks.activateCorePack(packId: packId)) {
         case .activated:
             statusNotice = "Đã chuyển gói AI đang dùng."
         case .failed(let failed):
             statusNotice = failed.messageVi
         }
-    }
-
-    func runModelBenchmark(packId: String) async -> OfflineBenchmarkMetrics? {
-        if let metrics = await liteRtAdapter.runBenchmark(packId: packId) {
-            _ = core.learner.recordOfflineBenchmark(metrics: metrics)
-            let caps = deviceProbe.probe()
-            let updatedCaps = DeviceCapabilities(
-                os: caps.os,
-                totalRamMb: caps.totalRamMb,
-                availableMemoryMb: caps.availableMemoryMb,
-                freeStorageMb: caps.freeStorageMb,
-                hasNpuOrNeuralEngine: caps.hasNpuOrNeuralEngine,
-                osMajorVersion: caps.osMajorVersion,
-                benchmarkLatencyMs: KotlinLong(value: metrics.ttftMs)
-            )
-            _ = core.learner.assessDevice(
-                capabilities: updatedCaps,
-                thresholds: DeviceTierThresholds.companion.DEFAULT
-            )
-            statusNotice = "Đã đo xong hiệu năng ngoại tuyến."
-            return metrics
-        }
-        statusNotice = "Cần chạy trên thiết bị thật đã cài gói AI để kiểm tra hiệu năng."
-        return nil
     }
 
     func startArcadeBlitzRound(maxQuestions: Int32 = 16) -> MinigameRound {
@@ -233,12 +231,6 @@ final class WordwayStore {
         case .failed(let failed):
             lastErrorMessage = failed.messageVi
         }
-    }
-
-    func freeStorageBytes() -> Int64 {
-        let homeUrl = URL(fileURLWithPath: NSHomeDirectory())
-        let values = try? homeUrl.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        return values?.volumeAvailableCapacityForImportantUsage ?? 0
     }
 
     // MARK: - M4 Direct Moments, Symmetric Circle & Safety (EPIC-07)

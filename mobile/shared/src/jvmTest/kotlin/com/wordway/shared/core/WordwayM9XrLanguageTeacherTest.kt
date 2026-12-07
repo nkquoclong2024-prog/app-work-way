@@ -11,6 +11,7 @@ import com.wordway.shared.core.minigame.MinigameKind
 import com.wordway.shared.core.packs.DeviceCapabilities
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
+import com.wordway.shared.core.packs.PackRemoveOutcome
 import com.wordway.shared.core.packs.PlatformOs
 import com.wordway.shared.db.WordwayDatabase
 import com.wordway.shared.db.createInMemorySqlDriver
@@ -148,7 +149,7 @@ class WordwayM9XrLanguageTeacherTest {
         assertEquals(e4b.id, core.modelPacks.activeCoreDescriptor()?.id)
 
         // Removing active E4B automatically falls back to installed E2B
-        assertIs<ModelPackRemoveOutcome.Removed>(core.modelPacks.removePack(e4b.id))
+        assertIs<PackRemoveOutcome.Removed>(core.modelPacks.removePack(e4b.id))
         assertEquals(e2b.id, core.learner.state.value.learner.activeCorePackId)
 
         // Recording real LiteRT-LM benchmark persists metrics & calibrates Tier-B recommendation

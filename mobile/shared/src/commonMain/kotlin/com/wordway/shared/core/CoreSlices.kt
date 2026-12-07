@@ -19,8 +19,6 @@ import com.wordway.shared.core.moments.PendingMomentSend
 import com.wordway.shared.core.moments.SentMomentItem
 import com.wordway.shared.core.moments.WidgetMomentSnapshot
 import com.wordway.shared.core.packs.DeviceAssessment
-import com.wordway.shared.core.packs.ModelPackDescriptor
-import com.wordway.shared.core.packs.ModelPackEntry
 import com.wordway.shared.core.review.PronunciationAttemptOutcome
 import com.wordway.shared.core.review.RecallOutcome
 import com.wordway.shared.core.speech.PronunciationCapability
@@ -72,19 +70,6 @@ data class CardsSlice(
     val pronunciationCapability: PronunciationCapability = PronunciationCapability.WORD_CHECK_ONLY_OFFLINE,
     val revision: Long = 0L,
 )
-
-data class ModelPacksSlice(
-    val packs: List<ModelPack> = emptyList(),
-    val catalog: List<ModelPackEntry> = emptyList(),
-    val activeCorePackId: String,
-    val activeCorePackDescriptor: ModelPackDescriptor? = null,
-) {
-    val isOfflineCoreReady: Boolean
-        get() =
-            packs.any {
-                it.tier == ModelPackTier.CORE_OFFLINE && it.status == ModelPackStatus.INSTALLED
-            }
-}
 
 data class MissingTrackRequirement(
     val momentId: String,
@@ -356,17 +341,6 @@ sealed interface ModelPackMutationOutcome {
         val error: CoreError,
         val messageVi: String = CoreErrorFormatter.formatVi(error),
     ) : ModelPackMutationOutcome
-}
-
-sealed interface ModelPackRemoveOutcome {
-    data class Removed(
-        val packId: String,
-    ) : ModelPackRemoveOutcome
-
-    data class Failed(
-        val error: CoreError,
-        val messageVi: String = CoreErrorFormatter.formatVi(error),
-    ) : ModelPackRemoveOutcome
 }
 
 sealed interface CorePackActivationOutcome {

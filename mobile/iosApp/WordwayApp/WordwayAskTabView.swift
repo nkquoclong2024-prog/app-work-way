@@ -244,7 +244,7 @@ struct AskTabView: View {
         let showLive = !showResultOverlay && cameraController.availability == .liveReady && useLiveViewfinder
         let anyModal = showKeyboardSheet || showScenarioSheet || showPersonaSheet || showCropSheet
         let needsOfflineCoreSetup =
-            store.learnerState.processingMode == ProcessingMode.offline && !store.modelPacksState.isOfflineCoreReady
+            store.learnerState.processingMode == ProcessingMode.offline && !store.askState.isOfflineCoreReady
 
         ZStack(alignment: .top) {
             // 1. Live viewfinder or frozen frame background
@@ -1299,101 +1299,249 @@ struct AskTabView: View {
         }
     }
 
+    private static func formatMb(_ bytes: Int64) -> String {
+        String(format: "%.1f", Double(max(0, bytes)) / (1024.0 * 1024.0))
+    }
+
+    private static func formatSpeed(_ bytesPerSecond: Int64) -> String {
+        if bytesPerSecond <= 0 {
+            return "Đang kết nối..."
+        }
+        if bytesPerSecond >= 1024 * 1024 {
+            return String(format: "%.1f MB/s", Double(bytesPerSecond) / (1024.0 * 1024.0))
+        }
+        return String(format: "%.0f KB/s", Double(bytesPerSecond) / 1024.0)
+    }
+
+    private static func formatEta(_ etaSeconds: KotlinLong?) -> String? {
+        guard let secs = etaSeconds?.int64Value, secs > 0 else { return nil }
+        if secs < 60 {
+            return "còn \(secs) giây"
+        }
+        if secs < 3600 {
+            let mins = secs / 60
+            let rem = secs % 60
+            return rem > 0 ? "còn \(mins) phút \(rem) giây" : "còn \(mins) phút"
+        }
+        let hrs = secs / 3600
+        let mins = (secs % 3600) / 60
+        return mins > 0 ? "còn \(hrs) giờ \(mins) phút" : "còn \(hrs) giờ"
+    }
+
+    private static func packPromptTitle(_ prompt: PackPrompt?) -> String {
+        guard let prompt else { return "" }
+        switch onEnum(of: prompt) {
+        case .wifiRequired:
+            return "Cần kết nối Wi-Fi"
+        case .insufficientStorage:
+            return "Không đủ bộ nhớ trống"
+        }
+    }
+
+    private static func packPromptMessage(_ prompt: PackPrompt) -> String {
+        switch onEnum(of: prompt) {
+        case .wifiRequired(let wifi):
+            return wifi.messageVi
+        case .insufficientStorage(let storage):
+            return storage.messageVi
+        }
+    }
+
+    @ViewBuilder
+    private func cloudFallbackOnboardingButton() -> some View {
+        if store.endpointConfig.isCloudEnabled {
+            WordwaySecondaryButton(text: "Dùng ngay bằng AI đám mây", compact: true) {
+                if !store.learnerState.isCloudConsentActive {
+                    _ = store.core.learner.recordConsent(
+                        type: ConsentType.cloudProcessing,
+                        decision: ConsentDecision.granted,
+                        policyVersion: WordwayCore.companion.DEFAULT_CONSENT_POLICY_VERSION
+                    )
+                }
+                switch onEnum(of: store.core.learner.setProcessingMode(mode: ProcessingMode.cloud)) {
+                case .succeeded:
+                    break
+                case .failed(let failed):
+                    store.lastErrorMessage = failed.messageVi
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private func firstRunOfflineModelOnboardingCard() -> some View {
-        let defaultEntry = store.modelPacksState.catalog.first {
-            $0.descriptor.id == ModelPackCatalog.shared.CORE_OFFLINE_PACK_ID
-        }
-        let descriptor = defaultEntry?.descriptor
-            ?? ModelPackCatalog.shared.descriptorFor(packId: ModelPackCatalog.shared.CORE_OFFLINE_PACK_ID)
-        let status = defaultEntry?.status ?? ModelPackStatus.notDownloaded
-        let progress = Double(defaultEntry?.progressFraction ?? 0)
-        let downloadedMb = (defaultEntry?.downloadedBytes ?? 0) / (1024 * 1024)
-        let totalBytes = descriptor?.sizeBytes ?? 2_580_000_000
-        let totalMb = max(1, totalBytes / (1024 * 1024))
-        let sizeGb = Double(totalBytes) / (1024.0 * 1024.0 * 1024.0)
-        let isDownloading = status == ModelPackStatus.downloading
-        let isPaused = status == ModelPackStatus.paused
+        Group {
+            switch onEnum(of: store.modelPacksState.offlineSetupBanner) {
+            case .hidden:
+                EmptyView()
+            case .needsDownload(let banner):
+                let totalBytes = max(1, banner.totalBytes)
+                let sizeGb = Double(totalBytes) / (1024.0 * 1024.0 * 1024.0)
+                let progress = min(1.0, max(0.0, Double(banner.downloadedBytes) / Double(totalBytes)))
+                let percent = min(100, max(0, Int((progress * 100.0).rounded())))
+                let ctaLabel: String = {
+                    if banner.isResume { return "Tiếp tục tải gói AI" }
+                    if banner.errorMessageVi != nil { return "Thử tải lại gói AI" }
+                    return String(format: "Tải gói AI ngoại tuyến (~%.1f GB)", sizeGb)
+                }()
 
+                onboardingCardContainer {
+                    WordwayMascotView(pose: .camera, height: 78, animated: true, showShadow: false)
+                    Text("Tải gói AI để học ngoại tuyến")
+                        .font(WordwayFonts.titleMedium)
+                        .foregroundColor(WordwayColors.inkPrimary)
+                        .multilineTextAlignment(.center)
+                    Text(
+                        String(
+                            format: "Tải %@ (~%.1f GB qua Wi-Fi) một lần để chỉ camera hỏi từ mọi lúc không cần mạng.",
+                            banner.displayName,
+                            sizeGb
+                        )
+                    )
+                    .font(WordwayFonts.bodySmall)
+                    .foregroundColor(WordwayColors.inkSecondary)
+                    .multilineTextAlignment(.center)
+
+                    if banner.downloadedBytes > 0 {
+                        WordwayProgressBar(
+                            progress: progress,
+                            fillColor: WordwayColors.actionOrangePrimary
+                        )
+                        Text("\(Self.formatMb(banner.downloadedBytes)) / \(Self.formatMb(totalBytes)) MB (\(percent)%)")
+                            .font(WordwayFonts.labelChip)
+                            .monospacedDigit()
+                            .foregroundColor(WordwayColors.inkSecondary)
+                    }
+
+                    if let err = banner.errorMessageVi, !err.isEmpty {
+                        Text(err)
+                            .font(WordwayFonts.bodySmall)
+                            .foregroundColor(WordwayColors.dangerInk)
+                            .multilineTextAlignment(.center)
+                    }
+
+                    WordwayPrimaryButton(text: ctaLabel, tone: .tangerine, compact: true) {
+                        _ = store.core.modelPacks.downloadPack(
+                            packId: banner.packId,
+                            allowCellularOverride: nil
+                        )
+                    }
+
+                    cloudFallbackOnboardingButton()
+
+                    WordwayGhostButton(text: "Quản lý gói AI trong Cài đặt") {
+                        onOpenSettings()
+                    }
+                }
+            case .downloading(let banner):
+                let etaSuffix = Self.formatEta(banner.etaSeconds).map { " · \($0)" } ?? ""
+
+                onboardingCardContainer {
+                    WordwayMascotView(pose: .camera, height: 78, animated: true, showShadow: false)
+                    Text("Đang tải gói AI ngoại tuyến")
+                        .font(WordwayFonts.titleMedium)
+                        .foregroundColor(WordwayColors.inkPrimary)
+                        .multilineTextAlignment(.center)
+                    Text(banner.displayName)
+                        .font(WordwayFonts.bodySmall)
+                        .foregroundColor(WordwayColors.inkSecondary)
+                        .multilineTextAlignment(.center)
+
+                    WordwayProgressBar(
+                        progress: min(1.0, max(0.0, Double(banner.progressFraction))),
+                        fillColor: WordwayColors.actionOrangePrimary
+                    )
+                    Text(
+                        "\(banner.percent)% · \(Self.formatMb(banner.downloadedBytes)) / \(Self.formatMb(banner.totalBytes)) MB · \(Self.formatSpeed(banner.speedBytesPerSec))\(etaSuffix)"
+                    )
+                    .font(WordwayFonts.labelChip)
+                    .monospacedDigit()
+                    .foregroundColor(WordwayColors.inkSecondary)
+                    .multilineTextAlignment(.center)
+
+                    WordwaySecondaryButton(text: "Tạm dừng tải", compact: true) {
+                        _ = store.core.modelPacks.pauseDownload(packId: banner.packId)
+                    }
+
+                    cloudFallbackOnboardingButton()
+
+                    WordwayGhostButton(text: "Quản lý gói AI trong Cài đặt") {
+                        onOpenSettings()
+                    }
+                }
+            case .verifying(let banner):
+                onboardingCardContainer {
+                    WordwayMascotView(pose: .camera, height: 78, animated: true, showShadow: false)
+                    Text("Đang xác minh gói AI")
+                        .font(WordwayFonts.titleMedium)
+                        .foregroundColor(WordwayColors.inkPrimary)
+                        .multilineTextAlignment(.center)
+                    Text(banner.displayName)
+                        .font(WordwayFonts.bodySmall)
+                        .foregroundColor(WordwayColors.inkSecondary)
+                        .multilineTextAlignment(.center)
+
+                    WordwayProgressBar(
+                        progress: 1.0,
+                        fillColor: WordwayColors.actionGreenPrimary
+                    )
+                    Text("Đang kiểm tra toàn vẹn tệp tải về (\(Self.formatMb(banner.totalBytes)) MB)...")
+                        .font(WordwayFonts.labelChip)
+                        .monospacedDigit()
+                        .foregroundColor(WordwayColors.pamGoodInk)
+                        .multilineTextAlignment(.center)
+
+                    WordwaySecondaryButton(text: "Tạm dừng tải", compact: true) {
+                        _ = store.core.modelPacks.pauseDownload(packId: banner.packId)
+                    }
+
+                    WordwayGhostButton(text: "Quản lý gói AI trong Cài đặt") {
+                        onOpenSettings()
+                    }
+                }
+            }
+        }
+        .alert(
+            Self.packPromptTitle(store.modelPacksState.activePrompt),
+            isPresented: Binding(
+                get: { store.modelPacksState.activePrompt != nil },
+                set: { presented in
+                    if !presented && store.modelPacksState.activePrompt != nil {
+                        _ = store.core.modelPacks.resolvePrompt(choice: PackPromptChoice.dismiss)
+                    }
+                }
+            )
+        ) {
+            if let prompt = store.modelPacksState.activePrompt {
+                switch onEnum(of: prompt) {
+                case .wifiRequired:
+                    Button("Tải bằng 4G/5G") {
+                        _ = store.core.modelPacks.resolvePrompt(
+                            choice: PackPromptChoice.allowCellularAndRetry
+                        )
+                    }
+                    Button("Để sau", role: .cancel) {
+                        _ = store.core.modelPacks.resolvePrompt(choice: PackPromptChoice.dismiss)
+                    }
+                case .insufficientStorage:
+                    Button("Đã hiểu", role: .cancel) {
+                        _ = store.core.modelPacks.resolvePrompt(choice: PackPromptChoice.dismiss)
+                    }
+                }
+            }
+        } message: {
+            if let prompt = store.modelPacksState.activePrompt {
+                Text(Self.packPromptMessage(prompt))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func onboardingCardContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack {
             Spacer()
             VStack(spacing: 10) {
-                WordwayMascotView(pose: .camera, height: 78, animated: true, showShadow: false)
-                Text("Tải gói AI để học ngoại tuyến")
-                    .font(WordwayFonts.titleMedium)
-                    .foregroundColor(WordwayColors.inkPrimary)
-                    .multilineTextAlignment(.center)
-                Text(
-                    String(
-                        format: "Tải gói AI Tiêu chuẩn (~%.1f GB qua Wi-Fi) một lần để chỉ camera hỏi từ mọi lúc không cần mạng.",
-                        sizeGb
-                    )
-                )
-                .font(WordwayFonts.bodySmall)
-                .foregroundColor(WordwayColors.inkSecondary)
-                .multilineTextAlignment(.center)
-
-                if isDownloading || isPaused || progress > 0 {
-                    WordwayProgressBar(
-                        progress: min(max(progress, 0), 1),
-                        fillColor: WordwayColors.actionOrangePrimary
-                    )
-                    Text("\(downloadedMb) / \(totalMb) MB (\(Int(progress * 100))%)")
-                        .font(WordwayFonts.labelChip)
-                        .foregroundColor(WordwayColors.inkSecondary)
-                }
-
-                if let err = defaultEntry?.lastErrorReason, !err.isEmpty {
-                    Text(err)
-                        .font(WordwayFonts.bodySmall)
-                        .foregroundColor(WordwayColors.dangerInk)
-                        .multilineTextAlignment(.center)
-                }
-
-                if isDownloading {
-                    WordwaySecondaryButton(text: "Tạm dừng tải", compact: true) {
-                        if let desc = descriptor {
-                            store.modelPackDownloader.pause(packId: desc.id, modelPacks: store.core.modelPacks)
-                        }
-                    }
-                } else {
-                    let ctaLabel: String = {
-                        if isPaused { return "Tiếp tục tải gói AI" }
-                        if status == ModelPackStatus.failed { return "Thử tải lại gói AI" }
-                        return String(format: "Tải gói AI ngoại tuyến (~%.1f GB)", sizeGb)
-                    }()
-                    WordwayPrimaryButton(text: ctaLabel, tone: .tangerine, compact: true) {
-                        if let desc = descriptor {
-                            store.modelPackDownloader.startOrResume(
-                                descriptor: desc,
-                                modelPacks: store.core.modelPacks,
-                                freeStorageBytes: store.freeStorageBytes()
-                            )
-                        }
-                    }
-                }
-
-                if store.endpointConfig.isCloudEnabled {
-                    WordwaySecondaryButton(text: "Dùng ngay bằng AI đám mây", compact: true) {
-                        if !store.learnerState.isCloudConsentActive {
-                            _ = store.core.learner.recordConsent(
-                                type: ConsentType.cloudProcessing,
-                                decision: ConsentDecision.granted,
-                                policyVersion: WordwayCore.companion.DEFAULT_CONSENT_POLICY_VERSION
-                            )
-                        }
-                        switch onEnum(of: store.core.learner.setProcessingMode(mode: ProcessingMode.cloud)) {
-                        case .succeeded:
-                            break
-                        case .failed(let failed):
-                            store.lastErrorMessage = failed.messageVi
-                        }
-                    }
-                }
-
-                WordwayGhostButton(text: "Quản lý gói AI trong Cài đặt") {
-                    onOpenSettings()
-                }
+                content()
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 16)

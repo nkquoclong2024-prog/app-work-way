@@ -32,37 +32,37 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.wordway.android.BuildConfig
-import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.shared.contracts.ModelPackTier
 import com.wordway.shared.core.ConsentDecision
 import com.wordway.shared.core.ConsentType
 import com.wordway.shared.core.CorePackActivationOutcome
 import com.wordway.shared.core.LearnerMutationOutcome
 import com.wordway.shared.core.Level
-import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.TrackMutationOutcome
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.packs.BenchmarkTriggerOutcome
+import com.wordway.shared.core.packs.BenchmarkUiState
 import com.wordway.shared.core.packs.DeviceLimitation
 import com.wordway.shared.core.packs.ModelPackCatalog
-import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
+import com.wordway.shared.core.packs.PackDownloadOutcome
+import com.wordway.shared.core.packs.PackPrompt
+import com.wordway.shared.core.packs.PackPromptChoice
+import com.wordway.shared.core.packs.PackRemoveOutcome
+import com.wordway.shared.core.packs.PackStage
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.launch
 import java.util.Locale
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PacksAndSettingsScreen(
     core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
-    modelPackDownloader: AndroidModelPackDownloader,
-    freeStorageBytesProvider: () -> Long,
     isCloudConfigured: Boolean = false,
     showBackButton: Boolean = true,
-    onRunModelBenchmark: suspend (packId: String) -> OfflineBenchmarkMetrics? = { null },
     onShowError: (String) -> Unit = {},
     onNavigateBack: () -> Unit = {},
 ) {
@@ -71,19 +71,11 @@ fun PacksAndSettingsScreen(
     val learnerState by core.learner.state.collectAsState()
     val modelPacksState by core.modelPacks.state.collectAsState()
     val ttsPrefs by ttsOrchestrator.preferences.collectAsState()
-    val transferMetricsByPackId by modelPackDownloader.transferMetrics.collectAsState()
-    val allowCellularDownload by modelPackDownloader.allowCellularDownload.collectAsState()
     var showCloudConsentDialog by remember { mutableStateOf(false) }
     var showOssLicensesSheet by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
-    var benchmarkingPackId by remember { mutableStateOf<String?>(null) }
-    var benchmarkNotice by remember { mutableStateOf<String?>(null) }
     var legalLinkNotice by remember { mutableStateOf<String?>(null) }
     val activeCoreDescriptor = modelPacksState.activeCorePackDescriptor
-    val visibleModelPacks =
-        remember(modelPacksState.catalog) {
-            modelPacksState.catalog.filter { ModelPackCatalog.isVisibleInV1Release(it.descriptor) }
-        }
     val ossNoticeText =
         remember(context) {
             runCatching {
@@ -113,27 +105,21 @@ fun PacksAndSettingsScreen(
         }
     }
 
-    fun triggerBenchmark(packId: String) {
-        if (benchmarkingPackId != null) return
-        benchmarkingPackId = packId
-        benchmarkNotice = null
-        scope.launch {
-            val metrics = onRunModelBenchmark(packId)
-            benchmarkingPackId = null
-            benchmarkNotice =
-                if (metrics != null) {
-                    val statusVi =
-                        if (metrics.passedLatencyThreshold()) {
-                            "chạy mượt ngoại tuyến"
-                        } else {
-                            "phản hồi hơi chậm trên máy này"
-                        }
-                    "Đo xong: phản hồi đầu ${metrics.ttftMs} ms · ${
-                        String.format(Locale.US, "%.1f", metrics.decodeTokensPerSec)
-                    } tok/s ($statusVi)."
-                } else {
-                    "Chưa thể đo tốc độ. Hãy đảm bảo gói AI ngoại tuyến đã tải xong."
-                }
+    fun startPackDownload(packId: String) {
+        when (val res = core.modelPacks.downloadPack(packId)) {
+            is PackDownloadOutcome.Failed -> onShowError(res.messageVi)
+            is PackDownloadOutcome.Started,
+            is PackDownloadOutcome.AlreadyInstalled,
+            is PackDownloadOutcome.AlreadyDownloading,
+            is PackDownloadOutcome.PromptRequired,
+            -> Unit
+        }
+    }
+
+    fun removePack(packId: String) {
+        when (val res = core.modelPacks.removePack(packId)) {
+            is PackRemoveOutcome.Removed -> Unit
+            is PackRemoveOutcome.Failed -> onShowError(res.messageVi)
         }
     }
 
@@ -288,8 +274,8 @@ fun PacksAndSettingsScreen(
                     WordwayDivider()
                     ToggleRow(
                         label = "Cho phép tải gói AI qua 4G/5G",
-                        checked = allowCellularDownload,
-                        onCheckedChange = { modelPackDownloader.setAllowCellularDownload(it) },
+                        checked = modelPacksState.allowCellularDownload,
+                        onCheckedChange = { core.modelPacks.setAllowCellularDownload(it) },
                     )
                 }
             }
@@ -301,34 +287,10 @@ fun PacksAndSettingsScreen(
                 )
             }
 
-            items(visibleModelPacks, key = { it.descriptor.id }) { entry ->
-                val desc = entry.descriptor
+            items(modelPacksState.visibleV1Items, key = { it.descriptor.id }) { item ->
+                val desc = item.descriptor
                 val sizeMb = desc.sizeBytes / (1024L * 1024L)
-                val metrics = transferMetricsByPackId[desc.id]
-                val isVerifying = metrics?.isVerifying == true
-                val totalBytes = metrics?.totalBytes?.takeIf { it > 0L } ?: desc.sizeBytes
-                val downloadedBytes =
-                    when {
-                        entry.status == ModelPackStatus.DOWNLOADING && metrics != null -> metrics.downloadedBytes
-                        entry.status == ModelPackStatus.PAUSED && entry.downloadedBytes > 0L -> entry.downloadedBytes
-                        metrics != null && metrics.downloadedBytes > 0L -> metrics.downloadedBytes
-                        else -> entry.downloadedBytes
-                    }
-                val progress =
-                    if (totalBytes > 0L) {
-                        (downloadedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
-                    } else {
-                        entry.progressFraction
-                    }
-                val percent = (progress * 100f).roundToInt().coerceIn(0, 100)
-                val needsCustomMirror =
-                    desc.requiresCustomMirror &&
-                        desc.resolveDownloadUrl(modelPackDownloader.mirrorBaseUrl) == null &&
-                        entry.status != ModelPackStatus.INSTALLED
-                val noticeReason =
-                    entry.lastErrorReason?.takeIf { it.isNotBlank() }
-                        ?: metrics?.errorMessage?.takeIf { it.isNotBlank() }
-                        ?: if (needsCustomMirror) desc.customMirrorNoticeVi else null
+                val stage = item.stage
 
                 WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp), showBottomLip = true) {
                     Row(
@@ -362,25 +324,36 @@ fun PacksAndSettingsScreen(
                             }
                         }
                         val statusVi =
-                            when {
-                                entry.status == ModelPackStatus.INSTALLED -> "Đã cài"
-                                isVerifying -> "Đang xác minh"
-                                entry.status == ModelPackStatus.DOWNLOADING -> "Đang tải"
-                                entry.status == ModelPackStatus.PAUSED -> "Tạm dừng"
-                                entry.status == ModelPackStatus.FAILED -> "Lỗi tải"
-                                else -> "Chưa tải"
+                            when (stage) {
+                                is PackStage.Installed -> "Đã cài"
+                                is PackStage.Verifying -> "Đang xác minh"
+                                is PackStage.Downloading -> "Đang tải"
+                                is PackStage.Paused -> "Tạm dừng"
+                                is PackStage.Failed -> "Lỗi tải"
+                                is PackStage.MirrorUnavailable -> "Chưa tải"
+                                PackStage.NotDownloaded -> "Chưa tải"
                             }
                         val pillBg =
-                            when (entry.status) {
-                                ModelPackStatus.INSTALLED -> WordwayColors.ActionGreenSoft
-                                ModelPackStatus.FAILED -> WordwayColors.DangerSoft
-                                else -> WordwayColors.SurfaceTonal
+                            when (stage) {
+                                is PackStage.Installed -> WordwayColors.ActionGreenSoft
+                                is PackStage.Failed -> WordwayColors.DangerSoft
+                                is PackStage.Downloading,
+                                is PackStage.Verifying,
+                                is PackStage.Paused,
+                                is PackStage.MirrorUnavailable,
+                                PackStage.NotDownloaded,
+                                -> WordwayColors.SurfaceTonal
                             }
                         val pillInk =
-                            when (entry.status) {
-                                ModelPackStatus.INSTALLED -> WordwayColors.PamGoodInk
-                                ModelPackStatus.FAILED -> WordwayColors.DangerInk
-                                else -> WordwayColors.ActionOrangeInk
+                            when (stage) {
+                                is PackStage.Installed -> WordwayColors.PamGoodInk
+                                is PackStage.Failed -> WordwayColors.DangerInk
+                                is PackStage.Downloading,
+                                is PackStage.Verifying,
+                                is PackStage.Paused,
+                                is PackStage.MirrorUnavailable,
+                                PackStage.NotDownloaded,
+                                -> WordwayColors.ActionOrangeInk
                             }
                         WordwayPillTag(
                             text = statusVi,
@@ -390,67 +363,61 @@ fun PacksAndSettingsScreen(
                         )
                     }
 
-                    if (entry.status == ModelPackStatus.DOWNLOADING || isVerifying) {
-                        val barFillColor =
-                            if (isVerifying) {
-                                WordwayColors.ActionGreenPrimary
-                            } else {
-                                WordwayColors.BrandTangerine
-                            }
-                        WordwayProgressBar(
-                            progress = progress,
-                            fillColor = barFillColor,
-                        )
-                        val telemetryText =
-                            if (isVerifying) {
-                                "Đang xác minh tệp tải về..."
-                            } else {
-                                "$percent% · ${formatMb(downloadedBytes)} / ${formatMb(totalBytes)} MB · " +
-                                    formatSpeed(metrics?.bytesPerSecond ?: 0L)
-                            }
-                        WordwayText(
-                            text = telemetryText,
-                            style = WordwayDesign.typography.labelChip,
-                            color = if (isVerifying) WordwayColors.PamGoodInk else WordwayColors.InkSecondary,
-                        )
-                    } else if (entry.status == ModelPackStatus.PAUSED) {
-                        WordwayProgressBar(
-                            progress = progress,
-                            fillColor = WordwayColors.BrandTangerine,
-                        )
-                        WordwayText(
-                            text = "$percent% · Đã lưu ${formatMb(downloadedBytes)} / ${formatMb(totalBytes)} MB",
-                            style = WordwayDesign.typography.labelChip,
-                            color = WordwayColors.InkSecondary,
-                        )
-                    }
-
-                    if (noticeReason != null) {
-                        val isErrorNotice = entry.status == ModelPackStatus.FAILED || metrics?.errorMessage != null
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (isErrorNotice) WordwayColors.DangerSoft else WordwayColors.SurfaceTonal,
-                                    ).border(
-                                        width = 1.dp,
-                                        color =
-                                            if (isErrorNotice) {
-                                                WordwayColors.DangerInk.copy(alpha = 0.25f)
-                                            } else {
-                                                WordwayColors.BorderTonal
-                                            },
-                                        shape = RoundedCornerShape(12.dp),
-                                    ).padding(horizontal = 12.dp, vertical = 8.dp),
-                        ) {
+                    when (stage) {
+                        is PackStage.Downloading -> {
+                            WordwayProgressBar(
+                                progress = item.progressFraction,
+                                fillColor = WordwayColors.BrandTangerine,
+                            )
+                            val etaText = item.etaSeconds?.let { " · còn ${formatEtaVi(it)}" }.orEmpty()
                             WordwayText(
-                                text = noticeReason,
-                                style = WordwayDesign.typography.bodySmall,
-                                color = if (isErrorNotice) WordwayColors.DangerInk else WordwayColors.ActionOrangeInk,
+                                text =
+                                    "${item.percent}% · ${formatMb(item.downloadedBytes)} / " +
+                                        "${formatMb(item.totalBytes)} MB · " +
+                                        "${formatSpeed(item.speedBytesPerSec)}$etaText",
+                                style = WordwayDesign.typography.labelChip,
+                                color = WordwayColors.InkSecondary,
                             )
                         }
+                        is PackStage.Verifying -> {
+                            WordwayProgressBar(
+                                progress = item.progressFraction,
+                                fillColor = WordwayColors.ActionGreenPrimary,
+                            )
+                            WordwayText(
+                                text = "Đang xác minh tệp tải về...",
+                                style = WordwayDesign.typography.labelChip,
+                                color = WordwayColors.PamGoodInk,
+                            )
+                        }
+                        is PackStage.Paused -> {
+                            WordwayProgressBar(
+                                progress = item.progressFraction,
+                                fillColor = WordwayColors.BrandTangerine,
+                            )
+                            WordwayText(
+                                text =
+                                    "${item.percent}% · Đã lưu ${formatMb(item.downloadedBytes)} / " +
+                                        "${formatMb(item.totalBytes)} MB",
+                                style = WordwayDesign.typography.labelChip,
+                                color = WordwayColors.InkSecondary,
+                            )
+                        }
+                        is PackStage.Failed -> {
+                            PackNoticeBox(
+                                text = item.errorMessageVi ?: stage.messageVi,
+                                isError = true,
+                            )
+                        }
+                        is PackStage.MirrorUnavailable -> {
+                            PackNoticeBox(
+                                text = stage.noticeVi,
+                                isError = false,
+                            )
+                        }
+                        is PackStage.Installed,
+                        PackStage.NotDownloaded,
+                        -> Unit
                     }
 
                     Row(
@@ -458,37 +425,32 @@ fun PacksAndSettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        when {
-                            entry.status == ModelPackStatus.DOWNLOADING || isVerifying -> {
+                        when (stage) {
+                            is PackStage.Downloading,
+                            is PackStage.Verifying,
+                            -> {
                                 WordwaySecondaryButton(
                                     text = "Tạm dừng",
                                     compact = true,
                                     modifier = Modifier.weight(1f),
-                                    onClick = { modelPackDownloader.pause(desc.id, core.modelPacks) },
+                                    onClick = { core.modelPacks.pauseDownload(desc.id) },
                                 )
                             }
-                            entry.status == ModelPackStatus.PAUSED -> {
+                            is PackStage.Paused -> {
                                 WordwayPrimaryButton(
                                     text = "Tiếp tục tải",
                                     tone = WordwayButtonTone.TANGERINE,
                                     compact = true,
                                     modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        modelPackDownloader.startOrResume(
-                                            descriptor = desc,
-                                            modelPacks = core.modelPacks,
-                                            freeStorageBytes = freeStorageBytesProvider(),
-                                            allowCellularDownload = allowCellularDownload,
-                                        )
-                                    },
+                                    onClick = { startPackDownload(desc.id) },
                                 )
                                 WordwayGhostButton(
                                     text = "Hủy & xóa tạm",
                                     isDanger = true,
-                                    onClick = { modelPackDownloader.removePack(desc, core.modelPacks) },
+                                    onClick = { removePack(desc.id) },
                                 )
                             }
-                            entry.status == ModelPackStatus.INSTALLED -> {
+                            is PackStage.Installed -> {
                                 FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -496,8 +458,7 @@ fun PacksAndSettingsScreen(
                                     itemVerticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (desc.tier == ModelPackTier.CORE_OFFLINE) {
-                                        val isActiveCore = activeCoreDescriptor?.id == desc.id
-                                        if (isActiveCore) {
+                                        if (item.isActiveCore) {
                                             WordwayPillTag(
                                                 text = "Đang dùng",
                                                 icon = WordwayIconGlyph.CHECK,
@@ -511,7 +472,7 @@ fun PacksAndSettingsScreen(
                                                 tone = WordwayButtonTone.SUCCESS,
                                                 compact = true,
                                                 onClick = {
-                                                    when (val res = core.modelPacks.selectActiveCorePack(desc.id)) {
+                                                    when (val res = core.modelPacks.activateCorePack(desc.id)) {
                                                         is CorePackActivationOutcome.Activated -> Unit
                                                         is CorePackActivationOutcome.Failed ->
                                                             onShowError(res.messageVi)
@@ -524,30 +485,33 @@ fun PacksAndSettingsScreen(
                                         text = "Gỡ gói",
                                         icon = WordwayIconGlyph.TRASH,
                                         isDanger = true,
-                                        onClick = { modelPackDownloader.removePack(desc, core.modelPacks) },
+                                        onClick = { removePack(desc.id) },
                                     )
                                 }
                             }
-                            else -> {
-                                val ctaLabel =
-                                    when {
-                                        entry.status == ModelPackStatus.FAILED -> "Thử tải lại"
-                                        allowCellularDownload -> "Tải xuống"
-                                        else -> "Tải qua Wi-Fi"
-                                    }
+                            is PackStage.Failed -> {
                                 WordwayPrimaryButton(
-                                    text = ctaLabel,
+                                    text = "Thử tải lại",
                                     tone = WordwayButtonTone.TANGERINE,
                                     compact = true,
                                     modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        modelPackDownloader.startOrResume(
-                                            descriptor = desc,
-                                            modelPacks = core.modelPacks,
-                                            freeStorageBytes = freeStorageBytesProvider(),
-                                            allowCellularDownload = allowCellularDownload,
-                                        )
-                                    },
+                                    onClick = { startPackDownload(desc.id) },
+                                )
+                            }
+                            is PackStage.MirrorUnavailable,
+                            PackStage.NotDownloaded,
+                            -> {
+                                WordwayPrimaryButton(
+                                    text =
+                                        if (modelPacksState.allowCellularDownload) {
+                                            "Tải xuống"
+                                        } else {
+                                            "Tải qua Wi-Fi"
+                                        },
+                                    tone = WordwayButtonTone.TANGERINE,
+                                    compact = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { startPackDownload(desc.id) },
                                 )
                             }
                         }
@@ -617,11 +581,20 @@ fun PacksAndSettingsScreen(
                                 color = WordwayColors.InkPrimary,
                             )
                         }
-                        benchmarkNotice?.let { notice ->
-                            WordwayNoticeBanner(text = notice)
+                        when (val bench = modelPacksState.benchmark) {
+                            BenchmarkUiState.Idle -> Unit
+                            is BenchmarkUiState.Running -> {
+                                WordwayNoticeBanner(text = "Đang đo tốc độ AI trên máy...")
+                            }
+                            is BenchmarkUiState.Completed -> {
+                                WordwayNoticeBanner(text = bench.summaryVi)
+                            }
+                            is BenchmarkUiState.Failed -> {
+                                WordwayNoticeBanner(text = bench.messageVi, isError = true)
+                            }
                         }
                         if (activeCoreDescriptor != null) {
-                            val isBenchRunning = benchmarkingPackId != null
+                            val isBenchRunning = modelPacksState.benchmark is BenchmarkUiState.Running
                             WordwaySecondaryButton(
                                 text =
                                     if (isBenchRunning) {
@@ -631,7 +604,17 @@ fun PacksAndSettingsScreen(
                                     },
                                 compact = true,
                                 enabled = !isBenchRunning,
-                                onClick = { triggerBenchmark(activeCoreDescriptor.id) },
+                                onClick = {
+                                    when (val res = core.modelPacks.runBenchmark(activeCoreDescriptor.id)) {
+                                        is BenchmarkTriggerOutcome.Started,
+                                        is BenchmarkTriggerOutcome.AlreadyRunning,
+                                        -> Unit
+                                        is BenchmarkTriggerOutcome.NotInstalled -> onShowError(res.messageVi)
+                                        BenchmarkTriggerOutcome.Unavailable ->
+                                            onShowError("Chức năng đo tốc độ chưa khả dụng trên thiết bị này.")
+                                        is BenchmarkTriggerOutcome.Failed -> onShowError(res.messageVi)
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -718,6 +701,11 @@ fun PacksAndSettingsScreen(
         }
     }
 
+    ModelPackPromptDialog(
+        prompt = modelPacksState.activePrompt,
+        onResolve = { choice -> core.modelPacks.resolvePrompt(choice) },
+    )
+
     if (showCloudConsentDialog) {
         WordwayDialog(
             title = "Bật xử lý AI đám mây?",
@@ -762,6 +750,95 @@ fun PacksAndSettingsScreen(
                     text = "Ảnh xóa ngay sau khi xử lý. Có thể tắt bất kỳ lúc nào.",
                     style = WordwayDesign.typography.labelChip,
                     color = WordwayColors.PamGoodInk,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PackNoticeBox(
+    text: String,
+    isError: Boolean,
+) {
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (isError) WordwayColors.DangerSoft else WordwayColors.SurfaceTonal)
+                .border(
+                    width = 1.dp,
+                    color =
+                        if (isError) {
+                            WordwayColors.DangerInk.copy(alpha = 0.25f)
+                        } else {
+                            WordwayColors.BorderTonal
+                        },
+                    shape = RoundedCornerShape(12.dp),
+                ).padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        WordwayText(
+            text = text,
+            style = WordwayDesign.typography.bodySmall,
+            color = if (isError) WordwayColors.DangerInk else WordwayColors.ActionOrangeInk,
+        )
+    }
+}
+
+@Composable
+internal fun ModelPackPromptDialog(
+    prompt: PackPrompt?,
+    onResolve: (PackPromptChoice) -> Unit,
+) {
+    when (prompt) {
+        null -> Unit
+        is PackPrompt.WifiRequired -> {
+            val remainingMb = formatMb(prompt.remainingBytes)
+            WordwayDialog(
+                title = "Chưa kết nối Wi-Fi",
+                onDismissRequest = { onResolve(PackPromptChoice.DISMISS) },
+                confirmText = "Tải bằng 4G/5G",
+                confirmTone = WordwayButtonTone.BURNT_ORANGE,
+                onConfirm = { onResolve(PackPromptChoice.ALLOW_CELLULAR_AND_RETRY) },
+                dismissText = "Để sau",
+                onDismissAction = { onResolve(PackPromptChoice.DISMISS) },
+                headerTint = WordwayColors.HeroPeachBg,
+            ) {
+                WordwayText(
+                    text = prompt.messageVi,
+                    style = WordwayDesign.typography.bodyMedium,
+                    color = WordwayColors.InkPrimary,
+                )
+                WordwayText(
+                    text = "Gói ${prompt.displayName} còn cần tải khoảng $remainingMb MB.",
+                    style = WordwayDesign.typography.bodySmall,
+                    color = WordwayColors.InkSecondary,
+                )
+            }
+        }
+        is PackPrompt.InsufficientStorage -> {
+            val requiredMb = formatMb(prompt.requiredBytes)
+            val availableMb = formatMb(prompt.availableBytes)
+            WordwayDialog(
+                title = "Bộ nhớ trống chưa đủ",
+                onDismissRequest = { onResolve(PackPromptChoice.DISMISS) },
+                confirmText = "Đã hiểu",
+                confirmTone = WordwayButtonTone.TANGERINE,
+                onConfirm = { onResolve(PackPromptChoice.DISMISS) },
+                dismissText = null,
+                onDismissAction = null,
+                headerTint = WordwayColors.HeroPeachBg,
+            ) {
+                WordwayText(
+                    text = prompt.messageVi,
+                    style = WordwayDesign.typography.bodyMedium,
+                    color = WordwayColors.InkPrimary,
+                )
+                WordwayText(
+                    text = "Gói ${prompt.displayName} cần $requiredMb MB, hiện thiết bị còn $availableMb MB trống.",
+                    style = WordwayDesign.typography.bodySmall,
+                    color = WordwayColors.InkSecondary,
                 )
             }
         }
@@ -818,3 +895,14 @@ private fun formatSpeed(bytesPerSecond: Long): String =
         else ->
             String.format(Locale.US, "%.0f KB/s", bytesPerSecond.toDouble() / 1024.0)
     }
+
+internal fun formatEtaVi(etaSeconds: Long): String {
+    val clamped = etaSeconds.coerceAtLeast(1L)
+    val minutes = clamped / 60L
+    val seconds = clamped % 60L
+    return when {
+        minutes >= 60L -> "${minutes / 60L}g ${minutes % 60L}p"
+        minutes > 0L -> "${minutes}p ${seconds}s"
+        else -> "${seconds}s"
+    }
+}

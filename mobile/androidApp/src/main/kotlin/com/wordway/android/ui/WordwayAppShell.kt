@@ -40,14 +40,12 @@ import androidx.core.view.WindowCompat
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
-import com.wordway.android.platform.AndroidModelPackDownloader
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.widget.WordwayMomentWidgetStore
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
-import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import com.wordway.shared.core.speech.TtsOrchestrator
 
 enum class WordwayNavTab(
@@ -78,12 +76,9 @@ fun WordwayAppShell(
     photoCompressor: AndroidPhotoCompressor,
     stickerProcessor: AndroidMagicTouchStickerProcessor,
     privacyBlurProcessor: AndroidPrivacyBlurProcessor,
-    modelPackDownloader: AndroidModelPackDownloader,
     selectedPhotoUri: String?,
     onSelectPhotoUri: (String?) -> Unit,
     onPickGalleryPhoto: () -> Unit,
-    freeStorageBytesProvider: () -> Long,
-    onRunModelBenchmark: suspend (packId: String) -> OfflineBenchmarkMetrics? = { null },
     requestedTab: WordwayNavTab? = null,
     onConsumedRequestedTab: () -> Unit = {},
     enableMoments: Boolean = true,
@@ -163,11 +158,8 @@ fun WordwayAppShell(
                             PacksAndSettingsScreen(
                                 core = core,
                                 ttsOrchestrator = ttsOrchestrator,
-                                modelPackDownloader = modelPackDownloader,
-                                freeStorageBytesProvider = freeStorageBytesProvider,
                                 isCloudConfigured = isCloudConfigured,
                                 showBackButton = true,
-                                onRunModelBenchmark = onRunModelBenchmark,
                                 onShowError = { shellErrorNotice = it },
                                 onNavigateBack = { showSettings = false },
                             )
@@ -242,8 +234,6 @@ fun WordwayAppShell(
                                         speechRecognizer = speechRecognizer,
                                         photoCompressor = photoCompressor,
                                         stickerProcessor = stickerProcessor,
-                                        modelPackDownloader = modelPackDownloader,
-                                        freeStorageBytesProvider = freeStorageBytesProvider,
                                         isCloudConfigured = isCloudConfigured,
                                         selectedPhotoUri = selectedPhotoUri,
                                         onSelectPhotoUri = onSelectPhotoUri,
@@ -276,11 +266,8 @@ fun WordwayAppShell(
                                         PacksAndSettingsScreen(
                                             core = core,
                                             ttsOrchestrator = ttsOrchestrator,
-                                            modelPackDownloader = modelPackDownloader,
-                                            freeStorageBytesProvider = freeStorageBytesProvider,
                                             isCloudConfigured = isCloudConfigured,
                                             showBackButton = false,
-                                            onRunModelBenchmark = onRunModelBenchmark,
                                             onShowError = { shellErrorNotice = it },
                                             onNavigateBack = { activeTab = WordwayNavTab.HOME },
                                         )
@@ -289,11 +276,8 @@ fun WordwayAppShell(
                                     PacksAndSettingsScreen(
                                         core = core,
                                         ttsOrchestrator = ttsOrchestrator,
-                                        modelPackDownloader = modelPackDownloader,
-                                        freeStorageBytesProvider = freeStorageBytesProvider,
                                         isCloudConfigured = isCloudConfigured,
                                         showBackButton = false,
-                                        onRunModelBenchmark = onRunModelBenchmark,
                                         onShowError = { shellErrorNotice = it },
                                         onNavigateBack = { activeTab = WordwayNavTab.HOME },
                                     )

@@ -2,6 +2,7 @@ package com.wordway.shared.core
 
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackDownloadSnapshot
+import com.wordway.shared.core.packs.PackPauseOutcome
 import com.wordway.shared.db.createInMemorySqlDriver
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -360,14 +361,14 @@ class ModelPackCatalogAndReconcileTest {
             assertIs<ModelPackMutationOutcome.Succeeded>(
                 core.modelPacks.updateDownloadProgress(jaDesc.id, 30_000_000L),
             )
-            assertIs<ModelPackMutationOutcome.Succeeded>(core.modelPacks.pauseDownload(jaDesc.id))
+            assertIs<PackPauseOutcome.Paused>(core.modelPacks.pauseDownload(jaDesc.id))
 
             // PAUSED pack whose .part file still exists with updated disk size -> stays PAUSED at disk size.
             assertIs<ModelPackMutationOutcome.Succeeded>(core.modelPacks.startDownload(koDesc.id, bigFreeSpace))
             assertIs<ModelPackMutationOutcome.Succeeded>(
                 core.modelPacks.updateDownloadProgress(koDesc.id, 15_000_000L),
             )
-            assertIs<ModelPackMutationOutcome.Succeeded>(core.modelPacks.pauseDownload(koDesc.id))
+            assertIs<PackPauseOutcome.Paused>(core.modelPacks.pauseDownload(koDesc.id))
 
             // FAILED pack whose .part file was deleted externally -> must reset to NOT_DOWNLOADED (0 bytes) and clear error.
             assertIs<ModelPackMutationOutcome.Succeeded>(core.modelPacks.startDownload(frDesc.id, bigFreeSpace))
