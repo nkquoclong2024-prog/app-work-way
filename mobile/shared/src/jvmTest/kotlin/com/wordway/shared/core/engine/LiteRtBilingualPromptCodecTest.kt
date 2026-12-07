@@ -50,7 +50,7 @@ class LiteRtBilingualPromptCodecTest {
         )
 
     @Test
-    fun buildAskPromptIsDeterministicAndIncludesLanguagesLevelPhotoScenarioAndBoundedFollowUpHistory() {
+    fun buildStreamingAskPromptIsDeterministicAndIncludesLanguagesLevelPhotoScenarioAndBoundedFollowUpHistory() {
         val history =
             listOf(
                 FollowUpTurn(questionText = "Turn 0 oldest question", responseSummary = "Oldest summary"),
@@ -73,28 +73,24 @@ class LiteRtBilingualPromptCodecTest {
                 followUpHistory = history,
             )
 
-        val prompt1 = LiteRtBilingualPromptCodec.buildAskPrompt(input)
-        val prompt2 = LiteRtBilingualPromptCodec.buildAskPrompt(input)
+        val prompt1 = LiteRtBilingualPromptCodec.buildStreamingAskPrompt(input)
+        val prompt2 = LiteRtBilingualPromptCodec.buildStreamingAskPrompt(input)
         assertEquals(prompt1, prompt2)
 
-        // Core bilingual & strict JSON contract instructions.
+        // Core bilingual & tagged streaming contract instructions.
         assertTrue(prompt1.contains("vi"))
         assertTrue(prompt1.contains("ja"))
         assertTrue(prompt1.contains("B1"))
-        assertTrue(prompt1.contains("segments"))
-        assertTrue(prompt1.contains("card_candidates"))
-        assertTrue(prompt1.contains("follow_up_suggestion"))
-        assertTrue(prompt1.contains("is_low_confidence"))
-        assertTrue(prompt1.contains("canonical_term"))
-        assertTrue(prompt1.contains("part_of_speech"))
-        assertTrue(prompt1.contains("difficulty"))
+        assertTrue(prompt1.contains("OBJ:"))
+        assertTrue(prompt1.contains("CARD:"))
+        assertTrue(prompt1.contains("NEXT:"))
+        assertTrue(prompt1.contains("LOW_CONFIDENCE:"))
 
-        // Incorporates question, photo indicator, scenario context, and BatterySaver brevity.
+        // Incorporates question, scenario context, and BatterySaver brevity.
         assertTrue(prompt1.contains("Món trà nóng này tiếng Nhật gọi là gì?"))
         assertTrue(prompt1.contains("order_restaurant"))
         assertTrue(prompt1.contains("Đặt món ăn tại nhà hàng"))
         assertTrue(prompt1.contains("BatterySaver"))
-        assertTrue(prompt1.contains("photo", ignoreCase = true))
 
         // Follow-up history is bounded to the most recent 3 turns (drops Turn 0).
         assertFalse(prompt1.contains("Turn 0 oldest question"))
@@ -429,7 +425,7 @@ class LiteRtBilingualPromptCodecTest {
                     object : OnDeviceInferencePort {
                         override fun streamInference(input: OnDeviceInferenceInput): Flow<EngineAskEvent> =
                             flow {
-                                capturedPrompt = LiteRtBilingualPromptCodec.buildAskPrompt(input)
+                                capturedPrompt = LiteRtBilingualPromptCodec.buildStreamingAskPrompt(input)
                                 val simulatedModelOutput =
                                     """
                                     ```json
@@ -522,9 +518,9 @@ class LiteRtBilingualPromptCodecTest {
         }
 
     @Test
-    fun buildAskPromptIncludesVisualInputOnlyForRealNonDemoPhotosWithoutScenario() {
+    fun buildStreamingAskPromptIncludesPhotoAttachmentOnlyForRealNonDemoPhotosWithoutScenario() {
         val realPhotoPrompt =
-            LiteRtBilingualPromptCodec.buildAskPrompt(
+            LiteRtBilingualPromptCodec.buildStreamingAskPrompt(
                 OnDeviceInferenceInput(
                     request =
                         sampleRequest(
@@ -536,12 +532,12 @@ class LiteRtBilingualPromptCodecTest {
                 ),
             )
         assertTrue(
-            realPhotoPrompt.contains("Visual input: photo attached"),
+            realPhotoPrompt.contains("Photo attached:"),
             "Real file:// photo without scenario must advertise attached visual input",
         )
 
         val demoPhotoPrompt =
-            LiteRtBilingualPromptCodec.buildAskPrompt(
+            LiteRtBilingualPromptCodec.buildStreamingAskPrompt(
                 OnDeviceInferenceInput(
                     request =
                         sampleRequest(
@@ -553,12 +549,12 @@ class LiteRtBilingualPromptCodecTest {
                 ),
             )
         assertFalse(
-            demoPhotoPrompt.contains("Visual input: photo attached"),
+            demoPhotoPrompt.contains("Photo attached:"),
             "demo:// placeholder URI must NOT claim a real photo is attached",
         )
 
         val scenarioPhotoPrompt =
-            LiteRtBilingualPromptCodec.buildAskPrompt(
+            LiteRtBilingualPromptCodec.buildStreamingAskPrompt(
                 OnDeviceInferenceInput(
                     request =
                         sampleRequest(
@@ -570,12 +566,12 @@ class LiteRtBilingualPromptCodecTest {
                 ),
             )
         assertFalse(
-            scenarioPhotoPrompt.contains("Visual input: photo attached"),
+            scenarioPhotoPrompt.contains("Photo attached:"),
             "Scenario turns must NOT claim a photo is attached",
         )
 
         val noPhotoPrompt =
-            LiteRtBilingualPromptCodec.buildAskPrompt(
+            LiteRtBilingualPromptCodec.buildStreamingAskPrompt(
                 OnDeviceInferenceInput(
                     request =
                         sampleRequest(
@@ -586,7 +582,7 @@ class LiteRtBilingualPromptCodecTest {
                     followUpHistory = emptyList(),
                 ),
             )
-        assertFalse(noPhotoPrompt.contains("Visual input: photo attached"))
+        assertFalse(noPhotoPrompt.contains("Photo attached:"))
     }
 
     @Test
@@ -633,18 +629,18 @@ class LiteRtBilingualPromptCodecTest {
     }
 
     @Test
-    fun buildAskPromptIncludesOneShotExampleAndParserPrefersPrimaryEnvelopeOverInnerSegment() {
+    fun buildStreamingAskPromptIncludesOneShotExampleAndParserPrefersPrimaryEnvelopeOverInnerSegment() {
         val req = sampleRequest(askId = "ask-m9-oneshot")
         val prompt =
-            LiteRtBilingualPromptCodec.buildAskPrompt(
+            LiteRtBilingualPromptCodec.buildStreamingAskPrompt(
                 OnDeviceInferenceInput(
                     request = req,
                     effectivePhotoUri = null,
                     followUpHistory = emptyList(),
                 ),
             )
-        assertTrue(prompt.contains("Example output:"))
-        assertTrue(prompt.contains("card_candidates"))
+        assertTrue(prompt.contains("Example:"))
+        assertTrue(prompt.contains("CARD:"))
 
         val withLeadingInnerSegment =
             """
@@ -683,13 +679,7 @@ class LiteRtBilingualPromptCodecTest {
             )
         assertTrue(prompt.contains("OBJ:"))
         assertTrue(prompt.contains("CARD:"))
-        assertTrue(
-            prompt.length <
-                LiteRtBilingualPromptCodec
-                    .buildAskPrompt(
-                        OnDeviceInferenceInput(req, "file:///photos/mug.jpg", emptyList()),
-                    ).length,
-        )
+        assertTrue(prompt.length < 1800)
 
         val parser = LiteRtBilingualPromptCodec.createStreamParser(req, "gemma-4-e2b-litert-lm")
         val chunks =

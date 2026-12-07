@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -17,7 +18,8 @@ import com.wordway.android.platform.AndroidBackendFactory
 import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidDeviceCapabilityProbe
 import com.wordway.android.platform.AndroidDeviceIdStore
-import com.wordway.android.platform.AndroidLiteRtInferencePort
+import com.wordway.android.platform.AndroidHttpTransport
+import com.wordway.android.platform.AndroidImageResizerAdapter
 import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
 import com.wordway.android.platform.AndroidModelPackBenchmarkAdapter
 import com.wordway.android.platform.AndroidModelPackStorageAdapter
@@ -39,6 +41,7 @@ import com.wordway.shared.core.WordwayEndpointConfig
 import com.wordway.shared.core.ask.ConnectivityPort
 import com.wordway.shared.core.createAndroidWordwayCore
 import com.wordway.shared.core.engine.CloudEngine
+import com.wordway.shared.core.engine.LiteRtOnDeviceInferencePort
 import com.wordway.shared.core.engine.LocalEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,12 +49,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import java.io.File
 
 class MainActivity : ComponentActivity() {
     private var core: WordwayCore? = null
     private var ttsAdapter: AndroidTextToSpeechAdapter? = null
-    private var liteRtInferencePort: AndroidLiteRtInferencePort? = null
+    private var liteRtInferencePort: LiteRtOnDeviceInferencePort? = null
     private var cameraController: AndroidCameraController? = null
     private var audioRecorder: AndroidAudioRecorder? = null
     private var speechRecognizer: AndroidSpeechRecognizerAdapter? = null
@@ -118,18 +120,24 @@ class MainActivity : ComponentActivity() {
         val storageAdapter = AndroidModelPackStorageAdapter(applicationContext)
 
         val inferencePort =
-            AndroidLiteRtInferencePort(
-                modelFileProvider = {
-                    core
-                        ?.modelPacks
-                        ?.activeInstalledCoreFilePath()
-                        ?.let(::File)
-                },
-                runtimeAdapter =
+            LiteRtOnDeviceInferencePort(
+                modelPathProvider = { core?.modelPacks?.activeInstalledCoreFilePath() },
+                nativeRuntime =
                     GoogleAiEdgeLiteRtAdapter(
                         cacheDirProvider = { applicationContext.cacheDir.absolutePath },
                     ),
+                imageResizer = AndroidImageResizerAdapter,
+                localMediaLoader = AndroidHttpTransport::readLocalUriBytes,
                 allowDemoFallback = false,
+                onRuntimeFallback = { err ->
+                    runCatching {
+                        Log.w(
+                            "WordwayLiteRt",
+                            "LiteRT fallback: ${err.javaClass.simpleName}: ${err.message}",
+                            err,
+                        )
+                    }
+                },
             )
         liteRtInferencePort = inferencePort
 
@@ -137,7 +145,7 @@ class MainActivity : ComponentActivity() {
             AndroidModelPackBenchmarkAdapter(
                 deviceProbe = probe,
                 benchmarkRunner = { modelFile, packId ->
-                    inferencePort.runBenchmark(modelFile = modelFile, packId = packId)
+                    inferencePort.runBenchmark(modelPath = modelFile.absolutePath, packId = packId)
                 },
             )
 

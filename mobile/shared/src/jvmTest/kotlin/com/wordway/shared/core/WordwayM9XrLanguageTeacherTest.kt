@@ -52,7 +52,7 @@ class WordwayM9XrLanguageTeacherTest {
         core2.close()
 
         val buddyPrompt =
-            LiteRtBilingualPromptCodec.buildAskPrompt(
+            LiteRtBilingualPromptCodec.buildStreamingAskPrompt(
                 OnDeviceInferenceInput(
                     request =
                         EngineAskRequest(
@@ -71,7 +71,7 @@ class WordwayM9XrLanguageTeacherTest {
                 ),
             )
         val coachPrompt =
-            LiteRtBilingualPromptCodec.buildAskPrompt(
+            LiteRtBilingualPromptCodec.buildStreamingAskPrompt(
                 OnDeviceInferenceInput(
                     request =
                         EngineAskRequest(
@@ -90,7 +90,7 @@ class WordwayM9XrLanguageTeacherTest {
                 ),
             )
         val travelerPrompt =
-            LiteRtBilingualPromptCodec.buildAskPrompt(
+            LiteRtBilingualPromptCodec.buildStreamingAskPrompt(
                 OnDeviceInferenceInput(
                     request =
                         EngineAskRequest(

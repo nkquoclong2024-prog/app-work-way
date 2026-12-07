@@ -31,8 +31,8 @@ data class LiteRtParsedAsk(
 )
 
 /**
- * Pure-Kotlin bilingual prompt builder and contract-validated JSON parser shared by both
- * Android (`AndroidLiteRtInferencePort`) and iOS (`IosLiteRtInferencePort`) LiteRT-LM adapters.
+ * Pure-Kotlin bilingual prompt builder and contract-validated parser shared identically across
+ * Android and iOS via [LiteRtOnDeviceInferencePort].
  */
 object LiteRtBilingualPromptCodec {
     const val DEFAULT_MODEL_VERSION = "gemma-4-e2b-litert-lm"
@@ -145,78 +145,6 @@ object LiteRtBilingualPromptCodec {
             request = request,
             modelVersion = modelVersion.trim().ifEmpty { DEFAULT_MODEL_VERSION },
         )
-
-    fun buildAskPrompt(input: OnDeviceInferenceInput): String {
-        val req = input.request
-        val nativeIso = req.nativeLanguage.isoCode
-        val targetIso = req.targetLanguage.isoCode
-        val nativeName = languageDisplayName(req.nativeLanguage)
-        val targetName = targetLanguageDisplayName(req.targetLanguage)
-        val phoneticGuide = phoneticHintFor(req.targetLanguage)
-        val brevityLine =
-            if (req.batterySaver) {
-                "BatterySaver is active: keep explanations concise (1-2 short sentences, max 1-2 card_candidates)."
-            } else {
-                "Keep explanations clear, natural, and learner-friendly for CEFR Level ${req.level.name}."
-            }
-
-        val lines = mutableListOf<String>()
-        lines.add(
-            "You are Wordway, an offline contextual bilingual language tutor for a $nativeName ($nativeIso) learner studying $targetName ($targetIso) at CEFR Level ${req.level.name}.",
-        )
-        lines.add(personaInstruction(req.persona))
-        lines.add(brevityLine)
-        lines.add(
-            "Return ONLY a single valid JSON object with NO markdown fences and NO extra commentary.",
-        )
-        lines.add(
-            """JSON schema: {"segments":[{"seq":0,"lang":"$nativeIso","text":"..."},{"seq":1,"lang":"$targetIso","text":"..."}],"follow_up_suggestion":"...","is_low_confidence":false,"confidence":0.9,"card_candidates":[{"term":"...","canonical_term":"...","part_of_speech":"noun|verb|adjective|adverb|phrase|interjection|preposition|conjunction|pronoun|numeral|other","sense":"...","phonetic":"$phoneticGuide","example":{"target":"...","native":"..."},"topic":"...","difficulty":"A1|A2|B1|B2|C1|C2","confidence":0.9}]}""",
-        )
-        lines.add(
-            """Example output: {"segments":[{"seq":0,"lang":"$nativeIso","text":"Trong tiếng Anh, cốc sứ có quai gọi là 'mug' (còn 'cup' là cốc nói chung)."},{"seq":1,"lang":"$targetIso","text":"coffee mug — I drink hot tea from a ceramic mug every morning."}],"follow_up_suggestion":"Bạn có muốn học thêm từ về đồ uống không?","is_low_confidence":false,"confidence":0.92,"card_candidates":[{"term":"mug","canonical_term":"mug","part_of_speech":"noun","sense":"cốc sứ có quai","phonetic":"/mʌɡ/","example":{"target":"I drink coffee from a ceramic mug.","native":"Tôi uống cà phê bằng cốc sứ có quai."},"topic":"Đồ dùng","difficulty":"A1","confidence":0.92}]}""",
-        )
-        lines.add(
-            "Rules: ANSWER the learner's question directly with real vocabulary right away (NEVER repeat the question or ask the user to confirm what they meant); put the $nativeName explanation in seq=0 and the key $targetName phrase + short example in seq=1; ALWAYS extract 1-3 card_candidates when the topic or object is identifiable (only set card_candidates=[] and is_low_confidence=true if the photo is completely unreadable); write sense and example.native in $nativeName; write term and example.target in $targetName; set canonical_term trimmed lowercase.",
-        )
-
-        val scenarioId = req.scenarioId?.trim()?.takeIf { it.isNotEmpty() }
-        if (scenarioId != null) {
-            val matchedScenario = findMatchingScenario(scenarioId)
-            if (matchedScenario != null) {
-                lines.add("Scenario ($scenarioId): ${matchedScenario.titleVi} — ${matchedScenario.objectiveVi}")
-            } else {
-                lines.add("Scenario: $scenarioId")
-            }
-        }
-
-        val effectivePhotoUri = input.effectivePhotoUri?.trim()
-        if (!effectivePhotoUri.isNullOrEmpty() &&
-            !effectivePhotoUri.startsWith("demo://", ignoreCase = true) &&
-            scenarioId == null
-        ) {
-            lines.add("Visual input: photo attached. Identify the primary object or text shown in the photo.")
-        }
-
-        val boundedHistory = input.followUpHistory.takeLast(MAX_FOLLOW_UP_HISTORY)
-        if (boundedHistory.isNotEmpty()) {
-            lines.add("Follow-up history (recent ${boundedHistory.size} turns):")
-            boundedHistory.forEachIndexed { idx, turn ->
-                val q = turn.questionText.trim().ifEmpty { "(audio)" }
-                val a = turn.responseSummary.trim().take(200)
-                lines.add("Turn ${idx + 1}: Q: $q | A: $a")
-            }
-        }
-
-        val question =
-            req.questionText?.trim()?.takeIf { it.isNotEmpty() }
-                ?: if (!req.audioUri.isNullOrBlank()) {
-                    "(listen to the attached learner spoken audio question and answer it directly)"
-                } else {
-                    "(spoken audio question)"
-                }
-        lines.add("Learner question: $question")
-        return lines.joinToString("\n")
-    }
 
     private fun personaInstruction(persona: Persona): String =
         when (persona) {

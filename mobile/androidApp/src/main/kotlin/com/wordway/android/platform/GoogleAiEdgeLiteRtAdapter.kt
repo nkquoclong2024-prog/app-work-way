@@ -14,30 +14,18 @@ import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
-import com.wordway.shared.core.engine.DemoOnDeviceInferencePort
-import com.wordway.shared.core.engine.EngineAskEvent
-import com.wordway.shared.core.engine.EngineFailure
-import com.wordway.shared.core.engine.LiteRtBilingualPromptCodec
-import com.wordway.shared.core.engine.OnDeviceInferenceInput
-import com.wordway.shared.core.engine.OnDeviceInferencePort
-import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
+import com.wordway.shared.core.engine.ImageResizerPort
+import com.wordway.shared.core.engine.LiteRtOnDeviceInferencePort
+import com.wordway.shared.core.engine.NativeBenchmarkSample
+import com.wordway.shared.core.engine.NativeLiteRtRuntimePort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -45,59 +33,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import com.google.ai.edge.litertlm.Engine as LiteRtEngine
-
-/**
- * Injectable native runtime seam wrapping Google AI Edge LiteRT-LM (`com.google.ai.edge.litertlm`)
- * so JVM unit tests can exercise full orchestration, cancellation, and error fallback without
- * loading Android `.so` JNI binaries.
- */
-interface LiteRtRuntimeAdapter : AutoCloseable {
-    suspend fun generate(
-        modelFile: File,
-        prompt: String,
-        photoBytes: ByteArray?,
-        askId: String,
-        audioBytes: ByteArray? = null,
-    ): String
-
-    suspend fun generateStreaming(
-        modelFile: File,
-        prompt: String,
-        photoBytes: ByteArray?,
-        askId: String,
-        audioBytes: ByteArray? = null,
-        onChunk: (String) -> Unit,
-    ): String =
-        generate(
-            modelFile = modelFile,
-            prompt = prompt,
-            photoBytes = photoBytes,
-            askId = askId,
-            audioBytes = audioBytes,
-        ).also { fullOutput ->
-            if (fullOutput.isNotEmpty()) {
-                onChunk(fullOutput)
-            }
-        }
-
-    suspend fun prewarm(modelFile: File) = Unit
-
-    suspend fun runBenchmark(
-        modelFile: File,
-        packId: String,
-    ): OfflineBenchmarkMetrics =
-        throw UnsupportedOperationException("Benchmark not supported by ${this::class.simpleName}")
-
-    fun cancel(askId: String)
-
-    /**
-     * Evicts any cached native engine state after a runtime failure while keeping the adapter
-     * open for subsequent Asks. Defaults to [close] for simple test doubles.
-     */
-    fun reset() = close()
-
-    override fun close()
-}
 
 internal data class LiteRtNativeBenchmarkSnapshot(
     val initTimeSec: Double,
@@ -229,12 +164,15 @@ private class EngineSlot(
 )
 
 /**
- * Real Google AI Edge LiteRT-LM 0.20.1 runtime adapter for Gemma 4 E2B multimodal inference.
+ * Thin Android [NativeLiteRtRuntimePort] wrapping Google AI Edge LiteRT-LM 0.20.1 for Gemma 4 E2B
+ * multimodal inference behind KMP [LiteRtOnDeviceInferencePort].
  *
  * - Caches the initialized [LiteRtEngine] per on-disk model file signature to avoid reloading
  *   ~2.5 GB weights across consecutive Asks.
  * - Prefers [Backend.GPU] for text + vision acceleration and retries with [Backend.CPU] when
  *   GPU delegates are unavailable on mid-range SoCs or emulators.
+ * - Automatically evicts the cached engine slot on non-cancellation inference errors while keeping
+ *   the adapter open for subsequent Asks.
  * - Non-blocking [close] safe for `MainActivity.onDestroy()`: marks `closed = true`, dispatches
  *   `cancelProcess()` onto [closeDispatcher], and defers native `engine.close()` until all
  *   in-flight `createConversation()` / `sendMessageAsync()` leases drain to zero (preventing
@@ -249,7 +187,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
     private val closeDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val diagnosticLogger: (String, Throwable?) -> Unit = DEFAULT_DIAGNOSTIC_LOGGER,
     private val engineInitializer: ((modelPath: String, cacheDir: String?) -> LiteRtNativeEngine)? = null,
-) : LiteRtRuntimeAdapter {
+) : NativeLiteRtRuntimePort {
     constructor(
         cacheDirProvider: () -> String? = { null },
         topK: Int = DEFAULT_TOP_K,
@@ -289,37 +227,128 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         CPU_VISION_ONLY,
     }
 
-    override suspend fun generate(
-        modelFile: File,
-        prompt: String,
-        photoBytes: ByteArray?,
-        askId: String,
-        audioBytes: ByteArray?,
-    ): String =
-        generateStreaming(
-            modelFile = modelFile,
-            prompt = prompt,
-            photoBytes = photoBytes,
-            askId = askId,
-            audioBytes = audioBytes,
-            onChunk = {},
-        )
+    override suspend fun prewarm(modelPath: String) {
+        val prewarmId = "prewarm-${System.currentTimeMillis()}"
+        runCatching {
+            val slot = acquireEngineLease(modelFile = File(modelPath), askId = prewarmId)
+            releaseEngineLease(slot)
+        }
+    }
 
     override suspend fun generateStreaming(
-        modelFile: File,
+        modelPath: String,
         prompt: String,
         photoBytes: ByteArray?,
-        askId: String,
         audioBytes: ByteArray?,
+        askId: String,
         onChunk: (String) -> Unit,
-    ): String {
+    ): String =
+        withConversation(modelPath = modelPath, askId = askId) { conversation ->
+            collectConversationResponse(
+                conversation = conversation,
+                prompt = prompt,
+                photoBytes = photoBytes,
+                audioBytes = audioBytes,
+                askId = askId,
+                onChunk = onChunk,
+            )
+        }
+
+    override suspend fun runBenchmark(
+        modelPath: String,
+        prompt: String,
+        askId: String,
+    ): NativeBenchmarkSample =
+        withConversation(modelPath = modelPath, askId = askId) { conversation ->
+            val promptStartMs = System.currentTimeMillis()
+            val output =
+                collectConversationResponse(
+                    conversation = conversation,
+                    prompt = prompt,
+                    photoBytes = null,
+                    audioBytes = null,
+                    askId = askId,
+                )
+            val promptEndMs = System.currentTimeMillis()
+            val snap = conversation.benchmarkSnapshot()
+            val initMs =
+                snap
+                    ?.initTimeSec
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.let { (it * 1000.0).toLong() }
+            val ttftMs =
+                snap
+                    ?.ttftSec
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.let { (it * 1000.0).toLong() }
+            val prefillTps = snap?.prefillTokensPerSec?.takeIf { it.isFinite() && it > 0.0 }
+            val decodeTps = snap?.decodeTokensPerSec?.takeIf { it.isFinite() && it > 0.0 }
+            NativeBenchmarkSample(
+                outputText = output,
+                wallElapsedMs = (promptEndMs - promptStartMs).coerceAtLeast(1L),
+                ramUsedMb = readProcessRssMb(),
+                initTimeMs = initMs,
+                ttftMs = ttftMs,
+                prefillTokensPerSec = prefillTps,
+                decodeTokensPerSec = decodeTps,
+            )
+        }
+
+    override fun cancel(askId: String) {
+        cancelledAskIds.add(askId)
+        val conversation =
+            synchronized(stateLock) {
+                activeConversations[askId]
+            }
+        if (conversation != null) {
+            closeScope.launch {
+                runCatching { conversation.cancelProcess() }
+            }
+        }
+    }
+
+    override fun close() {
+        val conversationsToCancel: List<LiteRtNativeConversation>
+        val engineToCloseImmediately: LiteRtNativeEngine?
+        synchronized(stateLock) {
+            closed = true
+            pendingClose = true
+            conversationsToCancel = activeConversations.values.toList()
+            val slot = currentSlot
+            currentSlot = null
+            if (slot != null) {
+                slot.pendingClose = true
+                engineToCloseImmediately = if (slot.inFlightCount == 0) slot.engine else null
+            } else {
+                engineToCloseImmediately = null
+            }
+        }
+
+        if (conversationsToCancel.isNotEmpty() || engineToCloseImmediately != null) {
+            closeScope.launch {
+                conversationsToCancel.forEach { conversation ->
+                    runCatching { conversation.cancelProcess() }
+                }
+                if (engineToCloseImmediately != null) {
+                    runCatching { engineToCloseImmediately.close() }
+                }
+            }
+        }
+    }
+
+    private suspend fun <T> withConversation(
+        modelPath: String,
+        askId: String,
+        block: suspend (LiteRtNativeConversation) -> T,
+    ): T {
         if (askId in cancelledAskIds) {
             cancelledAskIds.remove(askId)
             throw CancellationException("LiteRT Ask $askId cancelled before inference")
         }
 
-        val slot = acquireEngineLease(modelFile = modelFile, askId = askId)
+        val slot = acquireEngineLease(modelFile = File(modelPath), askId = askId)
         var conversation: LiteRtNativeConversation? = null
+        var shouldEvictOnError = false
         try {
             if (askId in cancelledAskIds) {
                 throw CancellationException("LiteRT Ask $askId cancelled before conversation")
@@ -350,14 +379,12 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 AbortReason.NONE -> Unit
             }
 
-            return collectConversationResponse(
-                conversation = conversation,
-                prompt = prompt,
-                photoBytes = photoBytes,
-                audioBytes = audioBytes,
-                askId = askId,
-                onChunk = onChunk,
-            )
+            return block(conversation)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Throwable) {
+            shouldEvictOnError = askId !in cancelledAskIds && !closed
+            throw err
         } finally {
             if (conversation != null) {
                 synchronized(stateLock) {
@@ -368,127 +395,25 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 runCatching { conversation.close() }
             }
             cancelledAskIds.remove(askId)
-            releaseEngineLease(slot)
-        }
-    }
-
-    override suspend fun prewarm(modelFile: File) {
-        val prewarmId = "prewarm-${System.currentTimeMillis()}"
-        runCatching {
-            val slot = acquireEngineLease(modelFile = modelFile, askId = prewarmId)
-            releaseEngineLease(slot)
-        }
-    }
-
-    override suspend fun runBenchmark(
-        modelFile: File,
-        packId: String,
-    ): OfflineBenchmarkMetrics {
-        val askId = "benchmark-$packId-${System.currentTimeMillis()}"
-        val startWallMs = System.currentTimeMillis()
-        val slot = acquireEngineLease(modelFile = modelFile, askId = askId)
-        val afterInitMs = System.currentTimeMillis()
-        var conversation: LiteRtNativeConversation? = null
-        try {
-            conversation = slot.engine.createConversation()
-            val promptStartMs = System.currentTimeMillis()
-            val output =
-                collectConversationResponse(
-                    conversation = conversation,
-                    prompt = "Translate 'cốc cà phê' into English in one short sentence.",
-                    photoBytes = null,
-                    audioBytes = null,
-                    askId = askId,
-                )
-            val promptEndMs = System.currentTimeMillis()
-            val snap = conversation.benchmarkSnapshot()
-            val initMs =
-                snap?.initTimeSec?.takeIf { it.isFinite() && it > 0.0 }?.let { (it * 1000.0).toLong() }
-                    ?: (afterInitMs - startWallMs).coerceAtLeast(1L)
-            val ttftMs =
-                snap?.ttftSec?.takeIf { it.isFinite() && it > 0.0 }?.let { (it * 1000.0).toLong() }
-                    ?: (promptEndMs - promptStartMs).coerceAtLeast(1L)
-            val elapsedSec = ((promptEndMs - promptStartMs).coerceAtLeast(1L)) / 1000.0
-            val estimatedTokens = (output.trim().length / 4.0).coerceAtLeast(4.0)
-            val prefillTps =
-                snap?.prefillTokensPerSec?.takeIf { it.isFinite() && it > 0.0 }
-                    ?: (16.0 / elapsedSec)
-            val decodeTps =
-                snap?.decodeTokensPerSec?.takeIf { it.isFinite() && it > 0.0 }
-                    ?: (estimatedTokens / elapsedSec)
-            val usedRamMb = readProcessRssMb()
-            return OfflineBenchmarkMetrics(
-                packId = packId,
-                initTimeMs = initMs,
-                ttftMs = ttftMs,
-                prefillTokensPerSec = prefillTps,
-                decodeTokensPerSec = decodeTps,
-                ramUsedMb = usedRamMb,
-                recordedAtUtcMs = System.currentTimeMillis(),
-            )
-        } finally {
-            if (conversation != null) {
-                runCatching { conversation.close() }
+            if (shouldEvictOnError) {
+                evictEngineSlot(slot)
             }
             releaseEngineLease(slot)
         }
     }
 
-    override fun cancel(askId: String) {
-        cancelledAskIds.add(askId)
-        val conversation =
-            synchronized(stateLock) {
-                activeConversations[askId]
-            }
-        if (conversation != null) {
-            closeScope.launch {
-                runCatching { conversation.cancelProcess() }
-            }
-        }
-    }
-
-    override fun reset() {
+    private fun evictEngineSlot(failedSlot: EngineSlot) {
         val conversationsToCancel: List<LiteRtNativeConversation>
         val engineToCloseImmediately: LiteRtNativeEngine?
         synchronized(stateLock) {
-            conversationsToCancel = activeConversations.values.toList()
-            val slot = currentSlot
-            currentSlot = null
-            if (slot != null) {
-                slot.pendingClose = true
-                engineToCloseImmediately = if (slot.inFlightCount == 0) slot.engine else null
+            failedSlot.pendingClose = true
+            if (currentSlot === failedSlot) {
+                currentSlot = null
+                conversationsToCancel = activeConversations.values.toList()
             } else {
-                engineToCloseImmediately = null
+                conversationsToCancel = emptyList()
             }
-        }
-
-        if (conversationsToCancel.isNotEmpty() || engineToCloseImmediately != null) {
-            closeScope.launch {
-                conversationsToCancel.forEach { conversation ->
-                    runCatching { conversation.cancelProcess() }
-                }
-                if (engineToCloseImmediately != null) {
-                    runCatching { engineToCloseImmediately.close() }
-                }
-            }
-        }
-    }
-
-    override fun close() {
-        val conversationsToCancel: List<LiteRtNativeConversation>
-        val engineToCloseImmediately: LiteRtNativeEngine?
-        synchronized(stateLock) {
-            closed = true
-            pendingClose = true
-            conversationsToCancel = activeConversations.values.toList()
-            val slot = currentSlot
-            currentSlot = null
-            if (slot != null) {
-                slot.pendingClose = true
-                engineToCloseImmediately = if (slot.inFlightCount == 0) slot.engine else null
-            } else {
-                engineToCloseImmediately = null
-            }
+            engineToCloseImmediately = if (failedSlot.inFlightCount == 0) failedSlot.engine else null
         }
 
         if (conversationsToCancel.isNotEmpty() || engineToCloseImmediately != null) {
@@ -708,7 +633,8 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
             val err = attempt.exceptionOrNull()
             lastError = err
             diagnosticLogger(
-                "LiteRT $strategy backend init unavailable (${err?.javaClass?.simpleName}: ${err?.message}); trying next fallback.",
+                "LiteRT $strategy backend init unavailable " +
+                    "(${err?.javaClass?.simpleName}: ${err?.message}); trying next fallback.",
                 err,
             )
         }
@@ -839,354 +765,61 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
 }
 
 /**
- * Android on-device inference port backed by LiteRT-LM 0.20.1 (`gemma-4-E2B-it.litertlm`)
- * with smooth fallback to [DemoOnDeviceInferencePort] whenever the core pack is not installed
- * or the native runtime cannot initialize on low-RAM / emulator devices.
+ * Android `BitmapFactory`-backed [ImageResizerPort] that downscales oversized images and transcodes
+ * non-native formats (such as WebP/HEIF) to JPEG for LiteRT-LM's `stb_image_preprocessor`.
  */
-class AndroidLiteRtInferencePort(
-    private val modelFileProvider: () -> File?,
-    private val runtimeAdapter: LiteRtRuntimeAdapter,
-    private val fallbackPort: OnDeviceInferencePort = DemoOnDeviceInferencePort(),
-    private val allowDemoFallback: Boolean = true,
-    private val photoBytesLoader: (String) -> ByteArray? = AndroidHttpTransport::readLocalUriBytes,
-    private val photoNormalizer: (ByteArray) -> ByteArray? = ::transcodeNonNativeImageToJpeg,
-    private val modelVersion: String = DEFAULT_MODEL_VERSION,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val onRuntimeFallback: (Throwable) -> Unit = { err ->
-        runCatching {
-            Log.w(TAG, "LiteRT-LM inference fallback triggered: ${err.javaClass.simpleName}: ${err.message}", err)
+object AndroidImageResizerAdapter : ImageResizerPort {
+    override fun resizeToJpeg(
+        rawBytes: ByteArray,
+        maxLongEdgePx: Int,
+        jpegQuality: Int,
+    ): ByteArray? {
+        if (rawBytes.isEmpty() || maxLongEdgePx <= 0) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        // Fast-path: if already JPEG/PNG/BMP and <= maxLongEdgePx on long edge, pass raw bytes without re-encoding
+        if (LiteRtOnDeviceInferencePort.isSupportedLiteRtImageBytes(rawBytes) &&
+            maxOf(bounds.outWidth, bounds.outHeight) <= maxLongEdgePx
+        ) {
+            return rawBytes
         }
-    },
-) : OnDeviceInferencePort,
-    AutoCloseable {
-    private val cancelledAskIds = ConcurrentHashMap.newKeySet<String>()
-    private val activeJobs = ConcurrentHashMap<String, Job>()
-    private val closed = AtomicBoolean(false)
 
-    private val _runtimeFallbackNotice = MutableStateFlow<String?>(null)
-    val runtimeFallbackNotice: StateFlow<String?> = _runtimeFallbackNotice.asStateFlow()
-
-    fun dismissRuntimeFallbackNotice() {
-        _runtimeFallbackNotice.value = null
-    }
-
-    override fun streamInference(input: OnDeviceInferenceInput): Flow<EngineAskEvent> =
-        channelFlow {
-            val req = input.request
-            try {
-                if (req.askId in cancelledAskIds || closed.get()) {
-                    send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                    return@channelFlow
-                }
-
-                val modelFile =
-                    runCatching { modelFileProvider() }
-                        .getOrNull()
-                        ?.takeIf { it.isFile && it.canRead() && it.length() > 0L }
-                if (modelFile == null) {
-                    if (allowDemoFallback) {
-                        fallbackPort.streamInference(input).collect { send(it) }
-                    } else {
-                        send(
-                            EngineAskEvent.Failed(
-                                askId = req.askId,
-                                idempotencyKey = req.idempotencyKey,
-                                failure =
-                                    EngineFailure.ModelUnavailable(
-                                        "Chưa tải mô hình ngoại tuyến Gemma 4. Hãy tải gói mô hình để hỏi ngoại tuyến.",
-                                    ),
-                            ),
-                        )
-                    }
-                    return@channelFlow
-                }
-
-                val prompt = LiteRtBilingualPromptCodec.buildStreamingAskPrompt(input)
-                val photoBytes =
-                    withContext(ioDispatcher) {
-                        loadPhotoBytesIfApplicable(input)
-                    }
-                val audioBytes =
-                    withContext(ioDispatcher) {
-                        loadAudioBytesFallbackIfApplicable(input)
-                    }
-
-                if (req.askId in cancelledAskIds || closed.get()) {
-                    send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                    return@channelFlow
-                }
-
-                val parser =
-                    LiteRtBilingualPromptCodec.createStreamParser(
-                        request = req,
-                        modelVersion = modelVersion,
+        val decodeOpts =
+            BitmapFactory.Options().apply {
+                inSampleSize =
+                    AndroidPhotoCompressor.computeInSampleSize(
+                        width = bounds.outWidth,
+                        height = bounds.outHeight,
+                        maxLongEdgePx = maxLongEdgePx,
                     )
-                val parserLock = Any()
-                val streamedAnyChunk = AtomicBoolean(false)
-
-                val rawOutput =
-                    try {
-                        val childJob = SupervisorJob(currentCoroutineContext()[Job])
-                        activeJobs[req.askId] = childJob
-                        if (req.askId in cancelledAskIds || closed.get()) {
-                            childJob.cancel()
-                            send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                            return@channelFlow
-                        }
-                        try {
-                            withContext(ioDispatcher + childJob) {
-                                runtimeAdapter.generateStreaming(
-                                    modelFile = modelFile,
-                                    prompt = prompt,
-                                    photoBytes = photoBytes,
-                                    askId = req.askId,
-                                    audioBytes = audioBytes,
-                                    onChunk = { chunk ->
-                                        if (chunk.isEmpty() || req.askId in cancelledAskIds || closed.get()) {
-                                            return@generateStreaming
-                                        }
-                                        streamedAnyChunk.set(true)
-                                        val liveEvents = synchronized(parserLock) { parser.pushChunk(chunk) }
-                                        liveEvents.forEach { ev -> trySend(ev) }
-                                    },
-                                )
-                            }
-                        } finally {
-                            activeJobs.remove(req.askId, childJob)
-                            childJob.complete()
-                        }
-                    } catch (cancelled: CancellationException) {
-                        if ((req.askId in cancelledAskIds || closed.get()) && currentCoroutineContext().isActive) {
-                            send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                            return@channelFlow
-                        }
-                        throw cancelled
-                    } catch (err: Throwable) {
-                        if ((req.askId in cancelledAskIds || closed.get()) && currentCoroutineContext().isActive) {
-                            send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                            return@channelFlow
-                        }
-                        val noticeVi = describeRuntimeFallbackNoticeVi(err)
-                        runCatching { runtimeAdapter.reset() }
-                        onRuntimeFallback(err)
-                        if (allowDemoFallback) {
-                            _runtimeFallbackNotice.value = noticeVi
-                            send(
-                                EngineAskEvent.RuntimeFallback(
-                                    askId = req.askId,
-                                    reason = err::class.simpleName ?: "RuntimeError",
-                                    noticeVi = noticeVi,
-                                ),
-                            )
-                            fallbackPort.streamInference(input).collect { send(it) }
-                        } else {
-                            send(
-                                EngineAskEvent.Failed(
-                                    askId = req.askId,
-                                    idempotencyKey = req.idempotencyKey,
-                                    failure = EngineFailure.InvalidRequest(noticeVi),
-                                ),
-                            )
-                        }
-                        return@channelFlow
-                    }
-
-                if (req.askId in cancelledAskIds || closed.get()) {
-                    send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                    return@channelFlow
+            }
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
+        val target =
+            AndroidPhotoCompressor.computeTargetDimensions(
+                width = decoded.width,
+                height = decoded.height,
+                maxLongEdgePx = maxLongEdgePx,
+            )
+        val scaled =
+            if (target.width != decoded.width || target.height != decoded.height) {
+                Bitmap.createScaledBitmap(decoded, target.width, target.height, true).also {
+                    if (it != decoded) decoded.recycle()
                 }
-
-                _runtimeFallbackNotice.value = null
-                val finalEvents =
-                    synchronized(parserLock) {
-                        val trailing = mutableListOf<EngineAskEvent>()
-                        if (!streamedAnyChunk.get() && rawOutput.isNotEmpty()) {
-                            trailing.addAll(parser.pushChunk(rawOutput))
-                        }
-                        trailing.addAll(parser.finish())
-                        trailing
-                    }
-                for (event in finalEvents) {
-                    if (req.askId in cancelledAskIds || closed.get()) {
-                        send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
-                        return@channelFlow
-                    }
-                    send(event)
-                }
-            } finally {
-                cancelledAskIds.remove(req.askId)
+            } else {
+                decoded
             }
-        }
-
-    suspend fun prewarmIfReady() {
-        if (closed.get()) return
-        val modelFile =
-            runCatching { modelFileProvider() }
-                .getOrNull()
-                ?.takeIf { it.isFile && it.canRead() && it.length() > 0L }
-                ?: return
-        withContext(ioDispatcher) {
-            if (!closed.get()) {
-                runtimeAdapter.prewarm(modelFile)
+        val quality = jpegQuality.coerceIn(1, 100)
+        return try {
+            val out = ByteArrayOutputStream()
+            if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                null
+            } else {
+                out.toByteArray().takeIf { it.isNotEmpty() }
             }
-        }
-    }
-
-    override suspend fun cancel(askId: String) {
-        cancelledAskIds.add(askId)
-        activeJobs[askId]?.cancel()
-        runtimeAdapter.cancel(askId)
-        fallbackPort.cancel(askId)
-    }
-
-    override fun close() {
-        closed.set(true)
-        val jobs = activeJobs.values.toList()
-        activeJobs.clear()
-        jobs.forEach { it.cancel() }
-        runCatching { runtimeAdapter.close() }
-    }
-
-    suspend fun runBenchmark(
-        modelFile: File,
-        packId: String,
-    ): OfflineBenchmarkMetrics =
-        withContext(ioDispatcher) {
-            runtimeAdapter.runBenchmark(modelFile = modelFile, packId = packId)
-        }
-
-    private fun loadPhotoBytesIfApplicable(input: OnDeviceInferenceInput): ByteArray? {
-        if (!input.request.scenarioId.isNullOrBlank()) return null
-        val uri = input.effectivePhotoUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        if (uri.startsWith("demo://", ignoreCase = true)) return null
-        val raw =
-            runCatching { photoBytesLoader(uri) }
-                .getOrNull()
-                ?.takeIf { it.isNotEmpty() }
-                ?: return null
-        // Always downscale oversized JPEGs/PNGs (and transcode WebP/HEIF) to ~448px (384px under
-        // BatterySaver) in-memory for fast Gemma 4 vision prefill while preserving full-res Card photos on disk.
-        val normalized =
-            runCatching { photoNormalizer(raw) }
-                .getOrNull()
-                ?.takeIf { it.isNotEmpty() && isSupportedLiteRtImageBytes(it) }
-        if (normalized != null) {
-            return normalized
-        }
-        return raw.takeIf { isSupportedLiteRtImageBytes(it) }
-    }
-
-    /**
-     * ADR-0007 multimodal fallback: forwards recorded WAV audio bytes directly to Gemma 4 only
-     * when OS on-device ASR did not produce a non-blank text transcript.
-     */
-    private fun loadAudioBytesFallbackIfApplicable(input: OnDeviceInferenceInput): ByteArray? {
-        if (!input.request.questionText.isNullOrBlank()) return null
-        val audioUri =
-            input.request.audioUri
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() } ?: return null
-        if (audioUri.startsWith("demo://", ignoreCase = true)) return null
-        return runCatching { photoBytesLoader(audioUri) }
-            .getOrNull()
-            ?.takeIf { it.isNotEmpty() }
-    }
-
-    companion object {
-        private const val TAG = "WordwayLiteRtPort"
-        internal const val LITERT_VISION_MAX_LONG_EDGE_PX = 448
-        private const val LITERT_VISION_JPEG_QUALITY = 80
-        const val DEFAULT_MODEL_VERSION = LiteRtBilingualPromptCodec.DEFAULT_MODEL_VERSION
-        const val OOM_FALLBACK_NOTICE_VI =
-            "RAM thiết bị chưa đủ cho Gemma 4 — đang dùng bản mẫu ngoại tuyến"
-        const val RUNTIME_UNAVAILABLE_FALLBACK_NOTICE_VI =
-            "Không thể khởi chạy Gemma 4 trên máy — đang dùng bản mẫu ngoại tuyến"
-
-        internal fun describeRuntimeFallbackNoticeVi(err: Throwable): String =
-            when (err) {
-                is OutOfMemoryError -> OOM_FALLBACK_NOTICE_VI
-                else -> RUNTIME_UNAVAILABLE_FALLBACK_NOTICE_VI
-            }
-
-        /**
-         * LiteRT-LM's native `stb_image_preprocessor` decodes JPEG, PNG, and BMP only (NOT WebP/HEIF).
-         */
-        internal fun isSupportedLiteRtImageBytes(bytes: ByteArray): Boolean {
-            if (bytes.size >= 3 &&
-                bytes[0] == 0xFF.toByte() &&
-                bytes[1] == 0xD8.toByte() &&
-                bytes[2] == 0xFF.toByte()
-            ) {
-                return true
-            }
-            if (bytes.size >= 8 &&
-                bytes[0] == 0x89.toByte() &&
-                bytes[1] == 0x50.toByte() &&
-                bytes[2] == 0x4E.toByte() &&
-                bytes[3] == 0x47.toByte() &&
-                bytes[4] == 0x0D.toByte() &&
-                bytes[5] == 0x0A.toByte() &&
-                bytes[6] == 0x1A.toByte() &&
-                bytes[7] == 0x0A.toByte()
-            ) {
-                return true
-            }
-            if (bytes.size >= 2 &&
-                bytes[0] == 0x42.toByte() &&
-                bytes[1] == 0x4D.toByte()
-            ) {
-                return true
-            }
-            return false
-        }
-
-        internal fun transcodeNonNativeImageToJpeg(rawBytes: ByteArray): ByteArray? {
-            if (rawBytes.isEmpty()) return null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-            // Fast-path: if already JPEG/PNG/BMP and <= 448px on long edge, pass raw bytes without re-encoding
-            if (isSupportedLiteRtImageBytes(rawBytes) &&
-                maxOf(bounds.outWidth, bounds.outHeight) <= LITERT_VISION_MAX_LONG_EDGE_PX
-            ) {
-                return rawBytes
-            }
-
-            val decodeOpts =
-                BitmapFactory.Options().apply {
-                    inSampleSize =
-                        AndroidPhotoCompressor.computeInSampleSize(
-                            width = bounds.outWidth,
-                            height = bounds.outHeight,
-                            maxLongEdgePx = LITERT_VISION_MAX_LONG_EDGE_PX,
-                        )
-                }
-            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
-            val target =
-                AndroidPhotoCompressor.computeTargetDimensions(
-                    width = decoded.width,
-                    height = decoded.height,
-                    maxLongEdgePx = LITERT_VISION_MAX_LONG_EDGE_PX,
-                )
-            val scaled =
-                if (target.width != decoded.width || target.height != decoded.height) {
-                    Bitmap.createScaledBitmap(decoded, target.width, target.height, true).also {
-                        if (it != decoded) decoded.recycle()
-                    }
-                } else {
-                    decoded
-                }
-            return try {
-                val out = ByteArrayOutputStream()
-                if (!scaled.compress(Bitmap.CompressFormat.JPEG, LITERT_VISION_JPEG_QUALITY, out)) {
-                    null
-                } else {
-                    out.toByteArray().takeIf { it.isNotEmpty() }
-                }
-            } finally {
-                scaled.recycle()
-            }
+        } finally {
+            scaled.recycle()
         }
     }
 }

@@ -12,12 +12,13 @@ final class WordwayStore {
     private let backendHandle: WordwayIosBackendHandle
     private let httpTransport: IosHttpTransport
     private let attestationProvider: IosDeviceCheckAttestationProvider
-    private let liteRtAdapter: IosLiteRtInferenceAdapter
+    private let nativeLiteRtRuntimeAdapter: IosNativeLiteRtRuntimeAdapter
+    private let imageResizerAdapter: IosImageResizerAdapter
+    private let inferencePort: LiteRtOnDeviceInferencePort?
     private let cutoutAdapter = IosObjectCutoutAdapter()
     private let connectivityAdapter = IosConnectivityAdapter()
     private let modelPackTransferAdapter: IosModelPackTransferAdapter
     private let modelPackStorageAdapter: IosModelPackStorageAdapter
-    private let modelPackBenchmarkAdapter: IosModelPackBenchmarkAdapter
     let tts = IosTextToSpeechAdapter()
     let cameraController = IosCameraController()
     let audioRecorder = IosAudioRecorderAdapter()
@@ -61,16 +62,9 @@ final class WordwayStore {
         let probe = IosDeviceCapabilityProbe()
         let transferAdapter = IosModelPackTransferAdapter()
         let storageAdapter = IosModelPackStorageAdapter()
-        weak var resolvedCoreRef: WordwayCore? = nil
-        let inferenceAdapter = IosLiteRtInferenceAdapter(
-            modelFileProvider: {
-                resolvedCoreRef?.modelPacks.activeInstalledCoreFilePath().map { URL(fileURLWithPath: $0) }
-            }
-        )
-        let benchmarkAdapter = IosModelPackBenchmarkAdapter(
-            deviceProbe: probe,
-            inferenceAdapter: inferenceAdapter
-        )
+        let runtimeAdapter = IosNativeLiteRtRuntimeAdapter()
+        let imageResizerAdapter = IosImageResizerAdapter()
+        weak var inferencePortRef: LiteRtOnDeviceInferencePort? = nil
         #if DEBUG
         let allowDemoMomentsFallback = true
         #else
@@ -83,35 +77,40 @@ final class WordwayStore {
             momentsBridge: transport,
             deviceIdProvider: { IosDeviceIdStore.getOrCreateDeviceId() },
             attestationBridge: attestation,
-            onDeviceInferenceBridge: inferenceAdapter,
+            nativeLiteRtRuntimeBridge: runtimeAdapter,
+            imageResizerPort: imageResizerAdapter,
             onDeviceInferencePort: nil,
             objectCutoutBridge: cutoutAdapter,
             textToSpeechBridge: tts,
             connectivityBridge: connectivityAdapter,
             modelPackTransferBridge: transferAdapter,
             modelPackStoragePort: storageAdapter,
-            modelPackBenchmarkBridge: benchmarkAdapter,
-            onOfflineCoreInstalled: { _, installedFilePath in
+            modelPackBenchmarkBridge: nil,
+            deviceCapabilitiesProvider: { probe.probe() },
+            onOfflineCoreInstalled: { _, installedPath in
+                let port = inferencePortRef
                 Task.detached(priority: .utility) {
-                    await inferenceAdapter.prewarm(modelUrl: URL(fileURLWithPath: installedFilePath))
+                    try? await port?.prewarm(modelPath: installedPath)
                 }
             },
             allowDemoFallback: false,
             allowDemoMomentsFallback: allowDemoMomentsFallback,
             localPhotoBytesLoader: { uri in
-                IosHttpTransport.readLocalUriKotlinByteArray(uriString: uri)
+                IosLocalMediaLoader.loadBytes(uriString: uri)
             }
         )
         let core = handle.core
-        resolvedCoreRef = core
+        let inferencePort = handle.inferencePort
+        inferencePortRef = inferencePort
         self.endpointConfig = handle.endpointConfig
         self.backendHandle = handle
         self.httpTransport = transport
         self.attestationProvider = attestation
-        self.liteRtAdapter = inferenceAdapter
+        self.nativeLiteRtRuntimeAdapter = runtimeAdapter
+        self.imageResizerAdapter = imageResizerAdapter
+        self.inferencePort = inferencePort
         self.modelPackTransferAdapter = transferAdapter
         self.modelPackStorageAdapter = storageAdapter
-        self.modelPackBenchmarkAdapter = benchmarkAdapter
         self.deviceProbe = probe
         self.core = core
 
@@ -143,7 +142,7 @@ final class WordwayStore {
         if core.learner.state.value.processingMode == ProcessingMode.offline &&
             core.modelPacks.isOfflineCoreReady() {
             Task.detached(priority: .utility) {
-                await inferenceAdapter.prewarmIfReady()
+                try? await inferencePort?.prewarmIfReady()
             }
         }
 
@@ -188,7 +187,7 @@ final class WordwayStore {
     }
 
     deinit {
-        liteRtAdapter.close()
+        inferencePort?.close()
         learnerStateTask?.cancel()
         askStateTask?.cancel()
         cardsStateTask?.cancel()

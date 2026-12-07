@@ -1866,82 +1866,7 @@ final class IosModelPackStorageAdapter: NSObject, ModelPackStoragePort {
     }
 }
 
-/// Thin OS hardware probe + LiteRT benchmark adapter behind KMP `ModelPackBenchmarkPort` (ADR-0008).
-final class IosModelPackBenchmarkAdapter: NSObject, IosModelPackBenchmarkBridge {
-    private let deviceProbe: IosDeviceCapabilityProbe
-    private let inferenceAdapter: IosLiteRtInferenceAdapter
-
-    init(
-        deviceProbe: IosDeviceCapabilityProbe = IosDeviceCapabilityProbe(),
-        inferenceAdapter: IosLiteRtInferenceAdapter
-    ) {
-        self.deviceProbe = deviceProbe
-        self.inferenceAdapter = inferenceAdapter
-        super.init()
-    }
-
-    func probeDeviceCapabilities() -> DeviceCapabilities? {
-        deviceProbe.probe()
-    }
-
-    func runBenchmark(
-        packId: String,
-        installedFilePath: String,
-        cancellation: TransferCancellationToken,
-        completion: @escaping (OfflineBenchmarkMetrics?) -> Void
-    ) {
-        if cancellation.isCancelled {
-            completion(nil)
-            return
-        }
-        let lock = NSLock()
-        var completed = false
-        var unregisterHook: (() -> Void)?
-
-        func finish(_ metrics: OfflineBenchmarkMetrics?) {
-            lock.lock()
-            if completed {
-                lock.unlock()
-                return
-            }
-            completed = true
-            let cleanup = unregisterHook
-            unregisterHook = nil
-            lock.unlock()
-            cleanup?()
-            completion(metrics)
-        }
-
-        let modelUrl = URL(fileURLWithPath: installedFilePath)
-        let task = Task.detached(priority: .utility) { [weak self] in
-            guard let self, !Task.isCancelled, !cancellation.isCancelled else {
-                finish(nil)
-                return
-            }
-            let metrics = await self.inferenceAdapter.runBenchmark(modelUrl: modelUrl, packId: packId)
-            if Task.isCancelled || cancellation.isCancelled {
-                finish(nil)
-            } else {
-                finish(metrics)
-            }
-        }
-
-        let tokenUnregister = cancellation.onCancel {
-            task.cancel()
-            finish(nil)
-        }
-        lock.lock()
-        if completed {
-            lock.unlock()
-            tokenUnregister()
-        } else {
-            unregisterHook = tokenUnregister
-            lock.unlock()
-        }
-    }
-}
-
-// MARK: - M8 Symmetric iOS LiteRT-LM On-Device Gemma 4 Inference Bridge
+// MARK: - Thin iOS Native LiteRT-LM Runtime, Image Resizer & Local Media Seams
 
 /// Hook satisfied by a native Swift LiteRT-LM engine (e.g., `#if canImport(LiteRTLM)` on
 /// physical Xcode builds) or a test double returning raw Gemma 4 bilingual JSON output.
@@ -2162,168 +2087,223 @@ final class IosSpeechRecognizerAdapter: NSObject, ObservableObject {
     #endif
 }
 
-/// Symmetric iOS on-device inference adapter implementing `IosOnDeviceInferenceBridge`.
-///
-/// - Checks whether the active core offline pack exists on disk via KMP
-///   `ModelPacksModule.activeInstalledCoreFilePath()`.
-/// - Delegates prompt construction and canonical contract-validated JSON parsing to shared KMP
-///   `LiteRtBilingualPromptCodec`.
-/// - Exposes an injectable `LiteRtSwiftEngineHandler` hook (plus `#if canImport(LiteRTLM)` ready
-///   path for physical iOS builds) and falls back cleanly to `DemoOnDeviceInferencePort` when
-///   unpacked, on Simulator, or if native initialization fails.
-final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
-    static let defaultModelVersion = LiteRtBilingualPromptCodec.shared.DEFAULT_MODEL_VERSION
+/// Local media file reader & `KotlinByteArray` codec shared across photo and ADR-0007 audio seams.
+enum IosLocalMediaLoader {
+    static func loadBytes(uriString: String) -> KotlinByteArray? {
+        guard let data = readLocalFileData(uriString: uriString), !data.isEmpty else {
+            return nil
+        }
+        return kotlinByteArray(from: data)
+    }
 
-    private let modelFileProvider: () -> URL?
+    static func readLocalFileData(uriString: String) -> Data? {
+        let trimmed = uriString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.lowercased().hasPrefix("demo://") else {
+            return nil
+        }
+        if let url = URL(string: trimmed), url.isFileURL {
+            return try? Data(contentsOf: url)
+        }
+        if FileManager.default.fileExists(atPath: trimmed) {
+            return try? Data(contentsOf: URL(fileURLWithPath: trimmed))
+        }
+        return nil
+    }
+
+    static func data(from bytes: KotlinByteArray) -> Data {
+        let count = Int(bytes.size)
+        guard count > 0 else { return Data() }
+        var data = Data(count: count)
+        data.withUnsafeMutableBytes { rawBuffer in
+            let typed = rawBuffer.bindMemory(to: Int8.self)
+            for idx in 0..<count {
+                typed[idx] = bytes.get(index: Int32(idx))
+            }
+        }
+        return data
+    }
+
+    static func kotlinByteArray(from data: Data) -> KotlinByteArray {
+        let count = data.count
+        let kotlinBytes = KotlinByteArray(size: Int32(count))
+        guard count > 0 else { return kotlinBytes }
+        data.withUnsafeBytes { rawBuffer in
+            let typed = rawBuffer.bindMemory(to: Int8.self)
+            for idx in 0..<count {
+                kotlinBytes.set(index: Int32(idx), value: typed[idx])
+            }
+        }
+        return kotlinBytes
+    }
+}
+
+/// Thin 5-method native iOS LiteRT-LM runtime adapter behind KMP `IosNativeLiteRtRuntimeBridge`.
+/// Shared KMP `LiteRtOnDeviceInferencePort` owns all 8 multimodal orchestration steps above this seam.
+final class IosNativeLiteRtRuntimeAdapter: NSObject, IosNativeLiteRtRuntimeBridge {
     private let engineHandler: LiteRtSwiftEngineHandler?
     private let streamingEngineHandler: LiteRtSwiftStreamingEngineHandler?
-    private let modelVersion: String
     private let lock = NSLock()
     private var activeTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
     private var cancelledAskIds: Set<String> = []
+    private var closed: Bool = false
 
     init(
-        modelFileProvider: @escaping () -> URL?,
         engineHandler: LiteRtSwiftEngineHandler? = nil,
-        streamingEngineHandler: LiteRtSwiftStreamingEngineHandler? = nil,
-        modelVersion: String = IosLiteRtInferenceAdapter.defaultModelVersion
+        streamingEngineHandler: LiteRtSwiftStreamingEngineHandler? = nil
     ) {
-        self.modelFileProvider = modelFileProvider
         self.engineHandler = engineHandler
         self.streamingEngineHandler = streamingEngineHandler
-        self.modelVersion = modelVersion
         super.init()
     }
 
-    func streamInference(
-        input: OnDeviceInferenceInput,
-        onEvent: @escaping (EngineAskEvent) -> Void,
-        onFallbackToDemo: @escaping () -> Void,
-        onComplete: @escaping () -> Void
-    ) {
-        let req = input.request
-        let askId = req.askId
-
-        guard let modelUrl = modelFileProvider(),
-              FileManager.default.isReadableFile(atPath: modelUrl.path) else {
-            if consumePreCancellation(askId) {
-                emitCancelled(askId: askId, idempotencyKey: req.idempotencyKey, onEvent: onEvent, onComplete: onComplete)
-                return
+    func prewarm(modelPath: String, completion: @escaping () -> Void) {
+        let modelUrl = Self.fileUrl(for: modelPath)
+        Task.detached(priority: .utility) { [weak self] in
+            defer { completion() }
+            guard let self, !self.isClosed() else { return }
+            guard FileManager.default.isReadableFile(atPath: modelUrl.path) else { return }
+            if let handle = try? FileHandle(forReadingFrom: modelUrl) {
+                _ = try? handle.read(upToCount: 4096)
+                try? handle.close()
             }
-            onFallbackToDemo()
-            return
         }
+    }
 
+    func generateStreaming(
+        modelPath: String,
+        prompt: String,
+        photoBytes: KotlinByteArray?,
+        audioBytes: KotlinByteArray?,
+        askId: String,
+        onChunk: @escaping (String) -> Void,
+        onComplete: @escaping (String?, String?) -> Void
+    ) {
         guard let activeStreamHandler = resolveStreamingEngineHandler() else {
             if consumePreCancellation(askId) {
-                emitCancelled(askId: askId, idempotencyKey: req.idempotencyKey, onEvent: onEvent, onComplete: onComplete)
-                return
+                onComplete(nil, "Engine request cancelled")
+            } else {
+                onComplete(nil, "LiteRT-LM native engine unavailable on this iOS runtime")
             }
-            onFallbackToDemo()
             return
         }
 
-        let prompt = LiteRtBilingualPromptCodec.shared.buildStreamingAskPrompt(input: input)
-        let targetVersion = modelVersion
-        let taskToken = UUID()
+        let modelUrl = Self.fileUrl(for: modelPath)
+        if streamingEngineHandler == nil && engineHandler == nil &&
+            !FileManager.default.isReadableFile(atPath: modelUrl.path) {
+            onComplete(nil, "Offline model file is not readable at \(modelUrl.path)")
+            return
+        }
 
-        // Atomically check pre-cancellation AND register activeTasks[askId] BEFORE releasing `lock`
-        // so fast task completions cannot execute `defer` cleanup ahead of registration.
+        let photoData = photoBytes.flatMap { bytes -> Data? in
+            let data = IosLocalMediaLoader.data(from: bytes)
+            return data.isEmpty ? nil : data
+        }
+        let audioData = audioBytes.flatMap { bytes -> Data? in
+            let data = IosLocalMediaLoader.data(from: bytes)
+            return data.isEmpty ? nil : data
+        }
+
+        let taskToken = UUID()
         lock.lock()
-        if cancelledAskIds.remove(askId) != nil {
+        if closed || cancelledAskIds.remove(askId) != nil {
             lock.unlock()
-            emitCancelled(askId: askId, idempotencyKey: req.idempotencyKey, onEvent: onEvent, onComplete: onComplete)
+            onComplete(nil, "Engine request cancelled")
             return
         }
 
         let task = Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else {
-                onComplete()
+                onComplete(nil, "LiteRT-LM native runtime released")
                 return
             }
             defer {
                 self.finishTask(for: askId, token: taskToken)
             }
-
-            if Task.isCancelled || self.isCancelled(askId) {
-                self.emitCancelled(
-                    askId: askId,
-                    idempotencyKey: req.idempotencyKey,
-                    onEvent: onEvent,
-                    onComplete: onComplete
-                )
+            if Task.isCancelled || self.isCancelledOrClosed(askId) {
+                onComplete(nil, "Engine request cancelled")
                 return
             }
 
-            let photoData = Self.loadPhotoDataIfApplicable(input: input)
-            let audioData = Self.loadAudioFallbackDataIfApplicable(input: input)
-            let parser = LiteRtBilingualPromptCodec.shared.createStreamParser(
-                request: req,
-                modelVersion: targetVersion
-            )
-            let parserLock = NSLock()
-            var streamedAnyChunk = false
-
             do {
-                let rawOutput = try await activeStreamHandler(modelUrl, prompt, photoData, audioData, askId) { chunk in
-                    guard !chunk.isEmpty, !self.isCancelled(askId) else { return }
-                    parserLock.lock()
-                    streamedAnyChunk = true
-                    let liveEvents = parser.pushChunk(chunk: chunk)
-                    parserLock.unlock()
-                    for ev in liveEvents {
-                        onEvent(ev)
-                    }
+                let fullOutput = try await activeStreamHandler(modelUrl, prompt, photoData, audioData, askId) { chunk in
+                    guard !chunk.isEmpty, !self.isCancelledOrClosed(askId) else { return }
+                    onChunk(chunk)
                 }
-                if Task.isCancelled || self.isCancelled(askId) {
-                    self.emitCancelled(
-                        askId: askId,
-                        idempotencyKey: req.idempotencyKey,
-                        onEvent: onEvent,
-                        onComplete: onComplete
-                    )
+                if Task.isCancelled || self.isCancelledOrClosed(askId) {
+                    onComplete(nil, "Engine request cancelled")
+                } else {
+                    onComplete(fullOutput, nil)
+                }
+            } catch is CancellationError {
+                onComplete(nil, "Engine request cancelled")
+            } catch {
+                if self.isCancelledOrClosed(askId) {
+                    onComplete(nil, "Engine request cancelled")
+                } else {
+                    onComplete(nil, error.localizedDescription)
+                }
+            }
+        }
+        activeTasks[askId] = (token: taskToken, task: task)
+        lock.unlock()
+    }
+
+    func runBenchmark(
+        modelPath: String,
+        prompt: String,
+        askId: String,
+        completion: @escaping (NativeBenchmarkSample?) -> Void
+    ) {
+        let modelUrl = Self.fileUrl(for: modelPath)
+        guard FileManager.default.isReadableFile(atPath: modelUrl.path),
+              let activeHandler = resolveEngineHandler() else {
+            completion(nil)
+            return
+        }
+
+        let taskToken = UUID()
+        lock.lock()
+        if closed || cancelledAskIds.remove(askId) != nil {
+            lock.unlock()
+            completion(nil)
+            return
+        }
+
+        let task = Task.detached(priority: .utility) { [weak self] in
+            guard let self else {
+                completion(nil)
+                return
+            }
+            defer {
+                self.finishTask(for: askId, token: taskToken)
+            }
+            if Task.isCancelled || self.isCancelledOrClosed(askId) {
+                completion(nil)
+                return
+            }
+
+            let start = Date()
+            do {
+                let output = try await activeHandler(modelUrl, prompt, nil, nil, askId)
+                if Task.isCancelled || self.isCancelledOrClosed(askId) {
+                    completion(nil)
                     return
                 }
-
-                parserLock.lock()
-                var finalEvents: [EngineAskEvent] = []
-                if !streamedAnyChunk && !rawOutput.isEmpty {
-                    finalEvents.append(contentsOf: parser.pushChunk(chunk: rawOutput))
-                }
-                finalEvents.append(contentsOf: parser.finish())
-                parserLock.unlock()
-
-                for ev in finalEvents {
-                    if Task.isCancelled || self.isCancelled(askId) {
-                        self.emitCancelled(
-                            askId: askId,
-                            idempotencyKey: req.idempotencyKey,
-                            onEvent: onEvent,
-                            onComplete: onComplete
-                        )
-                        return
-                    }
-                    onEvent(ev)
-                }
-                onComplete()
-            } catch is CancellationError {
-                self.emitCancelled(
-                    askId: askId,
-                    idempotencyKey: req.idempotencyKey,
-                    onEvent: onEvent,
-                    onComplete: onComplete
+                let elapsedMs = max(Int64(1), Int64(Date().timeIntervalSince(start) * 1000))
+                let ramMb = Int32(max(256, ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 4)))
+                completion(
+                    NativeBenchmarkSample(
+                        outputText: output,
+                        wallElapsedMs: elapsedMs,
+                        ramUsedMb: ramMb,
+                        initTimeMs: nil,
+                        ttftMs: nil,
+                        prefillTokensPerSec: nil,
+                        decodeTokensPerSec: nil
+                    )
                 )
             } catch {
-                if self.isCancelled(askId) {
-                    self.emitCancelled(
-                        askId: askId,
-                        idempotencyKey: req.idempotencyKey,
-                        onEvent: onEvent,
-                        onComplete: onComplete
-                    )
-                } else {
-                    onFallbackToDemo()
-                }
+                completion(nil)
             }
         }
         activeTasks[askId] = (token: taskToken, task: task)
@@ -2340,6 +2320,7 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
 
     func close() {
         lock.lock()
+        closed = true
         let tasks = activeTasks.values.map(\.task)
         activeTasks.removeAll()
         cancelledAskIds.removeAll()
@@ -2347,22 +2328,6 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
         for task in tasks {
             task.cancel()
         }
-    }
-
-    private func emitCancelled(
-        askId: String,
-        idempotencyKey: String,
-        onEvent: @escaping (EngineAskEvent) -> Void,
-        onComplete: @escaping () -> Void
-    ) {
-        onEvent(
-            EngineAskEventFailed(
-                askId: askId,
-                idempotencyKey: idempotencyKey,
-                failure: EngineFailureCancelled(message: "Engine request cancelled")
-            )
-        )
-        onComplete()
     }
 
     private func resolveStreamingEngineHandler() -> LiteRtSwiftStreamingEngineHandler? {
@@ -2384,6 +2349,11 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
     private func resolveEngineHandler() -> LiteRtSwiftEngineHandler? {
         if let injected = engineHandler {
             return injected
+        }
+        if let injectedStream = streamingEngineHandler {
+            return { modelUrl, prompt, photoData, audioData, askId in
+                try await injectedStream(modelUrl, prompt, photoData, audioData, askId) { _ in }
+            }
         }
         #if canImport(LiteRTLM) && !targetEnvironment(simulator)
         return { modelUrl, prompt, photoData, audioData, askId in
@@ -2419,144 +2389,29 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
     }
     #endif
 
-    func prewarmIfReady() async {
-        guard let modelUrl = modelFileProvider() else { return }
-        await prewarm(modelUrl: modelUrl)
-    }
-
-    func prewarm(modelUrl: URL) async {
-        guard FileManager.default.isReadableFile(atPath: modelUrl.path) else { return }
-        if let handle = try? FileHandle(forReadingFrom: modelUrl) {
-            _ = try? handle.read(upToCount: 4096)
-            try? handle.close()
+    private static func fileUrl(for path: String) -> URL {
+        if let url = URL(string: path), url.isFileURL {
+            return url
         }
-    }
-
-    func runBenchmark(packId: String) async -> OfflineBenchmarkMetrics? {
-        guard let modelUrl = modelFileProvider() else { return nil }
-        return await runBenchmark(modelUrl: modelUrl, packId: packId)
-    }
-
-    func runBenchmark(modelUrl: URL, packId: String) async -> OfflineBenchmarkMetrics? {
-        guard FileManager.default.isReadableFile(atPath: modelUrl.path),
-              let activeHandler = resolveEngineHandler() else {
-            return nil
-        }
-        let start = Date()
-        do {
-            let output = try await activeHandler(
-                modelUrl,
-                "Translate 'cốc cà phê' into English in one short sentence.",
-                nil,
-                nil,
-                "benchmark-\(packId)"
-            )
-            let elapsedMs = max(1, Int64(Date().timeIntervalSince(start) * 1000))
-            let elapsedSec = max(0.05, Double(elapsedMs) / 1000.0)
-            let estTokens = max(4.0, Double(output.count) / 4.0)
-            let ramMb = Int32(ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 4))
-            return OfflineBenchmarkMetrics(
-                packId: packId,
-                initTimeMs: elapsedMs / 3,
-                ttftMs: elapsedMs,
-                prefillTokensPerSec: 16.0 / elapsedSec,
-                decodeTokensPerSec: estTokens / elapsedSec,
-                ramUsedMb: max(256, ramMb),
-                recordedAtUtcMs: Int64(Date().timeIntervalSince1970 * 1000)
-            )
-        } catch {
-            return nil
-        }
-    }
-
-    private static func loadAudioFallbackDataIfApplicable(input: OnDeviceInferenceInput) -> Data? {
-        if let q = input.request.questionText?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
-            return nil
-        }
-        guard let rawUri = input.request.audioUri?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawUri.isEmpty,
-              !rawUri.lowercased().hasPrefix("demo://") else {
-            return nil
-        }
-        if let url = URL(string: rawUri), url.isFileURL {
-            return try? Data(contentsOf: url)
-        }
-        if FileManager.default.fileExists(atPath: rawUri) {
-            return try? Data(contentsOf: URL(fileURLWithPath: rawUri))
-        }
-        return nil
-    }
-
-    private static func loadPhotoDataIfApplicable(input: OnDeviceInferenceInput) -> Data? {
-        if let scenarioId = input.request.scenarioId,
-           !scenarioId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return nil
-        }
-        guard let rawUri = input.effectivePhotoUri?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawUri.isEmpty,
-              !rawUri.lowercased().hasPrefix("demo://") else {
-            return nil
-        }
-        let rawData: Data?
-        if let url = URL(string: rawUri), url.isFileURL {
-            rawData = try? Data(contentsOf: url)
-        } else if FileManager.default.fileExists(atPath: rawUri) {
-            rawData = try? Data(contentsOf: URL(fileURLWithPath: rawUri))
-        } else {
-            rawData = nil
-        }
-        guard let data = rawData, !data.isEmpty else {
-            return nil
-        }
-        return normalizeImageDataForLiteRt(data, maxLongEdge: input.request.batterySaver ? 384 : 448)
-    }
-
-    private static func isSupportedLiteRtImageData(_ data: Data) -> Bool {
-        let bytes = [UInt8](data.prefix(8))
-        if bytes.count >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
-            return true
-        }
-        if bytes.count >= 8 &&
-            bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
-            bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A {
-            return true
-        }
-        if bytes.count >= 2 && bytes[0] == 0x42 && bytes[1] == 0x4D {
-            return true
-        }
-        return false
-    }
-
-    private static func normalizeImageDataForLiteRt(_ data: Data, maxLongEdge: CGFloat = 448) -> Data? {
-        #if canImport(UIKit)
-        if let image = UIImage(data: data) {
-            let maxDim = max(image.size.width * image.scale, image.size.height * image.scale)
-            if isSupportedLiteRtImageData(data) && maxDim <= maxLongEdge {
-                return data
-            }
-            let targetSize = IosPhotoCompressor.computeTargetSize(size: image.size, maxLongEdge: maxLongEdge)
-            let format = UIGraphicsImageRendererFormat.default()
-            format.scale = 1.0
-            let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
-            let resized = renderer.image { _ in
-                image.draw(in: CGRect(origin: .zero, size: targetSize))
-            }
-            return resized.jpegData(compressionQuality: 0.80)
-        }
-        #endif
-        return isSupportedLiteRtImageData(data) ? data : nil
+        return URL(fileURLWithPath: path)
     }
 
     private func consumePreCancellation(_ askId: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return cancelledAskIds.remove(askId) != nil
+        return closed || cancelledAskIds.remove(askId) != nil
     }
 
-    private func isCancelled(_ askId: String) -> Bool {
+    private func isClosed() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return cancelledAskIds.contains(askId)
+        return closed
+    }
+
+    private func isCancelledOrClosed(_ askId: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed || cancelledAskIds.contains(askId)
     }
 
     private func finishTask(for askId: String, token: UUID) {
@@ -2569,7 +2424,45 @@ final class IosLiteRtInferenceAdapter: NSObject, IosOnDeviceInferenceBridge {
     }
 }
 
-typealias IosLiteRtInferencePort = IosLiteRtInferenceAdapter
+/// Thin OS image downscaling & JPEG transcoding adapter behind KMP `ImageResizerPort`.
+/// Shared KMP `LiteRtOnDeviceInferencePort` owns `BatterySaver` sizing policy (`384 px` vs `448 px`,
+/// JPEG 80) and `JPEG`/`PNG`/`BMP` magic-byte validation.
+final class IosImageResizerAdapter: NSObject, ImageResizerPort {
+    func resizeToJpeg(
+        rawBytes: KotlinByteArray,
+        maxLongEdgePx: Int32,
+        jpegQuality: Int32
+    ) -> KotlinByteArray? {
+        guard rawBytes.size > 0 else { return nil }
+        #if canImport(UIKit)
+        let data = IosLocalMediaLoader.data(from: rawBytes)
+        guard !data.isEmpty else { return nil }
+        let maxLongEdge = CGFloat(max(1, maxLongEdgePx))
+        if let image = UIImage(data: data) {
+            let maxDim = max(image.size.width * image.scale, image.size.height * image.scale)
+            if LiteRtOnDeviceInferencePort.companion.isSupportedLiteRtImageBytes(bytes: rawBytes),
+               maxDim <= maxLongEdge {
+                return rawBytes
+            }
+            let targetSize = IosPhotoCompressor.computeTargetSize(size: image.size, maxLongEdge: maxLongEdge)
+            let format = UIGraphicsImageRendererFormat.default()
+            format.scale = 1.0
+            let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+            let resized = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: targetSize))
+            }
+            let quality = max(0.0, min(1.0, CGFloat(jpegQuality) / 100.0))
+            guard let jpegData = resized.jpegData(compressionQuality: quality), !jpegData.isEmpty else {
+                return nil
+            }
+            return IosLocalMediaLoader.kotlinByteArray(from: jpegData)
+        }
+        #endif
+        return LiteRtOnDeviceInferencePort.companion.isSupportedLiteRtImageBytes(bytes: rawBytes)
+            ? rawBytes
+            : nil
+    }
+}
 
 // MARK: - On-Device Die-Cut Sticker Cutout Processor (iOS Vision Subject Lift / MagicTouch Parity)
 

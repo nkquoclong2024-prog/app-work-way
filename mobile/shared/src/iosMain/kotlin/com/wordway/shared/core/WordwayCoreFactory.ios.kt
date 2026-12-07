@@ -13,10 +13,13 @@ import com.wordway.shared.core.engine.CloudHttpTransport
 import com.wordway.shared.core.engine.CloudSseFrame
 import com.wordway.shared.core.engine.DemoOnDeviceInferencePort
 import com.wordway.shared.core.engine.Engine
-import com.wordway.shared.core.engine.EngineAskEvent
+import com.wordway.shared.core.engine.ImageResizerPort
+import com.wordway.shared.core.engine.LiteRtOnDeviceInferencePort
 import com.wordway.shared.core.engine.LocalEngine
-import com.wordway.shared.core.engine.OnDeviceInferenceInput
+import com.wordway.shared.core.engine.NativeBenchmarkSample
+import com.wordway.shared.core.engine.NativeLiteRtRuntimePort
 import com.wordway.shared.core.engine.OnDeviceInferencePort
+import com.wordway.shared.core.engine.PassthroughImageResizerPort
 import com.wordway.shared.core.moments.InMemoryDemoMomentsTransport
 import com.wordway.shared.core.moments.MomentsRawHttpClient
 import com.wordway.shared.core.moments.MomentsRawHttpRequest
@@ -38,11 +41,9 @@ import com.wordway.shared.db.createNativeSqlDriver
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.concurrent.Volatile
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Callback-based iOS URLSession bridge for [CloudHttpTransport] (avoids Swift constructing Kotlin Flows).
@@ -93,18 +94,35 @@ interface IosAttestationBridge {
 }
 
 /**
- * Callback-based iOS LiteRT-LM bridge for [OnDeviceInferencePort]
- * (avoids Swift constructing Kotlin Flows directly).
+ * Callback-based 5-method iOS native LiteRT-LM runtime bridge behind KMP [NativeLiteRtRuntimePort].
+ * All 8 multimodal inference orchestration steps live in shared KMP [LiteRtOnDeviceInferencePort].
  */
-interface IosOnDeviceInferenceBridge {
-    fun streamInference(
-        input: OnDeviceInferenceInput,
-        onEvent: (EngineAskEvent) -> Unit,
-        onFallbackToDemo: () -> Unit,
-        onComplete: () -> Unit,
+interface IosNativeLiteRtRuntimeBridge {
+    fun prewarm(
+        modelPath: String,
+        completion: () -> Unit,
+    )
+
+    fun generateStreaming(
+        modelPath: String,
+        prompt: String,
+        photoBytes: ByteArray?,
+        audioBytes: ByteArray?,
+        askId: String,
+        onChunk: (String) -> Unit,
+        onComplete: (fullOutput: String?, errorMessage: String?) -> Unit,
+    )
+
+    fun runBenchmark(
+        modelPath: String,
+        prompt: String,
+        askId: String,
+        completion: (NativeBenchmarkSample?) -> Unit,
     )
 
     fun cancel(askId: String)
+
+    fun close()
 }
 
 /**
@@ -177,6 +195,7 @@ interface IosModelPackBenchmarkBridge {
 class WordwayIosBackendHandle(
     val core: WordwayCore,
     val endpointConfig: WordwayEndpointConfig,
+    val inferencePort: LiteRtOnDeviceInferencePort? = null,
 )
 
 private class BridgedIosCloudTransport(
@@ -252,74 +271,75 @@ private class BridgedIosAttestationProvider(
     }
 }
 
-private sealed interface BridgedInferenceSignal {
-    data class Event(
-        val event: EngineAskEvent,
-    ) : BridgedInferenceSignal
-
-    data object FallbackToDemo : BridgedInferenceSignal
-}
-
-private class BridgeCompletionFlag {
-    @Volatile
-    var completed: Boolean = false
-}
-
-private class BridgedIosOnDeviceInferencePort(
-    private val bridge: IosOnDeviceInferenceBridge,
-    private val allowDemoFallback: Boolean = false,
-    private val fallbackPort: OnDeviceInferencePort = DemoOnDeviceInferencePort(),
-) : OnDeviceInferencePort {
-    override fun streamInference(input: OnDeviceInferenceInput): Flow<EngineAskEvent> =
-        flow {
-            var shouldFallback = false
-            val askId = input.request.askId
-            callbackFlow {
-                val completionFlag = BridgeCompletionFlag()
-                bridge.streamInference(
-                    input = input,
-                    onEvent = { event -> trySend(BridgedInferenceSignal.Event(event)) },
-                    onFallbackToDemo = {
-                        completionFlag.completed = true
-                        trySend(BridgedInferenceSignal.FallbackToDemo)
-                        close()
-                    },
-                    onComplete = {
-                        completionFlag.completed = true
-                        close()
-                    },
-                )
-                awaitClose {
-                    if (!completionFlag.completed) {
-                        bridge.cancel(askId = askId)
-                    }
-                }
-            }.collect { signal ->
-                when (signal) {
-                    is BridgedInferenceSignal.Event -> emit(signal.event)
-                    BridgedInferenceSignal.FallbackToDemo -> shouldFallback = true
+private class BridgedIosNativeLiteRtRuntimePort(
+    private val bridge: IosNativeLiteRtRuntimeBridge,
+) : NativeLiteRtRuntimePort {
+    override suspend fun prewarm(modelPath: String) {
+        suspendCancellableCoroutine { cont ->
+            bridge.prewarm(modelPath) {
+                if (cont.isActive) {
+                    cont.resume(Unit)
                 }
             }
-            if (shouldFallback) {
-                if (allowDemoFallback) {
-                    emitAll(fallbackPort.streamInference(input))
-                } else {
-                    emit(
-                        EngineAskEvent.Failed(
-                            askId = input.request.askId,
-                            idempotencyKey = input.request.idempotencyKey,
-                            failure =
-                                com.wordway.shared.core.engine.EngineFailure
-                                    .ModelUnavailable(),
-                        ),
-                    )
+        }
+    }
+
+    override suspend fun generateStreaming(
+        modelPath: String,
+        prompt: String,
+        photoBytes: ByteArray?,
+        audioBytes: ByteArray?,
+        askId: String,
+        onChunk: (String) -> Unit,
+    ): String =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                bridge.cancel(askId)
+            }
+            bridge.generateStreaming(
+                modelPath = modelPath,
+                prompt = prompt,
+                photoBytes = photoBytes,
+                audioBytes = audioBytes,
+                askId = askId,
+                onChunk = onChunk,
+                onComplete = { fullOutput, errorMessage ->
+                    if (!cont.isActive) return@generateStreaming
+                    if (errorMessage != null) {
+                        cont.resumeWithException(RuntimeException(errorMessage))
+                    } else {
+                        cont.resume(fullOutput.orEmpty())
+                    }
+                },
+            )
+        }
+
+    override suspend fun runBenchmark(
+        modelPath: String,
+        prompt: String,
+        askId: String,
+    ): NativeBenchmarkSample? =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                bridge.cancel(askId)
+            }
+            bridge.runBenchmark(
+                modelPath = modelPath,
+                prompt = prompt,
+                askId = askId,
+            ) { sample ->
+                if (cont.isActive) {
+                    cont.resume(sample)
                 }
             }
         }
 
-    override suspend fun cancel(askId: String) {
+    override fun cancel(askId: String) {
         bridge.cancel(askId)
-        fallbackPort.cancel(askId)
+    }
+
+    override fun close() {
+        bridge.close()
     }
 }
 
@@ -491,7 +511,8 @@ object WordwayIosFactory {
         momentsBridge: IosMomentsHttpBridge?,
         deviceIdProvider: () -> String,
         attestationBridge: IosAttestationBridge?,
-        onDeviceInferenceBridge: IosOnDeviceInferenceBridge? = null,
+        nativeLiteRtRuntimeBridge: IosNativeLiteRtRuntimeBridge? = null,
+        imageResizerPort: ImageResizerPort? = null,
         onDeviceInferencePort: OnDeviceInferencePort? = null,
         objectCutoutBridge: IosObjectCutoutBridge? = null,
         textToSpeechBridge: IosTextToSpeechBridge? = null,
@@ -499,21 +520,49 @@ object WordwayIosFactory {
         modelPackTransferBridge: IosModelPackTransferBridge? = null,
         modelPackStoragePort: ModelPackStoragePort? = null,
         modelPackBenchmarkBridge: IosModelPackBenchmarkBridge? = null,
+        deviceCapabilitiesProvider: (() -> DeviceCapabilities?)? = null,
         onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
         allowDemoFallback: Boolean = false,
         allowDemoMomentsFallback: Boolean = false,
         localPhotoBytesLoader: (String) -> ByteArray? = { null },
     ): WordwayIosBackendHandle {
         var readyCheck: () -> Boolean = { false }
+        var coreRef: WordwayCore? = null
+        val managedLiteRtPort =
+            nativeLiteRtRuntimeBridge?.let { bridge ->
+                LiteRtOnDeviceInferencePort(
+                    modelPathProvider = { coreRef?.modelPacks?.activeInstalledCoreFilePath() },
+                    nativeRuntime = BridgedIosNativeLiteRtRuntimePort(bridge),
+                    imageResizer = imageResizerPort ?: PassthroughImageResizerPort,
+                    localMediaLoader = localPhotoBytesLoader,
+                    allowDemoFallback = allowDemoFallback,
+                )
+            }
         val resolvedInferencePort =
             onDeviceInferencePort
-                ?: onDeviceInferenceBridge?.let {
-                    BridgedIosOnDeviceInferencePort(
-                        bridge = it,
-                        allowDemoFallback = allowDemoFallback,
-                    )
-                }
+                ?: managedLiteRtPort
                 ?: DemoOnDeviceInferencePort()
+        val resolvedBenchmarkPort: ModelPackBenchmarkPort? =
+            modelPackBenchmarkBridge?.let { BridgedIosModelPackBenchmarkPort(it) }
+                ?: if (managedLiteRtPort != null && deviceCapabilitiesProvider != null) {
+                    object : ModelPackBenchmarkPort {
+                        override fun probeDeviceCapabilities(): DeviceCapabilities? = deviceCapabilitiesProvider()
+
+                        override suspend fun runBenchmark(
+                            packId: String,
+                            installedFilePath: String,
+                            cancellation: TransferCancellationToken,
+                        ): OfflineBenchmarkMetrics? {
+                            if (cancellation.isCancelled) return null
+                            return managedLiteRtPort.runBenchmark(
+                                modelPath = installedFilePath,
+                                packId = packId,
+                            )
+                        }
+                    }
+                } else {
+                    null
+                }
         val localEngine =
             LocalEngine(
                 inferencePort = resolvedInferencePort,
@@ -559,16 +608,17 @@ object WordwayIosFactory {
                     modelPackTransferBridge?.let { BridgedIosModelPackTransferPort(it) }
                         ?: NoOpModelPackTransferPort,
                 modelPackStoragePort = modelPackStoragePort ?: NoOpModelPackStoragePort,
-                modelPackBenchmarkPort =
-                    modelPackBenchmarkBridge?.let { BridgedIosModelPackBenchmarkPort(it) },
+                modelPackBenchmarkPort = resolvedBenchmarkPort,
                 modelPackMirrorBaseUrl = effectiveConfig.modelPackBaseUrl,
                 onOfflineCoreInstalled = onOfflineCoreInstalled,
             )
+        coreRef = core
         readyCheck = { core.modelPacks.isOfflineCoreReady() }
 
         return WordwayIosBackendHandle(
             core = core,
             endpointConfig = effectiveConfig,
+            inferencePort = managedLiteRtPort,
         )
     }
 }
