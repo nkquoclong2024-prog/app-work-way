@@ -23,10 +23,20 @@ fi
 TOTAL_STAGES=0
 
 _STAGE_INDEX=0
-ENV_FILE="${ENV_FILE:-.env}"
+ENV_FILE="${ENV_FILE:-.env.production}"
 WRITTEN_ENV=()    # KEYs written to ENV_FILE this run
 WRITTEN_SECRET=() # secret NAMEs set this run
 SKIPPED=()        # things we couldn't do (e.g. gh missing)
+_TMP_FILES=()
+
+_cleanup_tmp_files() {
+  local f
+  for f in "${_TMP_FILES[@]:-}"; do
+    [[ -n "$f" ]] && rm -f "$f"
+  done
+  _TMP_FILES=()
+}
+trap _cleanup_tmp_files EXIT INT TERM
 
 # _clear wipes the terminal so only the current step is on screen. No-op when
 # output isn't a terminal, so piped logs stay readable.
@@ -140,7 +150,8 @@ ask_secret() {
 write_env() {
   local key="$1" value="$2" tmp sq="'\\''"
   [[ -e "$ENV_FILE" ]] || (umask 077 && : > "$ENV_FILE")
-  tmp=$(mktemp)
+  tmp=$(umask 077 && mktemp)
+  _TMP_FILES+=("$tmp")
   grep -vE "^${key}=" "$ENV_FILE" > "$tmp" || true
   printf "%s='%s'\n" "$key" "${value//\'/$sq}" >> "$tmp"
   cat "$tmp" > "$ENV_FILE"
@@ -192,8 +203,7 @@ finish() {
 }
 
 # ──────────────────────────────────────────────────────────────────────────
-# STAGES: author this section. One stage() per step the human takes.
-# Replace the example below. Set TOTAL_STAGES to match the stages you write.
+# STAGES: Wordway production provisioning flow (10 stages).
 # Keep every stage inside run_wizard and the last line as is: bash then parses
 # the whole file before the first prompt, so an edit mid-run can't break it.
 # ──────────────────────────────────────────────────────────────────────────
@@ -449,7 +459,15 @@ if confirm "Sync iOS signing & App Store Connect secrets to GitHub Actions via g
   [[ -n "${IOS_DEVELOPMENT_TEAM:-}" ]] && set_secret IOS_DEVELOPMENT_TEAM "$IOS_DEVELOPMENT_TEAM"
   [[ -n "${APPLE_API_KEY_ID:-}" ]] && set_secret APPLE_API_KEY_ID "$APPLE_API_KEY_ID"
   [[ -n "${APPLE_API_ISSUER_ID:-}" ]] && set_secret APPLE_API_ISSUER_ID "$APPLE_API_ISSUER_ID"
-  [[ -n "${APPLE_API_KEY_P8_PATH:-}" ]] && set_secret APPLE_API_KEY_P8_PATH "$APPLE_API_KEY_P8_PATH"
+  if [[ -n "${APPLE_API_KEY_P8_PATH:-}" ]]; then
+    if [[ -f "$APPLE_API_KEY_P8_PATH" ]]; then
+      APPLE_API_KEY_P8_BASE64="$(base64 < "$APPLE_API_KEY_P8_PATH" | tr -d '\r\n')"
+      set_secret APPLE_API_KEY_P8_BASE64 "$APPLE_API_KEY_P8_BASE64"
+    else
+      SKIPPED+=("GitHub secret APPLE_API_KEY_P8_BASE64 (.p8 file not found at $APPLE_API_KEY_P8_PATH)")
+      warn "skipped GitHub secret APPLE_API_KEY_P8_BASE64: file not found at $APPLE_API_KEY_P8_PATH"
+    fi
+  fi
 fi
 
 finish
