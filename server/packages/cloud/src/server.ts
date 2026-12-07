@@ -1,20 +1,33 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { purgeMediaBuffers } from "./inference.js";
 import {
   isValidLanguageCode,
   isValidLevel,
   isValidTargetLanguage,
-  type CloudService,
-  type DeviceHeaders,
 } from "./service.js";
+import type { CloudService, DeviceHeaders } from "./service.js";
 import type {
-  AdminRuntimeConfig,
   CloudAskJobResult,
   CloudErrorResponse,
-  FeedbackRequest,
   MetricsEndpointName,
 } from "./types.js";
 
 const API_PREFIX = "/api/cloud/v1";
+const MAX_FEEDBACK_BODY_BYTES = 64 * 1024;
+const MAX_ADMIN_CONFIG_BODY_BYTES = 256 * 1024;
+
+export interface CloudHttpServerOptions {
+  readonly trustProxy?: boolean;
+  readonly trustedProxyHops?: number;
+}
+
+class PayloadTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PayloadTooLargeError";
+  }
+}
 
 function headerValue(req: IncomingMessage, name: string): string | undefined {
   const raw = req.headers[name.toLowerCase()];
@@ -22,17 +35,38 @@ function headerValue(req: IncomingMessage, name: string): string | undefined {
   return typeof raw === "string" ? raw : undefined;
 }
 
-function extractClientIp(req: IncomingMessage): string | undefined {
-  const forwarded = headerValue(req, "x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
+function extractClientIp(
+  req: IncomingMessage,
+  options: CloudHttpServerOptions,
+): string | undefined {
+  if (options.trustProxy) {
+    const forwarded = headerValue(req, "x-forwarded-for");
+    if (forwarded) {
+      const parts = forwarded
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      if (parts.length > 0) {
+        const hops =
+          options.trustedProxyHops !== undefined &&
+          Number.isInteger(options.trustedProxyHops) &&
+          options.trustedProxyHops > 0
+            ? options.trustedProxyHops
+            : 1;
+        const idx = Math.max(0, parts.length - hops);
+        const selected = parts[idx];
+        if (selected) return selected;
+      }
+    }
   }
   const remote = req.socket.remoteAddress?.trim();
   return remote || undefined;
 }
 
-function extractDeviceHeaders(req: IncomingMessage): Partial<DeviceHeaders> {
+function extractDeviceHeaders(
+  req: IncomingMessage,
+  options: CloudHttpServerOptions,
+): Partial<DeviceHeaders> {
   const result: {
     deviceId?: string;
     appVersion?: string;
@@ -46,7 +80,7 @@ function extractDeviceHeaders(req: IncomingMessage): Partial<DeviceHeaders> {
   const attestation = headerValue(req, "x-app-attestation");
   const attestationPlatform = headerValue(req, "x-attestation-platform");
   const idempotencyKey = headerValue(req, "idempotency-key");
-  const clientIp = extractClientIp(req);
+  const clientIp = extractClientIp(req, options);
   if (deviceId !== undefined) result.deviceId = deviceId;
   if (appVersion !== undefined) result.appVersion = appVersion;
   if (attestation !== undefined) result.attestation = attestation;
@@ -56,27 +90,84 @@ function extractDeviceHeaders(req: IncomingMessage): Partial<DeviceHeaders> {
   return result;
 }
 
-async function readRawBody(req: IncomingMessage, hardCapBytes: number): Promise<{ buffer: Buffer; overflow: boolean }> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  let overflow = false;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-    total += buf.byteLength;
-    if (total > hardCapBytes) {
-      overflow = true;
-      continue;
+async function readRawBody(
+  req: IncomingMessage,
+  hardCapBytes: number,
+  overflowMessage: string,
+): Promise<Buffer> {
+  const contentLengthRaw = headerValue(req, "content-length");
+  if (contentLengthRaw !== undefined) {
+    const declaredBytes = Number.parseInt(contentLengthRaw, 10);
+    if (Number.isFinite(declaredBytes) && declaredBytes > hardCapBytes) {
+      req.pause();
+      throw new PayloadTooLargeError(overflowMessage);
     }
-    chunks.push(buf);
   }
-  return { buffer: Buffer.concat(chunks), overflow };
+
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+
+    const cleanup = (): void => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+      req.off("aborted", onAborted);
+    };
+
+    const onData = (chunk: Buffer | Uint8Array | string): void => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.byteLength;
+      if (total > hardCapBytes) {
+        cleanup();
+        req.pause();
+        purgeMediaBuffers(...chunks, buf);
+        reject(new PayloadTooLargeError(overflowMessage));
+        return;
+      }
+      chunks.push(buf);
+    };
+
+    const onEnd = (): void => {
+      cleanup();
+      const combined = Buffer.concat(chunks);
+      purgeMediaBuffers(...chunks);
+      resolve(combined);
+    };
+
+    const onError = (err: Error): void => {
+      cleanup();
+      purgeMediaBuffers(...chunks);
+      reject(err);
+    };
+
+    const onAborted = (): void => {
+      cleanup();
+      purgeMediaBuffers(...chunks);
+      reject(new Error("Request body stream aborted"));
+    };
+
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+    req.on("aborted", onAborted);
+  });
 }
 
-function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  statusCode: number,
+  body: unknown,
+  extraHeaders?: Readonly<Record<string, string>>,
+): void {
+  if (res.headersSent || res.writableEnded) {
+    return;
+  }
   const payload = JSON.stringify(body);
   const headers: Record<string, string> = {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
+    ...extraHeaders,
   };
   if (
     statusCode === 429 &&
@@ -125,9 +216,24 @@ export function formatAskSseStream(result: CloudAskJobResult): string {
 /**
  * Node HTTP server exposing all endpoints of contracts/openapi/cloud-v1.yaml (/api/cloud/v1).
  */
-export function createCloudHttpServer(service: CloudService): Server {
+export function createCloudHttpServer(
+  service: CloudService,
+  options: CloudHttpServerOptions = {},
+): Server {
   return createServer((req, res) => {
-    void handleRequest(service, req, res).catch(() => {
+    void handleRequest(service, req, res, options).catch((err: unknown) => {
+      if (err instanceof PayloadTooLargeError) {
+        sendJson(
+          res,
+          413,
+          {
+            code: "PAYLOAD_TOO_LARGE",
+            message: err.message,
+          } satisfies CloudErrorResponse,
+          { connection: "close" },
+        );
+        return;
+      }
       if (!res.headersSent) {
         const body: CloudErrorResponse = {
           code: "SERVICE_UNAVAILABLE",
@@ -143,6 +249,7 @@ async function handleRequest(
   service: CloudService,
   req: IncomingMessage,
   res: ServerResponse,
+  options: CloudHttpServerOptions,
 ): Promise<void> {
   const method = (req.method ?? "GET").toUpperCase();
   const url = new URL(req.url ?? "/", "http://localhost");
@@ -170,99 +277,162 @@ async function handleRequest(
   }
 
   if (method === "GET" && pathname === `${API_PREFIX}/config`) {
-    const result = await service.getCloudConfig(extractDeviceHeaders(req));
+    const result = await service.getCloudConfig(extractDeviceHeaders(req, options));
     sendJson(res, result.statusCode, result.body);
     return;
   }
 
   if (method === "POST" && pathname === `${API_PREFIX}/asks`) {
+    const headers = extractDeviceHeaders(req, options);
+    const authErr = await service.authorizeDeviceRequest(headers, true, "/asks");
+    if (authErr) {
+      req.pause();
+      sendJson(res, authErr.statusCode, authErr.body, { connection: "close" });
+      return;
+    }
+
     const maxBytes = (await service.loadRuntimeConfig()).config.max_request_bytes;
     const contentType = headerValue(req, "content-type") ?? "";
-    const { buffer, overflow } = await readRawBody(req, maxBytes + 1024);
-    if (overflow) {
-      sendJson(res, 413, {
-        code: "PAYLOAD_TOO_LARGE",
-        message: "Upload exceeded max_request_bytes.",
-      } satisfies CloudErrorResponse);
-      return;
-    }
+    const disconnectController = new AbortController();
+    const onClose = (): void => {
+      if (!res.writableEnded) {
+        disconnectController.abort();
+      }
+    };
+    res.once("close", onClose);
 
-    const parsed = await parseAskPayload(contentType, buffer);
-    if (!parsed) {
-      sendJson(res, 400, {
-        code: "BAD_REQUEST",
-        message: "Invalid ask request fields (ask_id, native_language, target_language, level).",
-      } satisfies CloudErrorResponse);
-      return;
-    }
+    let rawBuffer: Buffer | undefined;
+    let parsed: Awaited<ReturnType<typeof parseAskPayload>> = null;
+    try {
+      rawBuffer = await readRawBody(req, maxBytes, "Upload exceeded max_request_bytes.");
+      parsed = await parseAskPayload(contentType, rawBuffer);
+      if (!parsed) {
+        sendJson(res, 400, {
+          code: "BAD_REQUEST",
+          message: "Invalid ask request fields (ask_id, native_language, target_language, level).",
+        } satisfies CloudErrorResponse);
+        return;
+      }
 
-    const result = await service.handleAsk(extractDeviceHeaders(req), parsed, buffer.byteLength);
-    if (result.statusCode !== 200) {
-      sendJson(res, result.statusCode, result.body);
-      return;
-    }
+      const result = await service.handleAsk(headers, parsed, rawBuffer.byteLength, {
+        signal: disconnectController.signal,
+        preAuthorized: true,
+      });
+      if (disconnectController.signal.aborted || res.destroyed || res.writableEnded) {
+        return;
+      }
+      if (result.statusCode !== 200) {
+        sendJson(res, result.statusCode, result.body);
+        return;
+      }
 
-    const ssePayload = formatAskSseStream(result.body as CloudAskJobResult);
-    res.writeHead(200, {
-      "content-type": "text/event-stream; charset=utf-8",
-      "cache-control": "no-store",
-    });
-    res.end(ssePayload);
-    return;
+      const ssePayload = formatAskSseStream(result.body as CloudAskJobResult);
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      res.end(ssePayload);
+      return;
+    } finally {
+      res.off("close", onClose);
+      purgeMediaBuffers(rawBuffer, parsed?.photoBuffer, parsed?.audioBuffer);
+    }
   }
 
   if (method === "DELETE" && pathname.startsWith(`${API_PREFIX}/asks/`)) {
-    const askId = decodeURIComponent(pathname.slice(`${API_PREFIX}/asks/`.length));
-    const result = await service.cancelAsk(extractDeviceHeaders(req), askId);
+    let askId: string;
+    try {
+      askId = decodeURIComponent(pathname.slice(`${API_PREFIX}/asks/`.length));
+    } catch {
+      sendJson(res, 400, {
+        code: "BAD_REQUEST",
+        message: "Malformed URL encoding in askId path parameter.",
+      } satisfies CloudErrorResponse);
+      return;
+    }
+    const result = await service.cancelAsk(extractDeviceHeaders(req, options), askId);
     sendJson(res, result.statusCode, result.body);
     return;
   }
 
   if (method === "POST" && pathname === `${API_PREFIX}/pronunciation-assessments`) {
+    const headers = extractDeviceHeaders(req, options);
+    const authErr = await service.authorizeDeviceRequest(
+      headers,
+      true,
+      "/pronunciation-assessments",
+    );
+    if (authErr) {
+      req.pause();
+      sendJson(res, authErr.statusCode, authErr.body, { connection: "close" });
+      return;
+    }
+
     const maxBytes = (await service.loadRuntimeConfig()).config.max_request_bytes;
     const contentType = headerValue(req, "content-type") ?? "";
-    const { buffer, overflow } = await readRawBody(req, maxBytes + 1024);
-    if (overflow) {
-      sendJson(res, 413, {
-        code: "PAYLOAD_TOO_LARGE",
-        message: "Audio payload exceeded max_request_bytes.",
-      } satisfies CloudErrorResponse);
-      return;
-    }
+    const disconnectController = new AbortController();
+    const onClose = (): void => {
+      if (!res.writableEnded) {
+        disconnectController.abort();
+      }
+    };
+    res.once("close", onClose);
 
-    const parsed = await parsePamPayload(contentType, buffer);
-    if (!parsed) {
-      sendJson(res, 400, {
-        code: "BAD_REQUEST",
-        message: "Invalid pronunciation-assessments payload (audio, reference_term, target_language).",
-      } satisfies CloudErrorResponse);
-      return;
-    }
+    let rawBuffer: Buffer | undefined;
+    let parsed: Awaited<ReturnType<typeof parsePamPayload>> = null;
+    try {
+      rawBuffer = await readRawBody(req, maxBytes, "Audio payload exceeded max_request_bytes.");
+      parsed = await parsePamPayload(contentType, rawBuffer);
+      if (!parsed) {
+        sendJson(res, 400, {
+          code: "BAD_REQUEST",
+          message: "Invalid pronunciation-assessments payload (audio, reference_term, target_language).",
+        } satisfies CloudErrorResponse);
+        return;
+      }
 
-    const result = await service.handlePronunciationAssessment(extractDeviceHeaders(req), parsed);
-    sendJson(res, result.statusCode, result.body);
-    return;
+      const result = await service.handlePronunciationAssessment(headers, parsed, {
+        signal: disconnectController.signal,
+        preAuthorized: true,
+      });
+      if (disconnectController.signal.aborted || res.destroyed || res.writableEnded) {
+        return;
+      }
+      sendJson(res, result.statusCode, result.body);
+      return;
+    } finally {
+      res.off("close", onClose);
+      purgeMediaBuffers(rawBuffer, parsed?.audioBuffer);
+    }
   }
 
   if (method === "POST" && pathname === `${API_PREFIX}/feedback`) {
-    const { buffer } = await readRawBody(req, 64 * 1024);
-    let body: FeedbackRequest;
+    const buffer = await readRawBody(
+      req,
+      MAX_FEEDBACK_BODY_BYTES,
+      "Feedback payload exceeded 64 KiB limit.",
+    );
+    let body: unknown;
     try {
-      body = JSON.parse(buffer.toString("utf8")) as FeedbackRequest;
+      body = JSON.parse(buffer.toString("utf8")) as unknown;
     } catch {
       sendJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON body." } satisfies CloudErrorResponse);
       return;
     }
-    const result = await service.submitFeedback(extractDeviceHeaders(req), body);
+    const result = await service.submitFeedback(extractDeviceHeaders(req, options), body);
     sendJson(res, result.statusCode, result.body);
     return;
   }
 
   if (method === "PUT" && pathname === `${API_PREFIX}/admin/config`) {
-    const { buffer } = await readRawBody(req, 256 * 1024);
-    let body: AdminRuntimeConfig;
+    const buffer = await readRawBody(
+      req,
+      MAX_ADMIN_CONFIG_BODY_BYTES,
+      "Admin config payload exceeded 256 KiB limit.",
+    );
+    let body: unknown;
     try {
-      body = JSON.parse(buffer.toString("utf8")) as AdminRuntimeConfig;
+      body = JSON.parse(buffer.toString("utf8")) as unknown;
     } catch {
       sendJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON body." } satisfies CloudErrorResponse);
       return;
@@ -308,12 +478,20 @@ async function handleRequest(
 
 async function parseAskPayload(contentType: string, raw: Buffer) {
   if (contentType.includes("multipart/form-data")) {
-    const webReq = new Request("http://localhost/asks", {
-      method: "POST",
-      headers: { "content-type": contentType },
-      body: new Uint8Array(raw),
-    });
-    const form = await webReq.formData();
+    const bodyBytes = new Uint8Array(raw);
+    let form: FormData;
+    try {
+      const webReq = new Request("http://localhost/asks", {
+        method: "POST",
+        headers: { "content-type": contentType },
+        body: bodyBytes,
+      });
+      form = await webReq.formData();
+    } catch {
+      return null;
+    } finally {
+      bodyBytes.fill(0);
+    }
     const askId = String(form.get("ask_id") ?? "").trim();
     const nativeLanguage = String(form.get("native_language") ?? "").trim();
     const targetLanguage = String(form.get("target_language") ?? "").trim();
@@ -415,12 +593,20 @@ async function parseAskPayload(contentType: string, raw: Buffer) {
 
 async function parsePamPayload(contentType: string, raw: Buffer) {
   if (contentType.includes("multipart/form-data")) {
-    const webReq = new Request("http://localhost/pronunciation-assessments", {
-      method: "POST",
-      headers: { "content-type": contentType },
-      body: new Uint8Array(raw),
-    });
-    const form = await webReq.formData();
+    const bodyBytes = new Uint8Array(raw);
+    let form: FormData;
+    try {
+      const webReq = new Request("http://localhost/pronunciation-assessments", {
+        method: "POST",
+        headers: { "content-type": contentType },
+        body: bodyBytes,
+      });
+      form = await webReq.formData();
+    } catch {
+      return null;
+    } finally {
+      bodyBytes.fill(0);
+    }
     const referenceTerm = String(form.get("reference_term") ?? "").trim();
     const targetLanguage = String(form.get("target_language") ?? "").trim();
     const nativeLanguageRaw = String(form.get("native_language") ?? "vi").trim();

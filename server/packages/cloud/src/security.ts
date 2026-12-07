@@ -1,26 +1,23 @@
 import {
   createHash,
   createHmac,
-  createPrivateKey,
   createPublicKey,
-  createSign,
   timingSafeEqual,
   verify as verifySignature,
-  type JsonWebKey,
 } from "node:crypto";
+import type { JsonWebKey } from "node:crypto";
 import {
   constantTimeHexEqual,
-  isValidUuid,
-  type StaffAuthVerifier,
-  type StaffPrincipal,
+  createGoogleTokenProvider,
 } from "@wordway/server-auth";
-import {
-  InMemoryAppAttestKeyStore,
-  type AppAttestKeyBinding,
-  type AppAttestKeyStore,
-} from "./state-store.js";
+import type {
+  FetchLike,
+  StaffAuthVerifier,
+  StaffPrincipal,
+} from "@wordway/server-auth";
+import { InMemoryAppAttestKeyStore } from "./state-store.js";
+import type { AppAttestKeyStore } from "./state-store.js";
 
-export { isValidUuid };
 export type AdminPrincipal = StaffPrincipal;
 export type AdminAuthVerifier = StaffAuthVerifier;
 
@@ -128,138 +125,8 @@ function isPlayIntegrityNonceBoundToDevice(nonce: string, deviceId: string): boo
   return false;
 }
 
-export interface GoogleServiceAccountCredentials {
-  readonly client_email: string;
-  readonly private_key: string;
-  readonly token_uri?: string;
-}
-
-export interface GoogleServiceAccountTokenProviderOptions {
-  readonly serviceAccountJson: string;
-  readonly scope?: string;
-  readonly tokenUri?: string;
-  readonly fetchImpl?: typeof fetch;
-  readonly clock?: () => Date;
-  readonly refreshSkewSeconds?: number;
-}
-
-const DEFAULT_GOOGLE_OAUTH_TOKEN_URI = "https://oauth2.googleapis.com/token";
 const DEFAULT_PLAY_INTEGRITY_OAUTH_SCOPE = "https://www.googleapis.com/auth/playintegrity";
-
-function normalizePem(rawPem: string): string {
-  return rawPem.trim().replace(/\\n/g, "\n");
-}
-
-function encodeBase64UrlJson(obj: Record<string, unknown>): string {
-  return Buffer.from(JSON.stringify(obj), "utf8").toString("base64url");
-}
-
-export function parseGoogleServiceAccountJson(
-  rawJson: string,
-): GoogleServiceAccountCredentials {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch {
-    throw new Error("Google service account JSON is malformed.");
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error("Google service account JSON must be an object.");
-  }
-  const obj = parsed as Record<string, unknown>;
-  const clientEmail = typeof obj["client_email"] === "string" ? obj["client_email"].trim() : "";
-  const privateKey =
-    typeof obj["private_key"] === "string" ? normalizePem(obj["private_key"]) : "";
-  const tokenUri = typeof obj["token_uri"] === "string" ? obj["token_uri"].trim() : undefined;
-  if (!clientEmail || !privateKey) {
-    throw new Error("Google service account JSON requires client_email and private_key.");
-  }
-  return {
-    client_email: clientEmail,
-    private_key: privateKey,
-    ...(tokenUri ? { token_uri: tokenUri } : {}),
-  };
-}
-
-/**
- * Exchanges a Google Cloud service-account JSON credential for short-lived OAuth2 Bearer access
- * tokens using RS256 signed JWT assertions (`urn:ietf:params:oauth:grant-type:jwt-bearer`),
- * caching the token in memory and refreshing 60s before expiry.
- */
-export function createGoogleServiceAccountTokenProvider(
-  options: GoogleServiceAccountTokenProviderOptions,
-): () => Promise<string> {
-  const credentials = parseGoogleServiceAccountJson(options.serviceAccountJson);
-  const privateKeyObj = createPrivateKey(credentials.private_key);
-  const scope = (options.scope ?? DEFAULT_PLAY_INTEGRITY_OAUTH_SCOPE).trim();
-  const tokenUri = (options.tokenUri ?? credentials.token_uri ?? DEFAULT_GOOGLE_OAUTH_TOKEN_URI).trim();
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const clock = options.clock ?? (() => new Date());
-  const refreshSkewMs = Math.max(0, options.refreshSkewSeconds ?? 60) * 1000;
-
-  let cached: { readonly accessToken: string; readonly expiresAtMs: number } | null = null;
-
-  return async (): Promise<string> => {
-    const nowMs = clock().getTime();
-    if (cached && nowMs < cached.expiresAtMs - refreshSkewMs) {
-      return cached.accessToken;
-    }
-
-    const nowSec = Math.floor(nowMs / 1000);
-    const header = encodeBase64UrlJson({ alg: "RS256", typ: "JWT" });
-    const claims = encodeBase64UrlJson({
-      iss: credentials.client_email,
-      scope,
-      aud: tokenUri,
-      iat: nowSec,
-      exp: nowSec + 3600,
-    });
-    const signingInput = `${header}.${claims}`;
-    const signer = createSign("RSA-SHA256");
-    signer.update(signingInput);
-    signer.end();
-    const signature = signer.sign(privateKeyObj).toString("base64url");
-    const assertion = `${signingInput}.${signature}`;
-
-    const body = new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion,
-    }).toString();
-
-    const response = await fetchImpl(tokenUri, {
-      method: "POST",
-      headers: {
-        "content-type": "application/x-www-form-urlencoded",
-      },
-      body,
-    });
-    if (!response.ok) {
-      throw new Error(`Google OAuth2 token exchange failed with HTTP ${response.status}.`);
-    }
-
-    const payload = (await response.json()) as {
-      readonly access_token?: unknown;
-      readonly expires_in?: unknown;
-    };
-    const accessToken =
-      typeof payload.access_token === "string" ? payload.access_token.trim() : "";
-    if (!accessToken) {
-      throw new Error("Google OAuth2 token response missing access_token.");
-    }
-    const expiresInSec =
-      typeof payload.expires_in === "number" &&
-      Number.isFinite(payload.expires_in) &&
-      payload.expires_in > 0
-        ? payload.expires_in
-        : 3600;
-
-    cached = {
-      accessToken,
-      expiresAtMs: nowMs + expiresInSec * 1000,
-    };
-    return accessToken;
-  };
-}
+const DEFAULT_PLAY_INTEGRITY_TIMEOUT_MS = 5_000;
 
 export interface PlayIntegrityVerifierOptions {
   readonly packageName: string;
@@ -269,8 +136,9 @@ export interface PlayIntegrityVerifierOptions {
   readonly allowedDeviceVerdicts?: readonly string[];
   readonly allowedCertificateSha256Digests?: readonly string[];
   readonly maxTokenAgeMs?: number;
+  readonly timeoutMs?: number;
   readonly apiBaseUrl?: string;
-  readonly fetchImpl?: typeof fetch;
+  readonly fetchImpl?: FetchLike;
   readonly clock?: () => Date;
   readonly nonceMatcher?: (nonce: string, deviceId: string) => boolean;
 }
@@ -309,8 +177,9 @@ export class PlayIntegrityAttestationVerifier implements AppAttestationVerifier 
   private readonly allowedDeviceVerdicts: ReadonlySet<string>;
   private readonly allowedCertDigests: ReadonlySet<string>;
   private readonly maxTokenAgeMs: number;
+  private readonly timeoutMs: number;
   private readonly apiBaseUrl: string;
-  private readonly fetchImpl: typeof fetch;
+  private readonly fetchImpl: FetchLike;
   private readonly clock: () => Date;
   private readonly nonceMatcher: (nonce: string, deviceId: string) => boolean;
 
@@ -319,16 +188,22 @@ export class PlayIntegrityAttestationVerifier implements AppAttestationVerifier 
     if (!this.packageName) {
       throw new Error("PlayIntegrityAttestationVerifier requires a non-empty packageName.");
     }
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.clock = options.clock ?? (() => new Date());
+    this.timeoutMs =
+      options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? options.timeoutMs
+        : DEFAULT_PLAY_INTEGRITY_TIMEOUT_MS;
 
     const tokenFn =
       options.getAccessToken ??
       (options.serviceAccountJson?.trim()
-        ? createGoogleServiceAccountTokenProvider({
+        ? createGoogleTokenProvider({
             serviceAccountJson: options.serviceAccountJson,
+            scope: DEFAULT_PLAY_INTEGRITY_OAUTH_SCOPE,
             fetchImpl: this.fetchImpl,
             clock: this.clock,
+            timeoutMs: this.timeoutMs,
           })
         : options.accessToken !== undefined
           ? () => options.accessToken ?? ""
@@ -377,6 +252,7 @@ export class PlayIntegrityAttestationVerifier implements AppAttestationVerifier 
           "content-type": "application/json",
         },
         body: JSON.stringify({ integrity_token: trimmedToken }),
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch {
       return { valid: false, reason: "Play Integrity API request failed." };
@@ -433,12 +309,17 @@ export class PlayIntegrityAttestationVerifier implements AppAttestationVerifier 
       };
     }
 
-    if (reqDetails.timestampMillis !== undefined) {
-      const issuedMs = Number(reqDetails.timestampMillis);
-      const nowMs = this.clock().getTime();
-      if (!Number.isFinite(issuedMs) || nowMs - issuedMs > this.maxTokenAgeMs || issuedMs - nowMs > 60_000) {
-        return { valid: false, reason: "Play Integrity token timestamp expired or out of bounds." };
-      }
+    if (
+      reqDetails.timestampMillis === undefined ||
+      reqDetails.timestampMillis === null ||
+      String(reqDetails.timestampMillis).trim() === ""
+    ) {
+      return { valid: false, reason: "Play Integrity token missing required timestampMillis." };
+    }
+    const issuedMs = Number(reqDetails.timestampMillis);
+    const nowMs = this.clock().getTime();
+    if (!Number.isFinite(issuedMs) || nowMs - issuedMs > this.maxTokenAgeMs || issuedMs - nowMs > 60_000) {
+      return { valid: false, reason: "Play Integrity token timestamp expired or out of bounds." };
     }
 
     if (!reqDetails.nonce || !this.nonceMatcher(reqDetails.nonce, deviceId)) {
@@ -659,10 +540,6 @@ export class AppAttestVerifier implements AppAttestationVerifier {
     this.assertionDecoder = options.assertionDecoder ?? null;
   }
 
-  async registerKeyBinding(binding: AppAttestKeyBinding): Promise<void> {
-    await this.keyStore.saveKeyBinding(binding);
-  }
-
   async verify(deviceId: string, token: string): Promise<AttestationVerificationResult> {
     const trimmedToken = token.trim();
     if (!trimmedToken || trimmedToken.startsWith("ww-attest.")) {
@@ -759,7 +636,7 @@ export class AppAttestVerifier implements AppAttestationVerifier {
   }
 }
 
-export interface CompositeProductionAttestationOptions {
+export interface CompositeAttestationOptions {
   readonly androidVerifier: AppAttestationVerifier;
   readonly iosVerifier: AppAttestationVerifier;
   readonly nodeEnv?: string;
@@ -769,12 +646,12 @@ export interface CompositeProductionAttestationOptions {
  * Production App Attestation router dispatching X-Attestation-Platform (`android` | `ios`)
  * to Google Play Integrity or Apple App Attest while unconditionally rejecting dev HMAC tokens.
  */
-export class CompositeProductionAttestationVerifier implements AppAttestationVerifier {
+export class CompositeAttestationVerifier implements AppAttestationVerifier {
   private readonly androidVerifier: AppAttestationVerifier;
   private readonly iosVerifier: AppAttestationVerifier;
   private readonly nodeEnv: string;
 
-  constructor(options: CompositeProductionAttestationOptions) {
+  constructor(options: CompositeAttestationOptions) {
     this.androidVerifier = options.androidVerifier;
     this.iosVerifier = options.iosVerifier;
     const resolvedEnv = (options.nodeEnv ?? process.env["NODE_ENV"] ?? "").trim().toLowerCase();

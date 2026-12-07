@@ -3,8 +3,17 @@ import {
   createPublicKey,
   timingSafeEqual,
   verify as verifyCryptoProof,
-  type JsonWebKey,
 } from "node:crypto";
+import type { JsonWebKey } from "node:crypto";
+
+export {
+  createGoogleTokenProvider,
+  parseGoogleServiceAccount,
+} from "./google-oauth.js";
+export type {
+  GoogleServiceAccount,
+  GoogleTokenProviderOptions,
+} from "./google-oauth.js";
 
 export type StaffRole = "ADMIN" | "MODERATOR";
 
@@ -35,6 +44,8 @@ export interface OidcJwksStaffAuthOptions {
   readonly moderatorRoles?: readonly string[];
   readonly clockSkewSeconds?: number;
   readonly jwksCacheTtlMs?: number;
+  readonly jwksFetchTimeoutMs?: number;
+  readonly jwksRefreshCooldownMs?: number;
   readonly fetch?: FetchLike;
   readonly clock?: () => Date;
 }
@@ -50,6 +61,8 @@ const DEFAULT_ADMIN_ROLES: readonly string[] = ["admin", "wordway-admin"];
 const DEFAULT_MODERATOR_ROLES: readonly string[] = ["moderator", "wordway-moderator"];
 const DEFAULT_CLOCK_SKEW_SECONDS = 30;
 const DEFAULT_JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_JWKS_FETCH_TIMEOUT_MS = 5_000;
+const DEFAULT_JWKS_COOLDOWN_MS = 30_000;
 
 export function isValidUuid(value: string): boolean {
   return UUID_REGEX.test(value.trim());
@@ -196,11 +209,14 @@ export class OidcJwksStaffAuthVerifier implements StaffAuthVerifier {
   private readonly moderatorRoles: ReadonlySet<string>;
   private readonly clockSkewSeconds: number;
   private readonly jwksCacheTtlMs: number;
+  private readonly jwksFetchTimeoutMs: number;
+  private readonly jwksRefreshCooldownMs: number;
   private readonly fetchImpl: FetchLike;
   private readonly clock: () => Date;
 
   private cachedKeys: readonly Record<string, unknown>[] | null = null;
   private cacheExpiresAtMs = 0;
+  private lastForceRefreshAtMs = Number.NEGATIVE_INFINITY;
 
   constructor(options: OidcJwksStaffAuthOptions) {
     this.issuer = options.issuer.trim();
@@ -232,32 +248,54 @@ export class OidcJwksStaffAuthVerifier implements StaffAuthVerifier {
     );
     this.clockSkewSeconds = options.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS;
     this.jwksCacheTtlMs = options.jwksCacheTtlMs ?? DEFAULT_JWKS_CACHE_TTL_MS;
+    this.jwksFetchTimeoutMs =
+      options.jwksFetchTimeoutMs !== undefined &&
+      Number.isFinite(options.jwksFetchTimeoutMs) &&
+      options.jwksFetchTimeoutMs > 0
+        ? options.jwksFetchTimeoutMs
+        : DEFAULT_JWKS_FETCH_TIMEOUT_MS;
+    this.jwksRefreshCooldownMs =
+      options.jwksRefreshCooldownMs !== undefined &&
+      Number.isFinite(options.jwksRefreshCooldownMs) &&
+      options.jwksRefreshCooldownMs >= 0
+        ? options.jwksRefreshCooldownMs
+        : DEFAULT_JWKS_COOLDOWN_MS;
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
     this.clock = options.clock ?? (() => new Date());
   }
 
-  private async loadJwks(forceRefresh: boolean): Promise<readonly Record<string, unknown>[]> {
+  private async loadJwks(forceRefresh: boolean): Promise<{
+    readonly keys: readonly Record<string, unknown>[];
+    readonly fetched: boolean;
+  }> {
     if (this.staticJwks) {
-      return this.staticJwks.keys;
+      return { keys: this.staticJwks.keys, fetched: false };
     }
     const nowMs = this.clock().getTime();
     if (!forceRefresh && this.cachedKeys && nowMs < this.cacheExpiresAtMs) {
-      return this.cachedKeys;
+      return { keys: this.cachedKeys, fetched: false };
+    }
+    if (forceRefresh && nowMs - this.lastForceRefreshAtMs < this.jwksRefreshCooldownMs) {
+      return { keys: this.cachedKeys ?? [], fetched: false };
     }
     if (!this.jwksUri) {
-      return [];
+      return { keys: [], fetched: false };
+    }
+    if (forceRefresh) {
+      this.lastForceRefreshAtMs = nowMs;
     }
     try {
       const response = await this.fetchImpl(this.jwksUri, {
         method: "GET",
         headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(this.jwksFetchTimeoutMs),
       });
       if (!response.ok) {
-        return this.cachedKeys ?? [];
+        return { keys: this.cachedKeys ?? [], fetched: true };
       }
       const parsed = (await response.json()) as { keys?: unknown };
       if (!Array.isArray(parsed.keys)) {
-        return this.cachedKeys ?? [];
+        return { keys: this.cachedKeys ?? [], fetched: true };
       }
       const validKeys = parsed.keys.filter(
         (k): k is Record<string, unknown> =>
@@ -265,9 +303,9 @@ export class OidcJwksStaffAuthVerifier implements StaffAuthVerifier {
       );
       this.cachedKeys = validKeys;
       this.cacheExpiresAtMs = nowMs + this.jwksCacheTtlMs;
-      return validKeys;
+      return { keys: validKeys, fetched: true };
     } catch {
-      return this.cachedKeys ?? [];
+      return { keys: this.cachedKeys ?? [], fetched: true };
     }
   }
 
@@ -403,11 +441,13 @@ export class OidcJwksStaffAuthVerifier implements StaffAuthVerifier {
     const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, "utf8");
     const proofBuf = Buffer.from(proofB64, "base64url");
 
-    let keys = await this.loadJwks(false);
-    let verified = this.verifyWithKeys(keys, alg, kid, signingInput, proofBuf);
-    if (!verified && this.jwksUri && !this.staticJwks) {
-      keys = await this.loadJwks(true);
-      verified = this.verifyWithKeys(keys, alg, kid, signingInput, proofBuf);
+    const initial = await this.loadJwks(false);
+    let verified = this.verifyWithKeys(initial.keys, alg, kid, signingInput, proofBuf);
+    if (!verified && !initial.fetched && this.jwksUri && !this.staticJwks) {
+      const refreshed = await this.loadJwks(true);
+      if (refreshed.fetched) {
+        verified = this.verifyWithKeys(refreshed.keys, alg, kid, signingInput, proofBuf);
+      }
     }
 
     if (!verified) {

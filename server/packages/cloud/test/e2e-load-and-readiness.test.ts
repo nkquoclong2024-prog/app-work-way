@@ -5,8 +5,8 @@ import {
   createCloudHttpServer,
   parseCloudEnv,
   signTestAttestationToken,
-  type AdminMetricsResponse,
 } from "../src/index.js";
+import type { AdminMetricsResponse } from "../src/index.js";
 
 const ATTESTATION_SECRET = "m6-load-attestation-secret";
 const ADMIN_TOKEN = "m6-load-admin-sso-token";
