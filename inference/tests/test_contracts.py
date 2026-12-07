@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -39,6 +40,25 @@ def test_all_canonical_json_schemas_pass_draft_2020_12_meta_schema() -> None:
     assert errors == []
 
 
+def test_validate_all_schemas_reports_meta_schema_error(tmp_path: Path) -> None:
+    schemas_dir = tmp_path / "schemas"
+    fixtures_dir = tmp_path / "fixtures"
+    schemas_dir.mkdir()
+    fixtures_dir.mkdir()
+    bad_schema = {"type": "not-a-valid-jsonschema-type"}
+    for filename in (
+        "response.schema.json",
+        "card-candidate.schema.json",
+        "pronunciation-assessment.schema.json",
+    ):
+        (schemas_dir / filename).write_text(json.dumps(bad_schema), encoding="utf-8")
+
+    validator = ContractValidator(contracts_root=tmp_path)
+    errors = validator.validate_all_schemas()
+    assert len(errors) == 3
+    assert all("not-a-valid-jsonschema-type" in err for err in errors)
+
+
 @pytest.mark.parametrize("contract", CONTRACTS)
 def test_accepts_and_round_trips_every_valid_golden_fixture(contract: ContractName) -> None:
     validator = ContractValidator()
@@ -49,18 +69,14 @@ def test_accepts_and_round_trips_every_valid_golden_fixture(contract: ContractNa
         assert schema_errors == [], f"{contract}/valid/{name} failed JSON Schema: {schema_errors}"
 
         model = validator.parse_payload(contract, payload)
-        round_tripped_payload = json.loads(model.model_dump_json(exclude_none=False))
-        # Optional fields omitted in input may serialize as None only when nullable;
-        # validate round-trip model equivalence and JSON Schema compliance.
-        reparsed = validator.parse_payload(contract, model.model_dump(exclude_unset=True))
+        reserialized = json.loads(model.model_dump_json(exclude_unset=True))
+        reparsed = validator.parse_payload(contract, reserialized)
         assert reparsed == model, f"Round-trip mismatch for {contract}/valid/{name}"
 
-        reserialized_for_schema = json.loads(model.model_dump_json(exclude_unset=True))
-        reschema_errors = validator.validate_json_schema(contract, reserialized_for_schema)
+        reschema_errors = validator.validate_json_schema(contract, reserialized)
         assert reschema_errors == [], (
             f"Re-serialized {contract}/valid/{name} failed JSON Schema: {reschema_errors}"
         )
-        assert isinstance(round_tripped_payload, dict)
 
 
 @pytest.mark.parametrize("contract", CONTRACTS)

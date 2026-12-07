@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import importlib.util
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,9 +8,7 @@ from typing import Literal
 
 ComputeRuntime = Literal["cpu-only", "gpu"]
 
-_REMOTE_ACCELERATED_BACKENDS: frozenset[str] = frozenset(
-    {"vllm", "openai_compat", "gemini"}
-)
+_REMOTE_ACCELERATED_BACKENDS: frozenset[str] = frozenset({"vllm", "openai_compat", "gemini"})
 
 
 def _detect_local_gpu_available() -> bool:
@@ -18,10 +17,9 @@ def _detect_local_gpu_available() -> bool:
         return True
     if importlib.util.find_spec("torch") is not None:
         try:
-            import torch  # type: ignore[import-not-found]
-
+            torch = importlib.import_module("torch")
             return bool(torch.cuda.is_available())
-        except Exception:
+        except (ImportError, OSError, RuntimeError):
             return False
     return False
 
