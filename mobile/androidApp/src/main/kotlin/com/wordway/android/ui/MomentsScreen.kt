@@ -813,12 +813,12 @@ fun MomentsScreen(
         }
     }
 
-    // Confirmation dialog before deleting Moments profile
+    // Confirmation dialog before deleting Moments account
     if (showDeleteAccountConfirm) {
         WordwayDialog(
-            title = "Xóa hồ sơ Moments?",
+            title = "Xóa tài khoản Moments?",
             onDismissRequest = { showDeleteAccountConfirm = false },
-            confirmText = "Xóa hồ sơ",
+            confirmText = "Xóa tài khoản",
             confirmTone = WordwayButtonTone.BURNT_ORANGE,
             onConfirm = {
                 showDeleteAccountConfirm = false
@@ -828,7 +828,7 @@ fun MomentsScreen(
                             selectedFriendIds = emptySet()
                             filterFriendId = null
                             statusBanner =
-                                "Đã xóa hồ sơ Moments. Bộ thẻ học ngoại tuyến của bạn vẫn giữ nguyên."
+                                "Đã xóa tài khoản Moments. Bộ thẻ học ngoại tuyến của bạn vẫn giữ nguyên."
                         }
                         is DeleteMomentsAccountOutcome.Failed ->
                             statusBanner = res.messageVi
@@ -1614,7 +1614,7 @@ private fun MomentsSettingsSheet(
 
         WordwayDivider()
         WordwayGhostButton(
-            text = "Xóa hồ sơ Moments",
+            text = "Xóa tài khoản Moments",
             icon = WordwayIconGlyph.TRASH,
             isDanger = true,
             onClick = onRequestDeleteAccount,

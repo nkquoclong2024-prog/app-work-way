@@ -1,9 +1,9 @@
-WORDWAY - THIRD-PARTY SOFTWARE, MODEL & FONT NOTICES
-====================================================
+WORDWAY (ANDROID) - THIRD-PARTY SOFTWARE, MODEL & FONT NOTICES
+==============================================================
 
-Wordway incorporates open-source software libraries, open-weight AI models,
-and open fonts. We gratefully acknowledge the authors and contributors of
-the following components.
+Wordway for Android incorporates open-source software libraries, open-weight
+AI models, and open fonts. We gratefully acknowledge the authors and
+contributors of the following components.
 
 AI LEARNING DISCLAIMER
 ----------------------
@@ -13,7 +13,7 @@ language certifications. Wordway is an independent product and is not
 endorsed by or affiliated with Google LLC.
 
 ============================================================================
-1. OPEN-WEIGHT AI MODELS
+1. OPEN-WEIGHT AI MODELS (APACHE LICENSE 2.0)
 ============================================================================
 
 Gemma 4 E2B IT & Gemma 4 E4B IT (LiteRT-LM format)
@@ -22,17 +22,24 @@ License: Apache License, Version 2.0
 Source: https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm
         https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm
 
+MediaPipe MagicTouch Interactive Segmenter (magic_touch.tflite)
+Copyright (c) Google LLC
+License: Apache License, Version 2.0
+Source: https://developers.google.com/mediapipe/solutions/vision/interactive_segmenter
+
 Licensed under the Apache License, Version 2.0 (the "License"); you may not
-use this file except in compliance with the License. You may obtain a copy
+use these files except in compliance with the License. You may obtain a copy
 of the License at http://www.apache.org/licenses/LICENSE-2.0.
 
 ============================================================================
-2. OPEN-SOURCE MOBILE & SHARED CORE LIBRARIES (APACHE LICENSE 2.0)
+2. OPEN-SOURCE ANDROID & SHARED CORE LIBRARIES (APACHE LICENSE 2.0)
 ============================================================================
 
 The following components are licensed under the Apache License, Version 2.0:
 
 - Google AI Edge LiteRT-LM (com.google.ai.edge.litertlm)
+  Copyright (c) Google LLC
+- Google MediaPipe Tasks Vision (com.google.mediapipe:tasks-vision)
   Copyright (c) Google LLC
 - Google AI Edge Gallery (XR Language Teacher architectural reference)
   Copyright (c) Google LLC
@@ -42,11 +49,9 @@ The following components are licensed under the Apache License, Version 2.0:
   Copyright (c) The Android Open Source Project
 - SQLDelight (app.cash.sqldelight)
   Copyright (c) Square, Inc. / Cash App
-- SKIE (co.touchlab.skie)
-  Copyright (c) Touchlab, Inc.
 
 ============================================================================
-3. PLATFORM SDKs
+3. ANDROID PLATFORM SDKs
 ============================================================================
 
 - Google ML Kit Face Detection (com.google.mlkit:face-detection)
@@ -58,7 +63,7 @@ NOTE ON SERVER-SIDE COMPONENTS:
 Server-side Cloud and Inference workers run separately from the mobile
 application. Any GPLv3 components (such as espeak-ng for optional server
 phonemization) are strictly isolated to server containers and are NEVER
-linked or bundled into the Wordway Android APK/AAB or iOS IPA.
+linked or bundled into the Wordway Android APK/AAB.
 
 ============================================================================
 4. TYPEFACES (SIL OPEN FONT LICENSE 1.1)

@@ -8,8 +8,9 @@ Before signing production Google Play / App Store builds for **Wordway v1.0**, L
 | :--- | :--- | :--- | :--- |
 | **Google AI Edge Gallery (XR Language Teacher reference)** | Architecture reference for dual-pass camera+audio learning loop | Apache 2.0 | Preserve copyright/Apache 2.0 notice in `NOTICE` / About screen; do NOT imply Google endorsement or use Google branding/logos. |
 | **Google AI Edge LiteRT-LM (`litertlm-android` 0.20.1 / iOS runtime)** | `mobile/androidApp`, `mobile/iosApp` primary offline VLM runtime (`ADR-0002`) | Apache 2.0 | Standard Apache 2.0 attribution included in OSS notices bundle (`THIRD_PARTY_NOTICE.txt`). |
-| **Kotlin Multiplatform, SQLDelight, Jetpack Compose, Ktor** | `mobile/shared`, `mobile/androidApp` | Apache 2.0 | Standard Apache 2.0 attribution included in OSS notices bundle. |
-| **SKIE (Touchlab)** | Swift/Kotlin coroutine & sealed-class interop | Apache 2.0 | Standard Apache 2.0 notice. |
+| **Google MediaPipe Tasks Vision (`com.google.mediapipe:tasks-vision` 1.3.0)** | `mobile/androidApp` on-device interactive `ObjectSticker` segmentation | Apache 2.0 | Standard Apache 2.0 attribution included in root and Android `mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt` (not shipped in iOS IPA). |
+| **Kotlin Multiplatform, SQLDelight, Jetpack Compose & AndroidX** | `mobile/shared`, `mobile/androidApp` (AndroidX/Compose omitted from iOS notice) | Apache 2.0 | Standard Apache 2.0 attribution included in per-platform `THIRD_PARTY_NOTICE.txt`. |
+| **SKIE (Touchlab)** | `mobile/iosApp` Swift/Kotlin coroutine & sealed-class interop | Apache 2.0 | Standard Apache 2.0 notice included in root and iOS `mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt`. |
 | **Node.js, Ajv, Scalar OpenAPI Parser, Vitest** | `server/` | MIT | Standard MIT notices (runtime dependencies only in production container). |
 | **Pydantic, jsonschema** | `inference/` | MIT | Standard MIT notices. |
 | **OpenPronounce (PAM reference)** | `inference/` Cloud PAM baseline | MIT | Retain MIT license text. |
@@ -21,6 +22,7 @@ Before signing production Google Play / App Store builds for **Wordway v1.0**, L
 | Asset | Tier / Target | Upstream License | Pre-GA Verification Required |
 | :--- | :--- | :--- | :--- |
 | **Gemma 4 E2B IT (`gemma-4-E2B-it.litertlm`) & Gemma 4 E4B IT (`gemma-4-E4B-it.litertlm`)** | Offline Core (`CORE_OFFLINE`) & Cloud GPU | Apache 2.0 | Bundled Apache 2.0 attribution & acceptable-use notice in `THIRD_PARTY_NOTICE.txt` (root, Android `assets/`, iOS bundle) and in-app `Cài đặt -> Thông tin & Pháp lý -> Giấy phép mã nguồn mở`; SHA-256 checksums pinned in `ModelPackCatalog` and `server/packages/cloud/src/service.ts`. |
+| **MediaPipe MagicTouch (`magic_touch.tflite`)** | Android on-device `ObjectSticker` interactive subject segmentation (`mobile/androidApp/src/main/assets/magic_touch.tflite`) | Apache 2.0 | Bundled in Android APK/AAB only; Apache 2.0 attribution included in root and Android `THIRD_PARTY_NOTICE.txt` (iOS uses Apple Vision `VNGenerateForegroundInstanceMaskRequest`). |
 | **Parakeet-TDT 0.6B (ASR)** | Offline Core / Target Language packs | CC-BY-4.0 / NVIDIA Open Model License (verify exact checkpoint) | Confirm exact Hugging Face checkpoint license before uploading signed model pack manifest. |
 | **Kokoro-82M (`kokoro_int8_fp16.litertlm`)** | Offline Target Language speech packs (`JA`, `KO`, `ZH`) | Apache 2.0 | Retain Apache 2.0 notice; checksum pinned in `ModelPackCatalog`. |
 | **Pocket-TTS (`pocket_tts_en_int8.litertlm` / `pocket_tts_fr_int8.litertlm`)** | Offline Target Language speech packs (`EN`, `FR`) | CC-BY-4.0 | Retain CC-BY-4.0 attribution notice in app About screen / `NOTICE`; checksum pinned in `ModelPackCatalog`. |
@@ -29,5 +31,5 @@ Before signing production Google Play / App Store builds for **Wordway v1.0**, L
 
 ## 3. Trademark & AI Disclaimers
 - Verify trademark availability for **"Wordway"** on Google Play, Apple App Store, and target regional registries (Vietnam + international).
-- Keep in-app AI disclaimer visible in `Cài đặt -> Thông tin & Pháp lý` alongside bundled `THIRD_PARTY_NOTICE.txt`, Privacy Policy (`WORDWAY_PRIVACY_POLICY_URL`), and Terms of Service (`WORDWAY_TERMS_URL`): AI-generated explanations and pronunciation Band feedback are learning aids, not official language certifications (`F-11`, `F-50`, `F-63`).
+- Keep in-app AI disclaimer visible in `Cài đặt -> Thông tin & Pháp lý` alongside platform-tailored `THIRD_PARTY_NOTICE.txt`, Privacy Policy (`WORDWAY_PRIVACY_POLICY_URL`), and Terms of Service (`WORDWAY_TERMS_URL`): AI-generated explanations and pronunciation Band feedback are learning aids, not official language certifications (`F-11`, `F-50`, `F-63`).
 - Keep Vietnam Decree 13/2023/ND-CP legal sign-off on 16+ Moments age verification (`F-84`) and data residency/DPA for Object Storage & automated moderation providers.

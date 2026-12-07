@@ -39,7 +39,6 @@ val allowUnsignedRelease =
 val attestationSecretDev = resolveConfigValue("WORDWAY_ATTESTATION_SECRET_DEV")
 val enableMomentsOverride = resolveConfigValue("WORDWAY_ENABLE_MOMENTS")
 val debugEnableMoments = enableMomentsOverride.ifEmpty { "true" }.toBooleanStrictOrNull() ?: true
-val releaseEnableMoments = enableMomentsOverride.ifEmpty { "false" }.toBooleanStrictOrNull() ?: false
 
 android {
     namespace = "com.wordway.android"
@@ -103,7 +102,8 @@ android {
             isShrinkResources = true
             // Strip dev attestation secrets unconditionally from release binaries (ADR-0003).
             buildConfigField("String", "WORDWAY_ATTESTATION_SECRET_DEV", "\"\"")
-            buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", releaseEnableMoments.toString())
+            // Lock Moments off in v1.0 release builds until native Sign in with Apple / Google / Email OTP ships.
+            buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", "false")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
