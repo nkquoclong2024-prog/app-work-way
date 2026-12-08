@@ -1,4 +1,4 @@
-import { createSign, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, createSign, generateKeyPairSync, sign } from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
 import { describe, expect, it } from "vitest";
@@ -10,13 +10,15 @@ import {
   EmailOtpProvider,
   GoogleIdTokenVerifier,
   InMemoryMomentsRepository,
+  InMemoryNonceReplayStore,
   MomentsService,
   ProductionProviderTokenVerifier,
+  RedisNonceReplayStore,
   ResendEmailOtpSender,
   SmtpEmailOtpSender,
   createDefaultProviderTokenVerifier,
 } from "../src/index.js";
-import type { SmtpMailMessage } from "../src/index.js";
+import type { RedisNonceReplayClient, SmtpMailMessage } from "../src/index.js";
 import { generateSelfSignedTestCert } from "./helpers/self-signed-cert.js";
 
 function base64UrlEncode(input: Buffer | string): string {
@@ -823,6 +825,284 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
     } finally {
       await new Promise<void>((resolve) => startTlsServer.close(() => resolve()));
       await new Promise<void>((resolve) => noStartTlsServer.close(() => resolve()));
+    }
+  });
+
+  it("EmailOtpProvider strictly binds optional challenge_id and ProductionProviderTokenVerifier accepts real dev-* email addresses", async () => {
+    const nowMs = Date.parse("2026-12-05T10:00:00Z");
+    const repo = new InMemoryMomentsRepository();
+    const sentCodes: Array<{ email: string; code: string }> = [];
+
+    const emailOtpProvider = new EmailOtpProvider({
+      store: repo,
+      clock: () => new Date(nowMs),
+      pepper: "prod-strong-otp-pepper-0123456789",
+      nodeEnv: "production",
+      sender: {
+        async sendOtp({ email, code }) {
+          sentCodes.push({ email, code });
+        },
+      },
+    });
+    const prodVerifier = new ProductionProviderTokenVerifier({
+      emailOtpProvider,
+      nodeEnv: "production",
+    });
+
+    // Real email address starting with dev- MUST succeed in production
+    const firstChallenge = await emailOtpProvider.requestOtp("dev-minh@gmail.com");
+    const firstCode = sentCodes[0]?.code ?? "";
+    expect(firstCode).toHaveLength(6);
+
+    // Wrong challenge_id is rejected even with the valid code
+    expect(
+      await prodVerifier.verify(
+        "EMAIL_OTP",
+        JSON.stringify({
+          email: "dev-minh@gmail.com",
+          code: firstCode,
+          challenge_id: "00000000-0000-4000-8000-000000000000",
+        }),
+      ),
+    ).toBeNull();
+
+    // Non-UUID challenge_id is rejected
+    expect(
+      await prodVerifier.verify(
+        "EMAIL_OTP",
+        JSON.stringify({
+          email: "dev-minh@gmail.com",
+          code: firstCode,
+          challenge_id: "not-a-uuid",
+        }),
+      ),
+    ).toBeNull();
+
+    // Exact matching challenge_id succeeds with dev-minh@gmail.com
+    expect(
+      await prodVerifier.verify(
+        "EMAIL_OTP",
+        JSON.stringify({
+          email: "dev-minh@gmail.com",
+          code: firstCode,
+          challenge_id: firstChallenge.challenge_id,
+        }),
+      ),
+    ).toEqual({
+      provider: "EMAIL_OTP",
+      subject: "email:dev-minh@gmail.com",
+    });
+
+    // Legacy "dev-minh@gmail.com:<code>" format also succeeds in production
+    await emailOtpProvider.requestOtp("dev-minh@gmail.com");
+    const secondCode = sentCodes[1]?.code ?? "";
+    expect(await prodVerifier.verify("EMAIL_OTP", `dev-minh@gmail.com:${secondCode}`)).toEqual({
+      provider: "EMAIL_OTP",
+      subject: "email:dev-minh@gmail.com",
+    });
+
+    // Synthetic non-email dev-* tokens remain blocked
+    expect(await prodVerifier.verify("EMAIL_OTP", "dev-synthetic-token")).toBeNull();
+    expect(await prodVerifier.verify("GOOGLE", "dev-google-token")).toBeNull();
+    expect(await prodVerifier.verify("APPLE", "dev-apple-token")).toBeNull();
+  });
+
+  it("GoogleIdTokenVerifier and AppleIdTokenVerifier enforce SHA-256(provider_nonce) claim matching and Redis/in-memory anti-replay", async () => {
+    const nowSec = Math.floor(Date.parse("2026-12-05T10:00:00Z") / 1000);
+    const googleKey = createRsaSigner("google-nonce-kid");
+    const attackerKey = createRsaSigner("google-nonce-kid");
+    const appleKey = createRsaSigner("apple-nonce-kid");
+
+    const rawNonce = "raw-client-nonce-9f8e7d6c5b4a3210";
+    const expectedNonceHash = createHash("sha256").update(rawNonce, "utf8").digest("hex");
+
+    const setCalls: Array<{ key: string; value: string; ttlMs: number }> = [];
+    const seenKeys = new Set<string>();
+    const fakeRedisClient: RedisNonceReplayClient = {
+      async setNxPx(key, value, ttlMs) {
+        setCalls.push({ key, value, ttlMs });
+        if (seenKeys.has(key)) {
+          return false;
+        }
+        seenKeys.add(key);
+        return true;
+      },
+      async quit() {},
+    };
+    const redisNonceStore = new RedisNonceReplayStore(fakeRedisClient);
+
+    const googleVerifier = new GoogleIdTokenVerifier({
+      clientIds: ["wordway-client"],
+      clock: () => new Date(nowSec * 1000),
+      nonceReplayStore: redisNonceStore,
+      fetchFn: async () => new Response(JSON.stringify({ keys: [googleKey.jwk] }), { status: 200 }),
+    });
+    const appleVerifier = new AppleIdTokenVerifier({
+      bundleId: "com.wordway.app",
+      clock: () => new Date(nowSec * 1000),
+      nonceReplayStore: redisNonceStore,
+      fetchFn: async () => new Response(JSON.stringify({ keys: [appleKey.jwk] }), { status: 200 }),
+    });
+
+    // Missing nonce claim when providerNonce is provided -> rejected without burning nonce
+    const missingNonceJwt = googleKey.signJwt({
+      iss: "https://accounts.google.com",
+      aud: "wordway-client",
+      sub: "google-user-1",
+      email_verified: true,
+      exp: nowSec + 300,
+    });
+    expect(await googleVerifier.verifyIdToken(missingNonceJwt, { providerNonce: rawNonce })).toBeNull();
+    expect(setCalls).toHaveLength(0);
+
+    // Mismatched nonce claim -> rejected without burning nonce
+    const wrongNonceJwt = googleKey.signJwt({
+      iss: "https://accounts.google.com",
+      aud: "wordway-client",
+      sub: "google-user-1",
+      email_verified: true,
+      nonce: createHash("sha256").update("different-nonce", "utf8").digest("hex"),
+      exp: nowSec + 300,
+    });
+    expect(await googleVerifier.verifyIdToken(wrongNonceJwt, { providerNonce: rawNonce })).toBeNull();
+    expect(setCalls).toHaveLength(0);
+
+    // Forged signature with valid nonce MUST NOT poison nonce replay cache
+    const forgedJwt = attackerKey.signJwt({
+      iss: "https://accounts.google.com",
+      aud: "wordway-client",
+      sub: "google-user-1",
+      email_verified: true,
+      nonce: expectedNonceHash,
+      exp: nowSec + 300,
+    });
+    expect(await googleVerifier.verifyIdToken(forgedJwt, { providerNonce: rawNonce })).toBeNull();
+    expect(setCalls).toHaveLength(0);
+
+    // Legitimate Google JWT with matching SHA-256(providerNonce) succeeds once and registers Redis key
+    const validGoogleJwt = googleKey.signJwt({
+      iss: "https://accounts.google.com",
+      aud: "wordway-client",
+      sub: "google-user-1",
+      email_verified: true,
+      nonce: expectedNonceHash,
+      exp: nowSec + 300,
+    });
+    expect(await googleVerifier.verifyIdToken(validGoogleJwt, { providerNonce: rawNonce })).toEqual({
+      provider: "GOOGLE",
+      subject: "google:google-user-1",
+    });
+    expect(setCalls[0]).toEqual({
+      key: `wordway:moments:nonce:google:${expectedNonceHash}`,
+      value: "1",
+      ttlMs: 300_000,
+    });
+
+    // Replaying the same Google JWT + providerNonce is rejected!
+    expect(await googleVerifier.verifyIdToken(validGoogleJwt, { providerNonce: rawNonce })).toBeNull();
+
+    // Apple JWT with short remaining lifetime enforces minimum 60_000ms TTL and rejects replay
+    const validAppleJwt = appleKey.signJwt({
+      iss: "https://appleid.apple.com",
+      aud: "com.wordway.app",
+      sub: "apple-user-1",
+      nonce: expectedNonceHash,
+      exp: nowSec + 15,
+    });
+    expect(await appleVerifier.verifyIdToken(validAppleJwt, { providerNonce: rawNonce })).toEqual({
+      provider: "APPLE",
+      subject: "apple:apple-user-1",
+    });
+    expect(setCalls[2]).toEqual({
+      key: `wordway:moments:nonce:apple:${expectedNonceHash}`,
+      value: "1",
+      ttlMs: 60_000,
+    });
+    expect(await appleVerifier.verifyIdToken(validAppleJwt, { providerNonce: rawNonce })).toBeNull();
+
+    // HTTP end-to-end: blank provider_nonce -> 400 BAD_REQUEST; valid provider_nonce works once and blocks replay
+    const memNonceStore = new InMemoryNonceReplayStore({ maxEntries: 100 });
+    const httpGoogleVerifier = new GoogleIdTokenVerifier({
+      clientIds: ["wordway-client"],
+      clock: () => new Date(nowSec * 1000),
+      nonceReplayStore: memNonceStore,
+      fetchFn: async () => new Response(JSON.stringify({ keys: [googleKey.jwk] }), { status: 200 }),
+    });
+    const service = new MomentsService({
+      clock: () => new Date(nowSec * 1000),
+      providerTokenVerifier: new ProductionProviderTokenVerifier({
+        googleVerifier: httpGoogleVerifier,
+        nodeEnv: "production",
+      }),
+    });
+    const server = createMomentsHttpServer(service);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as net.AddressInfo;
+    try {
+      const baseUrl = `http://127.0.0.1:${addr.port}/api/moments/v1`;
+
+      const blankNonceRes = await fetch(`${baseUrl}/accounts`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          auth_provider: "GOOGLE",
+          provider_token: validGoogleJwt,
+          provider_nonce: "   ",
+          display_name: "Nonce User",
+          date_of_birth: "2000-01-01",
+          age_attested_16_plus: true,
+        }),
+      });
+      expect(blankNonceRes.status).toBe(400);
+
+      const createRes = await fetch(`${baseUrl}/accounts`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          auth_provider: "GOOGLE",
+          provider_token: validGoogleJwt,
+          provider_nonce: rawNonce,
+          display_name: "Nonce User",
+          date_of_birth: "2000-01-01",
+          age_attested_16_plus: true,
+        }),
+      });
+      expect(createRes.status).toBe(201);
+
+      // Replaying the same Google ID token + rawNonce to POST /sessions is blocked with 401 UNAUTHORIZED
+      const replaySessionRes = await fetch(`${baseUrl}/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          auth_provider: "GOOGLE",
+          provider_token: validGoogleJwt,
+          provider_nonce: rawNonce,
+        }),
+      });
+      expect(replaySessionRes.status).toBe(401);
+
+      // Fresh nonce succeeds on POST /sessions
+      const rawNonce2 = "fresh-session-nonce-11223344";
+      const freshGoogleJwt = googleKey.signJwt({
+        iss: "https://accounts.google.com",
+        aud: "wordway-client",
+        sub: "google-user-1",
+        email_verified: true,
+        nonce: createHash("sha256").update(rawNonce2, "utf8").digest("hex"),
+        exp: nowSec + 300,
+      });
+      const freshSessionRes = await fetch(`${baseUrl}/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          auth_provider: "GOOGLE",
+          provider_token: freshGoogleJwt,
+          provider_nonce: rawNonce2,
+        }),
+      });
+      expect(freshSessionRes.status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
     }
   });
 });

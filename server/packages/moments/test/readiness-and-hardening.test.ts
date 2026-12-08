@@ -175,6 +175,7 @@ describe("@wordway/moments env bootstrap, readiness probes, error sanitization &
         emailOtpPerEmailLimit: 2,
         accountsPerIpLimit: 2,
         sessionsPerIpLimit: 2,
+        sessionsRefreshPerIpLimit: 2,
         inviteCreatePerIpLimit: 2,
         inviteAcceptPerIpLimit: 2,
       },
@@ -256,6 +257,24 @@ describe("@wordway/moments env bootstrap, readiness probes, error sanitization &
     });
     expect(sessBlocked.status).toBe(429);
     expect(await sessBlocked.json()).toMatchObject({ code: "RATE_LIMITED" });
+
+    // /sessions/refresh limited to 2 per window
+    for (let i = 0; i < 2; i += 1) {
+      const res = await fetch(`${baseUrl}/api/moments/v1/sessions/refresh`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ refresh_token: "ww_ref_unknown" }),
+      });
+      expect(res.status).toBe(401);
+    }
+    const refreshBlocked = await fetch(`${baseUrl}/api/moments/v1/sessions/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refresh_token: "ww_ref_unknown" }),
+    });
+    expect(refreshBlocked.status).toBe(429);
+    expect(Number(refreshBlocked.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+    expect(await refreshBlocked.json()).toMatchObject({ code: "RATE_LIMITED" });
 
     // /friends/invites (create) limited to 2 per window
     for (let i = 0; i < 2; i += 1) {

@@ -19,6 +19,8 @@ export type MomentsErrorCode =
   | "UNAUTHORIZED"
   | "FORBIDDEN"
   | "NOT_FOUND"
+  | "ACCOUNT_NOT_FOUND"
+  | "ACCOUNT_ALREADY_EXISTS"
   | "AGE_GATE_UNDER_16"
   | "ACCOUNT_SUSPENDED"
   | "CIRCLE_LIMIT_REACHED"
@@ -39,6 +41,7 @@ export interface MomentsErrorResponse {
 export interface CreateAccountRequest {
   readonly auth_provider: AuthProvider;
   readonly provider_token: string;
+  readonly provider_nonce?: string;
   readonly display_name: string;
   readonly date_of_birth: string;
   readonly age_attested_16_plus: true;
@@ -47,6 +50,15 @@ export interface CreateAccountRequest {
 export interface CreateSessionRequest {
   readonly auth_provider: AuthProvider;
   readonly provider_token: string;
+  readonly provider_nonce?: string;
+}
+
+export interface RefreshSessionRequest {
+  readonly refresh_token: string;
+}
+
+export interface SignOutSessionResponse {
+  readonly signed_out: true;
 }
 
 export interface AccountSummary {

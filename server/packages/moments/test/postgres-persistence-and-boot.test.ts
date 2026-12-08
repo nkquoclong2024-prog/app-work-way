@@ -466,6 +466,45 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
     const minhRelogin = (await minhReloginRes.json()) as AuthSessionResponse;
     expect(minhRelogin.account.account_id).toBe(minh.account.account_id);
 
+    // Rotate Lan's session via POST /sessions/refresh on Instance B, then verify single-session logout across Instance C
+    const lanRotatedRes = await fetch(`${baseUrlB}/sessions/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refresh_token: lan.refresh_token }),
+    });
+    expect(lanRotatedRes.status).toBe(200);
+    const lanRotated = (await lanRotatedRes.json()) as AuthSessionResponse;
+    expect(lanRotated.access_token).not.toBe(lan.access_token);
+    expect(
+      (
+        await fetch(`${baseUrlB}/friends`, {
+          headers: { authorization: `Bearer ${lan.access_token}` },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await fetch(`${baseUrlB}/friends`, {
+          headers: { authorization: `Bearer ${lanRotated.access_token}` },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Single-session logout on Minh's first session leaves minhRelogin active
+    const minhSignOutOld = await fetch(`${baseUrlB}/sessions/me`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${minh.access_token}` },
+    });
+    expect(minhSignOutOld.status).toBe(200);
+    expect(await minhSignOutOld.json()).toEqual({ signed_out: true });
+    expect(
+      (
+        await fetch(`${baseUrlB}/friends`, {
+          headers: { authorization: `Bearer ${minh.access_token}` },
+        })
+      ).status,
+    ).toBe(401);
+
     // Block atomically severs friendship on both sides and persists across restart
     const blockRes = await fetch(`${baseUrlB}/blocks`, {
       method: "POST",
@@ -499,7 +538,7 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
 
     const lanFriendsC = (await (
       await fetch(`${baseUrlC}/friends`, {
-        headers: { authorization: `Bearer ${lan.access_token}` },
+        headers: { authorization: `Bearer ${lanRotated.access_token}` },
       })
     ).json()) as FriendListResponse;
     expect(lanFriendsC.circle_count).toBe(0);
