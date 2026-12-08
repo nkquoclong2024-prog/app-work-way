@@ -26,8 +26,16 @@ import com.wordway.shared.core.packs.NoOpModelPackStoragePort
 import com.wordway.shared.core.packs.NoOpModelPackTransferPort
 import com.wordway.shared.core.progress.ProgressTracker
 import com.wordway.shared.core.review.ReviewScheduler
+import com.wordway.shared.core.speech.AudioFeedbackCoordinator
+import com.wordway.shared.core.speech.NoOpSoundEffectsPort
+import com.wordway.shared.core.speech.NoOpSpeechRecognizerPort
+import com.wordway.shared.core.speech.SoundCue
+import com.wordway.shared.core.speech.SoundEffectsPort
+import com.wordway.shared.core.speech.SpeechRecognitionResult
+import com.wordway.shared.core.speech.SpeechRecognizerPort
 import com.wordway.shared.core.speech.TextToSpeechPort
 import com.wordway.shared.core.speech.TtsOrchestrator
+import com.wordway.shared.core.speech.TtsPreferences
 import com.wordway.shared.core.streak.StreakTracker
 import com.wordway.shared.db.WordwayDatabase
 import kotlinx.coroutines.CoroutineScope
@@ -59,6 +67,8 @@ class WordwayCore(
     modelPackProgressEmitIntervalMs: Long = ModelPacksModule.DEFAULT_PROGRESS_EMIT_INTERVAL_MS,
     modelPackCheckpointIntervalBytes: Long = ModelPacksModule.DEFAULT_CHECKPOINT_INTERVAL_BYTES,
     sessionScope: CoroutineScope? = null,
+    soundEffectsPort: SoundEffectsPort = NoOpSoundEffectsPort,
+    speechRecognizerPort: SpeechRecognizerPort = NoOpSpeechRecognizerPort,
 ) : AutoCloseable {
     constructor(
         driver: SqlDriver,
@@ -80,6 +90,8 @@ class WordwayCore(
         modelPackProgressEmitIntervalMs: Long = ModelPacksModule.DEFAULT_PROGRESS_EMIT_INTERVAL_MS,
         modelPackCheckpointIntervalBytes: Long = ModelPacksModule.DEFAULT_CHECKPOINT_INTERVAL_BYTES,
         sessionScope: CoroutineScope? = null,
+        soundEffectsPort: SoundEffectsPort = NoOpSoundEffectsPort,
+        speechRecognizerPort: SpeechRecognizerPort = NoOpSpeechRecognizerPort,
     ) : this(
         database = WordwayDatabase(driver),
         clock = clock,
@@ -100,10 +112,15 @@ class WordwayCore(
         modelPackProgressEmitIntervalMs = modelPackProgressEmitIntervalMs,
         modelPackCheckpointIntervalBytes = modelPackCheckpointIntervalBytes,
         sessionScope = sessionScope,
+        soundEffectsPort = soundEffectsPort,
+        speechRecognizerPort = speechRecognizerPort,
     )
 
     private val invalidator = SliceInvalidator()
-    val ttsOrchestrator: TtsOrchestrator? = textToSpeechPort?.let { TtsOrchestrator(port = it) }
+    private val audioCoordinator: AudioFeedbackCoordinator
+    private var removeTtsAudioDuckingListener: (() -> Unit)? = null
+    val ttsOrchestrator: TtsOrchestrator?
+    val speechRecognizer: SpeechRecognizerPort
 
     val learner: LearnerModule
     val modelPacks: ModelPacksModule
@@ -114,6 +131,17 @@ class WordwayCore(
     init {
         val initialLearner = ensureLearnerInitialized(database)
         val learnerId = initialLearner.id
+        ttsOrchestrator =
+            textToSpeechPort?.let { port ->
+                TtsOrchestrator(
+                    port = port,
+                    initialPreferences =
+                        TtsPreferences(
+                            speechRate = initialLearner.ttsSpeechRate,
+                            autoPlay = initialLearner.ttsAutoPlay,
+                        ),
+                )
+            }
 
         val streakTracker =
             StreakTracker(
@@ -147,6 +175,47 @@ class WordwayCore(
         lateinit var askSessionRef: AskSession
         lateinit var cardsModuleRef: CardsModule
         lateinit var momentsModuleRef: MomentsModule
+
+        audioCoordinator =
+            AudioFeedbackCoordinator(
+                port = soundEffectsPort,
+                isSoundEffectsEnabled = { learnerModuleRef.current().soundEffectsEnabled },
+                isBackgroundMusicEnabled = { learnerModuleRef.current().backgroundMusicEnabled },
+            )
+        removeTtsAudioDuckingListener =
+            ttsOrchestrator?.addStateListener { ttsState ->
+                audioCoordinator.setTtsSpeaking(ttsState.isSpeaking)
+            }
+        speechRecognizer =
+            object : SpeechRecognizerPort {
+                override fun isAvailable(language: LanguageCode): Boolean = speechRecognizerPort.isAvailable(language)
+
+                override suspend fun listenOnce(
+                    languageTag: String,
+                    onPartial: (String) -> Unit,
+                    onRmsChanged: (Float) -> Unit,
+                ): SpeechRecognitionResult {
+                    audioCoordinator.setAsrListeningActive(true)
+                    return try {
+                        speechRecognizerPort.listenOnce(
+                            languageTag = languageTag,
+                            onPartial = onPartial,
+                            onRmsChanged = onRmsChanged,
+                        )
+                    } finally {
+                        audioCoordinator.setAsrListeningActive(false)
+                    }
+                }
+
+                override fun stopListening() {
+                    speechRecognizerPort.stopListening()
+                }
+
+                override fun cancel() {
+                    speechRecognizerPort.cancel()
+                    audioCoordinator.setAsrListeningActive(false)
+                }
+            }
 
         val askCoordinator =
             AskEngineCoordinator(
@@ -248,6 +317,15 @@ class WordwayCore(
                 invalidator = invalidator,
                 onActiveTrackSwitched = { askSessionRef.onActiveTrackSwitched() },
                 onCloudConsentWithdrawn = { askSessionRef.onCloudConsentWithdrawn() },
+                onAudioPreferencesChanged = { soundEffectsEnabled, backgroundMusicEnabled ->
+                    audioCoordinator.onPreferencesChanged(
+                        soundEffectsEnabled = soundEffectsEnabled,
+                        backgroundMusicEnabled = backgroundMusicEnabled,
+                    )
+                },
+                onTtsPreferencesChanged = { speechRate, autoPlay ->
+                    ttsOrchestrator?.updatePreferences(speechRate = speechRate, autoPlay = autoPlay)
+                },
             )
 
         modelPacksModuleRef =
@@ -340,7 +418,27 @@ class WordwayCore(
 
     fun localDateIsoOffsetDays(daysOffset: Int): String = LocalDateCodec.addDays(currentLocalDateIso(), daysOffset)
 
+    fun playSoundEffect(cue: SoundCue) {
+        audioCoordinator.playEffect(cue)
+    }
+
+    fun playCorrectStreakSound(consecutiveCorrect: Int) {
+        audioCoordinator.playCorrectStreak(consecutiveCorrect)
+    }
+
+    fun setBackgroundMusicActive(active: Boolean) {
+        audioCoordinator.setBackgroundMusicWanted(active)
+    }
+
+    fun setMicrophoneDucking(active: Boolean) {
+        audioCoordinator.setMicrophoneActive(active)
+    }
+
     override fun close() {
+        speechRecognizer.cancel()
+        removeTtsAudioDuckingListener?.invoke()
+        removeTtsAudioDuckingListener = null
+        audioCoordinator.stopAll()
         modelPacks.close()
         ask.close()
     }
@@ -367,6 +465,13 @@ class WordwayCore(
             last_benchmark_json = null,
             created_at_utc_ms = now,
             updated_at_utc_ms = now,
+            onboarding_completed = 0L,
+            daily_goal_minutes = Learner.DEFAULT_DAILY_GOAL_MINUTES.toLong(),
+            sound_effects_enabled = 1L,
+            background_music_enabled = 1L,
+            haptics_enabled = 1L,
+            tts_speech_rate = 1.0,
+            tts_auto_play = 1L,
         )
         return Learner(
             id = newId,
@@ -383,6 +488,13 @@ class WordwayCore(
             lastBenchmark = null,
             createdAtUtcMs = now,
             updatedAtUtcMs = now,
+            onboardingCompleted = false,
+            dailyGoalMinutes = Learner.DEFAULT_DAILY_GOAL_MINUTES,
+            soundEffectsEnabled = true,
+            backgroundMusicEnabled = true,
+            hapticsEnabled = true,
+            ttsSpeechRate = 1.0f,
+            ttsAutoPlay = true,
         )
     }
 

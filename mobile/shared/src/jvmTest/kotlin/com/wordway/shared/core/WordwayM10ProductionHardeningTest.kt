@@ -55,6 +55,7 @@ class WordwayM10ProductionHardeningTest {
                 CoreError.TrackAlreadyExists(TargetLanguage.EN),
                 CoreError.TrackNotFound("track-missing"),
                 CoreError.InvalidDailyReviewCap(999),
+                CoreError.InvalidDailyGoalMinutes(7),
                 CoreError.InvalidModelPack("internal-pack-err"),
                 CoreError.ModelPackNotFound("pack-missing"),
                 CoreError.WifiRequiredForModelPack("core-offline-v1"),

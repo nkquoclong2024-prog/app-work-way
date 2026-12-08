@@ -316,13 +316,14 @@ class WordwayM9XrLanguageTeacherTest {
                 0,
             )
 
-            // Run real SQLDelight v1 -> v2 migration (current schema version is 3 after 2.sqm token scrub)
-            assertEquals(3L, WordwayDatabase.Schema.version)
-            WordwayDatabase.Schema.migrate(driver, oldVersion = 1L, newVersion = 3L)
+            // Run real SQLDelight v1 -> v4 migration (through 1.sqm, 2.sqm token scrub, and 3.sqm onboarding/prefs)
+            assertEquals(4L, WordwayDatabase.Schema.version)
+            WordwayDatabase.Schema.migrate(driver, oldVersion = 1L, newVersion = 4L)
 
             // Boot WordwayCore directly against upgraded DB
             WordwayCore(driver = driver, clock = FakeClock(utcMs = baseUtcMs)).use { core ->
                 assertEquals("learner-1", core.learner.current().id)
+                assertTrue(core.learner.current().onboardingCompleted)
                 assertEquals(Persona.BUDDY, core.learner.current().persona)
                 assertEquals(ModelPackCatalog.CORE_OFFLINE_PACK_ID, core.learner.current().activeCorePackId)
                 assertTrue(core.modelPacks.isOfflineCoreReady())

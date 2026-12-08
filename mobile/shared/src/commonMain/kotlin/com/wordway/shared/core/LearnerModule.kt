@@ -9,6 +9,7 @@ import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
 import com.wordway.shared.core.scenarios.OfflineAsrStrategy
+import com.wordway.shared.core.speech.TtsPreferences
 import com.wordway.shared.core.streak.LearningDay
 import com.wordway.shared.core.streak.StreakState
 import com.wordway.shared.core.streak.StreakTracker
@@ -36,6 +37,12 @@ class LearnerModule internal constructor(
     private val invalidator: SliceInvalidator,
     private val onActiveTrackSwitched: () -> Unit,
     private val onCloudConsentWithdrawn: () -> Unit,
+    private val onAudioPreferencesChanged: (soundEffectsEnabled: Boolean, backgroundMusicEnabled: Boolean) -> Unit = {
+        _,
+        _,
+        ->
+    },
+    private val onTtsPreferencesChanged: (speechRate: Float, autoPlay: Boolean) -> Unit = { _, _ -> },
 ) {
     private var latestDeviceAssessment: DeviceAssessment? = null
 
@@ -58,6 +65,7 @@ class LearnerModule internal constructor(
                     recommendedProcessingMode = initialLearner.recommendedProcessingMode,
                     deviceAssessment = latestDeviceAssessment,
                     streak = streak,
+                    recommendedOfflinePackId = initialLearner.recommendedOfflinePackId,
                 ),
             )
     }
@@ -236,6 +244,145 @@ class LearnerModule internal constructor(
         return _state.value.learner
     }
 
+    fun completeOnboarding(
+        targetLanguage: TargetLanguage,
+        level: Level,
+        persona: Persona,
+        dailyGoalMinutes: Int = Learner.DEFAULT_DAILY_GOAL_MINUTES,
+    ): OnboardingCompletionOutcome {
+        if (dailyGoalMinutes !in Learner.VALID_DAILY_GOAL_MINUTES) {
+            return OnboardingCompletionOutcome.Failed(CoreError.InvalidDailyGoalMinutes(dailyGoalMinutes))
+        }
+
+        val now = clock.utcMs
+        val currentLearner = _state.value.learner
+        val nativeLanguage = currentLearner.nativeLanguage
+        val previousActiveTrackId = currentLearner.activeTrackId
+        val existingTrack =
+            database.tracksQueries
+                .selectTrackByLanguages(
+                    learner_id = learnerId,
+                    native_language = nativeLanguage.isoCode,
+                    target_language = targetLanguage.isoCode,
+                ).executeAsOneOrNull()
+        val resolvedTrackId = existingTrack?.id ?: idGenerator.nextId()
+
+        database.transaction {
+            if (existingTrack != null) {
+                database.tracksQueries.updateTrackLevel(
+                    level = level.name,
+                    updated_at_utc_ms = now,
+                    id = resolvedTrackId,
+                    learner_id = learnerId,
+                )
+            } else {
+                database.tracksQueries.insertTrack(
+                    id = resolvedTrackId,
+                    learner_id = learnerId,
+                    native_language = nativeLanguage.isoCode,
+                    target_language = targetLanguage.isoCode,
+                    level = level.name,
+                    daily_review_cap = WordwayCore.DEFAULT_DAILY_REVIEW_CAP.toLong(),
+                    created_at_utc_ms = now,
+                    updated_at_utc_ms = now,
+                )
+            }
+            database.learnerProfileQueries.updateActiveTrack(
+                active_track_id = resolvedTrackId,
+                updated_at_utc_ms = now,
+                id = learnerId,
+            )
+            database.learnerProfileQueries.updatePersona(
+                persona = persona.name,
+                updated_at_utc_ms = now,
+                id = learnerId,
+            )
+            database.learnerProfileQueries.updateDailyGoalMinutes(
+                daily_goal_minutes = dailyGoalMinutes.toLong(),
+                updated_at_utc_ms = now,
+                id = learnerId,
+            )
+            database.learnerProfileQueries.updateOnboardingCompleted(
+                onboarding_completed = 1L,
+                updated_at_utc_ms = now,
+                id = learnerId,
+            )
+        }
+
+        invalidator.invalidate(
+            DomainChange.LEARNER_PROFILE,
+            DomainChange.TRACKS,
+            DomainChange.ACTIVE_TRACK,
+        )
+        if (previousActiveTrackId != resolvedTrackId) {
+            onActiveTrackSwitched()
+        }
+        val completedTrack = requireNotNull(_state.value.activeTrack)
+        return OnboardingCompletionOutcome.Completed(
+            learner = _state.value.learner,
+            track = completedTrack,
+        )
+    }
+
+    fun setDailyGoalMinutes(minutes: Int): LearnerMutationOutcome {
+        if (minutes !in Learner.VALID_DAILY_GOAL_MINUTES) {
+            return LearnerMutationOutcome.Failed(CoreError.InvalidDailyGoalMinutes(minutes))
+        }
+        database.learnerProfileQueries.updateDailyGoalMinutes(
+            daily_goal_minutes = minutes.toLong(),
+            updated_at_utc_ms = clock.utcMs,
+            id = learnerId,
+        )
+        invalidator.invalidate(DomainChange.LEARNER_PROFILE)
+        return LearnerMutationOutcome.Succeeded(_state.value.learner)
+    }
+
+    fun setAudioPreferences(
+        soundEffectsEnabled: Boolean,
+        backgroundMusicEnabled: Boolean,
+        hapticsEnabled: Boolean,
+    ): Learner {
+        database.learnerProfileQueries.updateAudioPreferences(
+            sound_effects_enabled = if (soundEffectsEnabled) 1L else 0L,
+            background_music_enabled = if (backgroundMusicEnabled) 1L else 0L,
+            haptics_enabled = if (hapticsEnabled) 1L else 0L,
+            updated_at_utc_ms = clock.utcMs,
+            id = learnerId,
+        )
+        invalidator.invalidate(DomainChange.LEARNER_PROFILE)
+        onAudioPreferencesChanged(soundEffectsEnabled, backgroundMusicEnabled)
+        return _state.value.learner
+    }
+
+    fun setTtsPreferences(
+        speechRate: Float,
+        autoPlay: Boolean,
+    ): Learner {
+        val normalizedRate =
+            if (speechRate.isNaN()) {
+                TtsPreferences.DEFAULT_SPEECH_RATE
+            } else {
+                speechRate.coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE)
+            }
+        database.learnerProfileQueries.updateTtsPreferences(
+            tts_speech_rate =
+                normalizedRate
+                    .toDouble()
+                    .coerceIn(
+                        TtsPreferences.MIN_SPEECH_RATE.toDouble(),
+                        TtsPreferences.MAX_SPEECH_RATE.toDouble(),
+                    ),
+            tts_auto_play = if (autoPlay) 1L else 0L,
+            updated_at_utc_ms = clock.utcMs,
+            id = learnerId,
+        )
+        invalidator.invalidate(DomainChange.LEARNER_PROFILE)
+        onTtsPreferencesChanged(normalizedRate, autoPlay)
+        return _state.value.learner
+    }
+
+    fun recommendedOfflinePackId(): String = _state.value.recommendedOfflinePackId
+
     fun recordDeviceTier(
         tier: DeviceTier,
         offlineBenchmarkPassed: Boolean? = null,
@@ -377,6 +524,7 @@ class LearnerModule internal constructor(
                 recommendedProcessingMode = nextLearner.recommendedProcessingMode,
                 deviceAssessment = latestDeviceAssessment,
                 streak = nextStreak,
+                recommendedOfflinePackId = nextLearner.recommendedOfflinePackId,
             )
         if (updated != current) {
             _state.value = updated
@@ -522,6 +670,19 @@ internal fun Learner_profile.toDomain(): Learner =
                 },
         createdAtUtcMs = created_at_utc_ms,
         updatedAtUtcMs = updated_at_utc_ms,
+        onboardingCompleted = onboarding_completed != 0L,
+        dailyGoalMinutes =
+            daily_goal_minutes.toInt().let { minutes ->
+                if (minutes in Learner.VALID_DAILY_GOAL_MINUTES) minutes else Learner.DEFAULT_DAILY_GOAL_MINUTES
+            },
+        soundEffectsEnabled = sound_effects_enabled != 0L,
+        backgroundMusicEnabled = background_music_enabled != 0L,
+        hapticsEnabled = haptics_enabled != 0L,
+        ttsSpeechRate =
+            tts_speech_rate
+                .toFloat()
+                .coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE),
+        ttsAutoPlay = tts_auto_play != 0L,
     )
 
 internal fun Tracks.toDomain(): Track =

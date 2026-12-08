@@ -42,6 +42,12 @@ import com.wordway.shared.core.packs.SingleHopHeaders
 import com.wordway.shared.core.packs.SingleHopOutcome
 import com.wordway.shared.core.packs.SingleHopRequest
 import com.wordway.shared.core.packs.TransferCancellationToken
+import com.wordway.shared.core.speech.NoOpSoundEffectsPort
+import com.wordway.shared.core.speech.NoOpSpeechRecognizerPort
+import com.wordway.shared.core.speech.SoundCue
+import com.wordway.shared.core.speech.SoundEffectsPort
+import com.wordway.shared.core.speech.SpeechRecognitionResult
+import com.wordway.shared.core.speech.SpeechRecognizerPort
 import com.wordway.shared.core.speech.TextToSpeechPort
 import com.wordway.shared.db.createNativeSqlDriver
 import kotlinx.coroutines.channels.awaitClose
@@ -183,6 +189,37 @@ interface IosTextToSpeechBridge {
  */
 interface IosConnectivityBridge {
     fun isOffline(): Boolean
+}
+
+/**
+ * Synchronous iOS AVAudioPlayer / AVAudioEngine bridge for [SoundEffectsPort] (ADR-0010).
+ */
+interface IosSoundEffectsBridge {
+    fun playEffect(cue: SoundCue)
+
+    fun setBackgroundMusicPlaying(playing: Boolean)
+
+    fun duckBackgroundMusic(ducked: Boolean)
+
+    fun stopAll()
+}
+
+/**
+ * Callback-based iOS SFSpeechRecognizer bridge for [SpeechRecognizerPort] (ADR-0010).
+ */
+interface IosSpeechRecognizerBridge {
+    fun isAvailable(language: LanguageCode): Boolean
+
+    fun listenOnce(
+        languageTag: String,
+        onPartial: (String) -> Unit,
+        onRmsChanged: (Float) -> Unit,
+        onComplete: (SpeechRecognitionResult) -> Unit,
+    )
+
+    fun stopListening()
+
+    fun cancel()
 }
 
 /**
@@ -515,6 +552,83 @@ private class BridgedIosConnectivityPort(
     override fun isOffline(): Boolean = bridge.isOffline()
 }
 
+private class BridgedIosSoundEffectsPort(
+    private val bridge: IosSoundEffectsBridge,
+) : SoundEffectsPort {
+    override fun playEffect(cue: SoundCue) {
+        bridge.playEffect(cue)
+    }
+
+    override fun setBackgroundMusicPlaying(playing: Boolean) {
+        bridge.setBackgroundMusicPlaying(playing)
+    }
+
+    override fun duckBackgroundMusic(ducked: Boolean) {
+        bridge.duckBackgroundMusic(ducked)
+    }
+
+    override fun stopAll() {
+        bridge.stopAll()
+    }
+}
+
+private class BridgedIosSpeechRecognizerPort(
+    private val bridge: IosSpeechRecognizerBridge,
+) : SpeechRecognizerPort {
+    override fun isAvailable(language: LanguageCode): Boolean = bridge.isAvailable(language)
+
+    override suspend fun listenOnce(
+        languageTag: String,
+        onPartial: (String) -> Unit,
+        onRmsChanged: (Float) -> Unit,
+    ): SpeechRecognitionResult =
+        suspendCancellableCoroutine { cont ->
+            val completionLock = SessionLock()
+            var finished = false
+            cont.invokeOnCancellation {
+                val shouldCancel =
+                    completionLock.withLock {
+                        if (finished) {
+                            false
+                        } else {
+                            finished = true
+                            true
+                        }
+                    }
+                if (shouldCancel) {
+                    bridge.cancel()
+                }
+            }
+            bridge.listenOnce(
+                languageTag = languageTag,
+                onPartial = onPartial,
+                onRmsChanged = onRmsChanged,
+                onComplete = { result ->
+                    val shouldResume =
+                        completionLock.withLock {
+                            if (finished) {
+                                false
+                            } else {
+                                finished = true
+                                true
+                            }
+                        }
+                    if (shouldResume && cont.isActive) {
+                        cont.resume(result)
+                    }
+                },
+            )
+        }
+
+    override fun stopListening() {
+        bridge.stopListening()
+    }
+
+    override fun cancel() {
+        bridge.cancel()
+    }
+}
+
 private class BridgedIosModelPackTransferPort(
     private val bridge: IosModelPackTransferBridge,
 ) : ModelPackTransferPort {
@@ -682,6 +796,8 @@ object WordwayIosFactory {
         modelPackMirrorBaseUrl: String = "",
         onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
         secureTokenStorage: SecureTokenStoragePort = InMemorySecureTokenStorage(),
+        soundEffectsPort: SoundEffectsPort = NoOpSoundEffectsPort,
+        speechRecognizerPort: SpeechRecognizerPort = NoOpSpeechRecognizerPort,
     ): WordwayCore =
         WordwayCore(
             driver =
@@ -700,6 +816,8 @@ object WordwayIosFactory {
             modelPackBenchmarkPort = modelPackBenchmarkPort,
             modelPackMirrorBaseUrl = modelPackMirrorBaseUrl,
             onOfflineCoreInstalled = onOfflineCoreInstalled,
+            soundEffectsPort = soundEffectsPort,
+            speechRecognizerPort = speechRecognizerPort,
         )
 
     /**
@@ -728,6 +846,8 @@ object WordwayIosFactory {
         localPhotoBytesLoader: (String) -> ByteArray? = { null },
         onCancelAskStream: ((String) -> Unit)? = null,
         secureTokenStorageBridge: IosSecureTokenStorageBridge? = null,
+        soundEffectsBridge: IosSoundEffectsBridge? = null,
+        speechRecognizerBridge: IosSpeechRecognizerBridge? = null,
     ): WordwayIosBackendHandle {
         var readyCheck: () -> Boolean = { false }
         var coreRef: WordwayCore? = null
@@ -821,6 +941,12 @@ object WordwayIosFactory {
                 secureTokenStorage =
                     secureTokenStorageBridge?.let { BridgedIosSecureTokenStoragePort(it) }
                         ?: InMemorySecureTokenStorage(),
+                soundEffectsPort =
+                    soundEffectsBridge?.let { BridgedIosSoundEffectsPort(it) }
+                        ?: NoOpSoundEffectsPort,
+                speechRecognizerPort =
+                    speechRecognizerBridge?.let { BridgedIosSpeechRecognizerPort(it) }
+                        ?: NoOpSpeechRecognizerPort,
             )
         coreRef = core
         readyCheck = { core.modelPacks.isOfflineCoreReady() }
