@@ -1,5 +1,6 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.File
+import java.net.URI
 
 plugins {
     alias(libs.plugins.androidApplication)
@@ -39,6 +40,50 @@ val allowUnsignedRelease =
 val attestationSecretDev = resolveConfigValue("WORDWAY_ATTESTATION_SECRET_DEV")
 val enableMomentsOverride = resolveConfigValue("WORDWAY_ENABLE_MOMENTS")
 val debugEnableMoments = enableMomentsOverride.ifEmpty { "true" }.toBooleanStrictOrNull() ?: true
+val configuredMomentsBaseUrl = resolveConfigValue("WORDWAY_MOMENTS_BASE_URL")
+val configuredGoogleWebClientId = resolveConfigValue("WORDWAY_GOOGLE_WEB_CLIENT_ID")
+
+fun isValidReleaseMomentsUrl(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return false
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    val host =
+        uri.host
+            ?.trim()
+            ?.lowercase()
+            .orEmpty()
+    if (host.isEmpty()) return false
+    return host != "localhost" &&
+        host != "127.0.0.1" &&
+        host != "10.0.2.2" &&
+        host != "0.0.0.0" &&
+        host != "::1" &&
+        host != "[::1]" &&
+        !host.endsWith(".local") &&
+        !host.endsWith(".localhost")
+}
+
+fun isValidReleaseGoogleClientId(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
+    val lower = trimmed.lowercase()
+    if (lower.contains("replace-with-") ||
+        lower.contains("dev-") ||
+        lower.contains("placeholder") ||
+        lower.contains("example")
+    ) {
+        return false
+    }
+    val suffix = ".apps.googleusercontent.com"
+    return lower.endsWith(suffix) && trimmed.length > suffix.length
+}
+
+val releaseMomentsRequested = enableMomentsOverride.equals("true", ignoreCase = true)
+val releaseMomentsConfigValid =
+    isValidReleaseMomentsUrl(configuredMomentsBaseUrl) &&
+        isValidReleaseGoogleClientId(configuredGoogleWebClientId)
+val releaseEnableMoments = releaseMomentsRequested && releaseMomentsConfigValid
 
 android {
     namespace = "com.wordway.android"
@@ -61,7 +106,8 @@ android {
         versionName = "1.0.0"
 
         val cloudBaseUrl = resolveConfigValue("WORDWAY_CLOUD_BASE_URL")
-        val momentsBaseUrl = resolveConfigValue("WORDWAY_MOMENTS_BASE_URL")
+        val momentsBaseUrl = configuredMomentsBaseUrl
+        val googleWebClientId = configuredGoogleWebClientId
         val modelPackBaseUrl = resolveConfigValue("WORDWAY_MODEL_PACK_BASE_URL")
         val playIntegrityCloudProjectNumber = resolveConfigValue("WORDWAY_PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER")
         val privacyPolicyUrl = resolveConfigValue("WORDWAY_PRIVACY_POLICY_URL", "https://wordway.app/privacy")
@@ -70,6 +116,11 @@ android {
 
         buildConfigField("String", "WORDWAY_CLOUD_BASE_URL", quoteForBuildConfig(cloudBaseUrl))
         buildConfigField("String", "WORDWAY_MOMENTS_BASE_URL", quoteForBuildConfig(momentsBaseUrl))
+        buildConfigField(
+            "String",
+            "WORDWAY_GOOGLE_WEB_CLIENT_ID",
+            quoteForBuildConfig(googleWebClientId),
+        )
         buildConfigField("String", "WORDWAY_MODEL_PACK_BASE_URL", quoteForBuildConfig(modelPackBaseUrl))
         buildConfigField(
             "String",
@@ -102,8 +153,8 @@ android {
             isShrinkResources = true
             // Strip dev attestation secrets unconditionally from release binaries (ADR-0003).
             buildConfigField("String", "WORDWAY_ATTESTATION_SECRET_DEV", "\"\"")
-            // Lock Moments off in v1.0 release builds until native Sign in with Apple / Google / Email OTP ships.
-            buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", "false")
+            // Default Moments off on release builds; opt in only with valid prod URL + Google Web Client ID (ADR-0009).
+            buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", releaseEnableMoments.toString())
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -165,9 +216,13 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.mlkit.face.detection)
     implementation(libs.play.integrity)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
     implementation(libs.litertlm.android)
     implementation(libs.mediapipe.tasks.vision)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.sqldelight.sqlite.driver)
@@ -179,6 +234,13 @@ gradle.taskGraph.whenReady {
             task.project == project &&
                 task.name in setOf("assembleRelease", "bundleRelease", "packageRelease", "packageReleaseBundle")
         }
+    if (requestedReleasePackaging && releaseMomentsRequested && !releaseMomentsConfigValid) {
+        throw GradleException(
+            "WORDWAY_ENABLE_MOMENTS=true on release builds requires a valid non-local https:// " +
+                "WORDWAY_MOMENTS_BASE_URL and a non-placeholder WORDWAY_GOOGLE_WEB_CLIENT_ID " +
+                "(*.apps.googleusercontent.com).",
+        )
+    }
     if (requestedReleasePackaging && !hasReleaseSigning && !allowUnsignedRelease) {
         throw GradleException(
             "Release signing is not configured. Provide WORDWAY_KEYSTORE_PATH, " +

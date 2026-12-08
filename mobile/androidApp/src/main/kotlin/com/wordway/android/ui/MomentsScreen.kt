@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wordway.android.platform.AndroidGoogleSignInResult
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.platform.PrivacyBlurOutcome
 import com.wordway.shared.core.BlockSenderActionOutcome
@@ -48,6 +50,7 @@ import com.wordway.shared.core.DeleteMomentsAccountOutcome
 import com.wordway.shared.core.DirectMomentSendOutcome
 import com.wordway.shared.core.DiscoverFeedOutcome
 import com.wordway.shared.core.DiscoverToggleOutcome
+import com.wordway.shared.core.EmailOtpChallengeOutcome
 import com.wordway.shared.core.FriendInviteOutcome
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.MomentReportOutcome
@@ -65,13 +68,13 @@ import com.wordway.shared.core.moments.CachedMoment
 import com.wordway.shared.core.moments.CircleFriend
 import com.wordway.shared.core.moments.DirectMomentTtl
 import com.wordway.shared.core.moments.DiscoverMoment
-import com.wordway.shared.core.moments.MomentAuthProvider
 import com.wordway.shared.core.moments.MomentModerationStatus
 import com.wordway.shared.core.moments.MomentReportReason
 import com.wordway.shared.core.moments.MomentVisibility
 import com.wordway.shared.core.moments.SeenMomentReason
 import com.wordway.shared.core.moments.SentMomentItem
 import com.wordway.shared.core.speech.TtsOrchestrator
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class MomentsSection(
@@ -93,6 +96,11 @@ fun MomentsScreen(
     core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
     privacyBlurProcessor: AndroidPrivacyBlurProcessor,
+    onRequestGoogleSignIn: suspend () -> AndroidGoogleSignInResult = {
+        AndroidGoogleSignInResult.Unavailable(
+            "Đăng nhập Google chưa được cấu hình trên bản dựng này. Hãy dùng Email OTP để tiếp tục.",
+        )
+    },
     preselectedCardId: String? = null,
     onConsumePreselectedCard: () -> Unit = {},
     onOpenCamera: () -> Unit = {},
@@ -107,12 +115,58 @@ fun MomentsScreen(
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var isProcessingPrivacyBlur by remember { mutableStateOf(false) }
 
-    // Onboarding fields (shown only when !account.isSignedIn)
-    var provider by remember { mutableStateOf(MomentAuthProvider.EMAIL_OTP) }
+    // Two-tab native auth onboarding state (shown only when !account.isSignedIn)
+    var authTab by remember { mutableStateOf(MomentsAuthTab.SIGN_UP) }
     var displayName by remember { mutableStateOf("") }
     var dateOfBirth by remember { mutableStateOf("") }
-    var providerToken by remember { mutableStateOf("") }
     var attested16Plus by remember { mutableStateOf(false) }
+    var showEmailOtpForm by remember { mutableStateOf(false) }
+    var otpStep by remember { mutableStateOf(EmailOtpStep.ENTER_EMAIL) }
+    var otpEmail by remember { mutableStateOf("") }
+    var otpCode by remember { mutableStateOf("") }
+    var otpChallengeId by remember { mutableStateOf<String?>(null) }
+    var otpResendCooldownSeconds by remember { mutableIntStateOf(0) }
+    var isAuthBusy by remember { mutableStateOf(false) }
+    var authNotice by remember { mutableStateOf<MomentsAuthNotice?>(null) }
+
+    LaunchedEffect(otpResendCooldownSeconds) {
+        if (otpResendCooldownSeconds > 0) {
+            delay(1_000L)
+            otpResendCooldownSeconds = (otpResendCooldownSeconds - 1).coerceAtLeast(0)
+        }
+    }
+
+    fun handleAccountOutcome(outcome: MomentsAccountOutcome) {
+        when (outcome) {
+            is MomentsAccountOutcome.Connected -> {
+                displayName = ""
+                dateOfBirth = ""
+                attested16Plus = false
+                showEmailOtpForm = false
+                otpStep = EmailOtpStep.ENTER_EMAIL
+                otpEmail = ""
+                otpCode = ""
+                otpChallengeId = null
+                otpResendCooldownSeconds = 0
+                authNotice = null
+                statusBanner = "Đã kết nối Moments cho ${outcome.account.displayName}."
+            }
+            is MomentsAccountOutcome.RateLimited -> {
+                outcome.retryAfterSeconds?.takeIf { it > 0 }?.let { seconds ->
+                    otpResendCooldownSeconds = maxOf(otpResendCooldownSeconds, seconds)
+                }
+                authNotice = MomentsAuthCoordinator.noticeForAccountOutcome(outcome)
+            }
+            is MomentsAccountOutcome.AccountNotFound,
+            is MomentsAccountOutcome.AccountAlreadyExists,
+            is MomentsAccountOutcome.AgeGateUnder16,
+            is MomentsAccountOutcome.Unauthorized,
+            is MomentsAccountOutcome.Failed,
+            -> {
+                authNotice = MomentsAuthCoordinator.noticeForAccountOutcome(outcome)
+            }
+        }
+    }
 
     // Feed filter + composer state
     var filterFriendId by remember { mutableStateOf<String?>(null) }
@@ -287,32 +341,148 @@ fun MomentsScreen(
             } else if (!account.isSignedIn) {
                 item {
                     MomentsOnboardingCard(
-                        provider = provider,
+                        authTab = authTab,
                         displayName = displayName,
-                        providerToken = providerToken,
                         dateOfBirth = dateOfBirth,
                         attested16Plus = attested16Plus,
-                        onProviderChange = { provider = it },
+                        showEmailOtpForm = showEmailOtpForm,
+                        otpStep = otpStep,
+                        otpEmail = otpEmail,
+                        otpCode = otpCode,
+                        otpResendCooldownSeconds = otpResendCooldownSeconds,
+                        isAuthBusy = isAuthBusy,
+                        authNotice = authNotice,
+                        onSelectAuthTab = { nextTab ->
+                            authTab = nextTab
+                            authNotice = null
+                        },
                         onDisplayNameChange = { displayName = it },
-                        onProviderTokenChange = { providerToken = it },
                         onDateOfBirthChange = { dateOfBirth = it },
                         onAttestedChange = { attested16Plus = it },
-                        onActivate = {
+                        onDismissAuthNotice = { authNotice = null },
+                        onContinueWithGoogle = {
+                            if (isAuthBusy) return@MomentsOnboardingCard
                             scope.launch {
-                                when (
-                                    val res =
-                                        core.moments.createAccount(
-                                            provider = provider,
-                                            providerToken = providerToken,
-                                            displayName = displayName,
-                                            dateOfBirth = dateOfBirth,
-                                            ageAttested16Plus = attested16Plus,
-                                        )
-                                ) {
-                                    is MomentsAccountOutcome.Connected ->
-                                        statusBanner = "Đã mở Moments cho ${res.account.displayName}."
-                                    is MomentsAccountOutcome.Failed ->
-                                        statusBanner = res.messageVi
+                                isAuthBusy = true
+                                authNotice = null
+                                try {
+                                    when (
+                                        val res =
+                                            MomentsAuthCoordinator.submitGoogle(
+                                                core = core,
+                                                tab = authTab,
+                                                displayName = displayName,
+                                                dateOfBirth = dateOfBirth,
+                                                ageAttested16Plus = attested16Plus,
+                                                requestGoogleSignIn = onRequestGoogleSignIn,
+                                            )
+                                    ) {
+                                        MomentsGoogleFlowResult.Cancelled -> Unit
+                                        is MomentsGoogleFlowResult.BlockedBeforeOAuth ->
+                                            authNotice = MomentsAuthNotice(messageVi = res.messageVi, isError = true)
+                                        is MomentsGoogleFlowResult.ProviderError ->
+                                            authNotice = MomentsAuthNotice(messageVi = res.messageVi, isError = true)
+                                        is MomentsGoogleFlowResult.AccountOutcome ->
+                                            handleAccountOutcome(res.outcome)
+                                    }
+                                } finally {
+                                    isAuthBusy = false
+                                }
+                            }
+                        },
+                        onOpenEmailOtp = {
+                            showEmailOtpForm = true
+                            authNotice = null
+                        },
+                        onHideEmailOtp = {
+                            showEmailOtpForm = false
+                            authNotice = null
+                        },
+                        onOtpEmailChange = { otpEmail = it },
+                        onOtpCodeChange = { raw -> otpCode = raw.filter { it.isDigit() }.take(6) },
+                        onChangeOtpEmail = {
+                            otpStep = EmailOtpStep.ENTER_EMAIL
+                            otpChallengeId = null
+                            otpCode = ""
+                            authNotice = null
+                        },
+                        onRequestEmailOtp = {
+                            if (isAuthBusy || otpResendCooldownSeconds > 0) return@MomentsOnboardingCard
+                            scope.launch {
+                                isAuthBusy = true
+                                authNotice = null
+                                try {
+                                    when (
+                                        val res =
+                                            MomentsAuthCoordinator.requestEmailOtp(
+                                                core = core,
+                                                tab = authTab,
+                                                displayName = displayName,
+                                                dateOfBirth = dateOfBirth,
+                                                ageAttested16Plus = attested16Plus,
+                                                email = otpEmail,
+                                            )
+                                    ) {
+                                        is MomentsEmailOtpRequestResult.BlockedBeforeOtp ->
+                                            authNotice = MomentsAuthNotice(messageVi = res.messageVi, isError = true)
+                                        is MomentsEmailOtpRequestResult.ChallengeOutcome ->
+                                            when (val outcome = res.outcome) {
+                                                is EmailOtpChallengeOutcome.Sent -> {
+                                                    otpChallengeId = outcome.challengeId
+                                                    otpStep = EmailOtpStep.VERIFY_CODE
+                                                    otpResendCooldownSeconds = 60
+                                                    authNotice =
+                                                        MomentsAuthNotice(
+                                                            messageVi =
+                                                                "Đã gửi mã 6 số tới ${otpEmail.trim()}. " +
+                                                                    "Hãy kiểm tra hộp thư.",
+                                                            isError = false,
+                                                        )
+                                                }
+                                                is EmailOtpChallengeOutcome.RateLimited -> {
+                                                    outcome.retryAfterSeconds?.takeIf { it > 0 }?.let { seconds ->
+                                                        otpResendCooldownSeconds =
+                                                            maxOf(otpResendCooldownSeconds, seconds)
+                                                    }
+                                                    authNotice =
+                                                        MomentsAuthNotice(messageVi = outcome.messageVi, isError = true)
+                                                }
+                                                is EmailOtpChallengeOutcome.Failed ->
+                                                    authNotice =
+                                                        MomentsAuthNotice(messageVi = outcome.messageVi, isError = true)
+                                            }
+                                    }
+                                } finally {
+                                    isAuthBusy = false
+                                }
+                            }
+                        },
+                        onSubmitEmailOtp = {
+                            if (isAuthBusy) return@MomentsOnboardingCard
+                            scope.launch {
+                                isAuthBusy = true
+                                authNotice = null
+                                try {
+                                    when (
+                                        val res =
+                                            MomentsAuthCoordinator.submitEmailOtp(
+                                                core = core,
+                                                tab = authTab,
+                                                displayName = displayName,
+                                                dateOfBirth = dateOfBirth,
+                                                ageAttested16Plus = attested16Plus,
+                                                email = otpEmail,
+                                                code = otpCode,
+                                                challengeId = otpChallengeId,
+                                            )
+                                    ) {
+                                        is MomentsEmailOtpSubmitResult.BlockedBeforeSubmit ->
+                                            authNotice = MomentsAuthNotice(messageVi = res.messageVi, isError = true)
+                                        is MomentsEmailOtpSubmitResult.AccountOutcome ->
+                                            handleAccountOutcome(res.outcome)
+                                    }
+                                } finally {
+                                    isAuthBusy = false
                                 }
                             }
                         },
@@ -767,6 +937,18 @@ fun MomentsScreen(
                         is MomentsActionOutcome.Failed ->
                             statusBanner = res.messageVi
                     }
+                }
+            },
+            onSignOut = {
+                activeSheet = MomentsSheet.NONE
+                scope.launch {
+                    core.moments.signOut()
+                    selectedFriendIds = emptySet()
+                    filterFriendId = null
+                    authTab = MomentsAuthTab.SIGN_IN
+                    authNotice = null
+                    statusBanner =
+                        "Đã đăng xuất Moments. Bộ thẻ từ vựng và chuỗi ngày học ngoại tuyến của bạn vẫn giữ nguyên."
                 }
             },
             onRequestDeleteAccount = {
@@ -1555,6 +1737,7 @@ private fun MomentsSettingsSheet(
     onToggleDiscover: (Boolean) -> Unit,
     onSync: () -> Unit,
     onWithdrawMoment: (String) -> Unit,
+    onSignOut: () -> Unit,
     onRequestDeleteAccount: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1630,6 +1813,24 @@ private fun MomentsSettingsSheet(
                     )
                 }
             }
+        }
+
+        WordwayDivider()
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            WordwaySecondaryButton(
+                text = "Đăng xuất Moments",
+                icon = WordwayIconGlyph.BACK,
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onSignOut,
+            )
+            WordwayText(
+                text =
+                    "Đăng xuất chỉ ngắt phiên Moments trên máy này. Toàn bộ thẻ từ vựng và chuỗi ngày học " +
+                        "ngoại tuyến của bạn vẫn được giữ nguyên.",
+                style = WordwayDesign.typography.labelNav,
+                color = WordwayColors.InkSecondary,
+            )
         }
 
         WordwayDivider()
@@ -1714,17 +1915,30 @@ private fun MomentsUnder16Card(
 
 @Composable
 private fun MomentsOnboardingCard(
-    provider: MomentAuthProvider,
+    authTab: MomentsAuthTab,
     displayName: String,
-    providerToken: String,
     dateOfBirth: String,
     attested16Plus: Boolean,
-    onProviderChange: (MomentAuthProvider) -> Unit,
+    showEmailOtpForm: Boolean,
+    otpStep: EmailOtpStep,
+    otpEmail: String,
+    otpCode: String,
+    otpResendCooldownSeconds: Int,
+    isAuthBusy: Boolean,
+    authNotice: MomentsAuthNotice?,
+    onSelectAuthTab: (MomentsAuthTab) -> Unit,
     onDisplayNameChange: (String) -> Unit,
-    onProviderTokenChange: (String) -> Unit,
     onDateOfBirthChange: (String) -> Unit,
     onAttestedChange: (Boolean) -> Unit,
-    onActivate: () -> Unit,
+    onDismissAuthNotice: () -> Unit,
+    onContinueWithGoogle: () -> Unit,
+    onOpenEmailOtp: () -> Unit,
+    onHideEmailOtp: () -> Unit,
+    onOtpEmailChange: (String) -> Unit,
+    onOtpCodeChange: (String) -> Unit,
+    onChangeOtpEmail: () -> Unit,
+    onRequestEmailOtp: () -> Unit,
+    onSubmitEmailOtp: () -> Unit,
 ) {
     WordwayCard(
         cornerRadius = 24.dp,
@@ -1743,7 +1957,7 @@ private fun MomentsOnboardingCard(
             )
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 WordwayText(
-                    text = "Bật Moments",
+                    text = "Wordway Moments",
                     style = WordwayDesign.typography.titleLarge,
                 )
                 WordwayText(
@@ -1754,54 +1968,210 @@ private fun MomentsOnboardingCard(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MomentAuthProvider.entries.forEach { option ->
-                val label =
-                    when (option) {
-                        MomentAuthProvider.EMAIL_OTP -> "Email"
-                        MomentAuthProvider.GOOGLE -> "Google"
-                        MomentAuthProvider.APPLE -> "Apple"
-                    }
+        // Two-tab selector using Wordway UI Kit tonal chips (preserves exact Vietnamese copy without clipping)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MomentsAuthTab.entries.forEach { tab ->
                 WordwayTonalChip(
-                    text = label,
-                    selected = provider == option,
-                    onClick = { onProviderChange(option) },
+                    text = tab.labelVi,
+                    selected = authTab == tab,
+                    onClick = { onSelectAuthTab(tab) },
                 )
             }
         }
-        WordwayTextField(
-            value = displayName,
-            onValueChange = onDisplayNameChange,
-            label = "Tên hiển thị",
-        )
-        WordwayTextField(
-            value = providerToken,
-            onValueChange = onProviderTokenChange,
-            label = "Email hoặc mã xác thực",
-        )
-        WordwayTextField(
-            value = dateOfBirth,
-            onValueChange = onDateOfBirthChange,
-            label = "Ngày sinh",
-            placeholder = "VD: 2004-08-15",
-        )
-        WordwayCheckboxRow(
-            checked = attested16Plus,
-            label = "Tôi xác nhận mình từ đủ 16 tuổi trở lên.",
-            onCheckedChange = onAttestedChange,
-        )
-        val canActivate =
-            attested16Plus &&
-                displayName.isNotBlank() &&
-                providerToken.isNotBlank() &&
-                dateOfBirth.isNotBlank()
+
+        authNotice?.let { notice ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                WordwayNoticeBanner(
+                    text = notice.messageVi,
+                    isError = notice.isError,
+                    actionLabel = "Đóng",
+                    onAction = onDismissAuthNotice,
+                )
+                when (notice.suggestedTab) {
+                    MomentsAuthTab.SIGN_UP ->
+                        WordwaySecondaryButton(
+                            text = "Chuyển sang Tạo tài khoản (16+)",
+                            icon = WordwayIconGlyph.FORWARD,
+                            compact = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onSelectAuthTab(MomentsAuthTab.SIGN_UP) },
+                        )
+                    MomentsAuthTab.SIGN_IN ->
+                        WordwaySecondaryButton(
+                            text = "Chuyển sang Đăng nhập",
+                            icon = WordwayIconGlyph.FORWARD,
+                            compact = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onSelectAuthTab(MomentsAuthTab.SIGN_IN) },
+                        )
+                    null -> Unit
+                }
+            }
+        }
+
+        if (authTab == MomentsAuthTab.SIGN_UP) {
+            WordwayTextField(
+                value = displayName,
+                onValueChange = onDisplayNameChange,
+                label = "Tên hiển thị",
+                placeholder = "VD: Minh Anh",
+            )
+            WordwayTextField(
+                value = dateOfBirth,
+                onValueChange = onDateOfBirthChange,
+                label = "Ngày sinh",
+                placeholder = "VD: 2004-08-15",
+            )
+            WordwayCheckboxRow(
+                checked = attested16Plus,
+                label = "Tôi xác nhận mình từ đủ 16 tuổi trở lên.",
+                onCheckedChange = onAttestedChange,
+            )
+            WordwayText(
+                text =
+                    "Độ tuổi 16+ được kiểm tra trực tiếp trên máy trước khi mở Google Sign-In hoặc gửi mã Email OTP.",
+                style = WordwayDesign.typography.labelNav,
+                color = WordwayColors.InkSecondary,
+            )
+        } else {
+            WordwayText(
+                text =
+                    "Đăng nhập tài khoản Moments đã tạo để đồng bộ Vòng bạn bè và hộp thư. " +
+                        "Bộ thẻ học ngoại tuyến trên máy luôn giữ nguyên.",
+                style = WordwayDesign.typography.bodySmall,
+                color = WordwayColors.InkSecondary,
+            )
+        }
+
+        WordwayDivider()
+
+        // Android provider matrix: Google Sign-In + 2-step Email OTP (Sign in with Apple hidden on Android)
         WordwayPrimaryButton(
-            text = "Bật Wordway Moments",
+            text = if (isAuthBusy) "Đang xác thực..." else "Tiếp tục với Google",
             tone = WordwayButtonTone.BURNT_ORANGE,
-            enabled = canActivate,
+            enabled = !isAuthBusy,
             modifier = Modifier.fillMaxWidth(),
-            onClick = onActivate,
+            onClick = onContinueWithGoogle,
         )
+
+        if (!showEmailOtpForm) {
+            WordwaySecondaryButton(
+                text = "Tiếp tục bằng Email OTP",
+                enabled = !isAuthBusy,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onOpenEmailOtp,
+            )
+        } else {
+            val otpShape = RoundedCornerShape(16.dp)
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(otpShape)
+                        .background(WordwayColors.CanvasCream)
+                        .border(1.5.dp, WordwayColors.BorderCrisp, otpShape)
+                        .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WordwayText(
+                        text = "Xác thực bằng Email OTP",
+                        style = WordwayDesign.typography.titleSmall,
+                        color = WordwayColors.InkPrimary,
+                    )
+                    if (otpStep == EmailOtpStep.ENTER_EMAIL) {
+                        WordwayGhostButton(
+                            text = "Thu gọn",
+                            onClick = onHideEmailOtp,
+                        )
+                    }
+                }
+
+                if (otpStep == EmailOtpStep.ENTER_EMAIL) {
+                    WordwayTextField(
+                        value = otpEmail,
+                        onValueChange = onOtpEmailChange,
+                        label = "Địa chỉ email",
+                        placeholder = "VD: minh@example.com",
+                    )
+                    WordwayPrimaryButton(
+                        text = if (isAuthBusy) "Đang gửi mã..." else "Gửi mã 6 số",
+                        tone = WordwayButtonTone.SUCCESS,
+                        enabled = !isAuthBusy && otpResendCooldownSeconds == 0,
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onRequestEmailOtp,
+                    )
+                    if (otpResendCooldownSeconds > 0) {
+                        WordwayText(
+                            text = "Có thể gửi lại mã sau ${otpResendCooldownSeconds}s",
+                            style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                            color = WordwayColors.InkSecondary,
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WordwayText(
+                            text = otpEmail.trim(),
+                            style = WordwayDesign.typography.labelChip,
+                            color = WordwayColors.InkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        WordwayGhostButton(
+                            text = "Đổi email",
+                            onClick = onChangeOtpEmail,
+                        )
+                    }
+                    WordwayTextField(
+                        value = otpCode,
+                        onValueChange = onOtpCodeChange,
+                        label = "Mã xác thực 6 số",
+                        placeholder = "Nhập 6 chữ số",
+                    )
+                    if (otpResendCooldownSeconds > 0) {
+                        WordwayText(
+                            text = "Gửi lại mã sau ${otpResendCooldownSeconds}s",
+                            style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                            color = WordwayColors.InkSecondary,
+                        )
+                    } else {
+                        WordwayGhostButton(
+                            text = "Gửi lại mã 6 số",
+                            onClick = onRequestEmailOtp,
+                        )
+                    }
+                    val submitLabel =
+                        when {
+                            isAuthBusy -> "Đang xác nhận..."
+                            authTab == MomentsAuthTab.SIGN_UP -> "Xác nhận & Tạo tài khoản"
+                            else -> "Xác nhận & Đăng nhập"
+                        }
+                    WordwayPrimaryButton(
+                        text = submitLabel,
+                        icon = WordwayIconGlyph.CHECK,
+                        tone = WordwayButtonTone.SUCCESS,
+                        enabled = !isAuthBusy && otpCode.trim().length == 6,
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onSubmitEmailOtp,
+                    )
+                }
+            }
+        }
     }
 }
 

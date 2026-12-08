@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.android.platform.AndroidCameraController
+import com.wordway.android.platform.AndroidGoogleSignInResult
 import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
@@ -79,6 +80,11 @@ fun WordwayAppShell(
     selectedPhotoUri: String?,
     onSelectPhotoUri: (String?) -> Unit,
     onPickGalleryPhoto: () -> Unit,
+    onRequestGoogleSignIn: suspend () -> AndroidGoogleSignInResult = {
+        AndroidGoogleSignInResult.Unavailable(
+            "Đăng nhập Google chưa được cấu hình trên bản dựng này. Hãy dùng Email OTP để tiếp tục.",
+        )
+    },
     requestedTab: WordwayNavTab? = null,
     onConsumedRequestedTab: () -> Unit = {},
     enableMoments: Boolean = true,
@@ -257,6 +263,7 @@ fun WordwayAppShell(
                                             core = core,
                                             ttsOrchestrator = ttsOrchestrator,
                                             privacyBlurProcessor = privacyBlurProcessor,
+                                            onRequestGoogleSignIn = onRequestGoogleSignIn,
                                             preselectedCardId = pendingShareCardId,
                                             onConsumePreselectedCard = { pendingShareCardId = null },
                                             onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
