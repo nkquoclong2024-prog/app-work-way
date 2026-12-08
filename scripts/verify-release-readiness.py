@@ -1298,6 +1298,319 @@ def verify_ios_store_metadata(repo_root: Path = REPO_ROOT) -> list[str]:
     return errors
 
 
+# ---------------------------------------------------------------------------
+# Spec A (#109): Guided Onboarding, Audio Assets, 5-Group Settings & 3-Style Camera
+# ---------------------------------------------------------------------------
+
+REQUIRED_SOUND_ASSETS = (
+    "ww_tap.wav",
+    "ww_correct_1.wav",
+    "ww_correct_2.wav",
+    "ww_correct_3.wav",
+    "ww_wrong_soft.wav",
+    "ww_card_saved.wav",
+    "ww_onboarding_welcome.wav",
+    "ww_lesson_fanfare.wav",
+    "ww_upbeat_bgm_loop.wav",
+)
+MAX_SOUND_ASSETS_BYTES_PER_PLATFORM = 500 * 1024
+REQUIRED_SETTINGS_SECTION_HEADINGS = (
+    "Học tập",
+    "Âm thanh & Trải nghiệm",
+    "AI & Gói ngoại tuyến",
+    "Moments & Quyền riêng tư",
+    "Thông tin & Pháp lý",
+)
+REQUIRED_SETTINGS_PARITY_TOKENS = (
+    "Khuyên dùng cho máy này",
+    "withdrawCloudConsent",
+    "updateTrackLevel",
+    "setAudioPreferences",
+)
+
+
+def _verify_audio_assets_and_ios_bundle(repo_root: Path, errors: list[str]) -> None:
+    android_raw_dir = repo_root / "mobile/androidApp/src/main/res/raw"
+    ios_sounds_dir = repo_root / "mobile/iosApp/WordwayApp/Resources/Sounds"
+
+    for filename in REQUIRED_SOUND_ASSETS:
+        android_path = android_raw_dir / filename
+        ios_path = ios_sounds_dir / filename
+        android_ok = android_path.is_file() and android_path.stat().st_size > 0
+        ios_ok = ios_path.is_file() and ios_path.stat().st_size > 0
+
+        if not android_ok:
+            errors.append(
+                f"Missing or empty Android sound asset: mobile/androidApp/src/main/res/raw/{filename}"
+            )
+        if not ios_ok:
+            errors.append(
+                "Missing or empty iOS sound asset: "
+                f"mobile/iosApp/WordwayApp/Resources/Sounds/{filename}"
+            )
+        if android_ok and ios_ok and android_path.read_bytes() != ios_path.read_bytes():
+            errors.append(
+                f"Android and iOS copies of {filename} must be byte-identical across platforms"
+            )
+
+    if android_raw_dir.is_dir():
+        android_total = sum(p.stat().st_size for p in android_raw_dir.glob("*.wav") if p.is_file())
+        if android_total >= MAX_SOUND_ASSETS_BYTES_PER_PLATFORM:
+            errors.append(
+                f"Android sound assets total {android_total} bytes, exceeding strict "
+                f"500 KiB ({MAX_SOUND_ASSETS_BYTES_PER_PLATFORM} bytes) ceiling"
+            )
+
+    if ios_sounds_dir.is_dir():
+        ios_total = sum(p.stat().st_size for p in ios_sounds_dir.glob("*.wav") if p.is_file())
+        if ios_total >= MAX_SOUND_ASSETS_BYTES_PER_PLATFORM:
+            errors.append(
+                f"iOS sound assets total {ios_total} bytes, exceeding strict "
+                f"500 KiB ({MAX_SOUND_ASSETS_BYTES_PER_PLATFORM} bytes) ceiling"
+            )
+
+    project_yml = repo_root / "mobile/iosApp/project.yml"
+    if not project_yml.is_file():
+        errors.append("Missing mobile/iosApp/project.yml for Resources/Sounds bundle check")
+        return
+
+    try:
+        proj = yaml.safe_load(project_yml.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, OSError) as exc:
+        errors.append(f"Malformed mobile/iosApp/project.yml: {exc}")
+        return
+
+    app_target = _as_dict(_as_dict(proj).get("targets")).get("WordwayApp")
+    sources = _as_list(_as_dict(app_target).get("sources"))
+    sounds_entry = next(
+        (
+            entry
+            for entry in sources
+            if isinstance(entry, dict) and entry.get("path") == "WordwayApp/Resources/Sounds"
+        ),
+        None,
+    )
+    sounds_includes = sounds_entry.get("includes") if isinstance(sounds_entry, dict) else None
+    has_wav_include = sounds_includes is None or (
+        isinstance(sounds_includes, list) and "*.wav" in sounds_includes
+    )
+    if (
+        sounds_entry is None
+        or sounds_entry.get("type") != "group"
+        or sounds_entry.get("buildPhase") != "resources"
+        or not has_wav_include
+    ):
+        errors.append(
+            "mobile/iosApp/project.yml WordwayApp must bundle WordwayApp/Resources/Sounds "
+            "with type: group, buildPhase: resources, and '*.wav' includes"
+        )
+
+
+def _verify_sqldelight_onboarding_migration(repo_root: Path, errors: list[str]) -> None:
+    migration_3 = repo_root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/3.sqm"
+    if not migration_3.is_file():
+        errors.append(
+            "Missing SQLDelight onboarding migration: "
+            "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/3.sqm"
+        )
+        return
+
+    sql = migration_3.read_text(encoding="utf-8")
+    if not re.search(
+        r"\bALTER\s+TABLE\s+learner_profile\s+ADD\s+COLUMN\s+onboarding_completed\b",
+        sql,
+        flags=re.IGNORECASE,
+    ):
+        errors.append("SQLDelight 3.sqm must add onboarding_completed column to learner_profile")
+    if not re.search(
+        r"\bUPDATE\s+learner_profile\s+SET\s+onboarding_completed\s*=\s*1\s+"
+        r"WHERE\s+active_track_id\s+IS\s+NOT\s+NULL\b",
+        sql,
+        flags=re.IGNORECASE,
+    ):
+        errors.append(
+            "SQLDelight 3.sqm must backfill existing learners with "
+            "'UPDATE learner_profile SET onboarding_completed = 1 "
+            "WHERE active_track_id IS NOT NULL'"
+        )
+
+
+def _verify_onboarding_and_celebration_parity(repo_root: Path, errors: list[str]) -> None:
+    android_ui_dir = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui"
+    ios_dir = repo_root / "mobile/iosApp/WordwayApp"
+
+    onboarding_kt = android_ui_dir / "OnboardingFlowScreen.kt"
+    if not onboarding_kt.is_file():
+        errors.append(
+            "Missing Android onboarding wizard: "
+            "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/OnboardingFlowScreen.kt"
+        )
+    elif "fun OnboardingFlowScreen(" not in onboarding_kt.read_text(encoding="utf-8"):
+        errors.append("OnboardingFlowScreen.kt must declare fun OnboardingFlowScreen(")
+
+    shell_kt = android_ui_dir / "WordwayAppShell.kt"
+    if not shell_kt.is_file():
+        errors.append(
+            "Missing Android app shell: "
+            "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayAppShell.kt"
+        )
+    else:
+        shell_text = shell_kt.read_text(encoding="utf-8")
+        if "onboardingCompleted" not in shell_text or "OnboardingFlowScreen(" not in shell_text:
+            errors.append(
+                "WordwayAppShell.kt must gate OnboardingFlowScreen( via onboardingCompleted"
+            )
+
+    celebration_kt = android_ui_dir / "CompletionCelebrationScreen.kt"
+    if not celebration_kt.is_file():
+        errors.append(
+            "Missing Android completion celebration screen: "
+            "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/"
+            "CompletionCelebrationScreen.kt"
+        )
+    elif "fun CompletionCelebrationScreen(" not in celebration_kt.read_text(encoding="utf-8"):
+        errors.append(
+            "CompletionCelebrationScreen.kt must declare fun CompletionCelebrationScreen("
+        )
+
+    onboarding_swift = ios_dir / "WordwayOnboardingView.swift"
+    if not onboarding_swift.is_file():
+        errors.append(
+            "Missing iOS onboarding wizard: mobile/iosApp/WordwayApp/WordwayOnboardingView.swift"
+        )
+    elif "struct WordwayOnboardingView" not in onboarding_swift.read_text(encoding="utf-8"):
+        errors.append("WordwayOnboardingView.swift must declare struct WordwayOnboardingView")
+
+    tabs_swift = ios_dir / "WordwayTabsView.swift"
+    if not tabs_swift.is_file():
+        errors.append("Missing iOS tabs shell: mobile/iosApp/WordwayApp/WordwayTabsView.swift")
+    else:
+        tabs_text = tabs_swift.read_text(encoding="utf-8")
+        root_block = _extract_brace_block(tabs_text, "struct WordwayRootView")
+        if (
+            root_block is None
+            or "onboardingCompleted" not in root_block
+            or "WordwayOnboardingView(" not in root_block
+        ):
+            errors.append(
+                "WordwayTabsView.swift WordwayRootView must gate WordwayOnboardingView( "
+                "via onboardingCompleted"
+            )
+
+    celebration_swift = ios_dir / "WordwayCompletionCelebrationView.swift"
+    if not celebration_swift.is_file():
+        errors.append(
+            "Missing iOS completion celebration view: "
+            "mobile/iosApp/WordwayApp/WordwayCompletionCelebrationView.swift"
+        )
+    elif "struct WordwayCompletionCelebrationView" not in celebration_swift.read_text(
+        encoding="utf-8"
+    ):
+        errors.append(
+            "WordwayCompletionCelebrationView.swift must declare "
+            "struct WordwayCompletionCelebrationView"
+        )
+
+
+def _verify_settings_5group_parity(repo_root: Path, errors: list[str]) -> None:
+    settings_kt = (
+        repo_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt"
+    )
+    if not settings_kt.is_file():
+        errors.append(
+            "Missing Android Settings screen: "
+            "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt"
+        )
+    else:
+        android_text = settings_kt.read_text(encoding="utf-8")
+        for heading in REQUIRED_SETTINGS_SECTION_HEADINGS:
+            if heading not in android_text:
+                errors.append(
+                    f"PacksAndSettingsScreen.kt missing 5-group Settings section: {heading}"
+                )
+        for token in REQUIRED_SETTINGS_PARITY_TOKENS:
+            if token not in android_text:
+                errors.append(f"PacksAndSettingsScreen.kt missing Settings parity control: {token}")
+
+    tabs_swift = repo_root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
+    if not tabs_swift.is_file():
+        return
+
+    tabs_text = tabs_swift.read_text(encoding="utf-8")
+    settings_block = _extract_brace_block(tabs_text, "struct PacksSettingsTabView")
+    packs_section_block = _extract_brace_block(tabs_text, "struct ModelPackSettingsSectionView")
+    if settings_block is None:
+        errors.append("WordwayTabsView.swift missing struct PacksSettingsTabView")
+        return
+
+    ios_settings_text = settings_block + "\n" + (packs_section_block or "")
+    for heading in REQUIRED_SETTINGS_SECTION_HEADINGS:
+        if heading not in ios_settings_text:
+            errors.append(
+                f"WordwayTabsView.swift PacksSettingsTabView missing 5-group Settings section: "
+                f"{heading}"
+            )
+    for token in REQUIRED_SETTINGS_PARITY_TOKENS:
+        if token not in ios_settings_text:
+            errors.append(
+                f"WordwayTabsView.swift PacksSettingsTabView missing Settings parity control: "
+                f"{token}"
+            )
+    if re.search(r"(?<![A-Za-z0-9_])Link\s*\(", ios_settings_text):
+        errors.append(
+            "WordwayTabsView.swift PacksSettingsTabView must not use stock SwiftUI Link( "
+            "(use WordwayGhostButton + openURL instead)"
+        )
+
+
+def _verify_camera_ask_input_style_parity(repo_root: Path, errors: list[str]) -> None:
+    ask_kt = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt"
+    if not ask_kt.is_file():
+        errors.append(
+            "Missing Android Camera Ask screen: "
+            "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt"
+        )
+    else:
+        android_ask = ask_kt.read_text(encoding="utf-8")
+        if "AskInputStyle" not in android_ask and "IosCameraInputStyle" not in android_ask:
+            errors.append("AskScreen.kt must reference canonical AskInputStyle 3-style selector")
+        for label in ("Quay lại camera", "Sửa câu hỏi"):
+            if label not in android_ask:
+                errors.append(f"AskScreen.kt missing required camera UX action: {label}")
+
+    ask_swift = repo_root / "mobile/iosApp/WordwayApp/WordwayAskTabView.swift"
+    if not ask_swift.is_file():
+        errors.append(
+            "Missing iOS Camera Ask view: mobile/iosApp/WordwayApp/WordwayAskTabView.swift"
+        )
+    else:
+        ios_ask = ask_swift.read_text(encoding="utf-8")
+        if "AskInputStyle" not in ios_ask and "IosCameraInputStyle" not in ios_ask:
+            errors.append(
+                "WordwayAskTabView.swift must reference canonical AskInputStyle "
+                "(or IosCameraInputStyle) 3-style selector"
+            )
+        for label in ("Quay lại camera", "Sửa câu hỏi"):
+            if label not in ios_ask:
+                errors.append(f"WordwayAskTabView.swift missing required camera UX action: {label}")
+        if "queuedAskCount" not in ios_ask:
+            errors.append(
+                "WordwayAskTabView.swift must surface queuedAskCount badge for Cloud offline parity"
+            )
+
+
+def verify_guided_ux_and_audio_parity(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify Spec A (#109) audio assets, 3.sqm onboarding backfill, 5-group Settings, and 3-style Camera."""
+    errors: list[str] = []
+    _verify_audio_assets_and_ios_bundle(repo_root, errors)
+    _verify_sqldelight_onboarding_migration(repo_root, errors)
+    _verify_onboarding_and_celebration_parity(repo_root, errors)
+    _verify_settings_5group_parity(repo_root, errors)
+    _verify_camera_ask_input_style_parity(repo_root, errors)
+    return errors
+
+
 def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
     return [
         *verify_privacy_manifest(repo_root),
@@ -1308,6 +1621,7 @@ def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
         *verify_release_docs(repo_root),
         *verify_ios_store_metadata(repo_root),
         *verify_moments_native_auth(repo_root),
+        *verify_guided_ux_and_audio_parity(repo_root),
     ]
 
 

@@ -20,10 +20,20 @@ if [[ "$OS_NAME" != "Darwin" ]]; then
 fi
 
 swiftc -typecheck "$ROOT_DIR/mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift"
-SWIFT_TEST_BIN="$(mktemp "${TMPDIR:-/tmp}/wordway-ios-auth-crypto.XXXXXX")"
-trap 'rm -f "$SWIFT_TEST_BIN"' EXIT INT TERM
+swiftc -typecheck "$ROOT_DIR/mobile/iosApp/WordwayApp/IosGuidedUxState.swift"
+
+SWIFT_AUTH_BIN="$(mktemp "${TMPDIR:-/tmp}/wordway-ios-auth-crypto.XXXXXX")"
+SWIFT_GUIDED_UX_BIN="$(mktemp "${TMPDIR:-/tmp}/wordway-ios-guided-ux.XXXXXX")"
+trap 'rm -f "$SWIFT_AUTH_BIN" "$SWIFT_GUIDED_UX_BIN"' EXIT INT TERM
+
 swiftc -parse-as-library \
   "$ROOT_DIR/mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift" \
   "$ROOT_DIR/scripts/verify-ios-auth-crypto.swift" \
-  -o "$SWIFT_TEST_BIN"
-"$SWIFT_TEST_BIN"
+  -o "$SWIFT_AUTH_BIN"
+"$SWIFT_AUTH_BIN"
+
+swiftc -parse-as-library \
+  "$ROOT_DIR/mobile/iosApp/WordwayApp/IosGuidedUxState.swift" \
+  "$ROOT_DIR/scripts/verify-ios-guided-ux.swift" \
+  -o "$SWIFT_GUIDED_UX_BIN"
+"$SWIFT_GUIDED_UX_BIN"

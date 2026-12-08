@@ -12,7 +12,7 @@ Wordway uses a single, self-contained visual material across Android and iOS so 
 
 - **No platform widget kits**:
   - Android UI screens import **zero** `androidx.compose.material3.*` widgets — every control is built on `compose.foundation` (`BasicText`, `BasicTextField`, `Box`, `Canvas`, `Dialog`) + `CompositionLocal` `WordwayDesign`.
-  - iOS UI screens replace `.textFieldStyle(.roundedBorder)`, stock `Toggle`, stock `Picker`/`.segmented`, stock `ProgressView`, and system `.alert` with custom SwiftUI components matching the exact geometry below.
+  - iOS UI screens replace `.textFieldStyle(.roundedBorder)`, stock `Toggle`, stock `Picker`/`.segmented`, stock `ProgressView`, stock `Link`, and system `.alert` with custom SwiftUI components (`WordwayGhostButton` + `openURL`, etc.) matching the exact geometry below.
 - **Crisp Borders + Hard 3D Lips (No Blurry Drop Shadows)**:
   - Canvas background: `CanvasCream #FBF8F3` (or `CameraDark #14110F` on the live Camera tab).
   - Passive content containers: `SurfaceElevated #FFFDF9`, `1.5dp/pt` crisp hairline `#E5DDD2`, `0dp` blur shadow.
@@ -82,20 +82,52 @@ Implemented symmetrically in `WordwayLivingKit.kt` (Android) and `WordwayLivingK
   - `mascot_book.png` (reading green book — Home Hero Progress Card split retention panel & Review completion)
   - `mascot_arcade.png`, `mascot_celebrate.png`, `mascot_friends.png`, `mascot_explore.png`, `mascot_thinking.png`, `mascot_wave_bye.png` (Play Hub minigames, celebrations, Circle, Discover, sticker cutout thinking state, and account sign-off)
 - **Living Scenery & Micro-Delight Primitives**:
-  - `WordwaySceneryBackdrop`: pastel corner blobs (`#FFF0C7`, `#DCECC4`, `#FFDFC2`), twinkling 4-point gold stars, and layered sunlit meadow hills (`#D5E69C`, `#A9CC64`, `#7DAE44`) with animated swaying sprouts on Home, Voice Ask, and Minigame screens.
-  - `WordwayPulsingOrb` (concentric pulsing orange Speaker/Mic buttons), `WordwayTurtleSlowButton` (`0.75x` slow playback across Listen, Review & Ask), `WordwayOrangeCardBack` (winking tangerine tiles for Memory Flip), and `WordwayCelebrationBurst` (confetti sparkle burst on correct answers & card saves).
+  - `WordwaySceneryBackdrop`: pastel corner blobs (`#FFF0C7`, `#DCECC4`, `#FFDFC2`), twinkling 4-point gold stars, and layered sunlit meadow hills (`#D5E69C`, `#A9CC64`, `#7DAE44`) with animated swaying sprouts on Home, Onboarding, Completion Celebration, and Minigame screens.
+  - `WordwayPulsingOrb` (concentric pulsing orange Speaker/Mic buttons), `WordwayTurtleSlowButton` (`0.75x` slow playback across Listen, Review & Ask), `WordwayOrangeCardBack` (winking tangerine tiles for Memory Flip), and `WordwayCelebrationBurst` (confetti sparkle burst on correct answers, card saves & session completions).
 
 ---
 
-## 6. Camera 3-Tab Separation & Storybook Modal System
+## 6. Guided UX Flows, 3-Style Camera `AskInputStyle` & Storybook Modals
 
-- **Camera (`AskScreen` / `AskTabView`) Fixed Header & Strict 3-Tab Separation**:
-  - Top bar anchors the processing status pill (`• Ngoại tuyến` / `• Bản thử ngoại tuyến` / `• AI đám mây`), Track pill (`EN · A2`), and the **`Nói | Ảnh | Gõ`** pill switcher at one fixed top Y coordinate so switching never shifts or collides with the keyboard.
-  - **`Ảnh`**: Full-bleed dark viewfinder (`CameraDark`) displaying either the real picked photo full-bleed with top/bottom gradient scrims or a warm illustrated Studio card with Bé Cam (`mascot_camera`) and focus brackets (never raw `.jpg` filenames). Bottom dock holds a 1-row frosted offline demo strip + `[Gallery] [80dp Double-Ring "Chụp" Shutter] [Scenarios]` — **zero chat/text input**.
-  - **`Nói`**: Bright Storybook Cream stage (`WordwaySceneryBackdrop`) with Bé Cam (`mascot_mic`), 96dp pulsing `WordwayPulsingOrb` microphone CTA, tappable spoken prompt chips, and Scenarios trigger — **zero chat/text input**.
-  - **`Gõ`**: Dedicated bright Storybook multi-turn chat log (the **only** tab displaying the chat composer) keeping session Q&A bubbles + inline `CardCandidate` save cards + `"Làm mới"` reset + optional photo attachment (hidden during photo-free `Scenario` sessions per `GLOSSARY.md`).
-  - **Draggable 3-Snap Results Sheet (`Ảnh` & `Nói`)**: Starts collapsed (`HIDDEN`), springs to `HALF` (~58%) on Ask, expands to `EXPANDED` (~88%) on upward drag or toggle, and collapses back to `HIDDEN` via downward drag, chevron-down button, or tapping the dimmed backdrop (leaving a compact `"Xem lại câu trả lời"` reopen pill).
-- **Two-Pattern Storybook Modals (Replacing Single Boxy Dialog)**:
-  - **Pattern A — `WordwayBottomSheet` / `WordwayBottomSheetOverlay`**: Full-overlay draggable Storybook bottom sheet (covers bottom pill nav, pastel emblem header + circular `×` close button, IME-aware scroll body, sticky footer) for forms & pickers (*Tự tạo thẻ mới*, *Tạo chuyến đi mới*, *Hội thoại tình huống*, *Chọn ảnh thử nhanh*).
-  - **Pattern B — `WordwayDialog` / `WordwayDialogOverlay`**: Spring-animated Storybook floating modal with pastel emblem header + `×` button, structured comparison/privacy highlight box, and balanced horizontal tactile buttons for short confirmations (*Từ trùng lặp*, *Bật AI đám mây?*, *Thêm ngôn ngữ mới?*).
-  - **Brand Text Selection Tint**: Android `LocalTextSelectionColors` and iOS `.tint(WordwayColors.actionOrangePrimary)` replace default system blue selection handles/cursors globally.
+### 6.1 Camera 3-Style `AskInputStyle` (`Chụp` · `Nói` · `Nhập`)
+- **Unified Full-Bleed Dark Stage (`AskScreen` / `AskTabView`)**:
+  - Single edge-to-edge `CameraDark` viewfinder stage anchored by a fixed top glass bar displaying `ProcessingMode` (`Chế độ xử lý`: `Ngoại tuyến` / `Đám mây`), `Persona` chip, active `Track` pill (`EN · A2`), `QueuedAsk` drain badge (on both Android and iOS when offline Cloud asks are queued), active `Scenario` pill, and quick static-photo actions (`"Cắt lại vật thể"`, `"Quay lại camera"`).
+  - **Z-Order Permission Guard**: When camera permission is missing or denied, the viewfinder permission CTA takes strict priority; the offline `ModelPack` download prompt card is suppressed while camera permission is blocked so it never occludes the permission button.
+  - **3-Style Selector (`AskInputStyle`: `PHOTO` · `VOICE` · `TEXT` — `Chụp` · `Nói` · `Nhập`)**: Sits cleanly in the lower camera dock above the primary action controls (preserving `ProcessingMode` / `Chế độ xử lý` as the sole `*Mode` concept per `GLOSSARY.md`):
+    - **`Chụp` (`PHOTO`)**: `[Thư viện] [78–80dp Double-Ring Shutter] [Tình huống]`. Tapping Shutter or picking a gallery `Photo` triggers immediate visual inference and displays `"Cắt lại vật thể"` + `"Quay lại camera"` on both OSes.
+    - **`Nói` (`VOICE`)**: `[Thư viện] [78–80dp Mic CTA] [Tình huống]`. Captures and anchors the live camera frame *before* starting ASR (or reuses an anchored gallery `Photo`) so phone movement cannot blur the capture; shows a live transcript pill during listening, auto-submits `(Photo + transcript)` on stop/silence, and exposes a `"Sửa câu hỏi"` chip on the submitted bubble.
+    - **`Nhập` (`TEXT`)**: Replaces the old full-screen chat log with a **compact floating inline composer** over the camera stage containing a `56dp/pt` photo thumbnail preview (attaching the anchored `Photo` or capturing the live frame on Android and iOS on submit) with a `×` detach button for text-only questions, quick gallery picker, and tappable Vietnamese prompt chips.
+  - **Unified Tactile Crisp Result Overlay & Bottom-Bar Hiding**: Bilingual `Response` bubbles and `CardCandidate` save cards render on light Tactile Crisp `SurfaceElevated` surfaces (`BorderCrisp` + `LipNeutral`) across both Android and iOS. The floating bottom navigation capsule automatically hides while focused on Camera results, active `Nhập` / follow-up text composers, or modal sheets.
+
+### 6.2 6-Step First-Run Onboarding (`OnboardingFlowScreen` / `WordwayOnboardingView`)
+- Driven by `onboarding_completed` (`3.sqm` backfills existing devices with an active `Track` to `1` so upgrades skip re-onboarding while fresh installs start at `0`), replacing silent default `EN / A2` creation.
+- One-decision-per-screen `CanvasCream` wizard (< 60s) featuring a glossy 3D top progress bar (`1/6`–`6/6`), Bé Cam poses with speech bubbles, and full-width 3D tactile selection cards:
+  1. **Welcome**: Bé Cam greeting + `ww_onboarding_welcome.wav` jingle + optional upbeat BGM.
+  2. **Target Language**: `Ngôn ngữ gốc: Tiếng Việt` badge + 5 selectable target languages (`EN`, `JA`, `KO`, `ZH`, `FR`).
+  3. **Level & Tutor Persona**: `A1`–`C1` cards with 5-bar signal strength icons + `Persona` cards (`Bạn học` / `Huấn luyện viên` / `Du lịch`).
+  4. **Daily Goal**: `5`, `10` (recommended), `15`, `20 phút / ngày` tactile cards.
+  5. **Permission Pre-Primers**: Clear Vietnamese explanations and direct grant triggers for Camera and Microphone/Speech before OS prompts, with a non-blocking skip path.
+  6. **Non-Blocking AI Setup**: Device-tier recommended offline `ModelPack` card badged `"Khuyên dùng cho máy này"` with background Wi-Fi download and immediate `"Bắt đầu học ngay"` entry.
+
+### 6.3 Duolingo-Style Completion Celebration (`CompletionCelebrationScreen` / `WordwayCompletionCelebrationView`)
+- Grounded in `docs/design/references/duolingo/language-lesson/16.png` and shared `LearningSessionSummary`, displayed at the end of Review sessions and Minigame rounds:
+  - Bé Cam `CELEBRATE` pose framed by firework rays + `WordwayCelebrationBurst` confetti on `CanvasCream`.
+  - Streak pill (`Chuỗi N ngày học`) + 3 colored-cap stat cards (`XP`, `Thời gian`, `Chính xác`) with tabular numerals (`tnum` / `.monospacedDigit()`).
+  - Plays `ww_lesson_fanfare.wav` (2–3s) + success haptic while pausing BGM, anchored by a full-width 3D green `"Tiếp tục"` CTA.
+
+### 6.4 Celebratory Audio & Causal Haptics
+- **9 Royalty-Free Bundled WAV Assets (`< 500 KiB` per platform)**: Generated deterministically by `scripts/generate-sound-assets.py` into `mobile/androidApp/src/main/res/raw/` and `mobile/iosApp/WordwayApp/Resources/Sounds/` (`ww_tap.wav`, `ww_correct_1..3.wav`, `ww_wrong_soft.wav`, `ww_card_saved.wav`, `ww_onboarding_welcome.wav`, `ww_lesson_fanfare.wav`, `ww_upbeat_bgm_loop.wav`).
+- **Auto-Ducking BGM & Causal Haptics**: Coordinated via KMP `SoundEffectsPort` + `AudioFeedbackCoordinator` (respecting persisted `soundEffectsEnabled`, `backgroundMusicEnabled`, and `hapticsEnabled`): BGM plays only when enabled and automatically pauses/ducks whenever TTS pronunciation or Mic ASR is active, resuming cleanly once both finish. Paired with platform causal haptics (`CONFIRM`/`REJECT`/`CLOCK_TICK` on Android; `UINotificationFeedbackGenerator` `.success`/`.warning`/`.error` on iOS).
+
+### 6.5 5-Group Settings Parity (`PacksAndSettingsScreen` / `PacksSettingsTabView`)
+- Identical 5-group structure across Android and iOS:
+  1. **`Học tập`**: `Ngôn ngữ gốc: Tiếng Việt`, wrapped 5-language chips (no horizontal clipping), `Level` (`A1`–`C1` via `updateTrackLevel`), `Persona`, and daily goal (`5/10/15/20 phút`).
+  2. **`Âm thanh & Trải nghiệm`**: Sound effects, background music, haptics (`setAudioPreferences`), TTS auto-play, TTS speed (`0.75×`/`1.0×`/`1.25×`), `HandsFree` (`Rảnh tay`), and auto-save cards.
+  3. **`AI & Gói ngoại tuyến`**: `Chế độ xử lý` (`ProcessingMode`: `Ngoại tuyến` / `AI đám mây`), explicit `withdrawCloudConsent` on both OSes, `BatterySaver` (`Tiết kiệm pin`), unified cellular download toggle (`4G/5G`), and friendly offline `ModelPack` cards badged `"Khuyên dùng cho máy này"` by `DeviceTier`.
+  4. **`Moments & Quyền riêng tư`**: Optional `Moments` entry (when enabled) + Camera and Microphone permission status/actions.
+  5. **`Thông tin & Pháp lý`**: Version badge, AI learning disclaimer, Open Source & Model licenses sheet, Privacy Policy / Terms buttons (`WordwayGhostButton` + `openURL` on iOS, zero stock `Link`), plus a collapsed-by-default `Chẩn đoán thiết bị (Nâng cao)` drawer for RAM/TTFT/tok/s telemetry and offline benchmarking.
+
+### 6.6 Two-Pattern Storybook Modals
+- **Pattern A — `WordwayBottomSheet` / `WordwayBottomSheetOverlay`**: Full-overlay draggable Storybook bottom sheet (covers bottom pill nav, pastel emblem header + circular `×` close button, IME-aware scroll body, sticky footer) for forms & pickers (*Tự tạo thẻ mới*, *Tạo chuyến đi mới*, *Hội thoại tình huống*, *Cắt lại vật thể*, *Giấy phép mã nguồn mở*).
+- **Pattern B — `WordwayDialog` / `WordwayDialogOverlay`**: Spring-animated Storybook floating modal with pastel emblem header + `×` button, structured comparison/privacy highlight box, and balanced horizontal tactile buttons for short confirmations (*Từ trùng lặp*, *Bật AI đám mây?*, *Chưa kết nối Wi-Fi*).
+- **Brand Text Selection Tint**: Android `LocalTextSelectionColors` and iOS `.tint(WordwayColors.actionOrangePrimary)` replace default system blue selection handles/cursors globally.

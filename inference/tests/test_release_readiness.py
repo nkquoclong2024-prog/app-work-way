@@ -989,3 +989,277 @@ def test_dev_stack_launcher_redacts_non_dev_tokens_and_aligns_minio_url(tmp_path
         timeout=15,
     )
     assert tree_check.returncode == 0, tree_check.stderr
+
+
+def _clone_guided_ux_tree(tmp_path: Path) -> Path:
+    """Copy all files inspected by verify_guided_ux_and_audio_parity into tmp_path."""
+    rel_paths = [
+        "mobile/iosApp/project.yml",
+        "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/3.sqm",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/OnboardingFlowScreen.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayAppShell.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/CompletionCelebrationScreen.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt",
+        "mobile/iosApp/WordwayApp/WordwayOnboardingView.swift",
+        "mobile/iosApp/WordwayApp/WordwayCompletionCelebrationView.swift",
+        "mobile/iosApp/WordwayApp/WordwayTabsView.swift",
+        "mobile/iosApp/WordwayApp/WordwayAskTabView.swift",
+    ]
+    for rel in rel_paths:
+        src = REPO_ROOT / rel
+        assert src.is_file(), f"Expected source file missing: {rel}"
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+    for rel_dir in (
+        "mobile/androidApp/src/main/res/raw",
+        "mobile/iosApp/WordwayApp/Resources/Sounds",
+    ):
+        src_dir = REPO_ROOT / rel_dir
+        assert src_dir.is_dir(), f"Expected sound asset directory missing: {rel_dir}"
+        shutil.copytree(src_dir, tmp_path / rel_dir)
+
+    return tmp_path
+
+
+def test_guided_ux_and_audio_parity_passes_repo_and_fails_closed_on_missing_tree(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    assert verifier.verify_guided_ux_and_audio_parity(REPO_ROOT) == []
+
+    missing_errors = verifier.verify_guided_ux_and_audio_parity(tmp_path)
+    assert any("ww_tap.wav" in err for err in missing_errors), missing_errors
+    assert any("project.yml" in err for err in missing_errors), missing_errors
+    assert any("3.sqm" in err for err in missing_errors), missing_errors
+    assert any("OnboardingFlowScreen.kt" in err for err in missing_errors), missing_errors
+    assert any("WordwayAppShell.kt" in err for err in missing_errors), missing_errors
+    assert any("CompletionCelebrationScreen.kt" in err for err in missing_errors), missing_errors
+    assert any("WordwayOnboardingView.swift" in err for err in missing_errors), missing_errors
+    assert any("WordwayCompletionCelebrationView.swift" in err for err in missing_errors), (
+        missing_errors
+    )
+    assert any("PacksAndSettingsScreen.kt" in err for err in missing_errors), missing_errors
+    assert any("WordwayTabsView.swift" in err for err in missing_errors), missing_errors
+    assert any("AskScreen.kt" in err for err in missing_errors), missing_errors
+    assert any("WordwayAskTabView.swift" in err for err in missing_errors), missing_errors
+
+
+def test_guided_ux_and_audio_parity_rejects_audio_asset_regressions(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+
+    # Clean clone passes
+    clean_root = _clone_guided_ux_tree(tmp_path / "clean")
+    assert verifier.verify_guided_ux_and_audio_parity(clean_root) == []
+
+    # Case 1: Missing WAV file on Android & iOS + byte drift across platforms
+    drift_root = _clone_guided_ux_tree(tmp_path / "missing_and_drift")
+    (drift_root / "mobile/androidApp/src/main/res/raw/ww_lesson_fanfare.wav").unlink()
+    (drift_root / "mobile/iosApp/WordwayApp/Resources/Sounds/ww_tap.wav").unlink()
+    ios_saved = drift_root / "mobile/iosApp/WordwayApp/Resources/Sounds/ww_card_saved.wav"
+    mutated = bytearray(ios_saved.read_bytes())
+    mutated[-1] ^= 0xFF
+    ios_saved.write_bytes(bytes(mutated))
+    drift_errors = verifier.verify_guided_ux_and_audio_parity(drift_root)
+    assert any("ww_lesson_fanfare.wav" in err for err in drift_errors), drift_errors
+    assert any("ww_tap.wav" in err for err in drift_errors), drift_errors
+    assert any("ww_card_saved.wav" in err and "identical" in err for err in drift_errors), (
+        drift_errors
+    )
+
+    # Case 2: > 500 KB WAV bloat (byte-identical on both platforms to isolate ceiling)
+    bloat_root = _clone_guided_ux_tree(tmp_path / "bloat")
+    oversized = b"\x00" * (500 * 1024)
+    (bloat_root / "mobile/androidApp/src/main/res/raw/ww_upbeat_bgm_loop.wav").write_bytes(
+        oversized
+    )
+    (bloat_root / "mobile/iosApp/WordwayApp/Resources/Sounds/ww_upbeat_bgm_loop.wav").write_bytes(
+        oversized
+    )
+    bloat_errors = verifier.verify_guided_ux_and_audio_parity(bloat_root)
+    assert any("500" in err or "512000" in err for err in bloat_errors), bloat_errors
+
+    # Case 3: project.yml drops Resources/Sounds bundle entry
+    proj_root = _clone_guided_ux_tree(tmp_path / "no_sounds_bundle")
+    proj_yml = proj_root / "mobile/iosApp/project.yml"
+    proj_yml.write_text(
+        proj_yml.read_text(encoding="utf-8").replace(
+            "WordwayApp/Resources/Sounds", "WordwayApp/RemovedSounds"
+        ),
+        encoding="utf-8",
+    )
+    proj_errors = verifier.verify_guided_ux_and_audio_parity(proj_root)
+    assert any("Resources/Sounds" in err for err in proj_errors), proj_errors
+
+
+def test_guided_ux_and_audio_parity_rejects_3sqm_and_onboarding_celebration_regressions(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+
+    # Case 1: 3.sqm drops existing-user backfill UPDATE
+    no_backfill_root = _clone_guided_ux_tree(tmp_path / "no_backfill")
+    sqm_path = (
+        no_backfill_root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/3.sqm"
+    )
+    sqm_path.write_text(
+        "ALTER TABLE learner_profile ADD COLUMN onboarding_completed INTEGER NOT NULL DEFAULT 0;\n",
+        encoding="utf-8",
+    )
+    no_backfill_errors = verifier.verify_guided_ux_and_audio_parity(no_backfill_root)
+    assert any("3.sqm" in err and "active_track_id" in err for err in no_backfill_errors), (
+        no_backfill_errors
+    )
+
+    # Case 2: 3.sqm missing onboarding_completed completely
+    empty_sqm_root = _clone_guided_ux_tree(tmp_path / "empty_sqm")
+    (
+        empty_sqm_root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/3.sqm"
+    ).write_text("SELECT 1;\n", encoding="utf-8")
+    empty_sqm_errors = verifier.verify_guided_ux_and_audio_parity(empty_sqm_root)
+    assert any("3.sqm" in err and "onboarding_completed" in err for err in empty_sqm_errors), (
+        empty_sqm_errors
+    )
+
+    # Case 3: Missing onboardingCompleted gate on Android & iOS + missing celebration views
+    gate_root = _clone_guided_ux_tree(tmp_path / "missing_gates")
+    shell_kt = (
+        gate_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayAppShell.kt"
+    )
+    shell_kt.write_text(
+        shell_kt.read_text(encoding="utf-8").replace("onboardingCompleted", "legacyFlag"),
+        encoding="utf-8",
+    )
+    tabs_swift = gate_root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
+    tabs_swift.write_text(
+        tabs_swift.read_text(encoding="utf-8").replace("onboardingCompleted", "legacyFlag"),
+        encoding="utf-8",
+    )
+    (
+        gate_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/OnboardingFlowScreen.kt"
+    ).unlink()
+    (gate_root / "mobile/iosApp/WordwayApp/WordwayOnboardingView.swift").unlink()
+    (
+        gate_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/CompletionCelebrationScreen.kt"
+    ).unlink()
+    (gate_root / "mobile/iosApp/WordwayApp/WordwayCompletionCelebrationView.swift").unlink()
+
+    gate_errors = verifier.verify_guided_ux_and_audio_parity(gate_root)
+    assert any("OnboardingFlowScreen.kt" in err for err in gate_errors), gate_errors
+    assert any("WordwayOnboardingView.swift" in err for err in gate_errors), gate_errors
+    assert any(
+        "WordwayAppShell.kt" in err and "onboardingCompleted" in err for err in gate_errors
+    ), gate_errors
+    assert any(
+        "WordwayTabsView.swift" in err and "onboardingCompleted" in err for err in gate_errors
+    ), gate_errors
+    assert any("CompletionCelebrationScreen.kt" in err for err in gate_errors), gate_errors
+    assert any("WordwayCompletionCelebrationView.swift" in err for err in gate_errors), gate_errors
+
+
+def test_guided_ux_and_audio_parity_rejects_settings_5group_regressions(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    root = _clone_guided_ux_tree(tmp_path)
+
+    # Regress iOS Settings: drop withdrawCloudConsent, section heading, recommended badge,
+    # updateTrackLevel, setAudioPreferences, and inject stock SwiftUI Link(
+    tabs_swift = root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
+    tabs_text = tabs_swift.read_text(encoding="utf-8")
+    tabs_text = tabs_text.replace("withdrawCloudConsent", "removedWithdraw")
+    tabs_text = tabs_text.replace("Âm thanh & Trải nghiệm", "Âm thanh cũ")
+    tabs_text = tabs_text.replace("Khuyên dùng cho máy này", "Gợi ý")
+    tabs_text = tabs_text.replace("updateTrackLevel", "removedTrackLevel")
+    tabs_text = tabs_text.replace("setAudioPreferences", "removedAudioPrefs")
+    tabs_text = tabs_text.replace(
+        'WordwayGhostButton(text: "Chính sách bảo mật") {',
+        'Link("Chính sách bảo mật", destination: privacyUrl)\nWordwayGhostButton(text: "Chính sách bảo mật") {',
+    )
+    tabs_swift.write_text(tabs_text, encoding="utf-8")
+
+    # Regress Android Settings: drop section heading, recommended badge, withdrawCloudConsent,
+    # updateTrackLevel, setAudioPreferences
+    settings_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt"
+    )
+    settings_text = settings_kt.read_text(encoding="utf-8")
+    settings_text = settings_text.replace("Moments & Quyền riêng tư", "Riêng tư cũ")
+    settings_text = settings_text.replace("Khuyên dùng cho máy này", "Gợi ý")
+    settings_text = settings_text.replace("withdrawCloudConsent", "removedWithdraw")
+    settings_text = settings_text.replace("updateTrackLevel", "removedTrackLevel")
+    settings_text = settings_text.replace("setAudioPreferences", "removedAudioPrefs")
+    settings_kt.write_text(settings_text, encoding="utf-8")
+
+    errors = verifier.verify_guided_ux_and_audio_parity(root)
+    assert any(
+        "WordwayTabsView.swift" in err and "withdrawCloudConsent" in err for err in errors
+    ), errors
+    assert any(
+        "WordwayTabsView.swift" in err and "Âm thanh & Trải nghiệm" in err for err in errors
+    ), errors
+    assert any(
+        "WordwayTabsView.swift" in err and "Khuyên dùng cho máy này" in err for err in errors
+    ), errors
+    assert any("WordwayTabsView.swift" in err and "updateTrackLevel" in err for err in errors), (
+        errors
+    )
+    assert any("WordwayTabsView.swift" in err and "setAudioPreferences" in err for err in errors), (
+        errors
+    )
+    assert any("WordwayTabsView.swift" in err and "Link(" in err for err in errors), errors
+
+    assert any(
+        "PacksAndSettingsScreen.kt" in err and "Moments & Quyền riêng tư" in err for err in errors
+    ), errors
+    assert any(
+        "PacksAndSettingsScreen.kt" in err and "Khuyên dùng cho máy này" in err for err in errors
+    ), errors
+    assert any(
+        "PacksAndSettingsScreen.kt" in err and "withdrawCloudConsent" in err for err in errors
+    ), errors
+    assert any(
+        "PacksAndSettingsScreen.kt" in err and "updateTrackLevel" in err for err in errors
+    ), errors
+    assert any(
+        "PacksAndSettingsScreen.kt" in err and "setAudioPreferences" in err for err in errors
+    ), errors
+
+
+def test_guided_ux_and_audio_parity_rejects_camera_ask_input_style_regressions(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    root = _clone_guided_ux_tree(tmp_path)
+
+    ask_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt"
+    ask_kt_text = ask_kt.read_text(encoding="utf-8")
+    ask_kt_text = ask_kt_text.replace("AskInputStyle", "RemovedStyle")
+    ask_kt_text = ask_kt_text.replace("Quay lại camera", "Đóng ảnh")
+    ask_kt_text = ask_kt_text.replace("Sửa câu hỏi", "Chỉnh text")
+    ask_kt.write_text(ask_kt_text, encoding="utf-8")
+
+    ask_swift = root / "mobile/iosApp/WordwayApp/WordwayAskTabView.swift"
+    ask_swift_text = ask_swift.read_text(encoding="utf-8")
+    ask_swift_text = ask_swift_text.replace("AskInputStyle", "RemovedStyle")
+    ask_swift_text = ask_swift_text.replace("Quay lại camera", "Đóng ảnh")
+    ask_swift_text = ask_swift_text.replace("Sửa câu hỏi", "Chỉnh text")
+    ask_swift_text = ask_swift_text.replace("queuedAskCount", "removedQueue")
+    ask_swift.write_text(ask_swift_text, encoding="utf-8")
+
+    errors = verifier.verify_guided_ux_and_audio_parity(root)
+    assert any("AskScreen.kt" in err and "AskInputStyle" in err for err in errors), errors
+    assert any("AskScreen.kt" in err and "Quay lại camera" in err for err in errors), errors
+    assert any("AskScreen.kt" in err and "Sửa câu hỏi" in err for err in errors), errors
+    assert any("WordwayAskTabView.swift" in err and "AskInputStyle" in err for err in errors), (
+        errors
+    )
+    assert any("WordwayAskTabView.swift" in err and "Quay lại camera" in err for err in errors), (
+        errors
+    )
+    assert any("WordwayAskTabView.swift" in err and "Sửa câu hỏi" in err for err in errors), errors
+    assert any("WordwayAskTabView.swift" in err and "queuedAskCount" in err for err in errors), (
+        errors
+    )
