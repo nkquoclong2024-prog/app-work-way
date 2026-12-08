@@ -55,18 +55,24 @@ final class IosSoundEffectsBridgeAdapter: NSObject, IosSoundEffectsBridge {
     }
 
     private func applyBgmStateLocked() {
-        let shouldPlay = bgmPlayingRequested && !isDucked
-        if shouldPlay {
+        if bgmPlayingRequested {
             configureAmbientPlaybackSessionIfSafe()
             guard let player = bgmPlayerLocked() else { return }
-            player.volume = IosSoundResourceCatalog.activeBgmVolume
-            if !player.isPlaying {
+            let targetVolume = isDucked
+                ? IosSoundResourceCatalog.duckedBgmVolume
+                : IosSoundResourceCatalog.activeBgmVolume
+            if player.isPlaying {
+                player.setVolume(
+                    targetVolume,
+                    fadeDuration: IosSoundResourceCatalog.bgmDuckFadeDurationSeconds
+                )
+            } else {
+                player.volume = targetVolume
                 player.play()
             }
         } else {
-            bgmPlayer?.volume = IosSoundResourceCatalog.silencedBgmVolume
-            if bgmPlayer?.isPlaying == true {
-                bgmPlayer?.pause()
+            if let player = bgmPlayer, player.isPlaying {
+                player.pause()
             }
         }
     }

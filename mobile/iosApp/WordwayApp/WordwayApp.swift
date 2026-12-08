@@ -10,8 +10,13 @@ struct WordwayApp: App {
         WindowGroup {
             WordwayRootView(store: store)
                 .onChange(of: scenePhase) { _, nextPhase in
-                    if nextPhase != .active {
-                        store.setBackgroundMusicActive(false)
+                    switch nextPhase {
+                    case .active:
+                        store.setAppForeground(true)
+                    case .inactive, .background:
+                        store.setAppForeground(false)
+                    @unknown default:
+                        store.setAppForeground(false)
                     }
                 }
         }

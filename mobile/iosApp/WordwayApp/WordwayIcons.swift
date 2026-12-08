@@ -404,3 +404,423 @@ struct WordwayIcon: View {
         .frame(width: size, height: size)
     }
 }
+
+// MARK: - Chunky Multi-Tone Bottom Navigation Icons & Brand Vectors (ADR-0011)
+
+/// Chunky terracotta-roof Home icon for the docked bottom navigation bar.
+struct WordwayTabHomeIcon: View {
+    var selected: Bool = false
+    var isDarkStage: Bool = false
+    var size: CGFloat = 26
+
+    var body: some View {
+        Canvas { ctx, s in
+            let w = s.width
+            let h = s.height
+            let outline = isDarkStage
+                ? (selected ? Color.white : Color.white.opacity(0.75))
+                : (selected ? WordwayColors.inkPrimary : WordwayColors.inkSecondary)
+            let stroke = StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+
+            var wall = Path()
+            wall.move(to: CGPoint(x: w * 0.20, y: h * 0.46))
+            wall.addLine(to: CGPoint(x: w * 0.50, y: h * 0.22))
+            wall.addLine(to: CGPoint(x: w * 0.80, y: h * 0.46))
+            wall.addLine(to: CGPoint(x: w * 0.80, y: h * 0.86))
+            wall.addLine(to: CGPoint(x: w * 0.20, y: h * 0.86))
+            wall.closeSubpath()
+            ctx.fill(wall, with: .color(selected ? Color(hex: 0xFFF3DE) : Color(hex: 0xF3E6D6)))
+            ctx.stroke(wall, with: .color(outline), style: stroke)
+
+            let doorRect = CGRect(x: w * 0.40, y: h * 0.56, width: w * 0.20, height: h * 0.30)
+            let door = Path(roundedRect: doorRect, cornerRadius: w * 0.08)
+            ctx.fill(door, with: .color(selected ? WordwayColors.actionOrangeLip : Color(hex: 0xB88766)))
+            ctx.stroke(door, with: .color(outline), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+
+            var roof = Path()
+            roof.move(to: CGPoint(x: w * 0.10, y: h * 0.49))
+            roof.addLine(to: CGPoint(x: w * 0.50, y: h * 0.14))
+            roof.addLine(to: CGPoint(x: w * 0.90, y: h * 0.49))
+            roof.addLine(to: CGPoint(x: w * 0.80, y: h * 0.54))
+            roof.addLine(to: CGPoint(x: w * 0.50, y: h * 0.28))
+            roof.addLine(to: CGPoint(x: w * 0.20, y: h * 0.54))
+            roof.closeSubpath()
+            ctx.fill(roof, with: .color(selected ? Color(hex: 0xE05A2B) : Color(hex: 0xD98B66)))
+            ctx.stroke(roof, with: .color(outline), style: stroke)
+        }
+        .frame(width: size, height: size)
+        .opacity(selected ? 1.0 : 0.84)
+    }
+}
+
+/// Chunky golden stacked Card icon for the Review / Collection tab.
+struct WordwayTabReviewIcon: View {
+    var selected: Bool = false
+    var isDarkStage: Bool = false
+    var size: CGFloat = 26
+
+    var body: some View {
+        Canvas { ctx, s in
+            let w = s.width
+            let h = s.height
+            let outline = isDarkStage
+                ? (selected ? Color.white : Color.white.opacity(0.75))
+                : (selected ? WordwayColors.inkPrimary : WordwayColors.inkSecondary)
+            let stroke = StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+
+            let backCard = Path(
+                roundedRect: CGRect(x: w * 0.24, y: h * 0.14, width: w * 0.62, height: h * 0.62),
+                cornerRadius: w * 0.14
+            )
+            ctx.fill(backCard, with: .color(selected ? WordwayColors.brandTangerine : Color(hex: 0xE8B488)))
+            ctx.stroke(backCard, with: .color(outline), style: stroke)
+
+            let frontCard = Path(
+                roundedRect: CGRect(x: w * 0.14, y: h * 0.24, width: w * 0.64, height: h * 0.62),
+                cornerRadius: w * 0.14
+            )
+            ctx.fill(frontCard, with: .color(selected ? WordwayColors.sunGold : Color(hex: 0xF5D782)))
+            ctx.stroke(frontCard, with: .color(outline), style: stroke)
+
+            let gloss = Path(
+                roundedRect: CGRect(x: w * 0.22, y: h * 0.31, width: w * 0.48, height: h * 0.08),
+                cornerRadius: w * 0.04
+            )
+            ctx.fill(gloss, with: .color(Color.white.opacity(0.55)))
+
+            var lines = Path()
+            lines.move(to: CGPoint(x: w * 0.27, y: h * 0.52))
+            lines.addLine(to: CGPoint(x: w * 0.65, y: h * 0.52))
+            lines.move(to: CGPoint(x: w * 0.27, y: h * 0.66))
+            lines.addLine(to: CGPoint(x: w * 0.53, y: h * 0.66))
+            ctx.stroke(
+                lines,
+                with: .color(WordwayColors.inkWarmBrown),
+                style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+            )
+        }
+        .frame(width: size, height: size)
+        .opacity(selected ? 1.0 : 0.84)
+    }
+}
+
+/// Chunky warm-orange Camera lens icon for the Camera Ask tab.
+struct WordwayTabCameraIcon: View {
+    var selected: Bool = false
+    var isDarkStage: Bool = false
+    var size: CGFloat = 26
+
+    var body: some View {
+        Canvas { ctx, s in
+            let w = s.width
+            let h = s.height
+            let outline = isDarkStage
+                ? (selected ? Color.white : Color.white.opacity(0.80))
+                : (selected ? WordwayColors.inkPrimary : WordwayColors.inkSecondary)
+            let stroke = StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+
+            var topBump = Path()
+            topBump.move(to: CGPoint(x: w * 0.31, y: h * 0.30))
+            topBump.addLine(to: CGPoint(x: w * 0.38, y: h * 0.16))
+            topBump.addLine(to: CGPoint(x: w * 0.62, y: h * 0.16))
+            topBump.addLine(to: CGPoint(x: w * 0.69, y: h * 0.30))
+            topBump.closeSubpath()
+            ctx.fill(topBump, with: .color(selected ? WordwayColors.actionOrangePrimary : Color(hex: 0xD17C47)))
+            ctx.stroke(topBump, with: .color(outline), style: stroke)
+
+            let bodyRect = CGRect(x: w * 0.10, y: h * 0.28, width: w * 0.80, height: h * 0.56)
+            let body = Path(roundedRect: bodyRect, cornerRadius: w * 0.18)
+            ctx.fill(body, with: .color(selected ? WordwayColors.brandTangerine : Color(hex: 0xEDAE7A)))
+            ctx.stroke(body, with: .color(outline), style: stroke)
+
+            let outerLens = Path(ellipseIn: CGRect(x: w * 0.30, y: h * 0.37, width: w * 0.40, height: h * 0.40))
+            ctx.fill(outerLens, with: .color(WordwayColors.surfaceElevated))
+            ctx.stroke(outerLens, with: .color(outline), style: StrokeStyle(lineWidth: 1.5))
+
+            let innerLens = Path(ellipseIn: CGRect(x: w * 0.37, y: h * 0.44, width: w * 0.26, height: h * 0.26))
+            ctx.fill(innerLens, with: .color(selected ? Color(hex: 0x3D261C) : Color(hex: 0x6B584E)))
+
+            let glint = Path(ellipseIn: CGRect(x: w * 0.42, y: h * 0.48, width: w * 0.08, height: h * 0.08))
+            ctx.fill(glint, with: .color(Color.white.opacity(0.9)))
+
+            let flashDot = Path(ellipseIn: CGRect(x: w * 0.72, y: h * 0.35, width: w * 0.10, height: h * 0.10))
+            ctx.fill(flashDot, with: .color(WordwayColors.sunGold))
+        }
+        .frame(width: size, height: size)
+        .opacity(selected ? 1.0 : 0.86)
+    }
+}
+
+/// Chunky coral/gold Play controller badge icon for the Minigames tab.
+struct WordwayTabPlayIcon: View {
+    var selected: Bool = false
+    var isDarkStage: Bool = false
+    var size: CGFloat = 26
+
+    var body: some View {
+        Canvas { ctx, s in
+            let w = s.width
+            let h = s.height
+            let outline = isDarkStage
+                ? (selected ? Color.white : Color.white.opacity(0.75))
+                : (selected ? WordwayColors.inkPrimary : WordwayColors.inkSecondary)
+            let stroke = StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+
+            let pad = Path(
+                roundedRect: CGRect(x: w * 0.09, y: h * 0.25, width: w * 0.82, height: h * 0.52),
+                cornerRadius: w * 0.25
+            )
+            ctx.fill(pad, with: .color(selected ? Color(hex: 0xF46036) : Color(hex: 0xE69578)))
+            ctx.stroke(pad, with: .color(outline), style: stroke)
+
+            var dpad = Path()
+            dpad.move(to: CGPoint(x: w * 0.24, y: h * 0.51))
+            dpad.addLine(to: CGPoint(x: w * 0.42, y: h * 0.51))
+            dpad.move(to: CGPoint(x: w * 0.33, y: h * 0.42))
+            dpad.addLine(to: CGPoint(x: w * 0.33, y: h * 0.60))
+            ctx.stroke(
+                dpad,
+                with: .color(WordwayColors.sunGold),
+                style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
+            )
+
+            let btnTop = Path(ellipseIn: CGRect(x: w * 0.60, y: h * 0.38, width: w * 0.12, height: h * 0.12))
+            ctx.fill(btnTop, with: .color(WordwayColors.sunGold))
+            let btnBottom = Path(ellipseIn: CGRect(x: w * 0.70, y: h * 0.51, width: w * 0.12, height: h * 0.12))
+            ctx.fill(btnBottom, with: .color(selected ? WordwayColors.brandGreen : Color(hex: 0xD8E8A8)))
+        }
+        .frame(width: size, height: size)
+        .opacity(selected ? 1.0 : 0.84)
+    }
+}
+
+/// Chunky warm heart-circle icon for the Moments social tab.
+struct WordwayTabMomentsIcon: View {
+    var selected: Bool = false
+    var isDarkStage: Bool = false
+    var size: CGFloat = 26
+
+    var body: some View {
+        Canvas { ctx, s in
+            let w = s.width
+            let h = s.height
+            let outline = isDarkStage
+                ? (selected ? Color.white : Color.white.opacity(0.75))
+                : (selected ? WordwayColors.inkPrimary : WordwayColors.inkSecondary)
+            let stroke = StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+
+            let ring = Path(ellipseIn: CGRect(x: w * 0.10, y: h * 0.10, width: w * 0.80, height: h * 0.80))
+            ctx.fill(ring, with: .color(selected ? Color(hex: 0xFFE2CC) : Color(hex: 0xF5E4D6)))
+            ctx.stroke(ring, with: .color(outline), style: stroke)
+
+            var heart = Path()
+            heart.move(to: CGPoint(x: w * 0.50, y: h * 0.73))
+            heart.addCurve(
+                to: CGPoint(x: w * 0.36, y: h * 0.31),
+                control1: CGPoint(x: w * 0.24, y: h * 0.55),
+                control2: CGPoint(x: w * 0.22, y: h * 0.33)
+            )
+            heart.addCurve(
+                to: CGPoint(x: w * 0.50, y: h * 0.40),
+                control1: CGPoint(x: w * 0.44, y: h * 0.30),
+                control2: CGPoint(x: w * 0.50, y: h * 0.37)
+            )
+            heart.addCurve(
+                to: CGPoint(x: w * 0.64, y: h * 0.31),
+                control1: CGPoint(x: w * 0.50, y: h * 0.37),
+                control2: CGPoint(x: w * 0.56, y: h * 0.30)
+            )
+            heart.addCurve(
+                to: CGPoint(x: w * 0.50, y: h * 0.73),
+                control1: CGPoint(x: w * 0.78, y: h * 0.33),
+                control2: CGPoint(x: w * 0.76, y: h * 0.55)
+            )
+            heart.closeSubpath()
+            ctx.fill(heart, with: .color(selected ? Color(hex: 0xE85042) : Color(hex: 0xD98278)))
+            ctx.stroke(heart, with: .color(outline), style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+
+            let highlight = Path(ellipseIn: CGRect(x: w * 0.34, y: h * 0.37, width: w * 0.08, height: h * 0.08))
+            ctx.fill(highlight, with: .color(Color.white.opacity(0.72)))
+        }
+        .frame(width: size, height: size)
+        .opacity(selected ? 1.0 : 0.84)
+    }
+}
+
+/// Chunky multi-tone sliders icon used when Settings occupies the 5th bottom tab (`enableMoments == false`).
+struct WordwayTabSettingsIcon: View {
+    var selected: Bool = false
+    var isDarkStage: Bool = false
+    var size: CGFloat = 26
+
+    var body: some View {
+        Canvas { ctx, s in
+            let w = s.width
+            let h = s.height
+            let outline = isDarkStage
+                ? (selected ? Color.white : Color.white.opacity(0.75))
+                : (selected ? WordwayColors.inkPrimary : WordwayColors.inkSecondary)
+            let ys: [CGFloat] = [0.24, 0.50, 0.76]
+            let knobs: [CGFloat] = [0.68, 0.32, 0.60]
+            let fills: [Color] = [
+                WordwayColors.brandTangerine,
+                WordwayColors.brandGreen,
+                WordwayColors.sunGold,
+            ]
+            for idx in 0..<3 {
+                var rail = Path()
+                rail.move(to: CGPoint(x: w * 0.14, y: h * ys[idx]))
+                rail.addLine(to: CGPoint(x: w * 0.86, y: h * ys[idx]))
+                ctx.stroke(rail, with: .color(outline), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+                let knob = Path(
+                    ellipseIn: CGRect(
+                        x: w * knobs[idx] - w * 0.11,
+                        y: h * ys[idx] - h * 0.11,
+                        width: w * 0.22,
+                        height: h * 0.22
+                    )
+                )
+                ctx.fill(knob, with: .color(fills[idx]))
+                ctx.stroke(knob, with: .color(outline), style: StrokeStyle(lineWidth: 1.5))
+            }
+        }
+        .frame(width: size, height: size)
+        .opacity(selected ? 1.0 : 0.84)
+    }
+}
+
+/// Authentic 4-color Google "G" vector icon using official `#4285F4`, `#34A853`, `#FBBC05`, `#EA4335` segments.
+struct WordwayGoogleLogoIcon: View {
+    var size: CGFloat = 20
+
+    var body: some View {
+        Canvas { ctx, s in
+            let side = min(s.width, s.height)
+            let center = CGPoint(x: s.width / 2, y: s.height / 2)
+            let strokeWidth = side * 0.205
+            let radius = side * 0.365
+            let arcStyle = StrokeStyle(lineWidth: strokeWidth, lineCap: .butt, lineJoin: .miter)
+
+            // Red top segment (#EA4335)
+            var redArc = Path()
+            redArc.addArc(
+                center: center,
+                radius: radius,
+                startAngle: .degrees(205),
+                endAngle: .degrees(318),
+                clockwise: false
+            )
+            ctx.stroke(redArc, with: .color(Color(hex: 0xEA4335)), style: arcStyle)
+
+            // Yellow left segment (#FBBC05)
+            var yellowArc = Path()
+            yellowArc.addArc(
+                center: center,
+                radius: radius,
+                startAngle: .degrees(144),
+                endAngle: .degrees(210),
+                clockwise: false
+            )
+            ctx.stroke(yellowArc, with: .color(Color(hex: 0xFBBC05)), style: arcStyle)
+
+            // Green bottom segment (#34A853)
+            var greenArc = Path()
+            greenArc.addArc(
+                center: center,
+                radius: radius,
+                startAngle: .degrees(40),
+                endAngle: .degrees(148),
+                clockwise: false
+            )
+            ctx.stroke(greenArc, with: .color(Color(hex: 0x34A853)), style: arcStyle)
+
+            // Blue lower-right segment (#4285F4) + horizontal crossbar
+            let blueColor = Color(hex: 0x4285F4)
+            var blueArc = Path()
+            blueArc.addArc(
+                center: center,
+                radius: radius,
+                startAngle: .degrees(-6),
+                endAngle: .degrees(44),
+                clockwise: false
+            )
+            ctx.stroke(blueArc, with: .color(blueColor), style: arcStyle)
+
+            let barHeight = strokeWidth * 0.92
+            let barWidth = radius + strokeWidth * 0.48
+            let barRect = CGRect(
+                x: center.x - side * 0.01,
+                y: center.y - barHeight / 2,
+                width: barWidth,
+                height: barHeight
+            )
+            ctx.fill(Path(roundedRect: barRect, cornerRadius: barHeight * 0.14), with: .color(blueColor))
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Chunky warm streak flame badge for the Home top status strip.
+struct WordwayFlameIcon: View {
+    var active: Bool = true
+    var size: CGFloat = 18
+
+    var body: some View {
+        Canvas { ctx, s in
+            let w = s.width
+            let h = s.height
+            var outer = Path()
+            outer.move(to: CGPoint(x: w * 0.50, y: h * 0.08))
+            outer.addCurve(
+                to: CGPoint(x: w * 0.84, y: h * 0.60),
+                control1: CGPoint(x: w * 0.72, y: h * 0.24),
+                control2: CGPoint(x: w * 0.88, y: h * 0.42)
+            )
+            outer.addCurve(
+                to: CGPoint(x: w * 0.50, y: h * 0.92),
+                control1: CGPoint(x: w * 0.82, y: h * 0.80),
+                control2: CGPoint(x: w * 0.68, y: h * 0.92)
+            )
+            outer.addCurve(
+                to: CGPoint(x: w * 0.16, y: h * 0.60),
+                control1: CGPoint(x: w * 0.32, y: h * 0.92),
+                control2: CGPoint(x: w * 0.18, y: h * 0.80)
+            )
+            outer.addCurve(
+                to: CGPoint(x: w * 0.50, y: h * 0.08),
+                control1: CGPoint(x: w * 0.14, y: h * 0.40),
+                control2: CGPoint(x: w * 0.34, y: h * 0.24)
+            )
+            outer.closeSubpath()
+            ctx.fill(outer, with: .color(active ? Color(hex: 0xF46036) : WordwayColors.borderInteractive))
+
+            var inner = Path()
+            inner.move(to: CGPoint(x: w * 0.50, y: h * 0.42))
+            inner.addCurve(
+                to: CGPoint(x: w * 0.68, y: h * 0.72),
+                control1: CGPoint(x: w * 0.64, y: h * 0.52),
+                control2: CGPoint(x: w * 0.70, y: h * 0.62)
+            )
+            inner.addCurve(
+                to: CGPoint(x: w * 0.50, y: h * 0.86),
+                control1: CGPoint(x: w * 0.66, y: h * 0.82),
+                control2: CGPoint(x: w * 0.58, y: h * 0.86)
+            )
+            inner.addCurve(
+                to: CGPoint(x: w * 0.32, y: h * 0.72),
+                control1: CGPoint(x: w * 0.42, y: h * 0.86),
+                control2: CGPoint(x: w * 0.34, y: h * 0.82)
+            )
+            inner.addCurve(
+                to: CGPoint(x: w * 0.50, y: h * 0.42),
+                control1: CGPoint(x: w * 0.30, y: h * 0.62),
+                control2: CGPoint(x: w * 0.36, y: h * 0.52)
+            )
+            inner.closeSubpath()
+            ctx.fill(inner, with: .color(active ? WordwayColors.sunGold : WordwayColors.surfaceMuted))
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
