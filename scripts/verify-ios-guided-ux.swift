@@ -40,21 +40,48 @@ struct VerifyIosGuidedUx {
     static func main() {
         verifyOnboardingStepsAndDraft()
         verifyCameraCapturePlanner()
+        verifyMomentsDateOfBirthFormatter()
         verifySoundResourceCatalog()
-        print("iOS Guided UX onboarding, 3-style camera planner & sound catalog checks passed.")
+        print("iOS Guided UX onboarding, 3-style camera planner, DOB formatter & sound catalog checks passed.")
     }
 
     private static func verifyOnboardingStepsAndDraft() {
-        let expectedSteps: [IosOnboardingStep] = [
+        let offlineSteps: [IosOnboardingStep] = [
             .welcome,
             .language,
-            .levelAndPersona,
+            .level,
+            .persona,
             .dailyGoal,
             .permissions,
             .aiSetup,
         ]
-        assertEqual(IosOnboardingStep.totalSteps, 6, "Onboarding totalSteps must be 6")
-        assertEqual(IosOnboardingStep.allCases, expectedSteps, "Onboarding steps exact sequence")
+        let momentsSteps: [IosOnboardingStep] = offlineSteps + [.accountChoice]
+
+        assertEqual(
+            IosOnboardingStep.steps(enableMoments: false),
+            offlineSteps,
+            "Onboarding steps with enableMoments == false must be 7 steps"
+        )
+        assertEqual(
+            IosOnboardingStep.totalSteps(enableMoments: false),
+            7,
+            "Onboarding totalSteps(enableMoments: false) must be 7"
+        )
+        assertEqual(
+            IosOnboardingStep.steps(enableMoments: true),
+            momentsSteps,
+            "Onboarding steps with enableMoments == true must be 8 steps ending with .accountChoice"
+        )
+        assertEqual(
+            IosOnboardingStep.allCases,
+            momentsSteps,
+            "IosOnboardingStep.allCases must cover all 8 canonical steps"
+        )
+        assertEqual(
+            IosOnboardingStep.totalSteps(enableMoments: true),
+            8,
+            "Onboarding totalSteps(enableMoments: true) must be 8"
+        )
         assertEqual(
             IosOnboardingLanguage.allCases,
             [.en, .ja, .ko, .zh, .fr],
@@ -71,16 +98,42 @@ struct VerifyIosGuidedUx {
             "All 3 tutor personas present in typed enum"
         )
 
-        for (idx, step) in expectedSteps.enumerated() {
+        for (idx, step) in offlineSteps.enumerated() {
             assertEqual(step.stepNumber, idx + 1, "stepNumber for \(step)")
             assertAlmostEqual(
-                step.progressFraction,
-                Double(idx + 1) / 6.0,
-                "progressFraction for \(step)"
+                step.progressFraction(enableMoments: false),
+                Double(idx + 1) / 7.0,
+                "progressFraction(enableMoments: false) for \(step)"
             )
         }
+        for (idx, step) in momentsSteps.enumerated() {
+            assertEqual(step.stepNumber, idx + 1, "stepNumber (Moments) for \(step)")
+            assertAlmostEqual(
+                step.progressFraction(enableMoments: true),
+                Double(idx + 1) / 8.0,
+                "progressFraction(enableMoments: true) for \(step)"
+            )
+        }
+
         assertNil(IosOnboardingStep.welcome.previous, "welcome has no previous step")
-        assertNil(IosOnboardingStep.aiSetup.next, "aiSetup has no next step")
+        assertNil(
+            IosOnboardingStep.aiSetup.next(enableMoments: false),
+            "aiSetup is terminal when enableMoments == false"
+        )
+        assertEqual(
+            IosOnboardingStep.aiSetup.next(enableMoments: true),
+            .accountChoice,
+            "aiSetup advances to accountChoice when enableMoments == true"
+        )
+        assertNil(
+            IosOnboardingStep.accountChoice.next(enableMoments: true),
+            "accountChoice has no next step"
+        )
+        assertEqual(
+            IosOnboardingStep.accountChoice.previous,
+            .aiSetup,
+            "accountChoice previous step is aiSetup"
+        )
 
         var draft = IosOnboardingDraft()
         assertEqual(draft.step, .welcome, "Initial step is welcome")
@@ -88,6 +141,9 @@ struct VerifyIosGuidedUx {
         assertEqual(draft.level, .a1, "Default level is A1")
         assertEqual(draft.persona, .buddy, "Default persona is BUDDY")
         assertEqual(draft.dailyGoalMinutes, 10, "Default daily goal is 10 minutes")
+        assertFalse(draft.enableMoments, "Default draft enableMoments is false")
+        assertEqual(draft.totalSteps, 7, "Default draft totalSteps is 7")
+        assertAlmostEqual(draft.progressFraction, 1.0 / 7.0, "Default welcome progressFraction is 1/7")
         assertFalse(draft.canGoBack, "Cannot go back from welcome")
         assertFalse(draft.isFinalStep, "Welcome is not final step")
         assertTrue(draft.canAdvance, "Welcome can advance")
@@ -122,28 +178,62 @@ struct VerifyIosGuidedUx {
 
         let invalidFinal = IosOnboardingDraft(step: .aiSetup, dailyGoalMinutes: 7)
         assertFalse(invalidFinal.canAdvance, "Final step rejects invalid dailyGoalMinutes=7")
+        let invalidAccountFinal = IosOnboardingDraft(
+            step: .accountChoice,
+            dailyGoalMinutes: 7,
+            enableMoments: true
+        )
+        assertFalse(invalidAccountFinal.canAdvance, "accountChoice rejects invalid dailyGoalMinutes=7")
 
-        // Walk forward via advance() across all 6 steps and clamp at aiSetup.
+        // Walk forward via advance() across all 7 offline steps and clamp at aiSetup.
         draft = draft
             .selectingLanguage(.ja)
             .selectingLevel(.b1)
             .selectingPersona(.coach)
             .selectingDailyGoal(15)
-        for expected in expectedSteps.dropFirst() {
+        for (offset, expected) in offlineSteps.dropFirst().enumerated() {
             draft = draft.advance()
             assertEqual(draft.step, expected, "advance() reaches \(expected)")
+            assertAlmostEqual(
+                draft.progressFraction,
+                Double(offset + 2) / 7.0,
+                "draft.progressFraction on \(expected)"
+            )
             assertTrue(draft.canGoBack, "canGoBack true on \(expected)")
         }
-        assertTrue(draft.isFinalStep, "aiSetup is final step")
-        assertEqual(draft.advance().step, .aiSetup, "advance() clamps at aiSetup")
+        assertTrue(draft.isFinalStep, "aiSetup is final step when enableMoments == false")
+        assertEqual(draft.advance().step, .aiSetup, "advance() clamps at aiSetup when enableMoments == false")
 
         // Walk backward via back() to welcome and clamp at welcome.
-        for expected in expectedSteps.dropLast().reversed() {
+        for expected in offlineSteps.dropLast().reversed() {
             draft = draft.back()
             assertEqual(draft.step, expected, "back() reaches \(expected)")
         }
         assertFalse(draft.canGoBack, "canGoBack false back at welcome")
         assertEqual(draft.back().step, .welcome, "back() clamps at welcome")
+
+        // Walk forward via advance() across all 8 Moments-enabled steps and clamp at accountChoice.
+        var momentsDraft = IosOnboardingDraft(enableMoments: true)
+        assertEqual(momentsDraft.totalSteps, 8, "Moments-enabled draft totalSteps is 8")
+        assertAlmostEqual(momentsDraft.progressFraction, 1.0 / 8.0, "Moments welcome progressFraction is 1/8")
+        for (offset, expected) in momentsSteps.dropFirst().enumerated() {
+            momentsDraft = momentsDraft.advance()
+            assertEqual(momentsDraft.step, expected, "Moments advance() reaches \(expected)")
+            assertAlmostEqual(
+                momentsDraft.progressFraction,
+                Double(offset + 2) / 8.0,
+                "Moments draft.progressFraction on \(expected)"
+            )
+            if expected == .aiSetup {
+                assertFalse(momentsDraft.isFinalStep, "aiSetup is not final when enableMoments == true")
+            }
+        }
+        assertTrue(momentsDraft.isFinalStep, "accountChoice is final step when enableMoments == true")
+        assertEqual(
+            momentsDraft.advance().step,
+            .accountChoice,
+            "Moments advance() clamps at accountChoice"
+        )
     }
 
     private static func verifyCameraCapturePlanner() {
@@ -241,19 +331,26 @@ struct VerifyIosGuidedUx {
             assertFalse(blankPlan.shouldAttachPhoto, "Blank TEXT never attaches photo")
         }
 
-        // Bottom nav bar hiding rule.
+        // Bottom nav bar hiding rule (stays visible on idle viewfinder and unfocused Nhập composer).
         assertFalse(
             IosCameraCapturePlanner.shouldHideBottomNavBar(
                 isResultVisible: false,
-                isTextComposerActive: false,
+                isKeyboardVisible: false,
                 isSheetOpen: false
             ),
-            "Bottom nav stays visible on idle camera viewfinder"
+            "Bottom nav stays visible when result, keyboard, and sheet are all inactive"
+        )
+        assertFalse(
+            IosCameraCapturePlanner.shouldHideBottomNavBar(
+                isResultVisible: false,
+                isSheetOpen: false
+            ),
+            "Bottom nav stays visible when isKeyboardVisible defaults to false (unfocused AskInputStyle.text)"
         )
         assertTrue(
             IosCameraCapturePlanner.shouldHideBottomNavBar(
                 isResultVisible: true,
-                isTextComposerActive: false,
+                isKeyboardVisible: false,
                 isSheetOpen: false
             ),
             "Bottom nav hides when result overlay is visible"
@@ -261,15 +358,15 @@ struct VerifyIosGuidedUx {
         assertTrue(
             IosCameraCapturePlanner.shouldHideBottomNavBar(
                 isResultVisible: false,
-                isTextComposerActive: true,
+                isKeyboardVisible: true,
                 isSheetOpen: false
             ),
-            "Bottom nav hides when text composer is active"
+            "Bottom nav hides when keyboard is visible"
         )
         assertTrue(
             IosCameraCapturePlanner.shouldHideBottomNavBar(
                 isResultVisible: false,
-                isTextComposerActive: false,
+                isKeyboardVisible: false,
                 isSheetOpen: true
             ),
             "Bottom nav hides when modal sheet is open"
@@ -310,6 +407,122 @@ struct VerifyIosGuidedUx {
         )
     }
 
+    private static func verifyMomentsDateOfBirthFormatter() {
+        assertEqual(
+            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "9", year: "2002"),
+            "2002-09-05",
+            "formatIso zero-pads single-digit day and month"
+        )
+        assertEqual(
+            IosMomentsDateOfBirthFormatter.formatIso(day: " 29 ", month: " 2 ", year: " 2000 "),
+            "2000-02-29",
+            "formatIso trims whitespace and accepts valid leap day"
+        )
+
+        // Reject invalid calendar dates, out-of-range months/years, and non-digit input.
+        assertNil(
+            IosMomentsDateOfBirthFormatter.formatIso(day: "31", month: "2", year: "2000"),
+            "formatIso rejects Feb 31"
+        )
+        assertNil(
+            IosMomentsDateOfBirthFormatter.formatIso(day: "29", month: "2", year: "2001"),
+            "formatIso rejects Feb 29 on non-leap year"
+        )
+        assertNil(
+            IosMomentsDateOfBirthFormatter.formatIso(day: "31", month: "4", year: "2000"),
+            "formatIso rejects Apr 31"
+        )
+        assertNil(
+            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "13", year: "2002"),
+            "formatIso rejects month 13"
+        )
+        assertNil(
+            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "0", year: "2002"),
+            "formatIso rejects month 0"
+        )
+        assertNil(
+            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "9", year: "02"),
+            "formatIso rejects 2-digit year"
+        )
+        assertNil(
+            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "9", year: "1899"),
+            "formatIso rejects year below 1900"
+        )
+        assertNil(
+            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "9", year: "2101"),
+            "formatIso rejects year above 2100"
+        )
+        assertNil(
+            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "ab", year: "2002"),
+            "formatIso rejects non-numeric month"
+        )
+
+        // Deterministic 16+ age-gate boundary check in Asia/Ho_Chi_Minh.
+        let ict = TimeZone(identifier: "Asia/Ho_Chi_Minh") ?? TimeZone(secondsFromGMT: 7 * 3600)!
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = ict
+        guard let refDate = gregorian.date(
+            from: DateComponents(year: 2026, month: 6, day: 15, hour: 12, minute: 0)
+        ) else {
+            fail("Failed to construct deterministic reference date")
+        }
+
+        assertEqual(
+            IosMomentsDateOfBirthFormatter.isAtLeastAge(
+                day: "15",
+                month: "6",
+                year: "2010",
+                referenceDate: refDate,
+                timeZone: ict
+            ),
+            true,
+            "Exactly 16 on reference date passes 16+ gate"
+        )
+        assertEqual(
+            IosMomentsDateOfBirthFormatter.isAtLeastAge(
+                day: "16",
+                month: "6",
+                year: "2010",
+                referenceDate: refDate,
+                timeZone: ict
+            ),
+            false,
+            "One day shy of 16 fails 16+ gate"
+        )
+        assertEqual(
+            IosMomentsDateOfBirthFormatter.isAtLeastAge(
+                day: "5",
+                month: "9",
+                year: "2002",
+                referenceDate: refDate,
+                timeZone: ict
+            ),
+            true,
+            "Adult learner (2002-09-05) passes 16+ gate"
+        )
+        assertEqual(
+            IosMomentsDateOfBirthFormatter.isAtLeastAge(
+                day: "1",
+                month: "1",
+                year: "2015",
+                referenceDate: refDate,
+                timeZone: ict
+            ),
+            false,
+            "Under-16 learner fails 16+ gate"
+        )
+        assertNil(
+            IosMomentsDateOfBirthFormatter.isAtLeastAge(
+                day: "31",
+                month: "2",
+                year: "2000",
+                referenceDate: refDate,
+                timeZone: ict
+            ),
+            "Invalid DOB returns nil for isAtLeastAge"
+        )
+    }
+
     private static func verifySoundResourceCatalog() {
         let expectedFilenames = [
             "ww_tap.wav",
@@ -337,7 +550,26 @@ struct VerifyIosGuidedUx {
             Set(expectedFilenames),
             "Sound cue enum + BGM resource cover all 9 expected WAV files"
         )
-        assertTrue(IosSoundResourceCatalog.activeBgmVolume > 0.0, "Active BGM volume is positive")
+        assertEqual(IosSoundResourceCatalog.activeBgmVolume, 0.25, "Active BGM volume is 0.25")
+        assertEqual(
+            IosSoundResourceCatalog.duckedBgmVolume,
+            0.05,
+            "Ducked BGM volume is non-zero soft 20% ducking (0.05)"
+        )
+        assertTrue(
+            IosSoundResourceCatalog.duckedBgmVolume > 0.0
+                && IosSoundResourceCatalog.duckedBgmVolume < IosSoundResourceCatalog.activeBgmVolume,
+            "Ducked BGM volume stays audible below active BGM volume"
+        )
+        assertEqual(
+            IosSoundResourceCatalog.duckedBgmVolume / IosSoundResourceCatalog.activeBgmVolume,
+            Float(0.20),
+            "Soft TTS ducking ratio is exactly 20% of active BGM volume"
+        )
         assertEqual(IosSoundResourceCatalog.silencedBgmVolume, 0.0, "Silenced BGM volume is 0.0")
+        assertTrue(
+            IosSoundResourceCatalog.bgmDuckFadeDurationSeconds > 0.0,
+            "BGM duck fade duration is positive"
+        )
     }
 }
