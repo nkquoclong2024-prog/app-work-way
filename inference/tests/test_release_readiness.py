@@ -1577,3 +1577,321 @@ def test_onnx_speech_compliance_rejects_missing_settings_speech_packs_and_licens
         errors
     )
     assert any("third-party-licenses.md" in err and "espeak-ng" in err for err in errors), errors
+
+
+def _clone_direct_hf_duolingo_ux_tree(tmp_path: Path) -> Path:
+    """Copy all files inspected by verify_direct_hf_audio_and_duolingo_ux_parity into tmp_path."""
+    rel_paths = [
+        "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/packs/ModelPackManager.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/AndroidSoundEffectsAdapter.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/MainActivity.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayIcons.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayTheme.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsScreen.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsAuthCoordinator.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/OnboardingFlowScreen.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/ProgressAndPlayScreen.kt",
+        "mobile/iosApp/WordwayApp/IosGuidedUxState.swift",
+        "mobile/iosApp/WordwayApp/IosAudioFeedbackAdapter.swift",
+        "mobile/iosApp/WordwayApp/WordwayApp.swift",
+        "mobile/iosApp/WordwayApp/WordwayIcons.swift",
+        "mobile/iosApp/WordwayApp/WordwayTheme.swift",
+        "mobile/iosApp/WordwayApp/WordwayMomentsTabView.swift",
+        "mobile/iosApp/WordwayApp/WordwayOnboardingView.swift",
+        "mobile/iosApp/WordwayApp/WordwayAskTabView.swift",
+        "mobile/iosApp/WordwayApp/WordwayTabsView.swift",
+    ]
+    for rel in rel_paths:
+        src = REPO_ROOT / rel
+        assert src.is_file(), f"Expected source file missing: {rel}"
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    return tmp_path
+
+
+def test_direct_hf_audio_and_duolingo_ux_passes_repo_and_fails_closed_on_missing_tree(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    assert verifier.verify_direct_hf_audio_and_duolingo_ux_parity(REPO_ROOT) == []
+
+    missing_errors = verifier.verify_direct_hf_audio_and_duolingo_ux_parity(tmp_path)
+    for expected_file in (
+        "ModelPackManager.kt",
+        "AndroidSoundEffectsAdapter.kt",
+        "IosGuidedUxState.swift",
+        "IosAudioFeedbackAdapter.swift",
+        "MainActivity.kt",
+        "WordwayApp.swift",
+        "WordwayIcons.kt",
+        "WordwayIcons.swift",
+        "WordwayTheme.kt",
+        "WordwayTheme.swift",
+        "MomentsScreen.kt",
+        "MomentsAuthCoordinator.kt",
+        "WordwayMomentsTabView.swift",
+        "OnboardingFlowScreen.kt",
+        "WordwayOnboardingView.swift",
+        "AskScreen.kt",
+        "WordwayAskTabView.swift",
+        "ProgressAndPlayScreen.kt",
+        "WordwayTabsView.swift",
+    ):
+        assert any(expected_file in err for err in missing_errors), (expected_file, missing_errors)
+
+
+def test_direct_hf_speech_packs_rejects_mirror_flag_zip_format_and_pending_checksum(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    clean_root = _clone_direct_hf_duolingo_ux_tree(tmp_path / "clean")
+    assert verifier.verify_direct_hf_audio_and_duolingo_ux_parity(clean_root) == []
+
+    bad_root = _clone_direct_hf_duolingo_ux_tree(tmp_path / "bad_packs")
+    manager_path = (
+        bad_root
+        / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/packs/ModelPackManager.kt"
+    )
+    text = manager_path.read_text(encoding="utf-8")
+
+    # 1. Supertonic 3 reverts to requiresCustomMirror = true
+    text = text.replace(
+        'licenseSpdx = "OpenRAIL-M",\n                requiresCustomMirror = false,',
+        'licenseSpdx = "OpenRAIL-M",\n                requiresCustomMirror = true,',
+        1,
+    )
+    # 2. VieNeu Nano reverts archiveFormat back to ZIP_ARCHIVE
+    text = text.replace(
+        "packRole = ModelPackRole.SPEECH_TTS,\n"
+        "                archiveFormat = ModelPackArchiveFormat.MULTI_FILE_MANIFEST,\n"
+        "                extractedSizeBytes = 165_496_148L,",
+        "packRole = ModelPackRole.SPEECH_TTS,\n"
+        "                archiveFormat = ModelPackArchiveFormat.ZIP_ARCHIVE,\n"
+        "                extractedSizeBytes = 165_496_148L,",
+        1,
+    )
+    # 3. Zipformer VI regresses to a pending- checksum placeholder
+    text = text.replace(
+        'checksumSha256 = "ec1df0ccc9265b95bdbe32026cd15c684cf40ec8eeb201e0ba7867b320615ab0",',
+        'checksumSha256 = "pending-zipformer-vi-v1",',
+        1,
+    )
+    # 4. Whisper Base empties remoteFiles
+    text = text.replace(
+        "remoteFiles = whisperBaseRemoteFiles,",
+        "remoteFiles = listOf(),",
+        1,
+    )
+    manager_path.write_text(text, encoding="utf-8")
+
+    errors = verifier.verify_direct_hf_audio_and_duolingo_ux_parity(bad_root)
+    assert any(
+        "tts-supertonic3-multilang-v1" in err and "requiresCustomMirror = false" in err
+        for err in errors
+    ), errors
+    assert any(
+        "tts-vieneu-v3-nano-vi-v1" in err and "MULTI_FILE_MANIFEST" in err for err in errors
+    ), errors
+    assert any("asr-zipformer-vi-30m-v1" in err and "pending-" in err for err in errors), errors
+    assert any("asr-whisper-base-multilang-v1" in err and "remoteFiles" in err for err in errors), (
+        errors
+    )
+
+
+def test_gapless_bgm_and_soft_ducking_rejects_zero_ducking_mediaplayer_and_missing_lifecycle(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    root = _clone_direct_hf_duolingo_ux_tree(tmp_path)
+
+    android_audio = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+        "AndroidSoundEffectsAdapter.kt"
+    )
+    android_audio.write_text(
+        android_audio.read_text(encoding="utf-8")
+        .replace("DUCKED_BGM_VOLUME: Float = 0.05f", "DUCKED_BGM_VOLUME: Float = 0.0f")
+        .replace("setLoopPoints", "legacyLoop")
+        + "\n// MediaPlayer fallback\n",
+        encoding="utf-8",
+    )
+
+    guided_swift = root / "mobile/iosApp/WordwayApp/IosGuidedUxState.swift"
+    guided_swift.write_text(
+        guided_swift.read_text(encoding="utf-8").replace(
+            "duckedBgmVolume: Float = 0.05",
+            "duckedBgmVolume: Float = 0.0",
+        ),
+        encoding="utf-8",
+    )
+
+    ios_audio = root / "mobile/iosApp/WordwayApp/IosAudioFeedbackAdapter.swift"
+    ios_audio.write_text(
+        ios_audio.read_text(encoding="utf-8").replace(
+            "IosSoundResourceCatalog.duckedBgmVolume",
+            "IosSoundResourceCatalog.silencedBgmVolume",
+        ),
+        encoding="utf-8",
+    )
+
+    main_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/MainActivity.kt"
+    main_kt.write_text(
+        main_kt.read_text(encoding="utf-8").replace("setAppForeground(true)", "noop()"),
+        encoding="utf-8",
+    )
+
+    app_swift = root / "mobile/iosApp/WordwayApp/WordwayApp.swift"
+    app_swift.write_text(
+        app_swift.read_text(encoding="utf-8").replace("setAppForeground(true)", "noop()"),
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_direct_hf_audio_and_duolingo_ux_parity(root)
+    assert any("DUCKED_BGM_VOLUME = 0.05f" in err for err in errors), errors
+    assert any("setLoopPoints" in err for err in errors), errors
+    assert any("MediaPlayer" in err for err in errors), errors
+    assert any("duckedBgmVolume: Float = 0.05" in err for err in errors), errors
+    assert any(
+        "IosAudioFeedbackAdapter.swift" in err and "duckedBgmVolume" in err for err in errors
+    ), errors
+    assert any("MainActivity.kt" in err and "setAppForeground" in err for err in errors), errors
+    assert any("WordwayApp.swift" in err and "setAppForeground" in err for err in errors), errors
+
+
+def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_camera_scenario(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    root = _clone_direct_hf_duolingo_ux_tree(tmp_path)
+
+    icons_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayIcons.kt"
+    icons_kt.write_text(
+        icons_kt.read_text(encoding="utf-8")
+        .replace("fun WordwayGoogleLogoIcon(", "fun RemovedGoogleIcon(")
+        .replace("fun WordwayTabCameraIcon(", "fun RemovedCameraTabIcon("),
+        encoding="utf-8",
+    )
+
+    icons_swift = root / "mobile/iosApp/WordwayApp/WordwayIcons.swift"
+    icons_swift.write_text(
+        icons_swift.read_text(encoding="utf-8")
+        .replace("struct WordwayGoogleLogoIcon", "struct RemovedGoogleIcon")
+        .replace("struct WordwayTabPlayIcon", "struct RemovedPlayTabIcon"),
+        encoding="utf-8",
+    )
+
+    theme_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayTheme.kt"
+    theme_kt.write_text(
+        theme_kt.read_text(encoding="utf-8").replace(
+            "fun WordwayBottomNavBar(", "fun WordwayLegacyPillBar("
+        ),
+        encoding="utf-8",
+    )
+
+    theme_swift = root / "mobile/iosApp/WordwayApp/WordwayTheme.swift"
+    theme_swift.write_text(
+        theme_swift.read_text(encoding="utf-8").replace(
+            "struct WordwayBottomTabBar", "struct WordwayLegacyPillBar"
+        ),
+        encoding="utf-8",
+    )
+
+    moments_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsScreen.kt"
+    moments_kt.write_text(
+        moments_kt.read_text(encoding="utf-8")
+        .replace("WordwayGoogleSignInButton(", "WordwaySecondaryButton(")
+        .replace("Đăng ký (16+)", "Tạo mới"),
+        encoding="utf-8",
+    )
+
+    moments_swift = root / "mobile/iosApp/WordwayApp/WordwayMomentsTabView.swift"
+    moments_swift.write_text(
+        moments_swift.read_text(encoding="utf-8")
+        .replace("WordwayGoogleLogoIcon", "RemovedGoogleLogo")
+        .replace("— hoặc —", "or"),
+        encoding="utf-8",
+    )
+
+    onboarding_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/OnboardingFlowScreen.kt"
+    )
+    onboarding_kt.write_text(
+        onboarding_kt.read_text(encoding="utf-8").replace("Chạy ngoại tuyến ngay", "Bỏ qua"),
+        encoding="utf-8",
+    )
+
+    onboarding_swift = root / "mobile/iosApp/WordwayApp/WordwayOnboardingView.swift"
+    onboarding_swift.write_text(
+        onboarding_swift.read_text(encoding="utf-8").replace(
+            "Đã có tài khoản? Đăng nhập", "Quay lại"
+        ),
+        encoding="utf-8",
+    )
+
+    ask_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt"
+    ask_kt.write_text(
+        ask_kt.read_text(encoding="utf-8").replace('label = "Đổi camera"', 'label = "Tình huống"'),
+        encoding="utf-8",
+    )
+
+    ask_swift = root / "mobile/iosApp/WordwayApp/WordwayAskTabView.swift"
+    ask_swift.write_text(
+        ask_swift.read_text(encoding="utf-8").replace(
+            'Text("Thư viện")',
+            'Text("Tình huống")',
+        ),
+        encoding="utf-8",
+    )
+
+    play_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/ProgressAndPlayScreen.kt"
+    )
+    play_kt.write_text(
+        play_kt.read_text(encoding="utf-8").replace("Hội thoại tình huống", "Bài tập"),
+        encoding="utf-8",
+    )
+
+    tabs_swift = root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
+    tabs_swift.write_text(
+        tabs_swift.read_text(encoding="utf-8").replace("Hội thoại tình huống", "Bài tập"),
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_direct_hf_audio_and_duolingo_ux_parity(root)
+    assert any("WordwayIcons.kt" in err and "WordwayGoogleLogoIcon" in err for err in errors), (
+        errors
+    )
+    assert any("WordwayIcons.kt" in err and "WordwayTabCameraIcon" in err for err in errors), errors
+    assert any("WordwayIcons.swift" in err and "WordwayGoogleLogoIcon" in err for err in errors), (
+        errors
+    )
+    assert any("WordwayIcons.swift" in err and "WordwayTabPlayIcon" in err for err in errors), (
+        errors
+    )
+    assert any("WordwayTheme.kt" in err and "WordwayBottomNavBar" in err for err in errors), errors
+    assert any("WordwayTheme.swift" in err and "WordwayBottomTabBar" in err for err in errors), (
+        errors
+    )
+    assert any("MomentsScreen.kt" in err and "WordwayGoogle" in err for err in errors), errors
+    assert any("MomentsScreen.kt" in err and "Đăng ký (16+)" in err for err in errors), errors
+    assert any(
+        "WordwayMomentsTabView.swift" in err and "WordwayGoogleLogoIcon" in err for err in errors
+    ), errors
+    assert any("WordwayMomentsTabView.swift" in err and "— hoặc —" in err for err in errors), errors
+    assert any(
+        "OnboardingFlowScreen.kt" in err and "Chạy ngoại tuyến ngay" in err for err in errors
+    ), errors
+    assert any(
+        "WordwayOnboardingView.swift" in err and "Đã có tài khoản? Đăng nhập" in err
+        for err in errors
+    ), errors
+    assert any("AskScreen.kt" in err and "Tình huống" in err for err in errors), errors
+    assert any("WordwayAskTabView.swift" in err and "Tình huống" in err for err in errors), errors
+    assert any(
+        "ProgressAndPlayScreen.kt" in err and "Hội thoại tình huống" in err for err in errors
+    ), errors
+    assert any(
+        "WordwayTabsView.swift" in err and "Hội thoại tình huống" in err for err in errors
+    ), errors
