@@ -30,6 +30,7 @@ final class WordwayStore {
     @ObservationIgnored private var cardsStateTask: Task<Void, Never>?
     @ObservationIgnored private var modelPacksStateTask: Task<Void, Never>?
     @ObservationIgnored private var momentsStateTask: Task<Void, Never>?
+    @ObservationIgnored private var startupReconcileTask: Task<Void, Never>?
 
     var learnerState: LearnerSlice
     var askState: AskSessionState
@@ -84,8 +85,7 @@ final class WordwayStore {
             textToSpeechBridge: tts,
             connectivityBridge: connectivityAdapter,
             modelPackTransferBridge: transferAdapter,
-            modelPackStoragePort: storageAdapter,
-            modelPackBenchmarkBridge: nil,
+            modelPackStorageBridge: storageAdapter,
             deviceCapabilitiesProvider: { probe.probe() },
             onOfflineCoreInstalled: { _, installedPath in
                 let port = inferencePortRef
@@ -97,6 +97,9 @@ final class WordwayStore {
             allowDemoMomentsFallback: allowDemoMomentsFallback,
             localPhotoBytesLoader: { uri in
                 IosLocalMediaLoader.loadBytes(uriString: uri)
+            },
+            onCancelAskStream: { askId in
+                transport.cancelAskStream(askId: askId)
             }
         )
         let core = handle.core
@@ -120,8 +123,6 @@ final class WordwayStore {
         self.modelPacksState = core.modelPacks.state.value
         self.momentsState = core.moments.state.value
 
-        core.modelPacks.reconcileOnStartup()
-
         if core.learner.state.value.activeTrack == nil {
             _ = core.learner.createTrack(
                 targetLanguage: TargetLanguageCode.en,
@@ -139,19 +140,21 @@ final class WordwayStore {
             thresholds: DeviceTierThresholds.companion.DEFAULT
         )
 
-        if core.learner.state.value.processingMode == ProcessingMode.offline &&
-            core.modelPacks.isOfflineCoreReady() {
-            Task.detached(priority: .utility) {
-                try? await inferencePort?.prewarmIfReady()
-            }
-        }
-
         self.learnerState = core.learner.state.value
         self.askState = core.ask.state.value
         self.cardsState = core.cards.state.value
         self.modelPacksState = core.modelPacks.state.value
         self.momentsState = core.moments.state.value
         self.syncWidgetCache(core.moments.state.value.latestWidgetMoment)
+
+        startupReconcileTask = Task.detached(priority: .utility) {
+            core.modelPacks.reconcileOnStartup()
+            if !Task.isCancelled &&
+                core.learner.state.value.processingMode == ProcessingMode.offline &&
+                core.modelPacks.isOfflineCoreReady() {
+                try? await inferencePort?.prewarmIfReady()
+            }
+        }
 
         learnerStateTask = Task { [weak self] in
             for await nextState in core.learner.state {
@@ -187,6 +190,18 @@ final class WordwayStore {
     }
 
     deinit {
+        startupReconcileTask?.cancel()
+        httpTransport.cancelAllAskStreams()
+        tts.stop()
+        cameraController.stopSessionImmediate()
+        let cam = cameraController
+        let rec = audioRecorder
+        let asr = speechRecognizer
+        Task { @MainActor in
+            cam.stopSession()
+            rec.cancelAndRelease()
+            asr.cancel()
+        }
         inferencePort?.close()
         learnerStateTask?.cancel()
         askStateTask?.cancel()
@@ -232,7 +247,7 @@ final class WordwayStore {
         }
     }
 
-    // MARK: - M4 Direct Moments, Symmetric Circle & Safety (EPIC-07)
+    // MARK: - Direct Moments, Circle & Safety
 
     private func syncWidgetCache(_ snapshot: WidgetMomentSnapshot?) {
         guard let snap = snapshot else {
@@ -378,14 +393,18 @@ final class WordwayStore {
         Task {
             isProcessingPrivacyBlur = true
             let sourceCard = core.cards.card(cardId: cardId)
-            let blurResult = await IosPrivacyBlurProcessor.prepareSquareMomentPhoto(
-                sourceUriString: sourceCard?.coverPhoto?.uri,
-                fallbackCardId: cardId,
-                applyPrivacyBlur: applyBlur
-            )
-            isProcessingPrivacyBlur = false
-            if blurResult.usedDemoFallback {
-                statusNotice = "Không tìm thấy ảnh gốc trên máy để xử lý bảo mật. Hãy chọn thẻ có ảnh chụp thật."
+            let blurResult: IosPrivacyBlurResult
+            do {
+                defer { isProcessingPrivacyBlur = false }
+                blurResult = try await IosPrivacyBlurProcessor.prepareSquareMomentPhoto(
+                    sourceUriString: sourceCard?.coverPhoto?.uri,
+                    applyPrivacyBlur: applyBlur
+                )
+            } catch let blurError as IosPrivacyBlurError {
+                statusNotice = blurError.userMessageVi
+                return
+            } catch {
+                statusNotice = IosPrivacyBlurError.coreImageBlurFailed.userMessageVi
                 return
             }
             do {
@@ -394,7 +413,7 @@ final class WordwayStore {
                     photo: blurResult.payload,
                     recipientAccountIds: recipientIds,
                     ttl: ttl,
-                    isOffline: false
+                    isOffline: connectivityAdapter.isOffline()
                 )
                 let blurNote = (applyBlur && blurResult.totalRegionsBlurred > 0)
                     ? " (đã làm mờ \(blurResult.facesDetected) khuôn mặt, \(blurResult.platesDetected) biển số)"
@@ -518,12 +537,12 @@ final class WordwayStore {
                 let outcome = try await core.moments.deleteAccount()
                 switch onEnum(of: outcome) {
                 case .deleted:
-                    statusNotice = "Đã xóa hồ sơ Moments. Bộ thẻ học ngoại tuyến của bạn vẫn giữ nguyên."
+                    statusNotice = "Đã xóa tài khoản Moments. Bộ thẻ học ngoại tuyến của bạn vẫn giữ nguyên."
                 case .failed(let failed):
                     statusNotice = failed.messageVi
                 }
             } catch {
-                statusNotice = "Không thể xóa hồ sơ lúc này."
+                statusNotice = "Không thể xóa tài khoản lúc này."
             }
         }
     }
@@ -578,14 +597,18 @@ final class WordwayStore {
         Task {
             isProcessingPrivacyBlur = true
             let sourceCard = core.cards.card(cardId: cardId)
-            let blurResult = await IosPrivacyBlurProcessor.prepareSquareMomentPhoto(
-                sourceUriString: sourceCard?.coverPhoto?.uri,
-                fallbackCardId: cardId,
-                applyPrivacyBlur: true
-            )
-            isProcessingPrivacyBlur = false
-            if blurResult.usedDemoFallback {
-                statusNotice = "Không tìm thấy ảnh gốc trên máy để xử lý bảo mật. Hãy chọn thẻ có ảnh chụp thật."
+            let blurResult: IosPrivacyBlurResult
+            do {
+                defer { isProcessingPrivacyBlur = false }
+                blurResult = try await IosPrivacyBlurProcessor.prepareSquareMomentPhoto(
+                    sourceUriString: sourceCard?.coverPhoto?.uri,
+                    applyPrivacyBlur: true
+                )
+            } catch let blurError as IosPrivacyBlurError {
+                statusNotice = blurError.userMessageVi
+                return
+            } catch {
+                statusNotice = IosPrivacyBlurError.coreImageBlurFailed.userMessageVi
                 return
             }
             do {

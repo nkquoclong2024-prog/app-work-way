@@ -85,9 +85,7 @@ targets:
           - UIInterfaceOrientationPortrait
         UIAppFonts:
           - BeVietnamPro-Regular.ttf
-          - BeVietnamPro-Medium.ttf
           - BeVietnamPro-SemiBold.ttf
-          - BeVietnamPro-Bold.ttf
           - Nunito-Bold.ttf
           - Nunito-ExtraBold.ttf
         NSCameraUsageDescription: >-

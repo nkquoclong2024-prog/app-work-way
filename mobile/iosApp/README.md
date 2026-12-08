@@ -7,8 +7,8 @@ SwiftUI offline-first learning shell linked against the KMP `WordwayShared.xcfra
 - `WordwayApp/WordwayApp.entitlements` & `WordwayApp/WordwayMomentWidget.entitlements`: Signed capability declarations for App Group `group.com.wordway.app`, Sign in with Apple (`com.apple.developer.applesignin`), and App Attest (`com.apple.developer.devicecheck.appattest-environment`).
 - `WordwayApp.swift` & `WordwayStore.swift`: Thin `@MainActor @Observable` SwiftUI state bridge subscribing to `WordwayCore`'s 5 domain slice `StateFlow`s (`learner`, `ask`, `cards`, `modelPacks`, `moments`) and wiring `HybridEngine` (`LocalEngine` + `CloudEngine`) and `HttpMomentsTransport` from `WordwayEndpointConfig` while defaulting 100% offline-first to `LocalEngine` + `InMemoryDemoMomentsTransport`.
 - `WordwayIcons.swift`, `WordwayTheme.swift`, `WordwayLivingKit.swift` & `WordwayTabsView.swift`: 100% custom Storybook Tactile SwiftUI UI Kit đồng bộ 1:1 với `docs/design/wordway-ui-kit.md` và Android.
-- `WordwayApp/Assets/` & `WordwayApp/Fonts/`: 5 ảnh linh vật Bé Cam độ phân giải cao (`mascot_*.png`) và 6 font SIL OFL 1.1 (`Nunito-{Bold,ExtraBold}.ttf`, `BeVietnamPro-{Regular,Medium,SemiBold,Bold}.ttf`), đã khai báo sẵn trong `UIAppFonts` của `project.yml`.
-- `IosPlatformAdapters.swift`: Native `IosDeviceCapabilityProbe`, `IosTextToSpeechAdapter`, `IosPhotoCompressor`, `IosAudioRecorderAdapter`, `IosPrivacyBlurProcessor`, `IosDeviceIdStore`, `IosAttestationProvider`, and `IosHttpTransport` (`URLSession` multipart/SSE Cloud client + JSON Moments client).
+- `WordwayApp/Assets/` & `WordwayApp/Fonts/`: 11 ảnh linh vật Bé Cam độ phân giải cao (`mascot_*.png`) và 4 font SIL OFL 1.1 (`Nunito-{Bold,ExtraBold}.ttf`, `BeVietnamPro-{Regular,SemiBold}.ttf`), đã khai báo sẵn trong `UIAppFonts` của `project.yml`.
+- `IosPlatformAdapters.swift`: Native `IosDeviceCapabilityProbe`, `IosTextToSpeechAdapter`, `IosPhotoCompressor`, `IosAudioRecorderAdapter`, `IosPrivacyBlurProcessor`, `IosDeviceIdStore`, `IosDeviceCheckAttestationProvider`, and `IosHttpTransport` (`URLSession` multipart/SSE Cloud client + JSON Moments client).
 
 ## Backend Endpoint Configuration (Offline-First by Default)
 
@@ -18,7 +18,7 @@ SwiftUI offline-first learning shell linked against the KMP `WordwayShared.xcfra
 |---|---|---|
 | `WORDWAY_CLOUD_BASE_URL` | `""` | When blank, stays strictly offline (`LocalEngine`). When set (e.g. `https://cloud.wordway.app`), wires `HybridEngine(local, CloudEngine)` hitting `/api/cloud/v1` only when learner opts into Cloud `ProcessingMode`. |
 | `WORDWAY_MOMENTS_BASE_URL` | `""` | When blank, uses `InMemoryDemoMomentsTransport` for local demo. When set (e.g. `https://moments.wordway.app`), wires `HttpMomentsTransport` hitting `/api/moments/v1`. |
-| `WORDWAY_ATTESTATION_SECRET_DEV` | `""` | Optional staging HMAC secret (`ww-attest.<sha256>`). Leave empty in production so `IosAttestationProvider` requires Apple App Attest and fails closed if unavailable (`ADR-0003`). |
+| `WORDWAY_ATTESTATION_SECRET_DEV` | `""` | Optional staging HMAC secret (`ww-attest.<sha256>`). Leave empty in production so `IosDeviceCheckAttestationProvider` requires Apple App Attest and fails closed if unavailable (`ADR-0003`). |
 
 ## Generating the Xcode Project & Building on macOS
 

@@ -8,6 +8,18 @@ private enum MomentsFeedSection: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private func senseAndPhoneticLine(sense: String, phonetic: String) -> String {
+    let cleanSense = sense.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanPhonetic = phonetic.trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleanPhonetic.isEmpty {
+        return cleanSense
+    }
+    if cleanSense.isEmpty {
+        return cleanPhonetic
+    }
+    return "\(cleanSense) · \(cleanPhonetic)"
+}
+
 private enum MomentsActiveSheet {
     case none
     case send
@@ -86,11 +98,13 @@ struct MomentsTabView: View {
                                     }
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
+                                    .frame(minHeight: 44)
                                     .background(WordwayColors.surfaceElevated)
                                     .clipShape(Capsule())
                                     .overlay(Capsule().stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Quản lý vòng bạn bè, \(account.circleCount) trên \(account.circleLimit) bạn")
 
                                 WordwayIconButton(
                                     glyph: .settings,
@@ -190,7 +204,7 @@ struct MomentsTabView: View {
                             } else {
                                 WordwayCard(cornerRadius: 24, padding: 20, showBottomLip: true) {
                                     VStack(spacing: 10) {
-                                        WordwayMascotView(pose: .explore, height: 104, animated: true, showShadow: false)
+                                        WordwayMascotView(pose: .explore, height: 104, animated: false, showShadow: false)
                                         Text(store.momentsState.discoverExhaustedNoticeVi ?? "Bạn đã xem hết thẻ mới hôm nay")
                                             .font(WordwayFonts.titleMedium)
                                             .multilineTextAlignment(.center)
@@ -275,7 +289,7 @@ struct MomentsTabView: View {
                 )
             }
         }
-        .onChange(of: anySheetOpen) { open in
+        .onChange(of: anySheetOpen) { _, open in
             onSheetPresentedChanged(open)
         }
     }
@@ -310,6 +324,7 @@ struct MomentsTabView: View {
                                 .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Tùy chọn an toàn")
                     }
                     Spacer()
                     HStack(alignment: .bottom, spacing: 10) {
@@ -317,7 +332,7 @@ struct MomentsTabView: View {
                             Text(moment.term)
                                 .font(WordwayFonts.headlineLarge)
                                 .foregroundColor(WordwayColors.inkOnDark)
-                            Text("\(moment.sense) · \(moment.phonetic)")
+                            Text(senseAndPhoneticLine(sense: moment.sense, phonetic: moment.phonetic))
                                 .font(WordwayFonts.bodyMedium)
                                 .foregroundColor(WordwayColors.inkOnDark.opacity(0.92))
                                 .lineLimit(2)
@@ -334,6 +349,7 @@ struct MomentsTabView: View {
                                 .overlay(Circle().stroke(WordwayColors.surfaceElevated, lineWidth: 2))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Nghe phát âm")
                     }
                 }
                 .padding(14)
@@ -363,7 +379,7 @@ struct MomentsTabView: View {
             lipColor: WordwayColors.blobPeach
         ) {
             VStack(spacing: 12) {
-                WordwayMascotView(pose: .friends, height: 116, animated: true, showShadow: true, showSparkles: false)
+                WordwayMascotView(pose: .friends, height: 116, animated: false, showShadow: true, showSparkles: false)
                 if filterFriendId != nil {
                     Text("Bạn này chưa gửi thẻ nào").font(WordwayFonts.titleLarge)
                     WordwaySecondaryButton(text: "Xem tất cả bạn bè", compact: true) { filterFriendId = nil }
@@ -408,7 +424,7 @@ struct MomentsTabView: View {
             lipColor: WordwayColors.blobSage
         ) {
             VStack(spacing: 12) {
-                WordwayMascotView(pose: .explore, height: 116, animated: true, showShadow: true, showSparkles: false)
+                WordwayMascotView(pose: .explore, height: 116, animated: false, showShadow: true, showSparkles: false)
                 Text("Khám phá từ vựng đời thực").font(WordwayFonts.titleLarge)
                 Text("Lướt xem thẻ ảnh từ cộng đồng Wordway, nghe phát âm và lưu về bộ thẻ. Bộ thẻ của bạn luôn riêng tư trên máy.")
                     .font(WordwayFonts.bodySmall)
@@ -535,7 +551,10 @@ struct MomentsTabView: View {
                     HStack {
                         Text("Làm mờ khuôn mặt & biển số").font(WordwayFonts.bodySmall)
                         Spacer()
-                        WordwayToggle(isOn: $applyPrivacyBlur)
+                        WordwayToggle(
+                            isOn: $applyPrivacyBlur,
+                            accessibilityLabelText: "Làm mờ khuôn mặt và biển số"
+                        )
                     }
                 }
             } else {
@@ -625,7 +644,7 @@ struct MomentsTabView: View {
     private func momentsSettingsSheet(account: MomentsAccountState) -> some View {
         WordwayBottomSheetOverlay(
             title: "Cài đặt Moments",
-            subtitle: "\(account.displayName ?? "Hồ sơ Moments") · Vòng bạn \(account.circleCount)/\(account.circleLimit)",
+            subtitle: "\(account.displayName ?? "Tài khoản Moments") · Vòng bạn \(account.circleCount)/\(account.circleLimit)",
             badgeIcon: .settings,
             headerTint: WordwayColors.surfaceTonal,
             onDismiss: { activeSheet = .none }
@@ -642,7 +661,8 @@ struct MomentsTabView: View {
                     isOn: Binding(
                         get: { account.discoverEnabled },
                         set: { store.setDiscoverEnabled($0) }
-                    )
+                    ),
+                    accessibilityLabelText: "Khám phá cộng đồng"
                 )
             }
             .padding(14)
@@ -655,13 +675,16 @@ struct MomentsTabView: View {
 
             if !store.momentsState.sentMoments.isEmpty {
                 WordwayDivider()
-                Text("Thẻ đã gửi (\(store.momentsState.sentMoments.count))").font(WordwayFonts.titleSmall)
+                Text("Thẻ đã gửi (\(store.momentsState.sentMoments.count))")
+                    .font(WordwayFonts.titleSmall)
+                    .monospacedDigit()
                 ForEach(store.momentsState.sentMoments.prefix(6), id: \.moment.momentId) { sent in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(sent.moment.term).font(WordwayFonts.titleSmall)
                             Text("\(sent.saveCount) lượt lưu")
                                 .font(WordwayFonts.labelNav)
+                                .monospacedDigit()
                                 .foregroundColor(WordwayColors.inkSecondary)
                         }
                         Spacer()
@@ -721,7 +744,7 @@ struct MomentsTabView: View {
             lipColor: WordwayColors.blobPeach
         ) {
             VStack(spacing: 12) {
-                WordwayMascotView(pose: .waveBye, height: 116, animated: true, showShadow: true, showSparkles: false)
+                WordwayMascotView(pose: .waveBye, height: 116, animated: false, showShadow: true, showSparkles: false)
                 WordwayPillTag(
                     text: "Bảo vệ người học dưới 16 tuổi",
                     background: WordwayColors.dangerSoft,
@@ -731,13 +754,13 @@ struct MomentsTabView: View {
                 Text("Moments dành cho người học từ 16 tuổi trở lên")
                     .font(WordwayFonts.titleLarge)
                     .multilineTextAlignment(.center)
-                Text("Bạn vẫn dùng đầy đủ Camera Hỏi đáp, Bộ sưu tập, Ôn tập và Minigames ngoại tuyến mà không cần tài khoản.")
+                Text("Bạn vẫn dùng đầy đủ Camera Hỏi đáp, Bộ sưu tập, Ôn tập và Trò chơi ngoại tuyến mà không cần tài khoản.")
                     .font(WordwayFonts.bodyMedium)
                     .foregroundColor(WordwayColors.inkSecondary)
                     .multilineTextAlignment(.center)
                 HStack(spacing: 10) {
                     WordwayPrimaryButton(text: "Mở camera", icon: .camera, tone: .burntOrange, compact: true, action: onOpenCamera)
-                    WordwayPrimaryButton(text: "Chơi game", icon: .gamepad, tone: .tangerine, compact: true, action: onOpenPlay)
+                    WordwayPrimaryButton(text: "Trò chơi", icon: .gamepad, tone: .tangerine, compact: true, action: onOpenPlay)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -748,7 +771,7 @@ struct MomentsTabView: View {
     private func onboardingCard() -> some View {
         WordwayCard(cornerRadius: 24, padding: 20, showBottomLip: true) {
             HStack(spacing: 12) {
-                WordwayMascotView(pose: .friends, height: 72, animated: true, showShadow: false)
+                WordwayMascotView(pose: .friends, height: 72, animated: false, showShadow: false)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Bật Moments").font(WordwayFonts.titleLarge)
                     Text("Gửi ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn).")
@@ -840,6 +863,7 @@ private struct DiscoverCardStackView: View {
                                         .clipShape(Circle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Tải thẻ mới")
                                 Button(action: onReport) {
                                     WordwayIcon(glyph: .flag, tint: WordwayColors.inkOnDark, size: 17)
                                         .frame(width: 44, height: 44)
@@ -847,6 +871,7 @@ private struct DiscoverCardStackView: View {
                                         .clipShape(Circle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Báo cáo thẻ")
                             }
                         }
                         Spacer()
@@ -855,7 +880,7 @@ private struct DiscoverCardStackView: View {
                                 Text(item.term)
                                     .font(WordwayFonts.headlineLarge)
                                     .foregroundColor(WordwayColors.inkOnDark)
-                                Text("\(item.sense) · \(item.phonetic)")
+                                Text(senseAndPhoneticLine(sense: item.sense, phonetic: item.phonetic))
                                     .font(WordwayFonts.bodyMedium)
                                     .foregroundColor(WordwayColors.inkOnDark.opacity(0.9))
                             }
@@ -868,6 +893,7 @@ private struct DiscoverCardStackView: View {
                                     .overlay(Circle().stroke(WordwayColors.surfaceElevated, lineWidth: 2))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Nghe phát âm")
                         }
                     }
                     .padding(16)

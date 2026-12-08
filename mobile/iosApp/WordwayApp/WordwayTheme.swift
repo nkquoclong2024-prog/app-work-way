@@ -2,6 +2,7 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
+import WordwayShared
 
 /// 100% custom Tactile Crisp design system matching Android `WordwayTheme.kt`
 /// (zero stock UIKit control styling, zero blurry shadows; crisp borders + hard 3D lips).
@@ -132,7 +133,7 @@ struct WordwayPrimaryButton: View {
                 inkColor: ink,
                 borderColor: enabled ? palette.border : nil,
                 borderWidth: 1.5,
-                height: compact ? 42 : 50,
+                height: compact ? 44 : 50,
                 lipDepth: compact ? 3 : 4
             )
         )
@@ -144,19 +145,21 @@ struct WordwaySecondaryButton: View {
     let text: String
     var icon: WordwayIconGlyph? = nil
     var compact: Bool = false
+    var enabled: Bool = true
     var lipColor: Color = WordwayColors.lipNeutral
     var borderColor: Color = WordwayColors.borderCrisp
     var inkColor: Color = WordwayColors.inkPrimary
     let action: () -> Void
 
     var body: some View {
+        let resolvedInk = enabled ? inkColor : WordwayColors.inkTertiary
         Button {
             WordwayHaptics.impact(.light)
             action()
         } label: {
             HStack(spacing: 7) {
                 if let icon {
-                    WordwayIcon(glyph: icon, tint: inkColor, size: 18)
+                    WordwayIcon(glyph: icon, tint: resolvedInk, size: 18)
                 }
                 Text(text)
                     .font(WordwayFonts.labelButton)
@@ -166,15 +169,16 @@ struct WordwaySecondaryButton: View {
         }
         .buttonStyle(
             WordwayTactileButtonStyle(
-                faceColor: WordwayColors.surfaceElevated,
-                lipColor: lipColor,
-                inkColor: inkColor,
-                borderColor: borderColor,
+                faceColor: enabled ? WordwayColors.surfaceElevated : WordwayColors.surfaceMuted,
+                lipColor: enabled ? lipColor : WordwayColors.lipNeutral,
+                inkColor: resolvedInk,
+                borderColor: enabled ? borderColor : WordwayColors.borderCrisp,
                 borderWidth: 1.5,
-                height: compact ? 42 : 46,
+                height: compact ? 44 : 46,
                 lipDepth: 3
             )
         )
+        .disabled(!enabled)
     }
 }
 
@@ -225,6 +229,7 @@ struct WordwayIconButton: View {
     let action: () -> Void
 
     var body: some View {
+        let hitSize = max(44, size)
         Button {
             WordwayHaptics.impact(.light)
             action()
@@ -244,9 +249,11 @@ struct WordwayIconButton: View {
                     .overlay(WordwayIcon(glyph: glyph, tint: tint, size: 20))
             }
             .frame(width: size, height: size + 3)
+            .frame(minWidth: hitSize, minHeight: hitSize)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabelText ?? "")
+        .accessibilityLabel(accessibilityLabelText ?? glyph.defaultAccessibilityLabelVi)
     }
 }
 
@@ -293,8 +300,11 @@ struct WordwayTonalChip: View {
                 action()
             } label: {
                 chip
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
         } else {
             chip
         }
@@ -362,8 +372,11 @@ struct WordwayTextField: View {
                             .frame(width: 28, height: 28)
                             .background(WordwayColors.surfaceMuted)
                             .clipShape(Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Xóa nội dung")
                 }
             }
             .padding(.horizontal, 14)
@@ -385,6 +398,7 @@ struct WordwayTextField: View {
 struct WordwayToggle: View {
     @Binding var isOn: Bool
     var enabled: Bool = true
+    var accessibilityLabelText: String = "Công tắc"
 
     var body: some View {
         Button {
@@ -418,9 +432,14 @@ struct WordwayToggle: View {
                 }
                 .padding(.horizontal, 3.5)
             }
+            .frame(minWidth: 54, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityValue(isOn ? "Đang bật" : "Đang tắt")
+        .accessibilityAddTraits(.isToggle)
     }
 }
 
@@ -464,8 +483,12 @@ struct WordwayCheckboxRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(minHeight: 48)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(checked ? "Đã chọn" : "Chưa chọn")
+        .accessibilityAddTraits(checked ? [.isToggle, .isSelected] : [.isToggle])
     }
 }
 
@@ -515,7 +538,7 @@ struct WordwaySegmentedBar: View {
                         if selected {
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .fill(WordwayColors.lipNeutral)
-                                .frame(height: 40)
+                                .frame(height: 42)
                                 .offset(y: 2)
                         }
                         Text(label)
@@ -523,7 +546,7 @@ struct WordwaySegmentedBar: View {
                             .foregroundColor(selected ? WordwayColors.actionOrangePrimary : WordwayColors.inkSecondary)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 40)
+                            .frame(height: 42)
                             .background(selected ? WordwayColors.surfaceElevated : Color.clear)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(
@@ -531,9 +554,10 @@ struct WordwaySegmentedBar: View {
                                     .stroke(selected ? WordwayColors.borderCrisp : .clear, lineWidth: 1.5)
                             )
                     }
-                    .frame(height: 42)
+                    .frame(height: 44)
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
         .padding(4)
@@ -570,6 +594,7 @@ struct WordwaySheetCloseButton: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Đóng")
     }
 }
 
@@ -698,7 +723,9 @@ struct WordwayDialogOverlay: View {
     let message: String
     let confirmText: String
     var confirmTone: WordwayButtonTone = .burntOrange
-    var dismissText: String = "Hủy"
+    var dismissText: String? = "Hủy"
+    var secondaryActionText: String? = nil
+    var onSecondaryAction: (() -> Void)? = nil
     var badgeIcon: WordwayIconGlyph? = nil
     var badgePose: WordwayMascotPose? = nil
     var headerTint: Color = WordwayColors.heroPeachBg
@@ -724,7 +751,7 @@ struct WordwayDialogOverlay: View {
                                     .frame(width: 58, height: 58)
                                     .overlay(Circle().stroke(WordwayColors.borderTonal, lineWidth: 2))
                                 if let pose = badgePose {
-                                    WordwayMascotView(pose: pose, height: 44, animated: true, showShadow: false)
+                                    WordwayMascotView(pose: pose, height: 44, animated: false, showShadow: false)
                                 } else if let icon = badgeIcon {
                                     WordwayIcon(glyph: icon, tint: badgeTint, size: 26, filled: true)
                                 }
@@ -770,19 +797,34 @@ struct WordwayDialogOverlay: View {
                         )
                     }
 
-                    let useHorizontal = confirmText.count <= 18 && dismissText.count <= 18
-                    if useHorizontal {
-                        HStack(spacing: 10) {
-                            WordwaySecondaryButton(text: dismissText, compact: true, action: onDismiss)
-                            WordwayPrimaryButton(text: confirmText, tone: confirmTone, compact: true, action: onConfirm)
-                        }
-                        .padding(.top, 2)
-                    } else {
+                    if let secondaryText = secondaryActionText, let onSecondary = onSecondaryAction {
                         VStack(spacing: 8) {
                             WordwayPrimaryButton(text: confirmText, tone: confirmTone, compact: true, action: onConfirm)
-                            WordwaySecondaryButton(text: dismissText, compact: true, action: onDismiss)
+                            WordwaySecondaryButton(text: secondaryText, compact: true, action: onSecondary)
+                            if let dismissText, !dismissText.isEmpty {
+                                WordwayGhostButton(text: dismissText, action: onDismiss)
+                                    .frame(maxWidth: .infinity)
+                            }
                         }
                         .padding(.top, 2)
+                    } else if let dismissText, !dismissText.isEmpty {
+                        let useHorizontal = confirmText.count <= 18 && dismissText.count <= 18
+                        if useHorizontal {
+                            HStack(spacing: 10) {
+                                WordwaySecondaryButton(text: dismissText, compact: true, action: onDismiss)
+                                WordwayPrimaryButton(text: confirmText, tone: confirmTone, compact: true, action: onConfirm)
+                            }
+                            .padding(.top, 2)
+                        } else {
+                            VStack(spacing: 8) {
+                                WordwayPrimaryButton(text: confirmText, tone: confirmTone, compact: true, action: onConfirm)
+                                WordwaySecondaryButton(text: dismissText, compact: true, action: onDismiss)
+                            }
+                            .padding(.top, 2)
+                        }
+                    } else {
+                        WordwayPrimaryButton(text: confirmText, tone: confirmTone, compact: true, action: onConfirm)
+                            .padding(.top, 2)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -796,6 +838,44 @@ struct WordwayDialogOverlay: View {
             .padding(.horizontal, 22)
         }
         .transition(.opacity.combined(with: .scale(scale: 0.94)))
+    }
+}
+
+/// Bespoke Wordway dialog for `ModelPacks` prompts (Wi-Fi cellular confirmation & low storage),
+/// replacing stock SwiftUI alerts across Camera onboarding and Settings.
+struct WordwayPackPromptDialog: View {
+    let prompt: PackPrompt
+    let onAllowCellularAndRetry: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        switch onEnum(of: prompt) {
+        case .wifiRequired(let wifi):
+            WordwayDialogOverlay(
+                title: "Cần kết nối Wi-Fi",
+                message: wifi.messageVi,
+                confirmText: "Tải bằng 4G/5G",
+                confirmTone: .burntOrange,
+                dismissText: "Để sau",
+                badgeIcon: .refresh,
+                headerTint: WordwayColors.heroPeachBg,
+                onConfirm: onAllowCellularAndRetry,
+                onDismiss: onDismiss
+            )
+        case .insufficientStorage(let storage):
+            WordwayDialogOverlay(
+                title: "Không đủ bộ nhớ trống",
+                message: storage.messageVi,
+                confirmText: "Đã hiểu",
+                confirmTone: .tangerine,
+                dismissText: nil,
+                badgeIcon: .settings,
+                headerTint: WordwayColors.dangerSoft,
+                badgeTint: WordwayColors.dangerInk,
+                onConfirm: onDismiss,
+                onDismiss: onDismiss
+            )
+        }
     }
 }
 
@@ -947,6 +1027,8 @@ struct WordwayNoticeBanner: View {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .stroke(ink.opacity(0.35), lineWidth: 1.5)
                         )
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -993,6 +1075,63 @@ struct WordwayMascotBadge: View {
     }
 }
 
+#if canImport(UIKit)
+/// Bounded memory cache + off-main-thread file decoder for local Card photos & ObjectStickers.
+final class IosAsyncImageCache {
+    static let shared = IosAsyncImageCache()
+
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 64
+        c.totalCostLimit = 48 * 1024 * 1024
+        return c
+    }()
+
+    private init() {}
+
+    static func resolveLocalPath(uriString: String?) -> String? {
+        guard let raw = uriString?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        guard !lower.hasPrefix("demo://"),
+              !lower.hasPrefix("http://"),
+              !lower.hasPrefix("https://") else {
+            return nil
+        }
+        if let url = URL(string: raw), url.isFileURL {
+            return url.path
+        }
+        return raw
+    }
+
+    func cachedImage(uriString: String?) -> UIImage? {
+        guard let path = Self.resolveLocalPath(uriString: uriString) else { return nil }
+        return cache.object(forKey: path as NSString)
+    }
+
+    func loadImage(uriString: String?) async -> UIImage? {
+        guard let path = Self.resolveLocalPath(uriString: uriString) else { return nil }
+        if let cached = cache.object(forKey: path as NSString) {
+            return cached
+        }
+        let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+            guard FileManager.default.fileExists(atPath: path),
+                  let image = UIImage(contentsOfFile: path) else {
+                return nil
+            }
+            return image.preparingForDisplay() ?? image
+        }.value
+        if let decoded {
+            let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
+            cache.setObject(decoded, forKey: path as NSString, cost: max(1, cost))
+        }
+        return decoded
+    }
+}
+#endif
+
 struct WordwayPhotoVisual: View {
     let photoUri: String?
     let label: String
@@ -1000,6 +1139,10 @@ struct WordwayPhotoVisual: View {
     var cornerRadius: CGFloat = 14
     var background: Color = WordwayColors.surfaceTonal
     var withBottomScrim: Bool = false
+
+    #if canImport(UIKit)
+    @State private var loadedLocalImage: UIImage? = nil
+    #endif
 
     private var isStarterVirtualUri: Bool {
         photoUri?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("demo://") == true
@@ -1009,32 +1152,18 @@ struct WordwayPhotoVisual: View {
         IosMagicTouchStickerProcessor.isStickerPhotoUri(photoUri)
     }
 
+    /// Strict HTTPS-only remote photo URL parser (cleartext `http://` is rejected).
     private var remoteImageUrl: URL? {
         guard let raw = photoUri?.trimmingCharacters(in: .whitespacesAndNewlines),
-              raw.lowercased().hasPrefix("https://") || raw.lowercased().hasPrefix("http://") else {
+              raw.lowercased().hasPrefix("https://"),
+              let url = URL(string: raw),
+              url.scheme?.lowercased() == "https",
+              let host = url.host,
+              !host.isEmpty else {
             return nil
         }
-        return URL(string: raw)
+        return url
     }
-
-    #if canImport(UIKit)
-    private var localImage: UIImage? {
-        guard let uri = photoUri?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !uri.isEmpty,
-              !uri.lowercased().hasPrefix("demo://"),
-              !uri.lowercased().hasPrefix("http://"),
-              !uri.lowercased().hasPrefix("https://") else {
-            return nil
-        }
-        if let url = URL(string: uri), url.isFileURL {
-            return UIImage(contentsOfFile: url.path)
-        }
-        if FileManager.default.fileExists(atPath: uri) {
-            return UIImage(contentsOfFile: uri)
-        }
-        return nil
-    }
-    #endif
 
     @ViewBuilder
     private var placeholderVisual: some View {
@@ -1075,7 +1204,7 @@ struct WordwayPhotoVisual: View {
                 }
             } else {
                 #if canImport(UIKit)
-                if let img = localImage {
+                if let img = loadedLocalImage ?? IosAsyncImageCache.shared.cachedImage(uriString: photoUri) {
                     if isStickerUri {
                         Image(uiImage: img)
                             .resizable()
@@ -1118,6 +1247,19 @@ struct WordwayPhotoVisual: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
         )
+        #if canImport(UIKit)
+        .task(id: photoUri) {
+            guard remoteImageUrl == nil else {
+                loadedLocalImage = nil
+                return
+            }
+            if let cached = IosAsyncImageCache.shared.cachedImage(uriString: photoUri) {
+                loadedLocalImage = cached
+                return
+            }
+            loadedLocalImage = await IosAsyncImageCache.shared.loadImage(uriString: photoUri)
+        }
+        #endif
     }
 }
 
@@ -1172,6 +1314,8 @@ struct WordwayPillBottomBar: View {
                             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(tab.shortLabel)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
             }
@@ -1212,6 +1356,8 @@ struct WordwayPillBottomBar: View {
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Camera")
+            .accessibilityAddTraits(isCameraActive ? .isSelected : [])
             .offset(y: -5)
         }
         .padding(.horizontal, 16)
