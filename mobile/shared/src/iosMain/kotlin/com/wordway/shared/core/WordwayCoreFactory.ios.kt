@@ -27,11 +27,14 @@ import com.wordway.shared.core.moments.MomentsRawHttpResponse
 import com.wordway.shared.core.moments.MomentsTransport
 import com.wordway.shared.core.packs.DeviceCapabilities
 import com.wordway.shared.core.packs.ModelPackBenchmarkPort
+import com.wordway.shared.core.packs.ModelPackDescriptor
+import com.wordway.shared.core.packs.ModelPackDiskScan
 import com.wordway.shared.core.packs.ModelPackStoragePort
 import com.wordway.shared.core.packs.ModelPackTransferPort
 import com.wordway.shared.core.packs.NoOpModelPackStoragePort
 import com.wordway.shared.core.packs.NoOpModelPackTransferPort
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
+import com.wordway.shared.core.packs.PartFileWriter
 import com.wordway.shared.core.packs.SingleHopHeaders
 import com.wordway.shared.core.packs.SingleHopOutcome
 import com.wordway.shared.core.packs.SingleHopRequest
@@ -173,22 +176,66 @@ interface IosModelPackTransferBridge {
         request: SingleHopRequest,
         cancellation: TransferCancellationToken,
         onHeaders: (SingleHopHeaders) -> Boolean,
-        onChunk: (ByteArray, Int) -> Unit,
+        onChunk: (ByteArray, Int) -> Boolean,
         onComplete: (SingleHopOutcome) -> Unit,
     )
 }
 
 /**
- * Callback-based iOS hardware probe + LiteRT benchmark bridge for [ModelPackBenchmarkPort].
+ * Error-propagating iOS file-writer bridge for [PartFileWriter] (ADR-0008).
+ * Non-null return values signal disk I/O failures propagated back to KMP as exceptions.
  */
-interface IosModelPackBenchmarkBridge {
-    fun probeDeviceCapabilities(): DeviceCapabilities?
+interface IosPartFileWriterBridge {
+    fun write(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+    ): String?
 
-    fun runBenchmark(
-        packId: String,
-        installedFilePath: String,
+    fun sync(): String?
+
+    fun close(): String?
+}
+
+data class IosPartFileOpenResult(
+    val writer: IosPartFileWriterBridge? = null,
+    val errorMessage: String? = null,
+)
+
+data class IosAtomicCommitResult(
+    val installedPath: String? = null,
+    val errorMessage: String? = null,
+)
+
+/**
+ * Error-propagating iOS filesystem & CryptoKit SHA-256 bridge for [ModelPackStoragePort] (ADR-0008).
+ */
+interface IosModelPackStorageBridge {
+    fun freeStorageBytes(): Long
+
+    fun scanFiles(descriptors: List<ModelPackDescriptor>): ModelPackDiskScan
+
+    fun partFileSize(descriptor: ModelPackDescriptor): Long
+
+    fun installedFilePath(descriptor: ModelPackDescriptor): String?
+
+    fun openPartWriter(
+        descriptor: ModelPackDescriptor,
+        startOffset: Long,
+    ): IosPartFileOpenResult
+
+    fun computeSha256Hex(
+        descriptor: ModelPackDescriptor,
+        fromPartFile: Boolean,
         cancellation: TransferCancellationToken,
-        completion: (OfflineBenchmarkMetrics?) -> Unit,
+    ): String?
+
+    fun atomicCommitPart(descriptor: ModelPackDescriptor): IosAtomicCommitResult
+
+    fun deletePackFiles(
+        descriptor: ModelPackDescriptor,
+        deleteInstalled: Boolean,
+        deletePart: Boolean,
     )
 }
 
@@ -435,47 +482,145 @@ private class BridgedIosModelPackTransferPort(
         onChunk: (buffer: ByteArray, length: Int) -> Unit,
     ): SingleHopOutcome =
         suspendCancellableCoroutine { cont ->
+            val errorLock = SessionLock()
+            var callbackError: Throwable? = null
             cont.invokeOnCancellation {
                 cancellation.cancel()
             }
             bridge.executeSingleHop(
                 request = request,
                 cancellation = cancellation,
-                onHeaders = onHeaders,
-                onChunk = onChunk,
+                onHeaders = { headers ->
+                    try {
+                        onHeaders(headers)
+                    } catch (error: Throwable) {
+                        errorLock.withLock {
+                            if (callbackError == null) {
+                                callbackError = error
+                            }
+                        }
+                        false
+                    }
+                },
+                onChunk = { buffer, length ->
+                    val alreadyFailed = errorLock.withLock { callbackError != null }
+                    if (alreadyFailed) {
+                        false
+                    } else {
+                        try {
+                            onChunk(buffer, length)
+                            true
+                        } catch (error: Throwable) {
+                            errorLock.withLock {
+                                if (callbackError == null) {
+                                    callbackError = error
+                                }
+                            }
+                            false
+                        }
+                    }
+                },
                 onComplete = { outcome ->
+                    val capturedError = errorLock.withLock { callbackError }
                     if (cont.isActive) {
-                        cont.resume(outcome)
+                        if (capturedError != null) {
+                            cont.resumeWithException(capturedError)
+                        } else {
+                            cont.resume(outcome)
+                        }
                     }
                 },
             )
         }
 }
 
-private class BridgedIosModelPackBenchmarkPort(
-    private val bridge: IosModelPackBenchmarkBridge,
-) : ModelPackBenchmarkPort {
-    override fun probeDeviceCapabilities(): DeviceCapabilities? = bridge.probeDeviceCapabilities()
-
-    override suspend fun runBenchmark(
-        packId: String,
-        installedFilePath: String,
-        cancellation: TransferCancellationToken,
-    ): OfflineBenchmarkMetrics? =
-        suspendCancellableCoroutine { cont ->
-            cont.invokeOnCancellation {
-                cancellation.cancel()
-            }
-            bridge.runBenchmark(
-                packId = packId,
-                installedFilePath = installedFilePath,
-                cancellation = cancellation,
-            ) { metrics ->
-                if (cont.isActive) {
-                    cont.resume(metrics)
-                }
-            }
+private class BridgedIosPartFileWriter(
+    private val bridge: IosPartFileWriterBridge,
+) : PartFileWriter {
+    override fun write(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+    ) {
+        val error = bridge.write(bytes = bytes, offset = offset, length = length)
+        if (!error.isNullOrBlank()) {
+            throw IllegalStateException("iOS part write failed: $error")
         }
+    }
+
+    override fun sync() {
+        val error = bridge.sync()
+        if (!error.isNullOrBlank()) {
+            throw IllegalStateException("iOS part sync failed: $error")
+        }
+    }
+
+    override fun close() {
+        val error = bridge.close()
+        if (!error.isNullOrBlank()) {
+            throw IllegalStateException("iOS part close failed: $error")
+        }
+    }
+}
+
+private class BridgedIosModelPackStoragePort(
+    private val bridge: IosModelPackStorageBridge,
+) : ModelPackStoragePort {
+    override fun freeStorageBytes(): Long = bridge.freeStorageBytes()
+
+    override fun scanFiles(descriptors: List<ModelPackDescriptor>): ModelPackDiskScan = bridge.scanFiles(descriptors)
+
+    override fun partFileSize(descriptor: ModelPackDescriptor): Long = bridge.partFileSize(descriptor)
+
+    override fun installedFilePath(descriptor: ModelPackDescriptor): String? = bridge.installedFilePath(descriptor)
+
+    override fun openPartWriter(
+        descriptor: ModelPackDescriptor,
+        startOffset: Long,
+    ): PartFileWriter {
+        val result = bridge.openPartWriter(descriptor = descriptor, startOffset = startOffset)
+        val writer = result.writer
+        if (writer == null || !result.errorMessage.isNullOrBlank()) {
+            throw IllegalStateException(
+                "iOS openPartWriter failed: ${result.errorMessage ?: "unable to open file handle"}",
+            )
+        }
+        return BridgedIosPartFileWriter(writer)
+    }
+
+    override fun computeSha256Hex(
+        descriptor: ModelPackDescriptor,
+        fromPartFile: Boolean,
+        cancellation: TransferCancellationToken,
+    ): String? =
+        bridge.computeSha256Hex(
+            descriptor = descriptor,
+            fromPartFile = fromPartFile,
+            cancellation = cancellation,
+        )
+
+    override fun atomicCommitPart(descriptor: ModelPackDescriptor): String {
+        val result = bridge.atomicCommitPart(descriptor)
+        val installedPath = result.installedPath
+        if (installedPath.isNullOrBlank() || !result.errorMessage.isNullOrBlank()) {
+            throw IllegalStateException(
+                "iOS atomicCommitPart failed: ${result.errorMessage ?: "missing committed file path"}",
+            )
+        }
+        return installedPath
+    }
+
+    override fun deletePackFiles(
+        descriptor: ModelPackDescriptor,
+        deleteInstalled: Boolean,
+        deletePart: Boolean,
+    ) {
+        bridge.deletePackFiles(
+            descriptor = descriptor,
+            deleteInstalled = deleteInstalled,
+            deletePart = deletePart,
+        )
+    }
 }
 
 object WordwayIosFactory {
@@ -524,8 +669,7 @@ object WordwayIosFactory {
         textToSpeechBridge: IosTextToSpeechBridge? = null,
         connectivityBridge: IosConnectivityBridge? = null,
         modelPackTransferBridge: IosModelPackTransferBridge? = null,
-        modelPackStoragePort: ModelPackStoragePort? = null,
-        modelPackBenchmarkBridge: IosModelPackBenchmarkBridge? = null,
+        modelPackStorageBridge: IosModelPackStorageBridge? = null,
         deviceCapabilitiesProvider: (() -> DeviceCapabilities?)? = null,
         onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
         allowDemoFallback: Boolean = false,
@@ -550,26 +694,25 @@ object WordwayIosFactory {
                 ?: managedLiteRtPort
                 ?: DemoOnDeviceInferencePort()
         val resolvedBenchmarkPort: ModelPackBenchmarkPort? =
-            modelPackBenchmarkBridge?.let { BridgedIosModelPackBenchmarkPort(it) }
-                ?: if (managedLiteRtPort != null && deviceCapabilitiesProvider != null) {
-                    object : ModelPackBenchmarkPort {
-                        override fun probeDeviceCapabilities(): DeviceCapabilities? = deviceCapabilitiesProvider()
+            if (managedLiteRtPort != null && deviceCapabilitiesProvider != null) {
+                object : ModelPackBenchmarkPort {
+                    override fun probeDeviceCapabilities(): DeviceCapabilities? = deviceCapabilitiesProvider()
 
-                        override suspend fun runBenchmark(
-                            packId: String,
-                            installedFilePath: String,
-                            cancellation: TransferCancellationToken,
-                        ): OfflineBenchmarkMetrics? {
-                            if (cancellation.isCancelled) return null
-                            return managedLiteRtPort.runBenchmark(
-                                modelPath = installedFilePath,
-                                packId = packId,
-                            )
-                        }
+                    override suspend fun runBenchmark(
+                        packId: String,
+                        installedFilePath: String,
+                        cancellation: TransferCancellationToken,
+                    ): OfflineBenchmarkMetrics? {
+                        if (cancellation.isCancelled) return null
+                        return managedLiteRtPort.runBenchmark(
+                            modelPath = installedFilePath,
+                            packId = packId,
+                        )
                     }
-                } else {
-                    null
                 }
+            } else {
+                null
+            }
         val localEngine =
             LocalEngine(
                 inferencePort = resolvedInferencePort,
@@ -617,7 +760,9 @@ object WordwayIosFactory {
                 modelPackTransferPort =
                     modelPackTransferBridge?.let { BridgedIosModelPackTransferPort(it) }
                         ?: NoOpModelPackTransferPort,
-                modelPackStoragePort = modelPackStoragePort ?: NoOpModelPackStoragePort,
+                modelPackStoragePort =
+                    modelPackStorageBridge?.let { BridgedIosModelPackStoragePort(it) }
+                        ?: NoOpModelPackStoragePort,
                 modelPackBenchmarkPort = resolvedBenchmarkPort,
                 modelPackMirrorBaseUrl = effectiveConfig.modelPackBaseUrl,
                 onOfflineCoreInstalled = onOfflineCoreInstalled,

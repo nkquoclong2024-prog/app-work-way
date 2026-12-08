@@ -12,6 +12,7 @@ import Foundation
 #if canImport(Network)
 import Network
 #endif
+import Observation
 #if canImport(Speech)
 import Speech
 #endif
@@ -243,6 +244,92 @@ final class IosConnectivityAdapter: NSObject, IosConnectivityBridge {
     }
 }
 
+/// Centralized backup-excluded cache directories and bounded pruning for transient iOS media
+/// (camera captures, object crops, stickers, blurred Moment uploads, and voice recordings)
+/// to comply with Apple App Store Review Guideline 2.23.
+enum IosMediaStorage {
+    static let maxPhotoFiles: Int = 200
+    static let photoTtlSeconds: TimeInterval = 30 * 24 * 60 * 60
+    static let maxMomentPhotoFiles: Int = 30
+    static let momentPhotoTtlSeconds: TimeInterval = 24 * 60 * 60
+    static let maxAudioFiles: Int = 20
+    static let audioTtlSeconds: TimeInterval = 24 * 60 * 60
+
+    static func excludeFromBackup(_ url: URL) throws {
+        var mutableUrl = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try mutableUrl.setResourceValues(values)
+    }
+
+    static func excludeFromBackupBestEffort(_ url: URL) {
+        try? excludeFromBackup(url)
+    }
+
+    static func photosDirectory() throws -> URL {
+        let base = cachesMediaRoot()
+        let dir = base.appendingPathComponent("photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        excludeFromBackupBestEffort(base)
+        excludeFromBackupBestEffort(dir)
+        return dir
+    }
+
+    static func momentsPhotosDirectory() throws -> URL {
+        let base = cachesMediaRoot()
+        let dir = base.appendingPathComponent("moments_photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        excludeFromBackupBestEffort(base)
+        excludeFromBackupBestEffort(dir)
+        return dir
+    }
+
+    static func audioCapturesDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audio_captures", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        excludeFromBackupBestEffort(dir)
+        return dir
+    }
+
+    static func pruneDirectory(_ dir: URL, maxFiles: Int, maxAgeSeconds: TimeInterval) {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        let cutoff = Date().addingTimeInterval(-maxAgeSeconds)
+        var surviving: [(url: URL, modified: Date)] = []
+
+        for url in urls {
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
+            guard values?.isRegularFile != false else { continue }
+            let modified = values?.contentModificationDate ?? .distantPast
+            if modified < cutoff {
+                try? fm.removeItem(at: url)
+            } else {
+                surviving.append((url: url, modified: modified))
+            }
+        }
+
+        guard surviving.count > maxFiles else { return }
+        surviving.sort { $0.modified < $1.modified }
+        let overflow = surviving.count - maxFiles
+        for item in surviving.prefix(overflow) {
+            try? fm.removeItem(at: item.url)
+        }
+    }
+
+    private static func cachesMediaRoot() -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return caches.appendingPathComponent("wordway_media", isDirectory: true)
+    }
+}
+
 #if canImport(UIKit)
 /// Compresses photos on-device to <= 1080px long edge (<= 720px under BatterySaver F-31)
 /// and strips EXIF/GPS metadata by re-encoding fresh JPEG data (PRD F-22).
@@ -259,12 +346,16 @@ enum IosPhotoCompressor {
         }
         guard let data = resized.jpegData(compressionQuality: 0.82) else { return nil }
 
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("photos", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let destination = dir.appendingPathComponent("photo-\(UUID().uuidString).jpg")
         do {
+            let dir = try IosMediaStorage.photosDirectory()
+            let destination = dir.appendingPathComponent("photo-\(UUID().uuidString).jpg")
             try data.write(to: destination, options: .atomic)
+            IosMediaStorage.excludeFromBackupBestEffort(destination)
+            IosMediaStorage.pruneDirectory(
+                dir,
+                maxFiles: IosMediaStorage.maxPhotoFiles,
+                maxAgeSeconds: IosMediaStorage.photoTtlSeconds
+            )
             return destination
         } catch {
             return nil
@@ -313,12 +404,16 @@ enum IosPhotoCompressor {
             )
         }
         guard let data = cropped.jpegData(compressionQuality: 0.88) else { return nil }
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("photos", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let destination = dir.appendingPathComponent("card-obj-\(UUID().uuidString).jpg")
         do {
+            let dir = try IosMediaStorage.photosDirectory()
+            let destination = dir.appendingPathComponent("card-obj-\(UUID().uuidString).jpg")
             try data.write(to: destination, options: .atomic)
+            IosMediaStorage.excludeFromBackupBestEffort(destination)
+            IosMediaStorage.pruneDirectory(
+                dir,
+                maxFiles: IosMediaStorage.maxPhotoFiles,
+                maxAgeSeconds: IosMediaStorage.photoTtlSeconds
+            )
             return destination
         } catch {
             return nil
@@ -344,16 +439,17 @@ struct IosAudioRecordingResult {
 /// Real iOS `AVAudioRecorder` + `AVAudioSession` voice capture into temporary cache directory
 /// with live decibel metering and crash-free fallback on Simulator or denied mic permission.
 @MainActor
-final class IosAudioRecorderAdapter: NSObject, ObservableObject {
-    @Published var availability: IosAudioAvailabilityState = .unavailable
-    @Published var isRecording: Bool = false
-    @Published var normalizedLevel: Float = 0
+@Observable
+final class IosAudioRecorderAdapter: NSObject {
+    var availability: IosAudioAvailabilityState = .unavailable
+    var isRecording: Bool = false
+    var normalizedLevel: Float = 0
 
-    private var recorder: AVAudioRecorder?
-    private var meterTimer: Timer?
-    private var recordingUrl: URL?
-    private var startedAt: Date?
-    private var peakLevel: Float = 0
+    @ObservationIgnored private var recorder: AVAudioRecorder?
+    @ObservationIgnored private var meterTimer: Timer?
+    @ObservationIgnored private var recordingUrl: URL?
+    @ObservationIgnored private var startedAt: Date?
+    @ObservationIgnored private var peakLevel: Float = 0
 
     override init() {
         super.init()
@@ -402,9 +498,12 @@ final class IosAudioRecorderAdapter: NSObject, ObservableObject {
             try session.setCategory(.playAndRecord, options: [.defaultToSpeaker, .allowBluetooth])
             try session.setActive(true)
 
-            let dir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("audio_captures", isDirectory: true)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let dir = try IosMediaStorage.audioCapturesDirectory()
+            IosMediaStorage.pruneDirectory(
+                dir,
+                maxFiles: IosMediaStorage.maxAudioFiles,
+                maxAgeSeconds: IosMediaStorage.audioTtlSeconds
+            )
             let fileUrl = dir.appendingPathComponent("voice-\(UUID().uuidString).wav")
 
             let settings: [String: Any] = [
@@ -509,64 +608,100 @@ final class IosAudioRecorderAdapter: NSObject, ObservableObject {
     }
 }
 
+enum IosPrivacyBlurError: Error {
+    case sourcePhotoMissing
+    case imageDecodeFailed
+    case visionDetectionFailed(Error)
+    case coreImageBlurFailed
+    case outputEncodingFailed
+    case diskWriteFailed(Error)
+    case platformUnsupported
+
+    var userMessageVi: String {
+        switch self {
+        case .sourcePhotoMissing:
+            return "Không tìm thấy ảnh gốc trên máy để xử lý bảo mật. Hãy chọn thẻ có ảnh chụp thật."
+        case .imageDecodeFailed,
+             .visionDetectionFailed,
+             .coreImageBlurFailed,
+             .outputEncodingFailed,
+             .diskWriteFailed,
+             .platformUnsupported:
+            return "Không thể xử lý làm mờ khuôn mặt & biển số cho ảnh này. Đã dừng gửi để bảo vệ quyền riêng tư."
+        }
+    }
+}
+
 struct IosPrivacyBlurResult {
     let payload: SquarePhotoPayload
     let facesDetected: Int
     let platesDetected: Int
     let totalRegionsBlurred: Int
-    let usedDemoFallback: Bool
 }
 
-/// On-device Apple Vision (`VNDetectFaceRectanglesRequest` + lower-frame rectangular plate
-/// heuristic) + CoreImage `CIPixellate` / `CIGaussianBlur` masking before Discover upload.
+/// Fail-closed on-device Apple Vision (`VNDetectFaceRectanglesRequest` + lower-frame rectangular
+/// plate heuristic) + CoreImage `CIPixellate` / `CIGaussianBlur` masking before Moments upload.
+/// Runs entirely off the main thread and writes ephemeral payloads to backup-excluded `Caches/`.
 enum IosPrivacyBlurProcessor {
     private static let minSquareSidePx: CGFloat = 256
     private static let maxSquareSidePx: CGFloat = 1080
 
     static func prepareSquareMomentPhoto(
         sourceUriString: String?,
-        fallbackCardId: String,
         applyPrivacyBlur: Bool = true
-    ) async -> IosPrivacyBlurResult {
+    ) async throws -> IosPrivacyBlurResult {
         #if canImport(UIKit) && canImport(CoreImage) && canImport(Vision)
-        guard let sourceImage = loadLocalImage(uriString: sourceUriString) else {
-            return demoFallback(cardId: fallbackCardId, applyPrivacyBlur: applyPrivacyBlur)
-        }
-
-        let squareImage = centerCropSquare(image: sourceImage)
-        guard let cgImage = squareImage.cgImage else {
-            return demoFallback(cardId: fallbackCardId, applyPrivacyBlur: applyPrivacyBlur)
-        }
-
-        let imgWidth = CGFloat(cgImage.width)
-        let imgHeight = CGFloat(cgImage.height)
-        var facesCount = 0
-        var platesCount = 0
-        var blurredRegions: [CGRect] = []
-        var finalImage = squareImage
-
-        if applyPrivacyBlur {
-            let detected = detectSensitiveRegions(cgImage: cgImage, width: imgWidth, height: imgHeight)
-            facesCount = detected.faces
-            platesCount = detected.plates
-            blurredRegions = detected.regions
-            if !blurredRegions.isEmpty,
-               let masked = applyCoreImageBlur(to: cgImage, regions: blurredRegions) {
-                finalImage = masked
+        return try await Task.detached(priority: .userInitiated) {
+            guard let sourceImage = loadLocalImage(uriString: sourceUriString) else {
+                throw IosPrivacyBlurError.sourcePhotoMissing
             }
-        }
 
-        guard let jpegData = finalImage.jpegData(compressionQuality: 0.82) else {
-            return demoFallback(cardId: fallbackCardId, applyPrivacyBlur: applyPrivacyBlur)
-        }
+            let squareImage = centerCropSquare(image: sourceImage)
+            guard let cgImage = squareImage.cgImage else {
+                throw IosPrivacyBlurError.imageDecodeFailed
+            }
 
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("moments_photos", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let outUrl = dir.appendingPathComponent("moment-blur-\(UUID().uuidString).jpg")
+            let imgWidth = CGFloat(cgImage.width)
+            let imgHeight = CGFloat(cgImage.height)
+            var facesCount = 0
+            var platesCount = 0
+            var blurredRegions: [CGRect] = []
+            var finalImage = squareImage
 
-        do {
-            try jpegData.write(to: outUrl, options: .atomic)
+            if applyPrivacyBlur {
+                let detected = try detectSensitiveRegions(
+                    cgImage: cgImage,
+                    width: imgWidth,
+                    height: imgHeight
+                )
+                facesCount = detected.faces
+                platesCount = detected.plates
+                blurredRegions = detected.regions
+                if !blurredRegions.isEmpty {
+                    finalImage = try applyCoreImageBlur(to: cgImage, regions: blurredRegions)
+                }
+            }
+
+            guard let jpegData = finalImage.jpegData(compressionQuality: 0.82), !jpegData.isEmpty else {
+                throw IosPrivacyBlurError.outputEncodingFailed
+            }
+
+            let outUrl: URL
+            do {
+                let dir = try IosMediaStorage.momentsPhotosDirectory()
+                let destination = dir.appendingPathComponent("moment-blur-\(UUID().uuidString).jpg")
+                try jpegData.write(to: destination, options: .atomic)
+                IosMediaStorage.excludeFromBackupBestEffort(destination)
+                IosMediaStorage.pruneDirectory(
+                    dir,
+                    maxFiles: IosMediaStorage.maxMomentPhotoFiles,
+                    maxAgeSeconds: IosMediaStorage.momentPhotoTtlSeconds
+                )
+                outUrl = destination
+            } catch {
+                throw IosPrivacyBlurError.diskWriteFailed(error)
+            }
+
             let sidePx = Int32(finalImage.size.width.rounded())
             let payload = SquarePhotoPayload(
                 localUri: outUrl.absoluteString,
@@ -583,37 +718,12 @@ enum IosPrivacyBlurProcessor {
                 payload: payload,
                 facesDetected: facesCount,
                 platesDetected: platesCount,
-                totalRegionsBlurred: blurredRegions.count,
-                usedDemoFallback: false
+                totalRegionsBlurred: blurredRegions.count
             )
-        } catch {
-            return demoFallback(cardId: fallbackCardId, applyPrivacyBlur: applyPrivacyBlur)
-        }
+        }.value
         #else
-        return demoFallback(cardId: fallbackCardId, applyPrivacyBlur: applyPrivacyBlur)
+        throw IosPrivacyBlurError.platformUnsupported
         #endif
-    }
-
-    private static func demoFallback(cardId: String, applyPrivacyBlur: Bool) -> IosPrivacyBlurResult {
-        let seed = Data("moment:\(cardId):\(applyPrivacyBlur)".utf8)
-        let payload = SquarePhotoPayload(
-            localUri: "demo://moments/square_\(cardId).webp",
-            contentType: "image/webp",
-            widthPx: 1080,
-            heightPx: 1080,
-            byteSize: 64_000,
-            sha256: sha256Hex(data: seed),
-            exifStripped: true,
-            facePlateBlurApplied: applyPrivacyBlur,
-            photoBytes: nil
-        )
-        return IosPrivacyBlurResult(
-            payload: payload,
-            facesDetected: 0,
-            platesDetected: 0,
-            totalRegionsBlurred: 0,
-            usedDemoFallback: true
-        )
     }
 
     private static func kotlinByteArray(from data: Data) -> KotlinByteArray {
@@ -670,7 +780,7 @@ enum IosPrivacyBlurProcessor {
         cgImage: CGImage,
         width: CGFloat,
         height: CGFloat
-    ) -> (faces: Int, plates: Int, regions: [CGRect]) {
+    ) throws -> (faces: Int, plates: Int, regions: [CGRect]) {
         let faceRequest = VNDetectFaceRectanglesRequest()
         let plateRequest = VNDetectRectanglesRequest()
         plateRequest.minimumAspectRatio = 0.20
@@ -679,12 +789,16 @@ enum IosPrivacyBlurProcessor {
         plateRequest.maximumObservations = 6
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        try? handler.perform([faceRequest, plateRequest])
+        do {
+            try handler.perform([faceRequest, plateRequest])
+        } catch {
+            throw IosPrivacyBlurError.visionDetectionFailed(error)
+        }
 
         let imageBounds = CGRect(x: 0, y: 0, width: width, height: height)
         var regions: [CGRect] = []
 
-        // Vision normalized coordinates have bottom-left origin, matching CoreImage coordinates directly!
+        // Vision normalized coordinates have bottom-left origin, matching CoreImage coordinates.
         let faceBoxes = (faceRequest.results ?? []).map { obs -> CGRect in
             let rect = CGRect(
                 x: obs.boundingBox.origin.x * width,
@@ -714,7 +828,7 @@ enum IosPrivacyBlurProcessor {
         return (faces: faceBoxes.count, plates: plateBoxes.count, regions: regions)
     }
 
-    private static func applyCoreImageBlur(to cgImage: CGImage, regions: [CGRect]) -> UIImage? {
+    private static func applyCoreImageBlur(to cgImage: CGImage, regions: [CGRect]) throws -> UIImage {
         let ciContext = CIContext(options: nil)
         let baseImage = CIImage(cgImage: cgImage)
         let extent = baseImage.extent
@@ -725,25 +839,33 @@ enum IosPrivacyBlurProcessor {
             guard !clipped.isNull, clipped.width > 2, clipped.height > 2 else { continue }
             let blockScale = max(12.0, min(28.0, min(clipped.width, clipped.height) / 5.0))
 
-            let patch = baseImage
-                .cropped(to: clipped)
-                .clampedToExtent()
-                .applyingFilter("CIPixellate", parameters: [kCIInputScaleKey: blockScale])
-                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 4.0])
-                .cropped(to: clipped)
+            guard let pixellate = CIFilter(name: "CIPixellate"),
+                  let blur = CIFilter(name: "CIGaussianBlur") else {
+                throw IosPrivacyBlurError.coreImageBlurFailed
+            }
+            pixellate.setValue(baseImage.cropped(to: clipped).clampedToExtent(), forKey: kCIInputImageKey)
+            pixellate.setValue(blockScale, forKey: kCIInputScaleKey)
+            guard let pixellated = pixellate.outputImage else {
+                throw IosPrivacyBlurError.coreImageBlurFailed
+            }
+            blur.setValue(pixellated, forKey: kCIInputImageKey)
+            blur.setValue(4.0, forKey: kCIInputRadiusKey)
+            guard let blurred = blur.outputImage?.cropped(to: clipped) else {
+                throw IosPrivacyBlurError.coreImageBlurFailed
+            }
 
-            composited = patch.composited(over: composited)
+            composited = blurred.composited(over: composited)
         }
 
         guard let outCg = ciContext.createCGImage(composited, from: extent) else {
-            return nil
+            throw IosPrivacyBlurError.coreImageBlurFailed
         }
         return UIImage(cgImage: outCg, scale: 1.0, orientation: .up)
     }
     #endif
 }
 
-// MARK: - M7 Backend Endpoint Config, App Attestation & URLSession Transport
+// MARK: - Backend Endpoint Config, App Attestation & URLSession Transport
 
 extension WordwayEndpointConfig {
     /// Reads backend URLs from `ProcessInfo.processInfo.environment` (scheme overrides) with
@@ -1029,8 +1151,6 @@ final class IosDeviceCheckAttestationProvider: NSObject, IosAttestationBridge {
     }
 }
 
-typealias IosAttestationProvider = IosDeviceCheckAttestationProvider
-
 /// Native iOS `URLSession` transport implementing both KMP network seams:
 /// - `IosCloudHttpBridge` -> `CloudHttpTransport` (`/api/cloud/v1` multipart + SSE streaming)
 /// - `IosMomentsHttpBridge` -> `MomentsRawHttpClient` (`/api/moments/v1` JSON API)
@@ -1038,6 +1158,8 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
     private let cloudOrigin: String
     private let attestationPlatform: String
     private let session: URLSession
+    private let streamLock = NSLock()
+    private var activeAskStreams: [String: (token: UUID, task: Task<Void, Never>)] = [:]
 
     init(
         cloudBaseUrl: String = "",
@@ -1049,6 +1171,31 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
         self.attestationPlatform = attestationPlatform
         self.session = session
         super.init()
+    }
+
+    func cancelAskStream(askId: String) {
+        streamLock.lock()
+        let entry = activeAskStreams.removeValue(forKey: askId)
+        streamLock.unlock()
+        entry?.task.cancel()
+    }
+
+    func cancelAllAskStreams() {
+        streamLock.lock()
+        let tasks = activeAskStreams.values.map(\.task)
+        activeAskStreams.removeAll()
+        streamLock.unlock()
+        for task in tasks {
+            task.cancel()
+        }
+    }
+
+    private func finishAskStream(askId: String, token: UUID) {
+        streamLock.lock()
+        if activeAskStreams[askId]?.token == token {
+            activeAskStreams.removeValue(forKey: askId)
+        }
+        streamLock.unlock()
     }
 
     func streamAsk(
@@ -1067,10 +1214,20 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
             return
         }
 
-        Task {
-            defer { onComplete() }
+        let askId = request.fields["ask_id"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? (request.fields["ask_id"] ?? UUID().uuidString)
+            : UUID().uuidString
+        let streamToken = UUID()
+
+        let streamTask = Task { [weak self] in
+            defer {
+                self?.finishAskStream(askId: askId, token: streamToken)
+                onComplete()
+            }
+            guard let self else { return }
             do {
-                let (bytes, response) = try await session.bytes(for: urlRequest)
+                try Task.checkCancellation()
+                let (bytes, response) = try await self.session.bytes(for: urlRequest)
                 guard let httpResp = response as? HTTPURLResponse else {
                     onFrame(
                         CloudSseFrameTransportError(
@@ -1085,6 +1242,7 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
                 if !(200...299).contains(httpResp.statusCode) {
                     var errorBytes = Data()
                     for try await byte in bytes {
+                        try Task.checkCancellation()
                         errorBytes.append(byte)
                     }
                     let errorText = String(data: errorBytes, encoding: .utf8) ?? ""
@@ -1104,6 +1262,7 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
                 }
 
                 for try await rawLine in bytes.lines {
+                    try Task.checkCancellation()
                     let line = rawLine.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
                     if line.isEmpty {
                         flushEvent()
@@ -1114,6 +1273,13 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
                     }
                 }
                 flushEvent()
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                onFrame(
+                    CloudSseFrameTransportError(
+                        kind: CloudTransportErrorKind.cancelled,
+                        message: "Cloud request cancelled"
+                    )
+                )
             } catch let urlError as URLError where urlError.code == .timedOut {
                 onFrame(
                     CloudSseFrameTransportError(
@@ -1137,6 +1303,11 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
                 )
             }
         }
+
+        streamLock.lock()
+        let previous = activeAskStreams.updateValue((token: streamToken, task: streamTask), forKey: askId)
+        streamLock.unlock()
+        previous?.task.cancel()
     }
 
     func cancelAsk(
@@ -1358,10 +1529,9 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
     }
 }
 
-// MARK: - M8 Resumable HTTP Range ModelPack Downloader & Real Wi-Fi Detection
+// MARK: - Resumable HTTP Range ModelPack Downloader & Real Wi-Fi Detection
 
-/// Real iOS Wi-Fi / wired Ethernet reachability monitor built on `Network.NWPathMonitor`
-/// (PRD F-27/F-28, Ticket #65).
+/// Real iOS Wi-Fi / wired Ethernet reachability monitor built on `Network.NWPathMonitor`.
 final class IosConnectivityChecker {
     private let lock = NSLock()
     private var wifiAvailable: Bool = false
@@ -1405,7 +1575,7 @@ final class IosConnectivityChecker {
 private final class SingleHopSessionDelegate: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate {
     private let cancellation: TransferCancellationToken
     private let onHeaders: (SingleHopHeaders) -> KotlinBoolean
-    private let onChunk: (KotlinByteArray, KotlinInt) -> Void
+    private let onChunk: (KotlinByteArray, KotlinInt) -> KotlinBoolean
     private let onComplete: (SingleHopOutcome) -> Void
 
     private let lock = NSLock()
@@ -1420,7 +1590,7 @@ private final class SingleHopSessionDelegate: NSObject, URLSessionDataDelegate, 
     init(
         cancellation: TransferCancellationToken,
         onHeaders: @escaping (SingleHopHeaders) -> KotlinBoolean,
-        onChunk: @escaping (KotlinByteArray, KotlinInt) -> Void,
+        onChunk: @escaping (KotlinByteArray, KotlinInt) -> KotlinBoolean,
         onComplete: @escaping (SingleHopOutcome) -> Void
     ) {
         self.cancellation = cancellation
@@ -1529,7 +1699,13 @@ private final class SingleHopSessionDelegate: NSObject, URLSessionDataDelegate, 
             return
         }
         let kotlinBytes = Self.kotlinByteArray(from: data)
-        onChunk(kotlinBytes, KotlinInt(value: Int32(data.count)))
+        if !onChunk(kotlinBytes, KotlinInt(value: Int32(data.count))).boolValue {
+            lock.lock()
+            explicitTransportError = "Lỗi ghi tệp gói mô hình xuống bộ nhớ thiết bị"
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
         lock.lock()
         bytesStreamed += Int64(data.count)
         lock.unlock()
@@ -1607,7 +1783,7 @@ final class IosModelPackTransferAdapter: NSObject, IosModelPackTransferBridge {
         request: SingleHopRequest,
         cancellation: TransferCancellationToken,
         onHeaders: @escaping (SingleHopHeaders) -> KotlinBoolean,
-        onChunk: @escaping (KotlinByteArray, KotlinInt) -> Void,
+        onChunk: @escaping (KotlinByteArray, KotlinInt) -> KotlinBoolean,
         onComplete: @escaping (SingleHopOutcome) -> Void
     ) {
         if cancellation.isCancelled {
@@ -1664,31 +1840,44 @@ final class IosModelPackTransferAdapter: NSObject, IosModelPackTransferBridge {
     }
 }
 
-private final class IosPartFileWriter: NSObject, PartFileWriter {
+private final class IosPartFileWriter: NSObject, IosPartFileWriterBridge {
     private let lock = NSLock()
     private var handle: FileHandle?
 
-    init(fileUrl: URL, startOffset: Int64) {
+    init(fileUrl: URL, startOffset: Int64) throws {
         super.init()
         let dir = fileUrl.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try IosMediaStorage.excludeFromBackup(dir)
         if !FileManager.default.fileExists(atPath: fileUrl.path) {
-            FileManager.default.createFile(atPath: fileUrl.path, contents: nil)
+            guard FileManager.default.createFile(atPath: fileUrl.path, contents: nil) else {
+                throw NSError(
+                    domain: "com.wordway.modelpack.storage",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Unable to create part file at \(fileUrl.lastPathComponent)"]
+                )
+            }
         }
-        if let opened = try? FileHandle(forWritingTo: fileUrl) {
+        try IosMediaStorage.excludeFromBackup(fileUrl)
+
+        let opened = try FileHandle(forWritingTo: fileUrl)
+        do {
             let offset = UInt64(max(0, startOffset))
-            try? opened.truncate(atOffset: offset)
-            try? opened.seek(toOffset: offset)
-            self.handle = opened
+            try opened.truncate(atOffset: offset)
+            try opened.seek(toOffset: offset)
+        } catch {
+            try? opened.close()
+            throw error
         }
+        self.handle = opened
     }
 
-    func write(bytes: KotlinByteArray, offset: Int32, length: Int32) {
-        guard length > 0 else { return }
+    func write(bytes: KotlinByteArray, offset: Int32, length: Int32) -> String? {
+        guard length > 0 else { return nil }
         let start = max(0, Int(offset))
         let available = max(0, Int(bytes.size) - start)
         let count = min(Int(length), available)
-        guard count > 0 else { return }
+        guard count > 0 else { return nil }
 
         var data = Data(count: count)
         data.withUnsafeMutableBytes { rawBuffer in
@@ -1700,33 +1889,53 @@ private final class IosPartFileWriter: NSObject, PartFileWriter {
         lock.lock()
         let activeHandle = handle
         lock.unlock()
-        if let activeHandle {
-            try? activeHandle.write(contentsOf: data)
+        guard let activeHandle else {
+            return "Part file handle is closed"
+        }
+        do {
+            try activeHandle.write(contentsOf: data)
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 
-    func sync() {
+    func sync() -> String? {
         lock.lock()
         let activeHandle = handle
         lock.unlock()
-        if let activeHandle {
-            try? activeHandle.synchronize()
+        guard let activeHandle else {
+            return nil
+        }
+        do {
+            try activeHandle.synchronize()
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 
-    func close() {
+    func close() -> String? {
         lock.lock()
         let activeHandle = handle
         handle = nil
         lock.unlock()
-        if let activeHandle {
-            try? activeHandle.close()
+        guard let activeHandle else {
+            return nil
+        }
+        do {
+            try activeHandle.close()
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 }
 
-/// Thin OS filesystem & CryptoKit SHA-256 adapter behind KMP `ModelPackStoragePort` (ADR-0008).
-final class IosModelPackStorageAdapter: NSObject, ModelPackStoragePort {
+/// Thin OS filesystem & CryptoKit SHA-256 adapter behind KMP `IosModelPackStorageBridge` (ADR-0008).
+/// Marks `Application Support/model_packs` and all `.part`/`.litertlm` files with
+/// `isExcludedFromBackup = true` (Apple Guideline 2.23) and propagates every disk I/O error to KMP.
+final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
     private let storageDir: URL
     private static let hashBufferBytes = 64 * 1024
 
@@ -1739,6 +1948,7 @@ final class IosModelPackStorageAdapter: NSObject, ModelPackStoragePort {
             self.storageDir = appSupport.appendingPathComponent("model_packs", isDirectory: true)
         }
         super.init()
+        try? ensureStorageDirExcluded()
     }
 
     func freeStorageBytes() -> Int64 {
@@ -1751,6 +1961,7 @@ final class IosModelPackStorageAdapter: NSObject, ModelPackStoragePort {
     }
 
     func scanFiles(descriptors: [ModelPackDescriptor]) -> ModelPackDiskScan {
+        try? ensureStorageDirExcluded()
         var installedIds = Set<String>()
         var partialBytes: [String: KotlinLong] = [:]
         for descriptor in descriptors {
@@ -1779,8 +1990,17 @@ final class IosModelPackStorageAdapter: NSObject, ModelPackStoragePort {
         return target.path
     }
 
-    func openPartWriter(descriptor: ModelPackDescriptor, startOffset: Int64) -> PartFileWriter {
-        IosPartFileWriter(fileUrl: partFileUrl(descriptor: descriptor), startOffset: startOffset)
+    func openPartWriter(descriptor: ModelPackDescriptor, startOffset: Int64) -> IosPartFileOpenResult {
+        do {
+            try ensureStorageDirExcluded()
+            let writer = try IosPartFileWriter(
+                fileUrl: partFileUrl(descriptor: descriptor),
+                startOffset: startOffset
+            )
+            return IosPartFileOpenResult(writer: writer, errorMessage: nil)
+        } catch {
+            return IosPartFileOpenResult(writer: nil, errorMessage: error.localizedDescription)
+        }
     }
 
     func computeSha256Hex(
@@ -1820,21 +2040,26 @@ final class IosModelPackStorageAdapter: NSObject, ModelPackStoragePort {
         #endif
     }
 
-    func atomicCommitPart(descriptor: ModelPackDescriptor) -> String {
-        try? FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
-        let partUrl = partFileUrl(descriptor: descriptor)
-        let finalUrl = installedFileUrl(descriptor: descriptor)
-        if FileManager.default.fileExists(atPath: finalUrl.path) {
-            _ = try? FileManager.default.replaceItemAt(
-                finalUrl,
-                withItemAt: partUrl,
-                backupItemName: nil,
-                options: [.usingNewMetadataOnly]
-            )
-        } else {
-            try? FileManager.default.moveItem(at: partUrl, to: finalUrl)
+    func atomicCommitPart(descriptor: ModelPackDescriptor) -> IosAtomicCommitResult {
+        do {
+            try ensureStorageDirExcluded()
+            let partUrl = partFileUrl(descriptor: descriptor)
+            let finalUrl = installedFileUrl(descriptor: descriptor)
+            if FileManager.default.fileExists(atPath: finalUrl.path) {
+                _ = try FileManager.default.replaceItemAt(
+                    finalUrl,
+                    withItemAt: partUrl,
+                    backupItemName: nil,
+                    options: [.usingNewMetadataOnly]
+                )
+            } else {
+                try FileManager.default.moveItem(at: partUrl, to: finalUrl)
+            }
+            try IosMediaStorage.excludeFromBackup(finalUrl)
+            return IosAtomicCommitResult(installedPath: finalUrl.path, errorMessage: nil)
+        } catch {
+            return IosAtomicCommitResult(installedPath: nil, errorMessage: error.localizedDescription)
         }
-        return finalUrl.path
     }
 
     func deletePackFiles(
@@ -1848,6 +2073,11 @@ final class IosModelPackStorageAdapter: NSObject, ModelPackStoragePort {
         if deletePart {
             try? FileManager.default.removeItem(at: partFileUrl(descriptor: descriptor))
         }
+    }
+
+    private func ensureStorageDirExcluded() throws {
+        try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
+        try IosMediaStorage.excludeFromBackup(storageDir)
     }
 
     private func installedFileUrl(descriptor: ModelPackDescriptor) -> URL {
@@ -1899,36 +2129,40 @@ struct IosSpeechDictationResult {
 /// Emits live partial transcripts and ~1.5s silence auto-stop, and signals automatic
 /// fallback to `IosAudioRecorderAdapter` + Gemma 4 multimodal audio when offline ASR is unavailable.
 @MainActor
-final class IosSpeechRecognizerAdapter: NSObject, ObservableObject {
-    @Published var isListening: Bool = false
-    @Published var partialTranscript: String = ""
-    @Published var normalizedRmsLevel: Float = 0
-    @Published var isOnDeviceAvailable: Bool = false
+@Observable
+final class IosSpeechRecognizerAdapter: NSObject {
+    var isListening: Bool = false
+    var partialTranscript: String = ""
+    var normalizedRmsLevel: Float = 0
+    var isOnDeviceAvailable: Bool = false
 
     #if canImport(Speech) && os(iOS)
-    private let audioEngine = AVAudioEngine()
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recognitionTask: SFSpeechRecognitionTask?
+    @ObservationIgnored private let audioEngine = AVAudioEngine()
+    @ObservationIgnored private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    @ObservationIgnored private var recognitionTask: SFSpeechRecognitionTask?
     #endif
-    private var silenceTimer: Timer?
-    private var activeCallback: ((IosSpeechDictationResult) -> Void)?
-    private var completedSession: Bool = false
+    @ObservationIgnored private var silenceTimer: Timer?
+    @ObservationIgnored private var activeCallback: ((IosSpeechDictationResult) -> Void)?
+    @ObservationIgnored private var completedSession: Bool = false
 
     override init() {
         super.init()
         refreshAvailability()
     }
 
-    func refreshAvailability(localeIdentifier: String = "vi-VN") {
+    func supportsOnDeviceRecognition(localeIdentifier: String = "vi-VN") -> Bool {
         #if canImport(Speech) && os(iOS) && !targetEnvironment(simulator)
-        if let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)) {
-            isOnDeviceAvailable = recognizer.isAvailable && recognizer.supportsOnDeviceRecognition
-        } else {
-            isOnDeviceAvailable = false
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)) else {
+            return false
         }
+        return recognizer.isAvailable && recognizer.supportsOnDeviceRecognition
         #else
-        isOnDeviceAvailable = false
+        return false
         #endif
+    }
+
+    func refreshAvailability(localeIdentifier: String = "vi-VN") {
+        isOnDeviceAvailable = supportsOnDeviceRecognition(localeIdentifier: localeIdentifier)
     }
 
     func startListening(
@@ -2146,6 +2380,8 @@ final class IosNativeLiteRtRuntimeAdapter: NSObject, IosNativeLiteRtRuntimeBridg
     private let lock = NSLock()
     private var activeTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
     private var cancelledAskIds: Set<String> = []
+    private var cancelledAskOrder: [String] = []
+    private static let maxCancelledAskIds: Int = 128
     private var closed: Bool = false
 
     init(
@@ -2206,7 +2442,7 @@ final class IosNativeLiteRtRuntimeAdapter: NSObject, IosNativeLiteRtRuntimeBridg
 
         let taskToken = UUID()
         lock.lock()
-        if closed || cancelledAskIds.remove(askId) != nil {
+        if closed || removeCancelledAskIdLocked(askId) {
             lock.unlock()
             onComplete(nil, "Engine request cancelled")
             return
@@ -2264,7 +2500,7 @@ final class IosNativeLiteRtRuntimeAdapter: NSObject, IosNativeLiteRtRuntimeBridg
 
         let taskToken = UUID()
         lock.lock()
-        if closed || cancelledAskIds.remove(askId) != nil {
+        if closed || removeCancelledAskIdLocked(askId) {
             lock.unlock()
             completion(nil)
             return
@@ -2313,7 +2549,7 @@ final class IosNativeLiteRtRuntimeAdapter: NSObject, IosNativeLiteRtRuntimeBridg
 
     func cancel(askId: String) {
         lock.lock()
-        cancelledAskIds.insert(askId)
+        recordCancelledAskIdLocked(askId)
         let running = activeTasks.removeValue(forKey: askId)?.task
         lock.unlock()
         running?.cancel()
@@ -2325,6 +2561,7 @@ final class IosNativeLiteRtRuntimeAdapter: NSObject, IosNativeLiteRtRuntimeBridg
         let tasks = activeTasks.values.map(\.task)
         activeTasks.removeAll()
         cancelledAskIds.removeAll()
+        cancelledAskOrder.removeAll()
         lock.unlock()
         for task in tasks {
             task.cancel()
@@ -2400,7 +2637,7 @@ final class IosNativeLiteRtRuntimeAdapter: NSObject, IosNativeLiteRtRuntimeBridg
     private func consumePreCancellation(_ askId: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return closed || cancelledAskIds.remove(askId) != nil
+        return closed || removeCancelledAskIdLocked(askId)
     }
 
     private func isClosed() -> Bool {
@@ -2420,8 +2657,26 @@ final class IosNativeLiteRtRuntimeAdapter: NSObject, IosNativeLiteRtRuntimeBridg
         if activeTasks[askId]?.token == token {
             activeTasks.removeValue(forKey: askId)
         }
-        cancelledAskIds.remove(askId)
+        _ = removeCancelledAskIdLocked(askId)
         lock.unlock()
+    }
+
+    private func recordCancelledAskIdLocked(_ askId: String) {
+        if cancelledAskIds.insert(askId).inserted {
+            cancelledAskOrder.append(askId)
+            while cancelledAskOrder.count > Self.maxCancelledAskIds {
+                let evicted = cancelledAskOrder.removeFirst()
+                cancelledAskIds.remove(evicted)
+            }
+        }
+    }
+
+    private func removeCancelledAskIdLocked(_ askId: String) -> Bool {
+        guard cancelledAskIds.remove(askId) != nil else { return false }
+        if let idx = cancelledAskOrder.firstIndex(of: askId) {
+            cancelledAskOrder.remove(at: idx)
+        }
+        return true
     }
 }
 
@@ -2581,11 +2836,15 @@ enum IosMagicTouchStickerProcessor {
                     fullSticker.draw(in: rect)
                 }
                 guard let pngData = finalPngImage.pngData() else { return nil }
-                let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                    .appendingPathComponent("photos", isDirectory: true)
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let dir = try IosMediaStorage.photosDirectory()
                 let outUrl = dir.appendingPathComponent("sticker-obj-\(UUID().uuidString).png")
                 try pngData.write(to: outUrl, options: .atomic)
+                IosMediaStorage.excludeFromBackupBestEffort(outUrl)
+                IosMediaStorage.pruneDirectory(
+                    dir,
+                    maxFiles: IosMediaStorage.maxPhotoFiles,
+                    maxAgeSeconds: IosMediaStorage.photoTtlSeconds
+                )
                 return outUrl.absoluteString
             } catch {
                 return nil

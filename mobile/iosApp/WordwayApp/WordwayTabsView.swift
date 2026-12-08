@@ -241,7 +241,7 @@ private struct CardsSegmentedHeader: View {
                                     .foregroundColor(WordwayColors.inkPrimary)
                             }
                             .padding(.horizontal, 14)
-                            .frame(height: 41)
+                            .frame(height: 44)
                             .background(WordwayColors.brandTangerine)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(
@@ -307,10 +307,11 @@ struct HomeTabView: View {
         let savedTotal = Int(snap.savedCardsTotal)
         let mastered = Int(snap.masteredCardsCount)
         let learning = Int(snap.learningCardsCount + snap.newCardsCount)
-        let retentionPct = savedTotal > 0 ? min(100, max(0, (mastered * 100) / savedTotal)) : 0
+        let windowMetric = snap.retentionForWindow(windowDays: Int32(window.rawValue))
+            ?? store.core.cards.progressRetentionForWindow(windowDays: Int32(window.rawValue))
+        let retentionPct = Int(windowMetric.retentionPercent)
+        let activeDays = Int(windowMetric.activeLearningDays)
         let cells = snap.heatmapLast30Days
-        let windowSlice = Array(cells.suffix(window.rawValue))
-        let activeDays = windowSlice.filter { $0.isLearningDay }.count
         let weeklyCells = Array(cells.suffix(7))
 
         ZStack {
@@ -484,7 +485,7 @@ struct HomeTabView: View {
                     if recentCards.isEmpty {
                         WordwayCard(cornerRadius: 24, padding: 20, showBottomLip: true) {
                             VStack(spacing: 10) {
-                                WordwayMascotView(pose: .camera, height: 108, animated: true, showShadow: true, showSparkles: false)
+                                WordwayMascotView(pose: .camera, height: 108, animated: false, showShadow: true, showSparkles: false)
                                 Text("Chụp vật đầu tiên quanh bạn nhé!").font(WordwayFonts.titleMedium)
                                 Text("Hướng camera vào đồ vật quanh bạn để học từ vựng và lưu kèm ảnh thật.")
                                     .font(WordwayFonts.bodySmall)
@@ -729,13 +730,6 @@ struct CollectionTabView: View {
         return ("Mới", WordwayColors.surfaceMuted, WordwayColors.inkSecondary)
     }
 
-    private static func todayIsoDate() -> String {
-        let fmt = DateFormatter()
-        fmt.calendar = Calendar(identifier: .gregorian)
-        fmt.dateFormat = "yyyy-MM-dd"
-        return fmt.string(from: Date())
-    }
-
     var body: some View {
         let _ = store.cardsState.revision
         let allTrackCards = store.core.cards.collection(
@@ -772,7 +766,7 @@ struct CollectionTabView: View {
                             lipColor: WordwayColors.blobPeach
                         ) {
                             VStack(spacing: 12) {
-                                WordwayMascotView(pose: .cards, height: 116, animated: true, showShadow: true, showSparkles: false)
+                                WordwayMascotView(pose: .cards, height: 116, animated: false, showShadow: true, showSparkles: false)
                                 Text("Chưa có thẻ từ vựng nào")
                                     .font(WordwayFonts.headlineSmall)
                                     .multilineTextAlignment(.center)
@@ -932,9 +926,9 @@ struct CollectionTabView: View {
                                 text: "Lưu thẻ",
                                 icon: .check,
                                 tone: .success,
+                                compact: true,
                                 enabled: !manualTerm.trimmingCharacters(in: .whitespaces).isEmpty
-                                    && !manualSense.trimmingCharacters(in: .whitespaces).isEmpty,
-                                compact: true
+                                    && !manualSense.trimmingCharacters(in: .whitespaces).isEmpty
                             ) {
                                 let cleanTerm = manualTerm.trimmingCharacters(in: .whitespaces)
                                 let outcome = store.core.cards.createManualCard(
@@ -993,20 +987,20 @@ struct CollectionTabView: View {
                 )
             }
         }
-        .onChange(of: showTripSheet) { presented in
+        .onChange(of: showTripSheet) { _, presented in
             if presented && tripDateDraft.isEmpty {
-                tripDateDraft = Self.todayIsoDate()
+                tripDateDraft = store.core.currentLocalDateIso()
             }
         }
-        .onChange(of: noticeMessage) { msg in
-            guard let captured = msg else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
-                if noticeMessage == captured {
-                    noticeMessage = nil
-                }
+        .task(id: noticeMessage) {
+            guard let captured = noticeMessage else { return }
+            try? await Task.sleep(for: .milliseconds(3200))
+            guard !Task.isCancelled else { return }
+            if noticeMessage == captured {
+                noticeMessage = nil
             }
         }
-        .onChange(of: anyModal) { presented in
+        .onChange(of: anyModal) { _, presented in
             onSheetPresentedChanged(presented)
         }
     }
@@ -1187,7 +1181,7 @@ struct CollectionTabView: View {
             }
             Text("Tạo chuyến đi mới").font(WordwayFonts.titleSmall)
             WordwayTextField(label: "Tên chuyến đi", placeholder: "Ví dụ: Đà Lạt cuối tuần", text: $tripNameDraft)
-            WordwayTextField(label: "Ngày bắt đầu", placeholder: Self.todayIsoDate(), text: $tripDateDraft)
+            WordwayTextField(label: "Ngày bắt đầu", placeholder: store.core.currentLocalDateIso(), text: $tripDateDraft)
         } footerContent: {
             VStack(spacing: 0) {
                 WordwayDivider()
@@ -1199,13 +1193,13 @@ struct CollectionTabView: View {
                         text: "Tạo & bật",
                         icon: .flag,
                         tone: .burntOrange,
-                        enabled: !tripNameDraft.trimmingCharacters(in: .whitespaces).isEmpty,
-                        compact: true
+                        compact: true,
+                        enabled: !tripNameDraft.trimmingCharacters(in: .whitespaces).isEmpty
                     ) {
                         let dateVal = tripDateDraft.trimmingCharacters(in: .whitespaces)
                         let outcome = store.core.cards.createTrip(
                             name: tripNameDraft.trimmingCharacters(in: .whitespaces),
-                            startDate: dateVal.isEmpty ? Self.todayIsoDate() : dateVal,
+                            startDate: dateVal.isEmpty ? store.core.currentLocalDateIso() : dateVal,
                             endDate: nil,
                             activate: true
                         )
@@ -1228,7 +1222,7 @@ struct CollectionTabView: View {
 
 struct ReviewTabView: View {
     var store: WordwayStore
-    @ObservedObject var audioRecorder: IosAudioRecorderAdapter
+    var audioRecorder: IosAudioRecorderAdapter
     var onOpenCamera: () -> Void = {}
     var onOpenCreateCard: () -> Void = {}
     var onOpenPlay: () -> Void = {}
@@ -1239,6 +1233,7 @@ struct ReviewTabView: View {
     @State private var pronunciationMessage: String?
     @State private var pamBandFeedback: PronunciationFeedbackBandEvaluated? = nil
     @State private var isRecordingPronunciation: Bool = false
+    @State private var pronunciationTimerTask: Task<Void, Never>? = nil
 
     private func speakTerm(_ term: String, slow: Bool) {
         let iso = store.learnerState.activeTrack?.targetLanguage.isoCode ?? "en"
@@ -1246,8 +1241,17 @@ struct ReviewTabView: View {
         store.tts.speak(text: term, language: lang, slow: slow)
     }
 
+    private func cancelPronunciationCapture() {
+        pronunciationTimerTask?.cancel()
+        pronunciationTimerTask = nil
+        isRecordingPronunciation = false
+        audioRecorder.cancelAndRelease()
+    }
+
     private func handlePronunciationCapture(cardId: String) {
         if isRecordingPronunciation {
+            pronunciationTimerTask?.cancel()
+            pronunciationTimerTask = nil
             isRecordingPronunciation = false
             let rec = audioRecorder.stopRecording()
             guard let uri = rec.audioUri, !uri.isEmpty else {
@@ -1276,7 +1280,10 @@ struct ReviewTabView: View {
         if startedLive {
             isRecordingPronunciation = true
             pronunciationMessage = "Đang ghi âm phát âm... Chạm lại để chấm ngay."
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+            pronunciationTimerTask?.cancel()
+            pronunciationTimerTask = Task {
+                try? await Task.sleep(for: .milliseconds(2400))
+                guard !Task.isCancelled else { return }
                 if isRecordingPronunciation {
                     isRecordingPronunciation = false
                     let rec = audioRecorder.stopRecording()
@@ -1284,9 +1291,7 @@ struct ReviewTabView: View {
                         pronunciationMessage = "Chưa thu được âm thanh từ micro. Hãy thử ghi âm lại."
                         return
                     }
-                    Task {
-                        await evaluatePronunciation(cardId: cardId, audioUri: uri)
-                    }
+                    await evaluatePronunciation(cardId: cardId, audioUri: uri)
                 }
             }
         } else {
@@ -1620,6 +1625,7 @@ struct ReviewTabView: View {
                                     borderColor: WordwayColors.dangerPrimary.opacity(0.65),
                                     inkColor: WordwayColors.dangerInk
                                 ) {
+                                    cancelPronunciationCapture()
                                     switch onEnum(of: store.core.cards.recordRecall(
                                         cardId: card.id,
                                         source: RecallSource.review,
@@ -1639,6 +1645,7 @@ struct ReviewTabView: View {
                                 }
 
                                 WordwayPrimaryButton(text: "Nhớ rồi", icon: .check, tone: .success) {
+                                    cancelPronunciationCapture()
                                     switch onEnum(of: store.core.cards.recordRecall(
                                         cardId: card.id,
                                         source: RecallSource.review,
@@ -1680,7 +1687,7 @@ struct ReviewTabView: View {
                                 lipColor: WordwayColors.blobPeach
                             ) {
                                 VStack(spacing: 12) {
-                                    WordwayMascotView(pose: .book, height: 116, animated: true, showShadow: true, showSparkles: false)
+                                    WordwayMascotView(pose: .book, height: 116, animated: false, showShadow: true, showSparkles: false)
                                     Text("Chưa có thẻ để ôn tập")
                                         .font(WordwayFonts.headlineSmall)
                                         .multilineTextAlignment(.center)
@@ -1715,11 +1722,12 @@ struct ReviewTabView: View {
                                             : "Hiện chưa có thẻ nào đến hạn. Chụp thêm từ mới hoặc chơi trò chơi ôn từ nhé."
                                     )
                                     .font(WordwayFonts.bodyMedium)
+                                    .monospacedDigit()
                                     .foregroundColor(WordwayColors.inkSecondary)
                                     .multilineTextAlignment(.center)
                                     HStack(spacing: 10) {
                                         WordwayPrimaryButton(text: "Mở camera", icon: .camera, tone: .burntOrange, compact: true, action: onOpenCamera)
-                                        WordwaySecondaryButton(text: "Chơi game", icon: .gamepad, compact: true, action: onOpenPlay)
+                                        WordwaySecondaryButton(text: "Trò chơi", icon: .gamepad, compact: true, action: onOpenPlay)
                                     }
                                 }
                                 .frame(maxWidth: .infinity)
@@ -1732,13 +1740,13 @@ struct ReviewTabView: View {
                 }
             }
         }
-        .onDisappear { audioRecorder.cancelAndRelease() }
+        .onDisappear { cancelPronunciationCapture() }
     }
 }
 
 struct ProgressPlayTabView: View {
     var store: WordwayStore
-    @ObservedObject var audioRecorder: IosAudioRecorderAdapter
+    var audioRecorder: IosAudioRecorderAdapter
     var onImmersiveChanged: (Bool) -> Void = { _ in }
     @State private var activeRound: MinigameRound?
     @State private var questionIndex: Int = 0
@@ -1751,8 +1759,18 @@ struct ProgressPlayTabView: View {
     @State private var isRecordingSayWord: Bool = false
     @State private var sayWordFeedback: String? = nil
     @State private var sayWordFeedbackIsError: Bool = false
+    @State private var sayWordTimerTask: Task<Void, Never>? = nil
+
+    private func stopActiveVoiceCapture() {
+        sayWordTimerTask?.cancel()
+        sayWordTimerTask = nil
+        audioRecorder.cancelAndRelease()
+        store.speechRecognizer.cancel()
+        isRecordingSayWord = false
+    }
 
     private func launchGame(kind: MinigameKind, useDemo: Bool) {
+        stopActiveVoiceCapture()
         if kind == .arcadeBlitz {
             activeRound = store.startArcadeBlitzRound(maxQuestions: 16)
         } else {
@@ -1808,6 +1826,8 @@ struct ProgressPlayTabView: View {
             return
         }
         if isRecordingSayWord {
+            sayWordTimerTask?.cancel()
+            sayWordTimerTask = nil
             isRecordingSayWord = false
             let rec = audioRecorder.stopRecording()
             completeSayWordAttempt(q, audioUri: rec.audioUri, isDemoRound: isDemoRound)
@@ -1845,7 +1865,10 @@ struct ProgressPlayTabView: View {
         isRecordingSayWord = true
         sayWordFeedbackIsError = false
         sayWordFeedback = "Đang ghi âm giọng đọc... chạm lại để chấm ngay."
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+        sayWordTimerTask?.cancel()
+        sayWordTimerTask = Task {
+            try? await Task.sleep(for: .milliseconds(2400))
+            guard !Task.isCancelled else { return }
             if isRecordingSayWord {
                 isRecordingSayWord = false
                 let rec = audioRecorder.stopRecording()
@@ -1946,6 +1969,7 @@ struct ProgressPlayTabView: View {
     }
 
     private func submitAnswer(_ q: MinigameQuestion, correct: Bool) {
+        stopActiveVoiceCapture()
         let outcome = store.core.cards.submitMinigameAnswer(question: q, correct: correct)
         streakCount = correct ? streakCount + 1 : 0
         if correct { celebrationNonce += 1 }
@@ -1961,8 +1985,10 @@ struct ProgressPlayTabView: View {
 
     var body: some View {
         let _ = store.cardsState.revision
+        let activeTargetLang = store.learnerState.activeTrack?.targetLanguage ?? TargetLanguageCode.en
+        let asrLocale = WordwayDisplayLabels.shared.speechLocaleTag(language: activeTargetLang)
         let availability = store.core.cards.minigameAvailability(
-            osOfflineAsrAvailable: true,
+            osOfflineAsrAvailable: store.speechRecognizer.supportsOnDeviceRecognition(localeIdentifier: asrLocale),
             remainingCloudAsks: nil,
             includeObjectHunt: false
         )
@@ -1990,6 +2016,9 @@ struct ProgressPlayTabView: View {
                                 onSubmitAnswer: { q, correct in
                                     _ = store.core.cards.submitMinigameAnswer(question: q, correct: correct)
                                 },
+                                onStepArcade: { state, cardId, correct in
+                                    store.core.cards.stepArcadeBlitz(state: state, cardId: cardId, correct: correct)
+                                },
                                 onRecordFinalScore: { finalScore in
                                     store.recordArcadeBlitzScore(finalScore)
                                 },
@@ -2014,6 +2043,7 @@ struct ProgressPlayTabView: View {
                                     lipColor: WordwayColors.blobPeach,
                                     accessibilityLabelText: "Thoát"
                                 ) {
+                                    stopActiveVoiceCapture()
                                     if questionIndex >= round.questions.count {
                                         activeRound = nil
                                         onImmersiveChanged(false)
@@ -2121,9 +2151,7 @@ struct ProgressPlayTabView: View {
                                             }
                                             .scaleEffect((isRecordingSayWord || store.speechRecognizer.isListening) ? (1.0 + CGFloat(audioRecorder.normalizedLevel) * 0.14) : 1.0)
                                             WordwayTonalChip(text: "Bỏ qua", unselectedBg: WordwayColors.sunGoldSoft) {
-                                                audioRecorder.cancelAndRelease()
-                                                store.speechRecognizer.cancel()
-                                                isRecordingSayWord = false
+                                                stopActiveVoiceCapture()
                                                 sayWordFeedback = nil
                                                 sayWordFeedbackIsError = false
                                                 streakCount = 0
@@ -2218,6 +2246,20 @@ struct ProgressPlayTabView: View {
                                     LetterScrambleArenaView(
                                         question: q,
                                         onSpeak: { speakTerm(q.targetTerm, slow: false) },
+                                        onPrefixHint: { tiles, targetTerm, selected in
+                                            store.core.cards.letterScramblePrefixHint(
+                                                tiles: tiles,
+                                                targetTerm: targetTerm,
+                                                selectedIndices: selected.map { KotlinInt(value: Int32($0)) }
+                                            ).map { Int($0.int32Value) }
+                                        },
+                                        onEvaluate: { tiles, targetTerm, selected in
+                                            store.core.cards.evaluateLetterScramble(
+                                                tiles: tiles,
+                                                targetTerm: targetTerm,
+                                                selectedIndices: selected.map { KotlinInt(value: Int32($0)) }
+                                            )
+                                        },
                                         onAnswer: { correct in submitAnswer(q, correct: correct) },
                                         onSkip: {
                                             streakCount = 0
@@ -2294,6 +2336,7 @@ struct ProgressPlayTabView: View {
                         let classicGames = availability.filter { $0.kind != .arcadeBlitz }
                         Text("Trò chơi ôn từ (\(classicGames.count))")
                             .font(WordwayFonts.titleMedium)
+                            .monospacedDigit()
                             .foregroundColor(WordwayColors.inkPrimary)
 
                         ForEach(classicGames, id: \.kind) { entry in
@@ -2351,6 +2394,7 @@ struct ProgressPlayTabView: View {
                     badgePose: .waveBye,
                     headerTint: WordwayColors.heroPeachBg,
                     onConfirm: {
+                        stopActiveVoiceCapture()
                         showExitConfirm = false
                         activeRound = nil
                         streakCount = 0
@@ -2361,38 +2405,37 @@ struct ProgressPlayTabView: View {
                 )
             }
         }
-        .onDisappear { audioRecorder.cancelAndRelease() }
+        .onAppear {
+            store.speechRecognizer.refreshAvailability(localeIdentifier: asrLocale)
+        }
+        .onDisappear { stopActiveVoiceCapture() }
     }
 }
 
 struct LetterScrambleArenaView: View {
     let question: MinigameQuestion
     let onSpeak: () -> Void
+    let onPrefixHint: ([String], String, [Int]) -> [Int]
+    let onEvaluate: ([String], String, [Int]) -> LetterScrambleEvaluation
     let onAnswer: (Bool) -> Void
     let onSkip: () -> Void
 
     @State private var selectedIndices: [Int] = []
 
     private var letters: [String] {
-        if !question.scrambledLetters.isEmpty {
-            return question.scrambledLetters
-        }
-        return question.targetTerm.filter { !$0.isWhitespace }.map { String($0) }
+        MinigameRules.shared.letterScrambleTiles(question: question)
     }
 
-    private var expectedChars: [String] {
-        question.targetTerm.filter { !$0.isWhitespace }.map { String($0) }
+    private var evaluation: LetterScrambleEvaluation {
+        onEvaluate(letters, question.targetTerm, selectedIndices)
     }
 
-    private var assembled: String {
-        selectedIndices.map { letters[$0] }.joined()
-    }
-
-    private var isFull: Bool {
-        !expectedChars.isEmpty && selectedIndices.count == expectedChars.count
+    private var slotCount: Int {
+        evaluation.expectedAnswer.count
     }
 
     var body: some View {
+        let currentEval = evaluation
         WordwayCard(
             cornerRadius: 24,
             padding: 18,
@@ -2414,8 +2457,8 @@ struct LetterScrambleArenaView: View {
                     Spacer()
                     WordwayIconButton(
                         glyph: .speaker,
-                        size: 42,
-                        cornerRadius: 21,
+                        size: 44,
+                        cornerRadius: 22,
                         faceColor: WordwayColors.heroPeachBg,
                         borderColor: WordwayColors.borderTonal,
                         lipColor: WordwayColors.blobPeach,
@@ -2429,10 +2472,12 @@ struct LetterScrambleArenaView: View {
                     WordwayPhotoVisual(photoUri: uri, label: question.targetSense, height: 110, cornerRadius: 16)
                 }
 
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 42), spacing: 8)], spacing: 8) {
-                    ForEach(expectedChars.indices, id: \.self) { slotIndex in
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 8)], spacing: 8) {
+                    ForEach(0..<slotCount, id: \.self) { slotIndex in
                         let pickedIdx = slotIndex < selectedIndices.count ? selectedIndices[slotIndex] : nil
-                        let charText = pickedIdx.map { letters[$0].uppercased() } ?? ""
+                        let charText = pickedIdx.flatMap { idx in
+                            idx < letters.count ? letters[idx].uppercased() : nil
+                        } ?? ""
                         let filled = pickedIdx != nil
                         Button {
                             if filled {
@@ -2442,7 +2487,7 @@ struct LetterScrambleArenaView: View {
                             Text(charText)
                                 .font(WordwayFonts.titleMedium)
                                 .foregroundColor(WordwayColors.actionOrangeInk)
-                                .frame(width: 42, height: 46)
+                                .frame(width: 44, height: 46)
                                 .background(filled ? WordwayColors.heroPeachBg : WordwayColors.canvasCream)
                                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 .overlay(
@@ -2462,7 +2507,7 @@ struct LetterScrambleArenaView: View {
                     ForEach(Array(letters.enumerated()), id: \.offset) { tileIdx, letter in
                         let used = selectedIndices.contains(tileIdx)
                         Button {
-                            if !used && selectedIndices.count < expectedChars.count {
+                            if !used && selectedIndices.count < slotCount {
                                 selectedIndices.append(tileIdx)
                             }
                         } label: {
@@ -2479,31 +2524,13 @@ struct LetterScrambleArenaView: View {
                                 .opacity(used ? 0.25 : 1.0)
                         }
                         .buttonStyle(.plain)
-                        .disabled(used || selectedIndices.count >= expectedChars.count)
+                        .disabled(used || selectedIndices.count >= slotCount)
                     }
                 }
 
                 HStack(spacing: 8) {
                     WordwayTonalChip(text: "Gợi ý 1 chữ", icon: .hint, unselectedBg: WordwayColors.sunGoldSoft) {
-                        var correctPrefix: [Int] = []
-                        for (pos, idx) in selectedIndices.enumerated() {
-                            if pos < expectedChars.count,
-                               letters[idx].caseInsensitiveCompare(expectedChars[pos]) == .orderedSame {
-                                correctPrefix.append(idx)
-                            } else {
-                                break
-                            }
-                        }
-                        let nextPos = correctPrefix.count
-                        if nextPos < expectedChars.count {
-                            let needed = expectedChars[nextPos]
-                            if let matchIdx = letters.indices.first(where: { i in
-                                !correctPrefix.contains(i) && letters[i].caseInsensitiveCompare(needed) == .orderedSame
-                            }) {
-                                correctPrefix.append(matchIdx)
-                            }
-                        }
-                        selectedIndices = correctPrefix
+                        selectedIndices = onPrefixHint(letters, question.targetTerm, selectedIndices)
                     }
                     WordwayTonalChip(text: "Xóa 1") {
                         if !selectedIndices.isEmpty {
@@ -2516,15 +2543,20 @@ struct LetterScrambleArenaView: View {
                 }
 
                 HStack(spacing: 10) {
-                    WordwayPrimaryButton(text: "Kiểm tra", icon: .check, tone: .success, compact: true, enabled: isFull) {
-                        let expectedJoined = expectedChars.joined()
-                        onAnswer(assembled.caseInsensitiveCompare(expectedJoined) == .orderedSame)
+                    WordwayPrimaryButton(
+                        text: "Kiểm tra",
+                        icon: .check,
+                        tone: .success,
+                        compact: true,
+                        enabled: currentEval.isComplete
+                    ) {
+                        onAnswer(currentEval.isCorrect)
                     }
                     WordwaySecondaryButton(text: "Bỏ qua", compact: true, action: onSkip)
                 }
             }
         }
-        .onChange(of: question.targetCardId) { _ in
+        .onChange(of: question.targetCardId) { _, _ in
             selectedIndices = []
         }
     }
@@ -2546,25 +2578,6 @@ struct PacksSettingsTabView: View {
             return text
         }
         return "Wordway sử dụng Gemma 4 (Apache 2.0), Google AI Edge LiteRT-LM (Apache 2.0), Kotlin Multiplatform, SQLDelight, SKIE, Nunito & Be Vietnam Pro (SIL OFL 1.1)."
-    }
-
-    private static func packPromptTitle(_ prompt: PackPrompt?) -> String {
-        guard let prompt else { return "" }
-        switch onEnum(of: prompt) {
-        case .wifiRequired:
-            return "Cần kết nối Wi-Fi"
-        case .insufficientStorage:
-            return "Không đủ bộ nhớ trống"
-        }
-    }
-
-    private static func packPromptMessage(_ prompt: PackPrompt) -> String {
-        switch onEnum(of: prompt) {
-        case .wifiRequired(let wifi):
-            return wifi.messageVi
-        case .insufficientStorage(let storage):
-            return storage.messageVi
-        }
     }
 
     var body: some View {
@@ -2674,7 +2687,8 @@ struct PacksSettingsTabView: View {
                                 isOn: Binding(
                                     get: { store.learnerState.learner.autoSave },
                                     set: { _ = store.core.learner.setAutoSave(enabled: $0) }
-                                )
+                                ),
+                                accessibilityLabelText: "Tự động lưu thẻ khi nhận diện rõ"
                             )
                         }
                         WordwayDivider()
@@ -2687,7 +2701,8 @@ struct PacksSettingsTabView: View {
                                 isOn: Binding(
                                     get: { store.learnerState.learner.batterySaver },
                                     set: { _ = store.core.learner.setBatterySaver(enabled: $0) }
-                                )
+                                ),
+                                accessibilityLabelText: "Tiết kiệm pin"
                             )
                         }
                         WordwayDivider()
@@ -2707,7 +2722,8 @@ struct PacksSettingsTabView: View {
                                             voiceForLanguage: nil
                                         )
                                     }
-                                )
+                                ),
+                                accessibilityLabelText: "Tự động đọc câu trả lời"
                             )
                         }
                     }
@@ -2749,6 +2765,14 @@ struct PacksSettingsTabView: View {
                                     .font(WordwayFonts.labelChip)
                                     .monospacedDigit()
                                     .foregroundColor(WordwayColors.inkSecondary)
+                                if !assessment.limitations.isEmpty {
+                                    let limitSummary = assessment.limitations
+                                        .map { WordwayDisplayLabels.shared.deviceLimitationVi(limitation: $0) }
+                                        .joined(separator: " · ")
+                                    Text(limitSummary)
+                                        .font(WordwayFonts.labelNav)
+                                        .foregroundColor(WordwayColors.actionOrangeInk)
+                                }
                             }
                             if let lastBench = store.learnerState.learner.lastBenchmark {
                                 let passed = lastBench.passedLatencyThreshold(
@@ -2768,8 +2792,11 @@ struct PacksSettingsTabView: View {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 8) {
                                         WordwayPillTag(text: "TTFT \(lastBench.ttftMs) ms", background: WordwayColors.canvasCream, foreground: WordwayColors.inkPrimary)
+                                            .monospacedDigit()
                                         WordwayPillTag(text: String(format: "Decode %.1f tok/s", lastBench.decodeTokensPerSec), background: WordwayColors.canvasCream, foreground: WordwayColors.inkPrimary)
+                                            .monospacedDigit()
                                         WordwayPillTag(text: "RAM ~\(lastBench.ramUsedMb) MB", background: WordwayColors.canvasCream, foreground: WordwayColors.inkSecondary)
+                                            .monospacedDigit()
                                     }
                                 }
                             }
@@ -2900,38 +2927,18 @@ struct PacksSettingsTabView: View {
                     onDismiss: { showCloudConsentDialog = false }
                 )
             }
-        }
-        .alert(
-            Self.packPromptTitle(store.modelPacksState.activePrompt),
-            isPresented: Binding(
-                get: { store.modelPacksState.activePrompt != nil },
-                set: { presented in
-                    if !presented && store.modelPacksState.activePrompt != nil {
-                        _ = store.core.modelPacks.resolvePrompt(choice: PackPromptChoice.dismiss)
-                    }
-                }
-            )
-        ) {
             if let prompt = store.modelPacksState.activePrompt {
-                switch onEnum(of: prompt) {
-                case .wifiRequired:
-                    Button("Tải bằng 4G/5G") {
+                WordwayPackPromptDialog(
+                    prompt: prompt,
+                    onAllowCellularAndRetry: {
                         _ = store.core.modelPacks.resolvePrompt(
                             choice: PackPromptChoice.allowCellularAndRetry
                         )
-                    }
-                    Button("Để sau", role: .cancel) {
+                    },
+                    onDismiss: {
                         _ = store.core.modelPacks.resolvePrompt(choice: PackPromptChoice.dismiss)
                     }
-                case .insufficientStorage:
-                    Button("Đã hiểu", role: .cancel) {
-                        _ = store.core.modelPacks.resolvePrompt(choice: PackPromptChoice.dismiss)
-                    }
-                }
-            }
-        } message: {
-            if let prompt = store.modelPacksState.activePrompt {
-                Text(Self.packPromptMessage(prompt))
+                )
             }
         }
     }
@@ -2940,49 +2947,11 @@ struct PacksSettingsTabView: View {
 private struct ModelPackSettingsSectionView: View {
     var store: WordwayStore
 
-    private func packTierVi(_ tier: ModelPackTier) -> String {
-        switch tier {
-        case .coreOffline: return "Gói lõi ngoại tuyến"
-        case .targetLanguage: return "Gói ngôn ngữ"
-        case .pronunciationPam: return "Gói chấm phát âm"
-        default: return "Gói học"
-        }
-    }
-
-    private func formatMb(_ bytes: Int64) -> String {
-        String(format: "%.1f", Double(max(0, bytes)) / (1024.0 * 1024.0))
-    }
-
-    private func formatSpeed(_ bytesPerSecond: Int64) -> String {
-        if bytesPerSecond <= 0 {
-            return "Đang kết nối..."
-        }
-        if bytesPerSecond >= 1024 * 1024 {
-            return String(format: "%.1f MB/s", Double(bytesPerSecond) / (1024.0 * 1024.0))
-        }
-        return String(format: "%.0f KB/s", Double(bytesPerSecond) / 1024.0)
-    }
-
-    private func formatEta(_ etaSeconds: KotlinLong?) -> String? {
-        guard let secs = etaSeconds?.int64Value, secs > 0 else { return nil }
-        if secs < 60 {
-            return "còn \(secs) giây"
-        }
-        if secs < 3600 {
-            let mins = secs / 60
-            let rem = secs % 60
-            return rem > 0 ? "còn \(mins) phút \(rem) giây" : "còn \(mins) phút"
-        }
-        let hrs = secs / 3600
-        let mins = (secs % 3600) / 60
-        return mins > 0 ? "còn \(hrs) giờ \(mins) phút" : "còn \(hrs) giờ"
-    }
-
     private func statusBadge(for stage: PackStage) -> (text: String, bg: Color, fg: Color) {
         switch onEnum(of: stage) {
         case .installed(let installed):
-            let sizeMb = installed.totalBytes / (1024 * 1024)
-            return ("Đã cài · \(sizeMb) MB", WordwayColors.actionGreenSoft, WordwayColors.pamGoodInk)
+            let sizeText = WordwayDisplayLabels.shared.formatBytesVi(bytes: installed.totalBytes)
+            return ("Đã cài · \(sizeText)", WordwayColors.actionGreenSoft, WordwayColors.pamGoodInk)
         case .verifying:
             return ("Đang xác minh", WordwayColors.surfaceTonal, WordwayColors.actionOrangeInk)
         case .downloading:
@@ -3065,7 +3034,8 @@ private struct ModelPackSettingsSectionView: View {
                         isOn: Binding(
                             get: { store.modelPacksState.allowCellularDownload },
                             set: { store.core.modelPacks.setAllowCellularDownload(allowed: $0) }
-                        )
+                        ),
+                        accessibilityLabelText: "Cho phép tải gói AI qua 4G/5G"
                     )
                 }
             }
@@ -3074,14 +3044,15 @@ private struct ModelPackSettingsSectionView: View {
 
             ForEach(store.modelPacksState.visibleV1Items, id: \.descriptor.id) { item in
                 let desc = item.descriptor
-                let sizeMb = desc.sizeBytes / (1024 * 1024)
+                let sizeLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: desc.sizeBytes)
+                let tierLabel = WordwayDisplayLabels.shared.modelPackTierVi(tier: desc.tier)
                 let badge = statusBadge(for: item.stage)
 
                 WordwayCard(cornerRadius: 20, padding: 16, showBottomLip: true) {
                     HStack(alignment: .center, spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(desc.displayName).font(WordwayFonts.titleSmall)
-                            Text("\(sizeMb) MB · \(packTierVi(desc.tier))")
+                            Text("\(sizeLabel) · \(tierLabel)")
                                 .font(WordwayFonts.labelNav)
                                 .monospacedDigit()
                                 .foregroundColor(WordwayColors.inkSecondary)
@@ -3116,17 +3087,19 @@ private struct ModelPackSettingsSectionView: View {
                         }
 
                     case .downloading(let dl):
-                        let etaSuffix = formatEta(dl.etaSeconds).map { " · \($0)" } ?? ""
+                        let etaRaw = WordwayDisplayLabels.shared.formatEtaVi(etaSeconds: dl.etaSeconds)
+                        let etaSuffix = etaRaw.isEmpty ? "" : " · còn \(etaRaw)"
+                        let downloadedLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.downloadedBytes)
+                        let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.totalBytes)
+                        let speedLabel = WordwayDisplayLabels.shared.formatTransferSpeedVi(bytesPerSecond: dl.speedBytesPerSec)
                         WordwayProgressBar(
                             progress: min(1.0, max(0.0, Double(item.progressFraction))),
                             fillColor: WordwayColors.brandTangerine
                         )
-                        Text(
-                            "\(item.percent)% · \(formatMb(dl.downloadedBytes)) / \(formatMb(dl.totalBytes)) MB · \(formatSpeed(dl.speedBytesPerSec))\(etaSuffix)"
-                        )
-                        .font(WordwayFonts.labelChip)
-                        .monospacedDigit()
-                        .foregroundColor(WordwayColors.inkSecondary)
+                        Text("\(item.percent)% · \(downloadedLabel) / \(totalLabel) · \(speedLabel)\(etaSuffix)")
+                            .font(WordwayFonts.labelChip)
+                            .monospacedDigit()
+                            .foregroundColor(WordwayColors.inkSecondary)
 
                         HStack(spacing: 10) {
                             WordwaySecondaryButton(text: "Tạm dừng", compact: true) {
@@ -3135,11 +3108,12 @@ private struct ModelPackSettingsSectionView: View {
                         }
 
                     case .verifying(let verifying):
+                        let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: verifying.totalBytes)
                         WordwayProgressBar(
                             progress: 1.0,
                             fillColor: WordwayColors.actionGreenPrimary
                         )
-                        Text("Đang kiểm tra tệp tải về (\(formatMb(verifying.totalBytes)) MB)...")
+                        Text("Đang kiểm tra tệp tải về (\(totalLabel))...")
                             .font(WordwayFonts.labelChip)
                             .monospacedDigit()
                             .foregroundColor(WordwayColors.pamGoodInk)
@@ -3151,11 +3125,13 @@ private struct ModelPackSettingsSectionView: View {
                         }
 
                     case .paused(let paused):
+                        let downloadedLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: paused.downloadedBytes)
+                        let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: paused.totalBytes)
                         WordwayProgressBar(
                             progress: min(1.0, max(0.0, Double(item.progressFraction))),
                             fillColor: WordwayColors.brandTangerine
                         )
-                        Text("\(item.percent)% · Đã lưu \(formatMb(paused.downloadedBytes)) / \(formatMb(paused.totalBytes)) MB")
+                        Text("\(item.percent)% · Đã lưu \(downloadedLabel) / \(totalLabel)")
                             .font(WordwayFonts.labelChip)
                             .monospacedDigit()
                             .foregroundColor(WordwayColors.inkSecondary)
