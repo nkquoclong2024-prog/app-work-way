@@ -143,12 +143,13 @@ internal class CardManager(
         }
 
         val collisions =
-            database.cardsQueries
-                .selectCardsByTrackAndCanonicalTerm(
-                    track_id = track.id,
-                    canonical_term = canonicalTerm,
-                ).executeAsList()
-                .map { hydrateCard(it) }
+            hydrateCards(
+                database.cardsQueries
+                    .selectCardsByTrackAndCanonicalTerm(
+                        track_id = track.id,
+                        canonical_term = canonicalTerm,
+                    ).executeAsList(),
+            )
 
         if (collisions.isNotEmpty()) {
             return CoreResult.Success(
@@ -675,18 +676,20 @@ internal class CardManager(
     fun dueReviewCards(activeTrackId: String?): List<Card> {
         val trackId = activeTrackId ?: return emptyList()
         val today = LocalDateCodec.localDateString(clock)
-        return database.cardsQueries
-            .selectDueCompleteCardsByTrack(trackId, today)
-            .executeAsList()
-            .map { hydrateCard(it) }
+        return hydrateCards(
+            database.cardsQueries
+                .selectDueCompleteCardsByTrack(trackId, today)
+                .executeAsList(),
+        )
     }
 
     fun reviewEligibleCards(activeTrackId: String?): List<Card> {
         val trackId = activeTrackId ?: return emptyList()
-        return database.cardsQueries
-            .selectCompleteCardsByTrack(trackId)
-            .executeAsList()
-            .map { hydrateCard(it) }
+        return hydrateCards(
+            database.cardsQueries
+                .selectCompleteCardsByTrack(trackId)
+                .executeAsList(),
+        )
     }
 
     fun minigameEligibleCards(activeTrackId: String?): List<Card> = reviewEligibleCards(activeTrackId)
@@ -702,7 +705,7 @@ internal class CardManager(
             } else {
                 database.cardsQueries.selectCompleteCardsByTrack(trackId).executeAsList()
             }
-        return rows.map { hydrateCard(it) }
+        return hydrateCards(rows)
     }
 
     private fun findCollidingCompleteCards(
@@ -711,14 +714,15 @@ internal class CardManager(
         canonicalTerm: String,
         partOfSpeech: PartOfSpeech,
     ): List<Card> =
-        database.cardsQueries
-            .selectCompleteCardsByTrackCanonicalAndPos(
-                track_id = trackId,
-                canonical_term = canonicalTerm,
-                part_of_speech = partOfSpeech.name,
-            ).executeAsList()
-            .filter { it.id != excludeCardId }
-            .map { hydrateCard(it) }
+        hydrateCards(
+            database.cardsQueries
+                .selectCompleteCardsByTrackCanonicalAndPos(
+                    track_id = trackId,
+                    canonical_term = canonicalTerm,
+                    part_of_speech = partOfSpeech.name,
+                ).executeAsList()
+                .filter { it.id != excludeCardId },
+        )
 
     internal fun mergeCardsTx(
         trackId: String,
@@ -827,13 +831,14 @@ internal class CardManager(
 
             DuplicateResolution.PromptOnSenseMismatch -> {
                 val existingMatches =
-                    database.cardsQueries
-                        .selectCompleteCardsByTrackCanonicalAndPos(
-                            track_id = trackId,
-                            canonical_term = canonicalTerm,
-                            part_of_speech = partOfSpeech.name,
-                        ).executeAsList()
-                        .map { hydrateCard(it) }
+                    hydrateCards(
+                        database.cardsQueries
+                            .selectCompleteCardsByTrackCanonicalAndPos(
+                                track_id = trackId,
+                                canonical_term = canonicalTerm,
+                                part_of_speech = partOfSpeech.name,
+                            ).executeAsList(),
+                    )
 
                 if (existingMatches.isEmpty()) {
                     val created =
@@ -955,23 +960,16 @@ internal class CardManager(
         filter: CollectionFilter,
     ): List<Card> {
         val trackId = activeTrackId ?: return emptyList()
-        return database.cardsQueries
-            .selectFilteredCardsByTrack(
-                trackId = trackId,
-                tripId = filter.tripId,
-                topicId = filter.topicId,
-                mastery = filter.mastery?.name,
-                completeness = filter.completeness?.name,
-            ).executeAsList()
-            .map { hydrateCard(it) }
-    }
-
-    fun savedCardCount(activeTrackId: String?): Int {
-        val trackId = activeTrackId ?: return 0
-        return database.cardsQueries
-            .countCardsByTrack(trackId)
-            .executeAsOne()
-            .toInt()
+        return hydrateCards(
+            database.cardsQueries
+                .selectFilteredCardsByTrack(
+                    trackId = trackId,
+                    tripId = filter.tripId,
+                    topicId = filter.topicId,
+                    mastery = filter.mastery?.name,
+                    completeness = filter.completeness?.name,
+                ).executeAsList(),
+        )
     }
 
     fun activeTrip(activeTrackId: String?): Trip? {
@@ -1261,51 +1259,77 @@ internal class CardManager(
 
     private fun decodeExample(raw: String?): CardExample? = raw?.let { exampleJson.decodeFromString<CardExample>(it) }
 
-    private fun hydrateCard(row: Cards): Card {
-        val topic =
-            row.topic_id?.let { topicId ->
-                database.topicsQueries
-                    .selectTopicById(topicId)
-                    .executeAsOneOrNull()
-                    ?.toDomain()
+    private fun hydrateCard(row: Cards): Card = hydrateCards(listOf(row)).single()
+
+    private fun hydrateCards(rows: List<Cards>): List<Card> {
+        if (rows.isEmpty()) return emptyList()
+
+        val topicIds = rows.mapNotNull { it.topic_id }.distinct()
+        val topicsById =
+            if (topicIds.isEmpty()) {
+                emptyMap()
+            } else {
+                buildMap(topicIds.size) {
+                    topicIds.chunked(SQL_IN_BATCH_SIZE).forEach { chunk ->
+                        database.topicsQueries
+                            .selectTopicsByIds(chunk)
+                            .executeAsList()
+                            .forEach { row -> put(row.id, row.toDomain()) }
+                    }
+                }
             }
-        val photos =
+
+        val cardIds = rows.map { it.id }
+        val photosByCardId = mutableMapOf<String, MutableList<CardPhoto>>()
+        cardIds.chunked(SQL_IN_BATCH_SIZE).forEach { chunk ->
             database.cardPhotosQueries
-                .selectPhotosByCardId(row.id)
+                .selectPhotosByCardIds(chunk)
                 .executeAsList()
-                .map { it.toDomain() }
-        return Card(
-            id = row.id,
-            trackId = row.track_id,
-            term = row.term,
-            canonicalTerm = row.canonical_term,
-            partOfSpeech = PartOfSpeech.valueOf(row.part_of_speech),
-            sense = row.sense,
-            phonetic = row.phonetic,
-            example = decodeExample(row.example),
-            topic = topic,
-            tripId = row.trip_id,
-            difficulty = row.difficulty?.let { Difficulty.valueOf(it) },
-            completeness = CardCompleteness.valueOf(row.completeness),
-            origin = CardOrigin.valueOf(row.origin),
-            isLearnerEdited = row.is_learner_edited != 0L,
-            sourceSender = row.source_sender,
-            schedule =
-                CardSchedule(
-                    stability = row.stability,
-                    difficultyFsrs = row.difficulty_fsrs,
-                    intervalDays = row.interval_days.toInt(),
-                    dueLocalDay = row.due_local_day,
-                    lastReviewLocalDay = row.last_review_local_day,
-                    lastIntervalAdvancedLocalDay = row.last_interval_advanced_local_day,
-                    totalRecalls = row.total_recalls.toInt(),
-                    hasNonPronunciationPass = row.has_non_pronunciation_pass != 0L,
-                    mastery = Mastery.valueOf(row.mastery),
-                ),
-            photos = photos,
-            createdAtUtcMs = row.created_at_utc_ms,
-            updatedAtUtcMs = row.updated_at_utc_ms,
-        )
+                .forEach { photoRow ->
+                    photosByCardId
+                        .getOrPut(photoRow.card_id) { mutableListOf() }
+                        .add(photoRow.toDomain())
+                }
+        }
+
+        return rows.map { row ->
+            Card(
+                id = row.id,
+                trackId = row.track_id,
+                term = row.term,
+                canonicalTerm = row.canonical_term,
+                partOfSpeech = PartOfSpeech.valueOf(row.part_of_speech),
+                sense = row.sense,
+                phonetic = row.phonetic,
+                example = decodeExample(row.example),
+                topic = row.topic_id?.let { topicsById[it] },
+                tripId = row.trip_id,
+                difficulty = row.difficulty?.let { Difficulty.valueOf(it) },
+                completeness = CardCompleteness.valueOf(row.completeness),
+                origin = CardOrigin.valueOf(row.origin),
+                isLearnerEdited = row.is_learner_edited != 0L,
+                sourceSender = row.source_sender,
+                schedule =
+                    CardSchedule(
+                        stability = row.stability,
+                        difficultyFsrs = row.difficulty_fsrs,
+                        intervalDays = row.interval_days.toInt(),
+                        dueLocalDay = row.due_local_day,
+                        lastReviewLocalDay = row.last_review_local_day,
+                        lastIntervalAdvancedLocalDay = row.last_interval_advanced_local_day,
+                        totalRecalls = row.total_recalls.toInt(),
+                        hasNonPronunciationPass = row.has_non_pronunciation_pass != 0L,
+                        mastery = Mastery.valueOf(row.mastery),
+                    ),
+                photos = photosByCardId[row.id].orEmpty(),
+                createdAtUtcMs = row.created_at_utc_ms,
+                updatedAtUtcMs = row.updated_at_utc_ms,
+            )
+        }
+    }
+
+    companion object {
+        private const val SQL_IN_BATCH_SIZE = 500
     }
 }
 

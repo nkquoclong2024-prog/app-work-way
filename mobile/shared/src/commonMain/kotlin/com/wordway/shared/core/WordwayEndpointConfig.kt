@@ -40,21 +40,7 @@ data class WordwayEndpointConfig(
             momentsBaseUrl: String?,
             appVersion: String? = null,
             attestationPlatform: String? = null,
-        ): WordwayEndpointConfig =
-            fromRaw(
-                cloudBaseUrl = cloudBaseUrl,
-                momentsBaseUrl = momentsBaseUrl,
-                appVersion = appVersion,
-                attestationPlatform = attestationPlatform,
-                modelPackBaseUrl = null,
-            )
-
-        fun fromRaw(
-            cloudBaseUrl: String?,
-            momentsBaseUrl: String?,
-            appVersion: String? = null,
-            attestationPlatform: String? = null,
-            modelPackBaseUrl: String?,
+            modelPackBaseUrl: String? = null,
         ): WordwayEndpointConfig =
             WordwayEndpointConfig(
                 cloudBaseUrl = normalizeCloudBaseUrl(cloudBaseUrl),

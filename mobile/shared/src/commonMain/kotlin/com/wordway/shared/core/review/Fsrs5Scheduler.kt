@@ -14,8 +14,7 @@ internal data class ScheduleTransition(
 )
 
 /**
- * Pure FSRS-5 spaced-repetition scheduler lifted verbatim from validated prototype
- * `prototype/fsrs-streak-sim` (`WordwayLearningModel`, Ticket #6).
+ * Pure FSRS-5 spaced-repetition scheduler (PRD F-40..F-42, AC-04.1).
  */
 internal object Fsrs5Scheduler {
     // Standard open FSRS-5 default 19 weights (w0..w18), desired retention = 0.9

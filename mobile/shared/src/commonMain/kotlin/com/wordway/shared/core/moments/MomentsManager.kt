@@ -6,6 +6,7 @@ import com.wordway.shared.contracts.Difficulty
 import com.wordway.shared.contracts.PartOfSpeech
 import com.wordway.shared.core.Clock
 import com.wordway.shared.core.CoreError
+import com.wordway.shared.core.CoreErrorFormatter
 import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.IdGenerator
 import com.wordway.shared.core.LanguageCode
@@ -40,7 +41,6 @@ internal class MomentsManager(
     private val activeTrack: () -> Track?,
     private val allTracks: () -> List<Track>,
     private val createTrackForLanguage: (TargetLanguage, Level) -> CoreResult<Track>,
-    private val refreshState: () -> Unit,
 ) {
     private var cachedDiscoverFeed: List<DiscoverMoment> = emptyList()
     private var latestDiscoverExhaustedNoticeVi: String? = null
@@ -95,12 +95,6 @@ internal class MomentsManager(
             .selectValidDirectInboxMoments(nowUtcMs = clock.utcMs)
             .executeAsList()
             .map { it.toDomain() }
-
-    /**
-     * Returns the latest valid Moment from a Circle friend for Android AppWidget / iOS WidgetKit (F-74, EC-39).
-     * Non-friends and blocked senders can NEVER surface here.
-     */
-    fun latestWidgetMoment(): WidgetMomentSnapshot? = widgetMomentFrom(cachedInboxMoments())
 
     fun widgetMomentFrom(inboxMoments: List<CachedMoment>): WidgetMomentSnapshot? {
         val latest = inboxMoments.firstOrNull() ?: return null
@@ -164,7 +158,6 @@ internal class MomentsManager(
                 )
         if (ageYears < MomentsAccountState.MINIMUM_AGE_YEARS) {
             lockDeviceUnder16()
-            refreshState()
             return CoreResult.Failure(CoreError.MomentsAgeGateLocked)
         }
         if (!ageAttested16Plus) {
@@ -190,13 +183,11 @@ internal class MomentsManager(
             is MomentsTransportResult.Failure -> {
                 if (res.failure is MomentsTransportFailure.AgeGateUnder16) {
                     lockDeviceUnder16()
-                    refreshState()
                 }
                 CoreResult.Failure(mapTransportFailure(res.failure))
             }
             is MomentsTransportResult.Success -> {
                 persistSession(res.value)
-                refreshState()
                 CoreResult.Success(currentAccountState())
             }
         }
@@ -219,7 +210,6 @@ internal class MomentsManager(
             is MomentsTransportResult.Failure -> CoreResult.Failure(mapTransportFailure(res.failure))
             is MomentsTransportResult.Success -> {
                 persistSession(res.value)
-                refreshState()
                 CoreResult.Success(currentAccountState())
             }
         }
@@ -260,7 +250,6 @@ internal class MomentsManager(
                 display_name = null,
                 auth_provider = null,
                 access_token = null,
-                refresh_token = null,
                 expires_at_utc_ms = null,
                 discover_enabled = 0L,
                 age_gate_blocked = 0L,
@@ -274,7 +263,6 @@ internal class MomentsManager(
         }
         cachedDiscoverFeed = emptyList()
         latestDiscoverExhaustedNoticeVi = null
-        refreshState()
     }
 
     suspend fun createFriendInvite(): CoreResult<FriendInvite> {
@@ -315,7 +303,6 @@ internal class MomentsManager(
                     display_name = friend.displayName,
                     created_at_utc_ms = friend.createdAtUtcMs,
                 )
-                refreshState()
                 CoreResult.Success(friend)
             }
         }
@@ -346,7 +333,6 @@ internal class MomentsManager(
                         )
                     }
                 }
-                refreshState()
                 CoreResult.Success(circleFriends())
             }
         }
@@ -370,7 +356,6 @@ internal class MomentsManager(
                     database.momentsQueries.deleteCircleFriendById(friendAccountId)
                     database.momentsQueries.deleteCachedMomentsBySender(friendAccountId)
                 }
-                refreshState()
                 CoreResult.Success(Unit)
             }
         }
@@ -438,8 +423,13 @@ internal class MomentsManager(
             )
 
         if (isOffline) {
-            val queued = enqueuePendingSend(cardId = card.id, payload = payload, photo = photo, error = "Offline")
-            refreshState()
+            val queued =
+                enqueuePendingSend(
+                    cardId = card.id,
+                    payload = payload,
+                    photo = photo,
+                    error = OFFLINE_PENDING_NOTICE_VI,
+                )
             return CoreResult.Success(SendMomentOutcome.QueuedOffline(queued))
         }
 
@@ -454,9 +444,8 @@ internal class MomentsManager(
                                 cardId = card.id,
                                 payload = payload,
                                 photo = photo,
-                                error = "Network unavailable",
+                                error = OFFLINE_PENDING_NOTICE_VI,
                             )
-                        refreshState()
                         return CoreResult.Success(SendMomentOutcome.QueuedOffline(queued))
                     }
                     return CoreResult.Failure(mapTransportFailure(uploadRes.failure))
@@ -472,9 +461,8 @@ internal class MomentsManager(
                             cardId = card.id,
                             payload = payload,
                             photo = photo,
-                            error = "Network unavailable",
+                            error = OFFLINE_PENDING_NOTICE_VI,
                         )
-                    refreshState()
                     return CoreResult.Success(SendMomentOutcome.QueuedOffline(queued))
                 }
                 return CoreResult.Failure(mapTransportFailure(putRes.failure))
@@ -483,7 +471,6 @@ internal class MomentsManager(
 
         return when (val createRes = net.createMoment(token, payload.copy(mediaKey = ticket.mediaKey))) {
             is MomentsTransportResult.Success -> {
-                refreshState()
                 CoreResult.Success(SendMomentOutcome.Sent(createRes.value))
             }
             is MomentsTransportResult.Failure -> {
@@ -493,9 +480,8 @@ internal class MomentsManager(
                             cardId = card.id,
                             payload = payload,
                             photo = photo,
-                            error = "Network unavailable",
+                            error = OFFLINE_PENDING_NOTICE_VI,
                         )
-                    refreshState()
                     return CoreResult.Success(SendMomentOutcome.QueuedOffline(queued))
                 }
                 CoreResult.Failure(mapTransportFailure(createRes.failure))
@@ -528,7 +514,7 @@ internal class MomentsManager(
                         failedCount += 1
                         database.momentsQueries.updatePendingMomentStatus(
                             status = PendingMomentStatus.FAILED.name,
-                            last_error = uploadRes.failure.toString(),
+                            last_error = CoreErrorFormatter.formatVi(mapTransportFailure(uploadRes.failure)),
                             updated_at_utc_ms = clock.utcMs,
                             id = item.id,
                         )
@@ -541,7 +527,7 @@ internal class MomentsManager(
                     failedCount += 1
                     database.momentsQueries.updatePendingMomentStatus(
                         status = PendingMomentStatus.FAILED.name,
-                        last_error = putRes.failure.toString(),
+                        last_error = CoreErrorFormatter.formatVi(mapTransportFailure(putRes.failure)),
                         updated_at_utc_ms = clock.utcMs,
                         id = item.id,
                     )
@@ -574,14 +560,13 @@ internal class MomentsManager(
                     failedCount += 1
                     database.momentsQueries.updatePendingMomentStatus(
                         status = PendingMomentStatus.FAILED.name,
-                        last_error = sendRes.failure.toString(),
+                        last_error = CoreErrorFormatter.formatVi(mapTransportFailure(sendRes.failure)),
                         updated_at_utc_ms = clock.utcMs,
                         id = item.id,
                     )
                 }
             }
         }
-        refreshState()
         return CoreResult.Success(
             DrainPendingMomentsResult(
                 sentCount = sentCount,
@@ -665,7 +650,6 @@ internal class MomentsManager(
                         )
                     }
                 }
-                refreshState()
                 CoreResult.Success(cachedInboxMoments())
             }
         }
@@ -721,10 +705,7 @@ internal class MomentsManager(
             }
         return when (val res = net.withdrawMoment(token, momentId)) {
             is MomentsTransportResult.Failure -> CoreResult.Failure(mapTransportFailure(res.failure))
-            is MomentsTransportResult.Success -> {
-                refreshState()
-                CoreResult.Success(Unit)
-            }
+            is MomentsTransportResult.Success -> CoreResult.Success(Unit)
         }
     }
 
@@ -810,17 +791,14 @@ internal class MomentsManager(
                         )
                     is SaveCardOutcome.Created -> {
                         markSavedAndNotifyServer(momentId)
-                        refreshState()
                         CoreResult.Success(SaveMomentOutcome.Saved(outcome.card, trackCreated))
                     }
                     is SaveCardOutcome.AutoMerged -> {
                         markSavedAndNotifyServer(momentId)
-                        refreshState()
                         CoreResult.Success(SaveMomentOutcome.Saved(outcome.card, trackCreated))
                     }
                     is SaveCardOutcome.MergedIntoExisting -> {
                         markSavedAndNotifyServer(momentId)
-                        refreshState()
                         CoreResult.Success(SaveMomentOutcome.Saved(outcome.card, trackCreated))
                     }
                 }
@@ -914,7 +892,6 @@ internal class MomentsManager(
             )
         }
 
-        refreshState()
         return CoreResult.Success(
             BlockSenderOutcome(
                 blockedAccountId = normalizedId,
@@ -972,7 +949,6 @@ internal class MomentsManager(
                         display_name = existing.display_name,
                         auth_provider = existing.auth_provider,
                         access_token = existing.access_token,
-                        refresh_token = existing.refresh_token,
                         expires_at_utc_ms = existing.expires_at_utc_ms,
                         discover_enabled = if (res.value) 1L else 0L,
                         age_gate_blocked = existing.age_gate_blocked,
@@ -984,7 +960,6 @@ internal class MomentsManager(
                     cachedDiscoverFeed = emptyList()
                     latestDiscoverExhaustedNoticeVi = null
                 }
-                refreshState()
                 CoreResult.Success(res.value)
             }
         }
@@ -1045,10 +1020,7 @@ internal class MomentsManager(
                 recipientAccountIds = emptyList(),
             )
         return when (val createRes = net.createMoment(accessToken, payload)) {
-            is MomentsTransportResult.Success -> {
-                refreshState()
-                CoreResult.Success(createRes.value)
-            }
+            is MomentsTransportResult.Success -> CoreResult.Success(createRes.value)
             is MomentsTransportResult.Failure -> CoreResult.Failure(mapTransportFailure(createRes.failure))
         }
     }
@@ -1116,7 +1088,6 @@ internal class MomentsManager(
                     }
                 cachedDiscoverFeed = ranked
                 latestDiscoverExhaustedNoticeVi = emptyNotice
-                refreshState()
                 CoreResult.Success(
                     DiscoverFeedState(
                         items = ranked,
@@ -1144,7 +1115,6 @@ internal class MomentsManager(
             latestDiscoverExhaustedNoticeVi =
                 "Bạn đã xem hết Moment $lang hiện có — hãy chụp học thêm bằng camera hoặc chuyển Lộ trình khác."
         }
-        refreshState()
     }
 
     /**
@@ -1261,7 +1231,6 @@ internal class MomentsManager(
             display_name = null,
             auth_provider = null,
             access_token = null,
-            refresh_token = null,
             expires_at_utc_ms = null,
             discover_enabled = 0L,
             age_gate_blocked = 1L,
@@ -1277,7 +1246,6 @@ internal class MomentsManager(
             display_name = session.displayName,
             auth_provider = session.authProvider.name,
             access_token = session.accessToken,
-            refresh_token = session.refreshToken,
             expires_at_utc_ms = session.expiresAtUtcMs,
             discover_enabled = if (session.discoverEnabled) 1L else 0L,
             age_gate_blocked = 0L,
@@ -1368,6 +1336,10 @@ internal class MomentsManager(
             is MomentsTransportFailure.ApiError ->
                 CoreError.MomentsRequestFailed(failure.code, failure.message)
         }
+
+    companion object {
+        private const val OFFLINE_PENDING_NOTICE_VI = "Chưa có kết nối mạng."
+    }
 }
 
 private fun Moments_account.toState(circleCount: Int): MomentsAccountState =

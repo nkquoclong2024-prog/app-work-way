@@ -179,11 +179,6 @@ class ModelPacksModule internal constructor(
 
     private fun descriptorFor(packId: String): ModelPackDescriptor? = catalogDescriptors.firstOrNull { it.id == packId }
 
-    fun installedFilePathFor(packId: String): String? {
-        val descriptor = descriptorFor(packId) ?: return null
-        return storagePort.installedFilePath(descriptor)
-    }
-
     // -----------------------------------------------------------------------
     // High-Level Learner-Intent API (ADR-0008)
     // -----------------------------------------------------------------------
@@ -245,13 +240,14 @@ class ModelPacksModule internal constructor(
                     "URL tải gói model không hợp lệ — chỉ hỗ trợ HTTP/HTTPS."
                 }
             val error = CoreError.InvalidModelPack(notice)
+            val diskPartBytes = storagePort.partFileSize(descriptor)
             dbLock.withLock {
                 modelPackManager.failModelPackDownload(packId, notice)
                 stateLock.withLock {
                     if (activeTransfers[packId]?.job?.isActive != true) {
                         liveTelemetryByPackId[packId] =
                             LiveTransferTelemetry(
-                                downloadedBytes = storagePort.partFileSize(descriptor),
+                                downloadedBytes = diskPartBytes,
                                 totalBytes = descriptor.sizeBytes,
                                 errorMessageVi = notice,
                             )
@@ -298,7 +294,7 @@ class ModelPacksModule internal constructor(
                     packId = packId,
                     displayName = descriptor.displayName,
                     remainingBytes = remainingBytes,
-                    messageVi = ModelPackHttpProtocol.formatCoreErrorVi(CoreError.WifiRequiredForModelPack(packId)),
+                    messageVi = CoreErrorFormatter.formatVi(CoreError.WifiRequiredForModelPack(packId)),
                 )
             stateLock.withLock { activePrompt = prompt }
             emitUiStateInMemory()
@@ -318,7 +314,7 @@ class ModelPacksModule internal constructor(
                     displayName = descriptor.displayName,
                     requiredBytes = remainingBytes,
                     availableBytes = freeBytes,
-                    messageVi = ModelPackHttpProtocol.formatCoreErrorVi(storageError),
+                    messageVi = CoreErrorFormatter.formatVi(storageError),
                 )
             stateLock.withLock { activePrompt = prompt }
             emitUiStateInMemory()
@@ -340,7 +336,7 @@ class ModelPacksModule internal constructor(
             }
         when (startResult) {
             is CoreResult.Failure -> {
-                val msg = ModelPackHttpProtocol.formatCoreErrorVi(startResult.error)
+                val msg = CoreErrorFormatter.formatVi(startResult.error)
                 return PackDownloadOutcome.Failed(startResult.error, msg)
             }
             is CoreResult.Success -> {
@@ -479,6 +475,10 @@ class ModelPacksModule internal constructor(
 
     fun removePack(packId: String): PackRemoveOutcome {
         val descriptor = descriptorFor(packId)
+        val persistedExists = _state.value.packs.any { it.id == packId }
+        if (descriptor == null && !persistedExists) {
+            return PackRemoveOutcome.Failed(CoreError.ModelPackNotFound(packId))
+        }
         val transferToCancel =
             stateLock.withLock {
                 removedPacks.add(packId)
@@ -552,11 +552,6 @@ class ModelPacksModule internal constructor(
         }
         return CorePackActivationOutcome.Activated(currentLearner())
     }
-
-    /**
-     * Alias preserving clean compatibility with callers invoking `selectActiveCorePack`.
-     */
-    fun selectActiveCorePack(packId: String): CorePackActivationOutcome = activateCorePack(packId)
 
     /**
      * Startup disk reconciliation:
@@ -772,76 +767,6 @@ class ModelPacksModule internal constructor(
         return when (result) {
             is CoreResult.Success -> ModelPackMutationOutcome.Succeeded(result.value)
             is CoreResult.Failure -> ModelPackMutationOutcome.Failed(result.error)
-        }
-    }
-
-    fun reconcileStorage(
-        installedPackIdsOnDisk: Set<String>,
-        partialBytesByPackId: Map<String, Long> = emptyMap(),
-    ) {
-        dbLock.withLock {
-            modelPackManager.reconcileModelPackStorage(
-                installedPackIdsOnDisk = installedPackIdsOnDisk,
-                partialBytesByPackId = partialBytesByPackId,
-            )
-        }
-    }
-
-    fun upsertPack(
-        id: String,
-        tier: ModelPackTier,
-        targetLanguage: TargetLanguage?,
-        version: String,
-        sizeBytes: Long,
-        downloadedBytes: Long,
-        checksumSha256: String,
-        status: ModelPackStatus,
-    ): ModelPackMutationOutcome {
-        val normalizedId = id.trim()
-        val normalizedVersion = version.trim()
-        if (normalizedId.isEmpty()) {
-            return ModelPackMutationOutcome.Failed(CoreError.InvalidModelPack("ModelPack id must not be blank"))
-        }
-        if (normalizedVersion.isEmpty()) {
-            return ModelPackMutationOutcome.Failed(CoreError.InvalidModelPack("ModelPack version must not be blank"))
-        }
-        if (sizeBytes < 0L || downloadedBytes < 0L || downloadedBytes > sizeBytes) {
-            return ModelPackMutationOutcome.Failed(
-                CoreError.InvalidModelPack("Invalid byte range: downloaded=$downloadedBytes, size=$sizeBytes"),
-            )
-        }
-        if (tier == ModelPackTier.TARGET_LANGUAGE && targetLanguage == null) {
-            return ModelPackMutationOutcome.Failed(
-                CoreError.InvalidModelPack("TARGET_LANGUAGE pack requires a targetLanguage"),
-            )
-        }
-
-        dbLock.withLock {
-            database.modelPacksQueries.upsertModelPack(
-                id = normalizedId,
-                learner_id = learnerId,
-                tier = tier.name,
-                target_language = targetLanguage?.isoCode,
-                version = normalizedVersion,
-                size_bytes = sizeBytes,
-                downloaded_bytes = downloadedBytes,
-                checksum_sha256 = checksumSha256,
-                status = status.name,
-                updated_at_utc_ms = clock.utcMs,
-            )
-            invalidator.invalidate(DomainChange.MODEL_PACKS_LIFECYCLE)
-        }
-        val saved = requireNotNull(_state.value.packs.firstOrNull { it.id == normalizedId })
-        return ModelPackMutationOutcome.Succeeded(saved)
-    }
-
-    fun deletePack(id: String) {
-        dbLock.withLock {
-            database.modelPacksQueries.deleteModelPackById(
-                id = id,
-                learner_id = learnerId,
-            )
-            invalidator.invalidate(DomainChange.MODEL_PACKS_LIFECYCLE)
         }
     }
 
@@ -1083,9 +1008,10 @@ class ModelPacksModule internal constructor(
                         ),
                 )
             }
-        } catch (_: CancellationException) {
+        } catch (cancelled: CancellationException) {
             handleStopOrRemoval(descriptor, transferToken)
-        } catch (ex: Exception) {
+            throw cancelled
+        } catch (_: Exception) {
             if (isShuttingDown() ||
                 !isCurrentToken(packId, transferToken) ||
                 isPaused(packId) ||
@@ -1094,7 +1020,7 @@ class ModelPacksModule internal constructor(
             ) {
                 handleStopOrRemoval(descriptor, transferToken)
             } else {
-                val reason = "Lỗi tải gói (${ex.message ?: "không xác định"}) — nhấn thử lại."
+                val reason = "Không thể tải gói AI lúc này — nhấn thử lại."
                 recordFailure(descriptor, reason, transferToken)
             }
         } finally {
@@ -1117,7 +1043,7 @@ class ModelPacksModule internal constructor(
                 return HopStepOutcome.Stopped
             }
             if (!ModelPackHttpProtocol.isHttpOrHttpsUrl(currentUrl)) {
-                return HopStepOutcome.Failed("URL tải xuống không hợp lệ ($currentUrl).")
+                return HopStepOutcome.Failed("URL tải xuống không hợp lệ.")
             }
 
             val request =
@@ -1159,7 +1085,7 @@ class ModelPacksModule internal constructor(
                                             parsed.start == 0L -> 0L
                                             else -> {
                                                 protocolErrorVi =
-                                                    "Máy chủ trả về Content-Range không khớp (${headers.contentRange})."
+                                                    "Máy chủ trả về dải dữ liệu tải tiếp không khớp — nhấn thử lại."
                                                 return@executeSingleHop false
                                             }
                                         }
@@ -1253,7 +1179,7 @@ class ModelPacksModule internal constructor(
                         return HopStepOutcome.Stopped
                     }
                     return HopStepOutcome.Failed(
-                        "Mất kết nối khi tải (${hopOutcome.message}) — nhấn tiếp tục tải.",
+                        "Mất kết nối khi tải — nhấn tiếp tục tải.",
                     )
                 }
                 is SingleHopOutcome.Completed -> {
@@ -1273,7 +1199,7 @@ class ModelPacksModule internal constructor(
                         val nextUrl =
                             ModelPackHttpProtocol.resolveRedirectUrl(currentUrl, location)
                                 ?: return HopStepOutcome.Failed(
-                                    "Chuyển hướng sang giao thức hoặc URL không hợp lệ ($location).",
+                                    "Chuyển hướng sang giao thức hoặc địa chỉ không hợp lệ.",
                                 )
                         currentUrl = nextUrl
                         continue
@@ -1355,13 +1281,17 @@ class ModelPacksModule internal constructor(
     ) {
         try {
             val metrics =
-                runCatching {
+                try {
                     runner.runBenchmark(
                         packId = packId,
                         installedFilePath = installedPath,
                         cancellation = cancellation,
                     )
-                }.getOrNull()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
 
             if (cancellation.isCancelled || isShuttingDown()) return
 
@@ -1392,11 +1322,12 @@ class ModelPacksModule internal constructor(
                 }
                 emitUiStateInMemory()
             }
-        } catch (_: CancellationException) {
+        } catch (cancelled: CancellationException) {
             if (updateUiState && !isShuttingDown()) {
                 stateLock.withLock { benchmarkUiState = BenchmarkUiState.Idle }
                 emitUiStateInMemory()
             }
+            throw cancelled
         } finally {
             stateLock.withLock {
                 if (activeBenchmarkCancellation === cancellation) {

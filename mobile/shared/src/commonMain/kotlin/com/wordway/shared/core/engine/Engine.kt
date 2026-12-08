@@ -14,8 +14,8 @@ typealias CardCandidateContract = com.wordway.shared.contracts.CardCandidate
 typealias PronunciationAssessmentContract = com.wordway.shared.contracts.PronunciationAssessment
 
 /**
- * Shared Engine seam consumed by WordwayCore and satisfied by future
- * LocalEngine (on-device LiteRT/MediaPipe) and CloudEngine (stateless /api/cloud/v1).
+ * Shared Engine seam consumed by WordwayCore and satisfied by
+ * [LocalEngine] (on-device LiteRT-LM Gemma 4) and [CloudEngine] (stateless `/api/cloud/v1`).
  */
 interface Engine {
     suspend fun submitAsk(request: EngineAskRequest): EngineAskResult

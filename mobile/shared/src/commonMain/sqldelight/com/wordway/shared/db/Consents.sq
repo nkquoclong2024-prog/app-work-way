@@ -41,13 +41,6 @@ FROM consents
 WHERE learner_id = ? AND consent_type = ?
 ORDER BY seq ASC;
 
-selectLatestConsentByType:
-SELECT *
-FROM consents
-WHERE learner_id = ? AND consent_type = ?
-ORDER BY seq DESC
-LIMIT 1;
-
 selectLatestConsentsByLearner:
 SELECT c.*
 FROM consents c

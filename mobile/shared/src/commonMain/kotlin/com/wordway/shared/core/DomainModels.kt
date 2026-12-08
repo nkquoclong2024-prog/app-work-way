@@ -292,9 +292,3 @@ internal sealed interface CoreResult<out T> {
         val error: CoreError,
     ) : CoreResult<Nothing>
 }
-
-internal fun <T> CoreResult<T>.getOrThrow(): T =
-    when (this) {
-        is CoreResult.Success -> value
-        is CoreResult.Failure -> throw IllegalStateException("CoreResult failed with error: $error")
-    }

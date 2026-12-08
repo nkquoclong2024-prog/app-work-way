@@ -21,6 +21,9 @@ import com.wordway.shared.core.cards.Topic
 import com.wordway.shared.core.cards.Trip
 import com.wordway.shared.core.engine.AskEngineCoordinator
 import com.wordway.shared.core.engine.EngineFailure
+import com.wordway.shared.core.minigame.ArcadeBlitzState
+import com.wordway.shared.core.minigame.ArcadeBlitzStepResult
+import com.wordway.shared.core.minigame.LetterScrambleEvaluation
 import com.wordway.shared.core.minigame.MinigameAnswerOutcome
 import com.wordway.shared.core.minigame.MinigameAvailability
 import com.wordway.shared.core.minigame.MinigameEngine
@@ -28,9 +31,11 @@ import com.wordway.shared.core.minigame.MinigameKind
 import com.wordway.shared.core.minigame.MinigamePreferences
 import com.wordway.shared.core.minigame.MinigameQuestion
 import com.wordway.shared.core.minigame.MinigameRound
+import com.wordway.shared.core.minigame.MinigameRules
 import com.wordway.shared.core.progress.DailyGoal
 import com.wordway.shared.core.progress.ProgressSnapshot
 import com.wordway.shared.core.progress.ProgressTracker
+import com.wordway.shared.core.progress.WindowRetentionMetric
 import com.wordway.shared.core.review.PronunciationAttemptRecord
 import com.wordway.shared.core.review.RecallRecord
 import com.wordway.shared.core.review.ReviewScheduler
@@ -459,7 +464,10 @@ class CardsModule internal constructor(
                 targetLanguage = track.targetLanguage,
             )
         if (outcome.matched && card.isEligibleForMinigame) {
-            recordRecall(cardId = card.id, source = RecallSource.MINIGAME, passed = true)
+            when (val recallResult = recordRecall(cardId = card.id, source = RecallSource.MINIGAME, passed = true)) {
+                is RecallMutationOutcome.Failed -> return WordCheckMutationOutcome.Failed(recallResult.error)
+                is RecallMutationOutcome.Recorded -> Unit
+            }
         }
         return WordCheckMutationOutcome.Evaluated(outcome)
     }
@@ -558,6 +566,12 @@ class CardsModule internal constructor(
         }
     }
 
+    fun currentLocalDateIso(): String = LocalDateCodec.localDateString(clock)
+
+    fun localDateIsoForUtcMs(utcMs: Long): String = LocalDateCodec.localDateString(utcMs, clock.tzOffsetMinutes)
+
+    fun localDateIsoOffsetDays(daysOffset: Int): String = LocalDateCodec.addDays(currentLocalDateIso(), daysOffset)
+
     fun dailyGoal(): DailyGoal = progressTracker.currentDailyGoal()
 
     fun updateDailyGoal(goal: DailyGoal): DailyGoal = progressTracker.updateDailyGoal(goal)
@@ -569,6 +583,14 @@ class CardsModule internal constructor(
             trackTrips = trips(),
             streak = currentStreak(),
             learningDays = learningDays(),
+        )
+
+    fun progressRetentionForWindow(windowDays: Int): WindowRetentionMetric =
+        progressTracker.computeWindowRetention(
+            activeTrack = activeTrack(),
+            trackCards = collection(),
+            learningDays = learningDays(),
+            windowDays = windowDays,
         )
 
     fun minigamePreferences(): MinigamePreferences = minigameEngine.currentPreferences()
@@ -621,6 +643,34 @@ class CardsModule internal constructor(
         question: MinigameQuestion,
         correct: Boolean,
     ): MinigameAnswerOutcome = minigameEngine.submitAnswer(question = question, correct = correct)
+
+    fun stepArcadeBlitz(
+        state: ArcadeBlitzState,
+        cardId: String,
+        correct: Boolean,
+    ): ArcadeBlitzStepResult = MinigameRules.stepArcadeBlitz(state = state, cardId = cardId, correct = correct)
+
+    fun letterScramblePrefixHint(
+        tiles: List<String>,
+        targetTerm: String,
+        selectedIndices: List<Int>,
+    ): List<Int> =
+        MinigameRules.letterScramblePrefixHint(
+            tiles = tiles,
+            targetTerm = targetTerm,
+            selectedIndices = selectedIndices,
+        )
+
+    fun evaluateLetterScramble(
+        tiles: List<String>,
+        targetTerm: String,
+        selectedIndices: List<Int>,
+    ): LetterScrambleEvaluation =
+        MinigameRules.evaluateLetterScramble(
+            tiles = tiles,
+            targetTerm = targetTerm,
+            selectedIndices = selectedIndices,
+        )
 
     fun recordArcadeBlitzScore(score: Int): ArcadeScoreOutcome {
         val track = activeTrack() ?: return ArcadeScoreOutcome.Failed(CoreError.NoActiveTrack)

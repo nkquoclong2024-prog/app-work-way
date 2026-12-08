@@ -8,8 +8,10 @@ import com.wordway.shared.core.cards.LocalDateCodec
 import com.wordway.shared.core.cards.Trip
 import com.wordway.shared.core.streak.LearningDay
 import com.wordway.shared.core.streak.StreakState
+import com.wordway.shared.db.Recalls
 import com.wordway.shared.db.WordwayDatabase
 import kotlinx.serialization.Serializable
+import kotlin.math.roundToInt
 
 @Serializable
 data class DailyGoal(
@@ -73,6 +75,19 @@ data class CefrEstimate(
 )
 
 @Serializable
+data class WindowRetentionMetric(
+    val windowDays: Int,
+    val startLocalDay: String,
+    val endLocalDay: String,
+    val totalRecalls: Int,
+    val passedRecalls: Int,
+    val reviewedCardCount: Int,
+    val cardsSavedCount: Int,
+    val activeLearningDays: Int,
+    val retentionPercent: Int,
+)
+
+@Serializable
 data class ProgressSnapshot(
     val savedCardsTotal: Int,
     val newCardsCount: Int,
@@ -93,7 +108,11 @@ data class ProgressSnapshot(
     val tripBreakdown: List<TripProgress>,
     val milestones: List<PersonalMilestone>,
     val cefrEstimate: CefrEstimate,
-)
+    val retentionWindows: List<WindowRetentionMetric> = emptyList(),
+) {
+    fun retentionForWindow(windowDays: Int): WindowRetentionMetric? =
+        retentionWindows.firstOrNull { it.windowDays == windowDays }
+}
 
 /**
  * Computes 100% offline Learning Progress analytics per Track (with cross-Track Streak)
@@ -241,6 +260,18 @@ internal class ProgressTracker(
             todaySavedCards >= dailyGoal.targetNewCardsPerDay ||
                 todayRecalls >= dailyGoal.targetRecallsPerDay
 
+        val retentionWindows =
+            DEFAULT_RETENTION_WINDOWS.map { days ->
+                buildWindowRetention(
+                    windowDays = days,
+                    today = today,
+                    todayEpochDay = todayEpochDay,
+                    recalls = recalls,
+                    trackCards = trackCards,
+                    learningDays = learningDays,
+                )
+            }
+
         return ProgressSnapshot(
             savedCardsTotal = trackCards.size,
             newCardsCount = newCount,
@@ -261,6 +292,72 @@ internal class ProgressTracker(
             tripBreakdown = tripBreakdown,
             milestones = milestones,
             cefrEstimate = estimateCefr(masteredCount),
+            retentionWindows = retentionWindows,
+        )
+    }
+
+    fun computeWindowRetention(
+        activeTrack: Track?,
+        trackCards: List<Card>,
+        learningDays: List<LearningDay>,
+        windowDays: Int,
+    ): WindowRetentionMetric {
+        val clamped = windowDays.coerceIn(1, 365)
+        val today = LocalDateCodec.localDateString(clock)
+        val todayEpochDay = LocalDateCodec.isoDateToEpochDay(today)
+        val recalls =
+            activeTrack
+                ?.let { track ->
+                    database.recallsQueries.selectRecallsByTrack(track.id).executeAsList()
+                }.orEmpty()
+        return buildWindowRetention(
+            windowDays = clamped,
+            today = today,
+            todayEpochDay = todayEpochDay,
+            recalls = recalls,
+            trackCards = trackCards,
+            learningDays = learningDays,
+        )
+    }
+
+    private fun buildWindowRetention(
+        windowDays: Int,
+        today: String,
+        todayEpochDay: Long,
+        recalls: List<Recalls>,
+        trackCards: List<Card>,
+        learningDays: List<LearningDay>,
+    ): WindowRetentionMetric {
+        val startDay = LocalDateCodec.epochDayToIsoDate(todayEpochDay - (windowDays - 1).toLong())
+        val windowRecalls = recalls.filter { it.recorded_local_day in startDay..today }
+        val totalRecalls = windowRecalls.size
+        val passedRecalls = windowRecalls.count { it.passed != 0L }
+        val reviewedCardCount = windowRecalls.map { it.card_id }.distinct().size
+        val cardsSavedCount =
+            trackCards.count { card ->
+                val savedDay = LocalDateCodec.localDateString(card.createdAtUtcMs, clock.tzOffsetMinutes)
+                savedDay in startDay..today
+            }
+        val activeLearningDays =
+            learningDays.count { ld ->
+                ld.localDay in startDay..today && ld.totalActivities > 0
+            }
+        val retentionPercent =
+            if (totalRecalls > 0) {
+                ((passedRecalls * 100.0) / totalRecalls.toDouble()).roundToInt().coerceIn(0, 100)
+            } else {
+                0
+            }
+        return WindowRetentionMetric(
+            windowDays = windowDays,
+            startLocalDay = startDay,
+            endLocalDay = today,
+            totalRecalls = totalRecalls,
+            passedRecalls = passedRecalls,
+            reviewedCardCount = reviewedCardCount,
+            cardsSavedCount = cardsSavedCount,
+            activeLearningDays = activeLearningDays,
+            retentionPercent = retentionPercent,
         )
     }
 
@@ -278,5 +375,9 @@ internal class ProgressTracker(
             masteredCount = masteredCount,
             disclaimerVi = "Ước lượng tham khảo dựa trên số thẻ đã thuộc, không phải kết quả thi CEFR.",
         )
+    }
+
+    companion object {
+        val DEFAULT_RETENTION_WINDOWS = listOf(7, 15, 30)
     }
 }

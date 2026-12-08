@@ -13,6 +13,7 @@ import com.wordway.shared.contracts.ResponseSegment
 import com.wordway.shared.contracts.WordAssessment
 import com.wordway.shared.core.ask.AskDirectSubmissionOutcome
 import com.wordway.shared.core.ask.DeleteQueuedAskOutcome
+import com.wordway.shared.core.ask.DrainQueuedAsksOutcome
 import com.wordway.shared.core.ask.PronunciationAssessOutcome
 import com.wordway.shared.core.ask.ScenarioSessionOutcome
 import com.wordway.shared.core.cards.SaveCardOutcome
@@ -126,66 +127,67 @@ class WordwayCloudHybridAndScenariosTest {
                 val clock = FakeClock(utcMs = 1_796_600_000_000L, tzOffsetMinutes = 420)
                 var attestationToken: String? = "play-integrity-valid-token-123456"
 
-                val transport =
-                    RecordingCloudTransport(
-                        onStreamAsk = { req, emitFrame ->
-                            val askId = requireNotNull(req.fields["ask_id"])
-                            val targetLang = TargetLanguage.fromIsoCode(requireNotNull(req.fields["target_language"]))
-                            val response =
-                                Response(
-                                    responseId = "cloud-resp-$askId",
-                                    askId = askId,
-                                    nativeLanguage = LanguageCode.VI,
-                                    targetLanguage = targetLang,
-                                    processingMode = ProcessingMode.CLOUD,
-                                    confidence = 0.95,
-                                    isLowConfidence = false,
-                                    modelVersion = "gemma4-cloud-v1",
-                                    segments =
-                                        listOf(
-                                            ResponseSegment(0, LanguageCode.VI, "Trong tiếng Nhật gọi là"),
-                                            ResponseSegment(1, LanguageCode.fromIsoCode(targetLang.isoCode), "お茶"),
-                                        ),
-                                )
-                            val candidate =
-                                CardCandidate(
-                                    term = "お茶",
-                                    canonicalTerm = "お茶",
-                                    partOfSpeech = PartOfSpeech.NOUN,
-                                    sense = "trà",
-                                    phonetic = "ocha",
-                                    example = CardExample(target = "お茶をください。", native = "Cho tôi xin trà."),
-                                    topic = "Dining",
-                                    difficulty = Difficulty.A1,
-                                    targetLanguage = targetLang,
-                                    nativeLanguage = LanguageCode.VI,
-                                    confidence = 0.95,
-                                )
-                            val rawSse =
-                                buildString {
-                                    append("event: response_segment\n")
-                                    append(
-                                        """data: {"ask_id":"$askId","response_id":"cloud-resp-$askId","seq":0,"lang":"vi","text":"Trong tiếng Nhật gọi là"}""",
-                                    )
-                                    append("\n\n")
-                                    append("event: response_segment\n")
-                                    append(
-                                        """data: {"ask_id":"$askId","response_id":"cloud-resp-$askId","seq":1,"lang":"${targetLang.isoCode}","text":"お茶"}""",
-                                    )
-                                    append("\n\n")
-                                    append("event: response_complete\n")
-                                    append("data: ${ContractCodec.encodeResponse(response)}\n\n")
-                                    append("event: card_candidates\n")
-                                    append(
-                                        """data: {"ask_id":"$askId","response_id":"cloud-resp-$askId","candidates":[${ContractCodec.encodeCardCandidate(
-                                            candidate,
-                                        )}]}""",
-                                    )
-                                    append("\n\n")
-                                }
-                            CloudSseParser.parseRawSse(rawSse).forEach { emitFrame(it) }
-                        },
-                    )
+                val healthySseHandler: suspend (CloudHttpRequest, suspend (CloudSseFrame) -> Unit) -> Unit = {
+                    req,
+                    emitFrame,
+                    ->
+                    val askId = requireNotNull(req.fields["ask_id"])
+                    val targetLang = TargetLanguage.fromIsoCode(requireNotNull(req.fields["target_language"]))
+                    val response =
+                        Response(
+                            responseId = "cloud-resp-$askId",
+                            askId = askId,
+                            nativeLanguage = LanguageCode.VI,
+                            targetLanguage = targetLang,
+                            processingMode = ProcessingMode.CLOUD,
+                            confidence = 0.95,
+                            isLowConfidence = false,
+                            modelVersion = "gemma4-cloud-v1",
+                            segments =
+                                listOf(
+                                    ResponseSegment(0, LanguageCode.VI, "Trong tiếng Nhật gọi là"),
+                                    ResponseSegment(1, LanguageCode.fromIsoCode(targetLang.isoCode), "お茶"),
+                                ),
+                        )
+                    val candidate =
+                        CardCandidate(
+                            term = "お茶",
+                            canonicalTerm = "お茶",
+                            partOfSpeech = PartOfSpeech.NOUN,
+                            sense = "trà",
+                            phonetic = "ocha",
+                            example = CardExample(target = "お茶をください。", native = "Cho tôi xin trà."),
+                            topic = "Dining",
+                            difficulty = Difficulty.A1,
+                            targetLanguage = targetLang,
+                            nativeLanguage = LanguageCode.VI,
+                            confidence = 0.95,
+                        )
+                    val rawSse =
+                        buildString {
+                            append("event: response_segment\n")
+                            append(
+                                """data: {"ask_id":"$askId","response_id":"cloud-resp-$askId","seq":0,"lang":"vi","text":"Trong tiếng Nhật gọi là"}""",
+                            )
+                            append("\n\n")
+                            append("event: response_segment\n")
+                            append(
+                                """data: {"ask_id":"$askId","response_id":"cloud-resp-$askId","seq":1,"lang":"${targetLang.isoCode}","text":"お茶"}""",
+                            )
+                            append("\n\n")
+                            append("event: response_complete\n")
+                            append("data: ${ContractCodec.encodeResponse(response)}\n\n")
+                            append("event: card_candidates\n")
+                            append(
+                                """data: {"ask_id":"$askId","response_id":"cloud-resp-$askId","candidates":[${ContractCodec.encodeCardCandidate(
+                                    candidate,
+                                )}]}""",
+                            )
+                            append("\n\n")
+                        }
+                    CloudSseParser.parseRawSse(rawSse).forEach { emitFrame(it) }
+                }
+                val transport = RecordingCloudTransport(onStreamAsk = healthySseHandler)
 
                 val cloudEngine =
                     CloudEngine(
@@ -285,7 +287,7 @@ class WordwayCloudHybridAndScenariosTest {
                 )
                 assertNull(transport.askRequests.last().photoUri)
 
-                // 4. EC-23 (426 Upgrade Required) & EC-25 (429 Quota) & Attestation failure (403) map cleanly.
+                // 4. EC-23 (426 Upgrade Required), EC-25 (429 Quota) & Attestation failure (403) map cleanly.
                 transport.onStreamAsk = { _, emitFrame ->
                     emitFrame(
                         CloudSseFrame.HttpError(
@@ -302,6 +304,39 @@ class WordwayCloudHybridAndScenariosTest {
                     )
                 val unsupported = assertIs<EngineFailure.ApiVersionUnsupported>(upgradeErr.failure)
                 assertEquals("1.2.0", unsupported.minSupportedAppVersion)
+
+                transport.onStreamAsk = { _, emitFrame ->
+                    emitFrame(
+                        CloudSseFrame.HttpError(
+                            429,
+                            """{"code":"QUOTA_EXCEEDED","message":"Daily limit reached","retry_after_seconds":3600}""",
+                        ),
+                    )
+                }
+                val quotaErr =
+                    assertIs<CoreError.EngineRequestFailed>(
+                        assertIs<AskDirectSubmissionOutcome.Failed>(
+                            core.ask.submitDirectAsk(questionText = "Over quota"),
+                        ).error,
+                    )
+                val quotaFailure = assertIs<EngineFailure.QuotaExceeded>(quotaErr.failure)
+                assertEquals(3600, quotaFailure.retryAfterSeconds)
+
+                transport.onStreamAsk = { _, emitFrame ->
+                    emitFrame(
+                        CloudSseFrame.HttpError(
+                            403,
+                            """{"code":"ATTESTATION_INVALID","message":"Device integrity failed"}""",
+                        ),
+                    )
+                }
+                val forbiddenErr =
+                    assertIs<CoreError.EngineRequestFailed>(
+                        assertIs<AskDirectSubmissionOutcome.Failed>(
+                            core.ask.submitDirectAsk(questionText = "Invalid attest"),
+                        ).error,
+                    )
+                assertIs<EngineFailure.AttestationFailed>(forbiddenErr.failure)
 
                 // 5. Missing attestation token fails before hitting transport (ADR-0003).
                 val countBeforeMissingAttest = transport.askRequests.size
@@ -325,15 +360,29 @@ class WordwayCloudHybridAndScenariosTest {
                         ),
                     )
                 }
-                val queued =
+                val queuedForDrain =
                     assertIs<AskSubmissionOutcome.Queued>(
                         assertIs<AskDirectSubmissionOutcome.Succeeded>(
                             core.ask.submitDirectAsk(questionText = "Queued during outage"),
                         ).outcome,
                     )
+                val queuedForDelete =
+                    assertIs<AskSubmissionOutcome.Queued>(
+                        assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                            core.ask.submitDirectAsk(questionText = "Queued to delete"),
+                        ).outcome,
+                    )
+                assertEquals(2, core.ask.state.value.queuedAskCount)
+                assertIs<DeleteQueuedAskOutcome.Deleted>(core.ask.deleteQueuedAsk(queuedForDelete.queuedAsk.id))
                 assertEquals(1, core.ask.state.value.queuedAskCount)
-                assertIs<DeleteQueuedAskOutcome.Deleted>(core.ask.deleteQueuedAsk(queued.queuedAsk.id))
+
+                // Restore healthy Cloud backend and drain remaining queued ask to completion!
+                transport.onStreamAsk = healthySseHandler
+                val drained = assertIs<DrainQueuedAsksOutcome.Drained>(core.ask.drainQueuedAsks())
+                assertEquals(1, drained.completedCount)
+                assertEquals(0, drained.remainingQueuedCount)
                 assertEquals(0, core.ask.state.value.queuedAskCount)
+                assertNotNull(core.ask.responseForAsk(queuedForDrain.queuedAsk.id))
 
                 // Cloud PAM endpoint succeeds with valid attestation.
                 val pam =

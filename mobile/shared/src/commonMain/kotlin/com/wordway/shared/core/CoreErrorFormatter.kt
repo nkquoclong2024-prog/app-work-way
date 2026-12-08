@@ -3,7 +3,7 @@ package com.wordway.shared.core
 import com.wordway.shared.core.engine.EngineFailure
 
 /**
- * Exhaustive user-facing Vietnamese error formatter shared across Android & iOS.
+ * Exhaustive learner-facing Vietnamese error formatter shared across Android & iOS.
  * Ensures raw Kotlin class names, stack traces, and internal English validation strings never leak.
  */
 object CoreErrorFormatter {

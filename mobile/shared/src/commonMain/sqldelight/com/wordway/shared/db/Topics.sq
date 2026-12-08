@@ -21,6 +21,11 @@ SELECT *
 FROM topics
 WHERE id = ?;
 
+selectTopicsByIds:
+SELECT *
+FROM topics
+WHERE id IN ?;
+
 selectTopicByNormalizedName:
 SELECT *
 FROM topics

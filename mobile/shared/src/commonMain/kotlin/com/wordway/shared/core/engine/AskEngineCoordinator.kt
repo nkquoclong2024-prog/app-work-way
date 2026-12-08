@@ -9,6 +9,7 @@ import com.wordway.shared.core.IdGenerator
 import com.wordway.shared.core.Learner
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.Track
+import com.wordway.shared.core.ask.SessionLock
 import com.wordway.shared.core.cards.AutoSaveOutcome
 import com.wordway.shared.db.Asks
 import com.wordway.shared.db.Responses
@@ -45,6 +46,7 @@ internal class AskEngineCoordinator(
     private val refreshState: () -> Unit,
 ) {
     private val drainMutex = Mutex()
+    private val inFlightLock = SessionLock()
     private val inFlightRequests = mutableMapOf<String, InFlightRequestHandle>()
 
     internal enum class InFlightRequestKind {
@@ -293,7 +295,11 @@ internal class AskEngineCoordinator(
                             scenarioId = prepared.scenarioId,
                         )
                 ) {
-                    is CoreResult.Success -> send(AskStreamEvent.Queued(queued.value as AskSubmissionOutcome.Queued))
+                    is CoreResult.Success ->
+                        when (val outcome = queued.value) {
+                            is AskSubmissionOutcome.Queued -> send(AskStreamEvent.Queued(outcome))
+                            is AskSubmissionOutcome.Completed -> send(AskStreamEvent.Completed(outcome))
+                        }
                     is CoreResult.Failure -> send(AskStreamEvent.Failed(queued.error))
                 }
                 return@channelFlow
@@ -416,9 +422,13 @@ internal class AskEngineCoordinator(
                     processingMode = processingMode,
                     engineJob = streamJob,
                 )
-            inFlightRequests[askId] = handle
+            inFlightLock.withLock {
+                inFlightRequests[askId] = handle
+            }
             if (processingMode == ProcessingMode.CLOUD && !hasActiveConsent(ConsentType.CLOUD_PROCESSING)) {
-                inFlightRequests.remove(askId)
+                inFlightLock.withLock {
+                    inFlightRequests.remove(askId)
+                }
                 streamJob.cancel()
                 database.asksQueries.updateAskStatus(
                     status = AskStatus.CANCELLED.name,
@@ -471,50 +481,59 @@ internal class AskEngineCoordinator(
                             refreshState()
                         }
                     }
-                    streamFailure != null -> {
-                        when (
-                            val handled =
-                                handleAskEngineFailure(
-                                    askId = askId,
-                                    createdAtUtcMs = createdAt,
-                                    processingMode = processingMode,
-                                    failure = streamFailure!!,
-                                )
-                        ) {
-                            is CoreResult.Success ->
-                                send(
-                                    AskStreamEvent.Queued(handled.value as AskSubmissionOutcome.Queued),
-                                )
-                            is CoreResult.Failure -> send(AskStreamEvent.Failed(handled.error))
-                        }
-                    }
-                    completedResponse != null -> {
-                        val effectiveAutoSavePhoto = autoSavePhotoUriProvider?.invoke() ?: prepared.photoUri
-                        val outcome =
-                            completeAskWithAutoSave(
-                                askId = askId,
-                                track = prepared.track,
-                                scenarioId = prepared.scenarioId,
-                                photoUri = effectiveAutoSavePhoto,
-                                response = completedResponse!!,
-                                cardCandidates = receivedCandidates,
-                            )
-                        send(AskStreamEvent.Completed(outcome))
-                    }
                     else -> {
-                        database.asksQueries.updateAskStatus(
-                            status = AskStatus.FAILED.name,
-                            updated_at_utc_ms = clock.utcMs,
-                            id = askId,
-                        )
-                        refreshState()
-                        send(
-                            AskStreamEvent.Failed(
-                                CoreError.EngineRequestFailed(
-                                    EngineFailure.InvalidRequest("Engine stream ended without a completed Response"),
-                                ),
-                            ),
-                        )
+                        val failure = streamFailure
+                        val finalResponse = completedResponse
+                        when {
+                            failure != null -> {
+                                when (
+                                    val handled =
+                                        handleAskEngineFailure(
+                                            askId = askId,
+                                            createdAtUtcMs = createdAt,
+                                            processingMode = processingMode,
+                                            failure = failure,
+                                        )
+                                ) {
+                                    is CoreResult.Success ->
+                                        when (val outcome = handled.value) {
+                                            is AskSubmissionOutcome.Queued -> send(AskStreamEvent.Queued(outcome))
+                                            is AskSubmissionOutcome.Completed -> send(AskStreamEvent.Completed(outcome))
+                                        }
+                                    is CoreResult.Failure -> send(AskStreamEvent.Failed(handled.error))
+                                }
+                            }
+                            finalResponse != null -> {
+                                val effectiveAutoSavePhoto = autoSavePhotoUriProvider?.invoke() ?: prepared.photoUri
+                                val outcome =
+                                    completeAskWithAutoSave(
+                                        askId = askId,
+                                        track = prepared.track,
+                                        scenarioId = prepared.scenarioId,
+                                        photoUri = effectiveAutoSavePhoto,
+                                        response = finalResponse,
+                                        cardCandidates = receivedCandidates,
+                                    )
+                                send(AskStreamEvent.Completed(outcome))
+                            }
+                            else -> {
+                                database.asksQueries.updateAskStatus(
+                                    status = AskStatus.FAILED.name,
+                                    updated_at_utc_ms = clock.utcMs,
+                                    id = askId,
+                                )
+                                refreshState()
+                                send(
+                                    AskStreamEvent.Failed(
+                                        CoreError.EngineRequestFailed(
+                                            EngineFailure.InvalidRequest(
+                                                "Engine stream ended without a completed Response",
+                                            ),
+                                        ),
+                                    ),
+                                )
+                            }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -529,7 +548,9 @@ internal class AskEngineCoordinator(
                 }
                 throw e
             } finally {
-                inFlightRequests.remove(askId)
+                inFlightLock.withLock {
+                    inFlightRequests.remove(askId)
+                }
             }
         }
 
@@ -870,7 +891,7 @@ internal class AskEngineCoordinator(
                 .executeAsOneOrNull()
                 ?: return CoreResult.Failure(CoreError.AskNotFound(askId))
 
-        val handle = inFlightRequests[askId]
+        val handle = inFlightLock.withLock { inFlightRequests[askId] }
         if (handle != null && handle.kind == InFlightRequestKind.ASK) {
             handle.cancelledExplicitly.complete(Unit)
             handle.engineJob.cancel()
@@ -907,9 +928,11 @@ internal class AskEngineCoordinator(
 
     fun cancelInFlightCloudHandlesSync(): List<InFlightRequestHandle> {
         val cloudHandles =
-            inFlightRequests.values
-                .filter { handle -> handle.processingMode == ProcessingMode.CLOUD }
-                .toList()
+            inFlightLock.withLock {
+                inFlightRequests.values
+                    .filter { handle -> handle.processingMode == ProcessingMode.CLOUD }
+                    .toList()
+            }
         cloudHandles.forEach { handle ->
             handle.cancelledByConsent.complete(Unit)
             handle.engineJob.cancel()
@@ -1069,9 +1092,13 @@ internal class AskEngineCoordinator(
                     processingMode = processingMode,
                     engineJob = deferred,
                 )
-            inFlightRequests[requestId] = handle
+            inFlightLock.withLock {
+                inFlightRequests[requestId] = handle
+            }
             if (processingMode == ProcessingMode.CLOUD && !hasActiveConsent(ConsentType.CLOUD_PROCESSING)) {
-                inFlightRequests.remove(requestId)
+                inFlightLock.withLock {
+                    inFlightRequests.remove(requestId)
+                }
                 deferred.cancel()
                 return@coroutineScope DispatchOutcome.CancelledByConsentWithdrawal
             }
@@ -1115,7 +1142,9 @@ internal class AskEngineCoordinator(
                     }
                 }
             } finally {
-                inFlightRequests.remove(requestId)
+                inFlightLock.withLock {
+                    inFlightRequests.remove(requestId)
+                }
             }
         }
 

@@ -6,7 +6,6 @@ import com.wordway.shared.core.cards.EditCardOutcome
 import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.core.cards.Topic
 import com.wordway.shared.core.cards.Trip
-import com.wordway.shared.core.minigame.MinigameAnswerOutcome
 import com.wordway.shared.core.moments.BlockSenderOutcome
 import com.wordway.shared.core.moments.CachedMoment
 import com.wordway.shared.core.moments.CircleFriend
@@ -185,17 +184,6 @@ sealed interface TripMutationOutcome {
     ) : TripMutationOutcome
 }
 
-sealed interface ActiveTripOutcome {
-    data class Updated(
-        val activeTrip: Trip?,
-    ) : ActiveTripOutcome
-
-    data class Failed(
-        val error: CoreError,
-        val messageVi: String = CoreErrorFormatter.formatVi(error),
-    ) : ActiveTripOutcome
-}
-
 sealed interface TopicMutationOutcome {
     data class Succeeded(
         val topic: Topic,
@@ -205,17 +193,6 @@ sealed interface TopicMutationOutcome {
         val error: CoreError,
         val messageVi: String = CoreErrorFormatter.formatVi(error),
     ) : TopicMutationOutcome
-}
-
-sealed interface TopicDeleteOutcome {
-    data class Deleted(
-        val topicId: String,
-    ) : TopicDeleteOutcome
-
-    data class Failed(
-        val error: CoreError,
-        val messageVi: String = CoreErrorFormatter.formatVi(error),
-    ) : TopicDeleteOutcome
 }
 
 sealed interface RecallMutationOutcome {
@@ -260,17 +237,6 @@ sealed interface PronunciationEvaluationOutcome {
         val error: CoreError,
         val messageVi: String = CoreErrorFormatter.formatVi(error),
     ) : PronunciationEvaluationOutcome
-}
-
-sealed interface MinigameAnswerResult {
-    data class Answered(
-        val outcome: MinigameAnswerOutcome,
-    ) : MinigameAnswerResult
-
-    data class Failed(
-        val error: CoreError,
-        val messageVi: String = CoreErrorFormatter.formatVi(error),
-    ) : MinigameAnswerResult
 }
 
 sealed interface ArcadeScoreOutcome {

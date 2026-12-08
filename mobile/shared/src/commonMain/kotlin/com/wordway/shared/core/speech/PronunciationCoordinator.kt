@@ -22,6 +22,8 @@ data class WordCheckOutcome(
 
 object WordCheckEvaluator {
     private val PUNCTUATION_REGEX = Regex("""[^\p{L}\p{N}\s]""")
+    private val FRENCH_PRESERVE_APOSTROPHE_REGEX = Regex("""[^\p{L}\p{N}\s'’]""")
+    private val WHITESPACE_REGEX = Regex("""\s+""")
 
     fun evaluate(
         expectedTerm: String,
@@ -31,12 +33,19 @@ object WordCheckEvaluator {
         val expectedClean = clean(expectedTerm, targetLanguage)
         val spokenClean = clean(spokenTranscript, targetLanguage)
         val matched =
-            expectedClean.isNotEmpty() &&
-                (
-                    spokenClean == expectedClean ||
-                        spokenClean.split(' ').contains(expectedClean) ||
-                        (expectedClean.contains(' ') && spokenClean.contains(expectedClean))
-                )
+            if (targetLanguage == TargetLanguage.JA || targetLanguage == TargetLanguage.ZH) {
+                val expectedCompact = expectedClean.replace(" ", "")
+                val spokenCompact = spokenClean.replace(" ", "")
+                expectedCompact.isNotEmpty() &&
+                    (spokenCompact == expectedCompact || spokenCompact.contains(expectedCompact))
+            } else {
+                expectedClean.isNotEmpty() &&
+                    (
+                        spokenClean == expectedClean ||
+                            spokenClean.split(' ').contains(expectedClean) ||
+                            (expectedClean.contains(' ') && spokenClean.contains(expectedClean))
+                    )
+            }
         return WordCheckOutcome(
             matched = matched,
             normalizedExpected = expectedClean,
@@ -48,6 +57,14 @@ object WordCheckEvaluator {
         raw: String,
         targetLanguage: TargetLanguage,
     ): String {
+        if (targetLanguage == TargetLanguage.FR) {
+            val withApostrophes = raw.replace(FRENCH_PRESERVE_APOSTROPHE_REGEX, " ")
+            val normalized = TermNormalizer.normalizeCanonicalTerm(withApostrophes, targetLanguage)
+            return normalized
+                .replace(PUNCTUATION_REGEX, " ")
+                .trim()
+                .replace(WHITESPACE_REGEX, " ")
+        }
         val withoutPunctuation = raw.replace(PUNCTUATION_REGEX, " ")
         return TermNormalizer.normalizeCanonicalTerm(withoutPunctuation, targetLanguage)
     }

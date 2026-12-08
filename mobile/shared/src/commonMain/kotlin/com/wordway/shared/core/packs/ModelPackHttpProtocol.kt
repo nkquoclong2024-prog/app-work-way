@@ -1,6 +1,5 @@
 package com.wordway.shared.core.packs
 
-import com.wordway.shared.core.CoreError
 import kotlin.math.roundToInt
 
 internal data class ParsedContentRange(
@@ -187,22 +186,6 @@ internal object ModelPackHttpProtocol {
         val total = if (totalPart == "*") null else totalPart.toLongOrNull()
         return ParsedContentRange(start = start, end = end, total = total)
     }
-
-    fun formatCoreErrorVi(error: CoreError): String =
-        when (error) {
-            is CoreError.WifiRequiredForModelPack ->
-                "Cần kết nối Wi-Fi để tải gói model (hoặc bật tùy chọn cho phép tải qua 4G/5G)."
-            is CoreError.InsufficientStorageForModelPack -> {
-                val neededMb = formatOneDecimal(error.requiredBytes.toDouble() / (1024.0 * 1024.0))
-                "Bộ nhớ trống không đủ để tải gói model (cần thêm $neededMb MB)."
-            }
-            is CoreError.ModelPackChecksumMismatch ->
-                "Tệp tải về bị lỗi kiểm tra SHA-256 — nhấn thử lại."
-            is CoreError.ModelPackNotFound ->
-                "Không tìm thấy gói AI '${error.packId}'."
-            is CoreError.InvalidModelPack -> error.reason
-            else -> "Không thể thực hiện thao tác trên gói AI."
-        }
 
     fun formatBenchmarkSummaryVi(
         metrics: OfflineBenchmarkMetrics,

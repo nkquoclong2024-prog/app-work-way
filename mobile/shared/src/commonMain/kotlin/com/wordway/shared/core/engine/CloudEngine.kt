@@ -3,7 +3,7 @@ package com.wordway.shared.core.engine
 import com.wordway.shared.contracts.ContractCodec
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.ProcessingMode
-import kotlinx.coroutines.CancellationException
+import com.wordway.shared.core.ask.SessionLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.SerialName
@@ -11,6 +11,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 
 /**
  * Provides mandatory platform App Attestation token (Android Play Integrity / iOS App Attest)
@@ -91,10 +92,16 @@ private data class CloudSegmentSsePayload(
 )
 
 @Serializable
-private data class CloudCandidatesSsePayload(
+private data class RawCloudCandidatesSsePayload(
     @SerialName("ask_id")
     val askId: String,
     @SerialName("response_id")
+    val responseId: String,
+    val candidates: List<JsonElement>,
+)
+
+private data class ParsedCloudCandidatesPayload(
+    val askId: String,
     val responseId: String,
     val candidates: List<CardCandidateContract>,
 )
@@ -133,16 +140,6 @@ object CloudSseParser {
 }
 
 /**
- * Runtime configuration for [CloudEngine] speaking `/api/cloud/v1` (ADR-0003).
- */
-data class CloudEngineConfig(
-    val appVersion: String,
-    val attestationPlatform: String? = null,
-    val maxVisualFollowUpTurns: Int = LocalEngine.DEFAULT_MAX_FOLLOW_UP_TURNS,
-    val maxScenarioTurns: Int = CloudEngine.DEFAULT_MAX_SCENARIO_TURNS,
-)
-
-/**
  * Shared KMP CloudEngine speaking contracts/openapi/cloud-v1.yaml (ADR-0001, ADR-0003).
  * Stateless server protocol: sends X-Device-Id, X-App-Version, X-App-Attestation,
  * X-Attestation-Platform, Idempotency-Key, and re-sends compressed photo + bounded
@@ -157,21 +154,6 @@ class CloudEngine(
     private val maxVisualFollowUpTurns: Int = LocalEngine.DEFAULT_MAX_FOLLOW_UP_TURNS,
     private val maxScenarioTurns: Int = DEFAULT_MAX_SCENARIO_TURNS,
 ) : StreamingEngine {
-    constructor(
-        transport: CloudHttpTransport,
-        deviceIdProvider: () -> String,
-        attestationProvider: AppAttestationProvider,
-        config: CloudEngineConfig,
-    ) : this(
-        transport = transport,
-        deviceIdProvider = deviceIdProvider,
-        appVersion = config.appVersion,
-        attestationProvider = attestationProvider,
-        attestationPlatform = config.attestationPlatform,
-        maxVisualFollowUpTurns = config.maxVisualFollowUpTurns,
-        maxScenarioTurns = config.maxScenarioTurns,
-    )
-
     private val normalizedAttestationPlatform: String? = normalizeAttestationPlatform(attestationPlatform)
     private val json =
         Json {
@@ -179,21 +161,24 @@ class CloudEngine(
             isLenient = false
         }
 
+    private val sessionLock = SessionLock()
     private var activePhotoUri: String? = null
     private val visualHistory = mutableListOf<CloudSessionTurnPayload>()
-    private val scenarioHistories = mutableMapOf<String, MutableList<CloudSessionTurnPayload>>()
+    private val scenarioHistories = LinkedHashMap<String, MutableList<CloudSessionTurnPayload>>()
 
     fun resetVisualSession() {
-        activePhotoUri = null
-        visualHistory.clear()
+        sessionLock.withLock {
+            activePhotoUri = null
+            visualHistory.clear()
+        }
     }
 
     override fun resetFollowUpSessions() {
-        resetVisualSession()
-    }
-
-    fun resetScenarioHistory(scenarioId: String) {
-        scenarioHistories.remove(scenarioId)
+        sessionLock.withLock {
+            activePhotoUri = null
+            visualHistory.clear()
+            scenarioHistories.clear()
+        }
     }
 
     override fun streamAsk(request: EngineAskRequest): Flow<EngineAskEvent> =
@@ -223,19 +208,15 @@ class CloudEngine(
                     }
 
             val isScenario = !request.scenarioId.isNullOrBlank()
-            val effectivePhoto =
-                if (isScenario) {
-                    // F-14: Scenario turns never upload a photo.
-                    null
-                } else {
-                    resolveVisualPhoto(request.photoUri?.trim()?.takeIf { it.isNotEmpty() })
-                }
-
-            val historySnapshot =
-                if (isScenario) {
-                    scenarioHistories[request.scenarioId]?.toList().orEmpty()
-                } else {
-                    visualHistory.toList()
+            val (effectivePhoto, historySnapshot) =
+                sessionLock.withLock {
+                    if (isScenario) {
+                        // F-14: Scenario turns never upload a photo.
+                        null to scenarioHistories[request.scenarioId]?.toList().orEmpty()
+                    } else {
+                        val photo = resolveVisualPhotoLocked(request.photoUri?.trim()?.takeIf { it.isNotEmpty() })
+                        photo to visualHistory.toList()
+                    }
                 }
 
             val fields =
@@ -271,103 +252,99 @@ class CloudEngine(
             var completedResponse: ResponseContract? = null
             var failed = false
 
-            try {
-                transport.streamAsk(httpReq).collect { frame ->
-                    when (frame) {
-                        is CloudSseFrame.Event -> {
-                            when (frame.event) {
-                                "response_segment" -> {
-                                    val seg = parseSegmentEvent(frame.data)
-                                    if (seg != null) {
-                                        emit(
-                                            EngineAskEvent.Segment(
-                                                askId = seg.askId,
-                                                responseId = seg.responseId,
-                                                segment =
-                                                    ResponseSegmentContract(
-                                                        seq = seg.seq,
-                                                        lang = seg.lang,
-                                                        text = seg.text,
-                                                    ),
-                                            ),
-                                        )
-                                    }
+            transport.streamAsk(httpReq).collect { frame ->
+                when (frame) {
+                    is CloudSseFrame.Event -> {
+                        when (frame.event) {
+                            "response_segment" -> {
+                                val seg = parseSegmentEvent(frame.data)
+                                if (seg != null) {
+                                    emit(
+                                        EngineAskEvent.Segment(
+                                            askId = seg.askId,
+                                            responseId = seg.responseId,
+                                            segment =
+                                                ResponseSegmentContract(
+                                                    seq = seg.seq,
+                                                    lang = seg.lang,
+                                                    text = seg.text,
+                                                ),
+                                        ),
+                                    )
                                 }
-                                "response_complete" -> {
-                                    val parsed = parseResponseEvent(frame.data)
-                                    if (parsed == null) {
-                                        failed = true
-                                        emit(
-                                            EngineAskEvent.Failed(
-                                                askId = request.askId,
-                                                idempotencyKey = request.idempotencyKey,
-                                                failure =
-                                                    EngineFailure.InvalidRequest(
-                                                        "Cloud response_complete violated Response schema",
-                                                    ),
-                                            ),
-                                        )
-                                    } else {
-                                        completedResponse = parsed
-                                        emit(EngineAskEvent.ResponseCompleted(parsed))
-                                    }
-                                }
-                                "card_candidates" -> {
-                                    val payload = parseCandidatesEvent(frame.data)
-                                    if (payload != null) {
-                                        emit(
-                                            EngineAskEvent.CardCandidatesReady(
-                                                askId = payload.askId,
-                                                responseId = payload.responseId,
-                                                candidates = payload.candidates,
-                                            ),
-                                        )
-                                    }
-                                }
-                                "error" -> {
+                            }
+                            "response_complete" -> {
+                                val parsed = parseResponseEvent(frame.data)
+                                if (parsed == null) {
                                     failed = true
                                     emit(
                                         EngineAskEvent.Failed(
                                             askId = request.askId,
                                             idempotencyKey = request.idempotencyKey,
-                                            failure = mapErrorBody(statusCode = 500, rawBody = frame.data),
+                                            failure =
+                                                EngineFailure.InvalidRequest(
+                                                    "Cloud response_complete violated Response schema",
+                                                ),
+                                        ),
+                                    )
+                                } else {
+                                    completedResponse = parsed
+                                    emit(EngineAskEvent.ResponseCompleted(parsed))
+                                }
+                            }
+                            "card_candidates" -> {
+                                val payload = parseCandidatesEvent(frame.data)
+                                if (payload != null) {
+                                    emit(
+                                        EngineAskEvent.CardCandidatesReady(
+                                            askId = payload.askId,
+                                            responseId = payload.responseId,
+                                            candidates = payload.candidates,
                                         ),
                                     )
                                 }
                             }
-                        }
-                        is CloudSseFrame.HttpError -> {
-                            failed = true
-                            emit(
-                                EngineAskEvent.Failed(
-                                    askId = request.askId,
-                                    idempotencyKey = request.idempotencyKey,
-                                    failure = mapErrorBody(frame.statusCode, frame.body),
-                                ),
-                            )
-                        }
-                        is CloudSseFrame.TransportError -> {
-                            failed = true
-                            emit(
-                                EngineAskEvent.Failed(
-                                    askId = request.askId,
-                                    idempotencyKey = request.idempotencyKey,
-                                    failure =
-                                        when (frame.kind) {
-                                            CloudTransportErrorKind.NETWORK_UNAVAILABLE ->
-                                                EngineFailure.NetworkUnavailable(frame.message)
-                                            CloudTransportErrorKind.TIMEOUT ->
-                                                EngineFailure.Timeout(frame.message)
-                                            CloudTransportErrorKind.CANCELLED ->
-                                                EngineFailure.Cancelled(frame.message)
-                                        },
-                                ),
-                            )
+                            "error" -> {
+                                failed = true
+                                emit(
+                                    EngineAskEvent.Failed(
+                                        askId = request.askId,
+                                        idempotencyKey = request.idempotencyKey,
+                                        failure = mapErrorBody(statusCode = 500, rawBody = frame.data),
+                                    ),
+                                )
+                            }
                         }
                     }
+                    is CloudSseFrame.HttpError -> {
+                        failed = true
+                        emit(
+                            EngineAskEvent.Failed(
+                                askId = request.askId,
+                                idempotencyKey = request.idempotencyKey,
+                                failure = mapErrorBody(frame.statusCode, frame.body),
+                            ),
+                        )
+                    }
+                    is CloudSseFrame.TransportError -> {
+                        failed = true
+                        emit(
+                            EngineAskEvent.Failed(
+                                askId = request.askId,
+                                idempotencyKey = request.idempotencyKey,
+                                failure =
+                                    when (frame.kind) {
+                                        CloudTransportErrorKind.NETWORK_UNAVAILABLE ->
+                                            EngineFailure.NetworkUnavailable(frame.message)
+                                        CloudTransportErrorKind.TIMEOUT ->
+                                            EngineFailure.Timeout(frame.message)
+                                        CloudTransportErrorKind.CANCELLED ->
+                                            EngineFailure.Cancelled(frame.message)
+                                    },
+                            ),
+                        )
+                    }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
             }
 
             val finalResp = completedResponse
@@ -381,14 +358,20 @@ class CloudEngine(
                                 .ifEmpty { "(audio)" },
                         response = finalResp.segments.joinToString(" ") { it.text }.take(200),
                     )
-                if (isScenario) {
-                    val key = request.scenarioId.orEmpty()
-                    val list = scenarioHistories.getOrPut(key) { mutableListOf() }
-                    list.add(turn)
-                    while (list.size > maxScenarioTurns) list.removeAt(0)
-                } else if (effectivePhoto != null) {
-                    visualHistory.add(turn)
-                    while (visualHistory.size > maxVisualFollowUpTurns) visualHistory.removeAt(0)
+                sessionLock.withLock {
+                    if (isScenario) {
+                        val key = request.scenarioId.orEmpty()
+                        val list = scenarioHistories.getOrPut(key) { mutableListOf() }
+                        list.add(turn)
+                        while (list.size > maxScenarioTurns) list.removeAt(0)
+                        while (scenarioHistories.size > MAX_SCENARIO_HISTORIES) {
+                            val oldestKey = scenarioHistories.keys.firstOrNull() ?: break
+                            scenarioHistories.remove(oldestKey)
+                        }
+                    } else if (effectivePhoto != null) {
+                        visualHistory.add(turn)
+                        while (visualHistory.size > maxVisualFollowUpTurns) visualHistory.removeAt(0)
+                    }
                 }
             }
         }
@@ -514,7 +497,7 @@ class CloudEngine(
         }
     }
 
-    private fun resolveVisualPhoto(incomingPhoto: String?): String? {
+    private fun resolveVisualPhotoLocked(incomingPhoto: String?): String? {
         if (incomingPhoto != null) {
             if (incomingPhoto != activePhotoUri) {
                 activePhotoUri = incomingPhoto
@@ -543,18 +526,24 @@ class CloudEngine(
             null
         }
 
-    private fun parseCandidatesEvent(raw: String): CloudCandidatesSsePayload? =
+    private fun parseCandidatesEvent(raw: String): ParsedCloudCandidatesPayload? =
         try {
-            val parsed = json.decodeFromString<CloudCandidatesSsePayload>(raw)
+            val parsed = json.decodeFromString<RawCloudCandidatesSsePayload>(raw)
             val validated =
-                parsed.candidates.mapNotNull { candidate ->
+                parsed.candidates.mapNotNull { candidateElement ->
                     try {
-                        ContractCodec.decodeCardCandidate(ContractCodec.encodeCardCandidate(candidate))
+                        ContractCodec.decodeCardCandidate(candidateElement.toString())
+                    } catch (_: SerializationException) {
+                        null
                     } catch (_: IllegalArgumentException) {
                         null
                     }
                 }
-            parsed.copy(candidates = validated)
+            ParsedCloudCandidatesPayload(
+                askId = parsed.askId,
+                responseId = parsed.responseId,
+                candidates = validated,
+            )
         } catch (_: SerializationException) {
             null
         } catch (_: IllegalArgumentException) {
@@ -621,6 +610,7 @@ class CloudEngine(
         const val ATTESTATION_PLATFORM_ANDROID = "android"
         const val ATTESTATION_PLATFORM_IOS = "ios"
         const val DEFAULT_MAX_SCENARIO_TURNS = 10
+        const val MAX_SCENARIO_HISTORIES = 16
 
         fun normalizeAttestationPlatform(raw: String?): String? {
             val normalized = raw?.trim()?.lowercase() ?: return null

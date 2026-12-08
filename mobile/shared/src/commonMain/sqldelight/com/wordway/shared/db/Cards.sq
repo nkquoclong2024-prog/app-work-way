@@ -89,12 +89,6 @@ SELECT *
 FROM cards
 WHERE id = ? AND track_id = ?;
 
-selectCardsByTrack:
-SELECT *
-FROM cards
-WHERE track_id = ?
-ORDER BY created_at_utc_ms DESC, id ASC;
-
 selectFilteredCardsByTrack:
 SELECT *
 FROM cards
@@ -104,18 +98,6 @@ WHERE track_id = :trackId
   AND (:mastery IS NULL OR mastery = :mastery)
   AND (:completeness IS NULL OR completeness = :completeness)
 ORDER BY created_at_utc_ms DESC, id ASC;
-
-countCardsByTrack:
-SELECT COUNT(*)
-FROM cards
-WHERE track_id = ?;
-
-countMasteredCardsByTrack:
-SELECT COUNT(*)
-FROM cards
-WHERE track_id = ?
-  AND completeness = 'COMPLETE'
-  AND mastery = 'MASTERED';
 
 selectTrackCardSummary:
 SELECT
