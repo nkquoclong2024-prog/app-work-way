@@ -32,6 +32,8 @@ REQUIRED_CONTAINERS = (
     "compose.yaml",
     ".env.example",
     "server/migrations/001_moments_init.sql",
+    "server/migrations/002_moments_hardening.sql",
+    "server/migrations/003_moments_sessions_refresh.sql",
     "mobile/androidApp/proguard-rules.pro",
     "mobile/iosApp/project.yml",
     "scripts/setup-production-wizard.sh",
@@ -315,6 +317,10 @@ ANDROID_ONLY_NOTICE_TOKENS = (
     "com.google.mediapipe:tasks-vision",
     "Jetpack Compose",
     "CameraX",
+    "AndroidX Credentials",
+    "androidx.credentials",
+    "googleid",
+    "CredentialManager",
 )
 
 
@@ -342,6 +348,45 @@ def _extract_brace_block(text: str, marker: str) -> str | None:
         return None
     brace_start = text.find("{", start)
     if brace_start == -1:
+        return None
+    depth = 0
+    for idx in range(brace_start, len(text)):
+        ch = text[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace_start : idx + 1]
+    return None
+
+
+def _extract_function_body(text: str, marker: str) -> str | None:
+    """Extract balanced `{...}` body for a function declaration starting at `marker`."""
+    start = text.find(marker)
+    if start == -1:
+        return None
+    paren_start = text.find("(", start)
+    if paren_start == -1:
+        return None
+    paren_depth = 0
+    paren_end = -1
+    for idx in range(paren_start, len(text)):
+        ch = text[idx]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth -= 1
+            if paren_depth == 0:
+                paren_end = idx
+                break
+    if paren_end == -1:
+        return None
+    brace_start = text.find("{", paren_end)
+    if brace_start == -1:
+        return None
+    between = text[paren_end + 1 : brace_start]
+    if "=" in between or re.search(r"\b(?:fun|func)\b", between):
         return None
     depth = 0
     for idx in range(brace_start, len(text)):
@@ -400,8 +445,25 @@ def _check_ios_project_and_assets(repo_root: Path, errors: list[str]) -> None:
             "mobile/iosApp/project.yml settings.configs.Release.WORDWAY_ENABLE_MOMENTS "
             "must be 'false'"
         )
+    if "WORDWAY_GOOGLE_IOS_CLIENT_ID" not in base_settings:
+        errors.append(
+            "mobile/iosApp/project.yml settings.base must expose WORDWAY_GOOGLE_IOS_CLIENT_ID"
+        )
+
+    packages = proj.get("packages")
+    if packages:
+        errors.append(
+            "mobile/iosApp/project.yml must keep zero third-party SPM packages (ADR-0009)"
+        )
 
     targets = _as_dict(proj.get("targets"))
+    for target_name, target_cfg in targets.items():
+        for dep in _as_list(_as_dict(target_cfg).get("dependencies")):
+            if isinstance(dep, dict) and "package" in dep:
+                errors.append(
+                    f"mobile/iosApp/project.yml target '{target_name}' must not link "
+                    f"third-party SPM package {dep.get('package')!r} (ADR-0009)"
+                )
     app_target = _as_dict(targets.get("WordwayApp"))
     app_settings = _as_dict(_as_dict(app_target.get("settings")).get("base"))
     if str(app_settings.get("TARGETED_DEVICE_FAMILY", "")) != "1":
@@ -420,6 +482,11 @@ def _check_ios_project_and_assets(repo_root: Path, errors: list[str]) -> None:
         errors.append(
             "mobile/iosApp/project.yml WordwayApp info.properties must set "
             "ITSAppUsesNonExemptEncryption: false"
+        )
+    if info_props.get("WORDWAY_GOOGLE_IOS_CLIENT_ID") != "$(WORDWAY_GOOGLE_IOS_CLIENT_ID)":
+        errors.append(
+            "mobile/iosApp/project.yml WordwayApp info.properties must wire "
+            "WORDWAY_GOOGLE_IOS_CLIENT_ID: $(WORDWAY_GOOGLE_IOS_CLIENT_ID)"
         )
 
     sources = _as_list(app_target.get("sources"))
@@ -645,39 +712,156 @@ def _verify_ios_privacy_widget(repo_root: Path, errors: list[str]) -> None:
     if not adapters_swift.is_file():
         errors.append("Missing mobile/iosApp/WordwayApp/IosPlatformAdapters.swift")
     else:
-        block = _extract_brace_block(
+        block = _extract_function_body(
             adapters_swift.read_text(encoding="utf-8"),
             "static func isMomentsFeatureEnabled(",
         )
         debug_idx = block.find("#if DEBUG") if block else -1
+        else_idx = block.find("#else", debug_idx) if block and debug_idx != -1 else -1
+        endif_idx = block.find("#endif", else_idx) if block and else_idx != -1 else -1
         resolve_idx = block.find("resolveConfigValue(") if block else -1
+        release_branch = (
+            block[else_idx:endif_idx] if block and else_idx != -1 and endif_idx != -1 else ""
+        )
         if (
             block is None
             or debug_idx == -1
+            or else_idx == -1
+            or endif_idx == -1
             or (resolve_idx != -1 and resolve_idx < debug_idx)
-            or not re.search(r"#else\s+(?://[^\n]*\n\s*)*return false", block)
+            or re.search(r"\breturn\s+true\b", release_branch)
+            or "IosMomentsReleaseGate.isReleaseMomentsAllowed(" not in release_branch
+            or "WORDWAY_ENABLE_MOMENTS" not in release_branch
+            or "WORDWAY_MOMENTS_BASE_URL" not in release_branch
+            or "WORDWAY_GOOGLE_IOS_CLIENT_ID" not in release_branch
         ):
             errors.append(
-                "IosPlatformAdapters.swift isMomentsFeatureEnabled must gate env/plist "
-                "lookup inside #if DEBUG and return false in Release"
+                "IosPlatformAdapters.swift isMomentsFeatureEnabled must gate Release "
+                "via IosMomentsReleaseGate.isReleaseMomentsAllowed with "
+                "WORDWAY_ENABLE_MOMENTS, WORDWAY_MOMENTS_BASE_URL, and WORDWAY_GOOGLE_IOS_CLIENT_ID"
+            )
+
+    crypto_swift = ios_dir / "IosMomentsAuthCrypto.swift"
+    if not crypto_swift.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift")
+    else:
+        crypto_text = crypto_swift.read_text(encoding="utf-8")
+        gate_body = _extract_function_body(crypto_text, "static func isReleaseMomentsAllowed(")
+        if (
+            "enum IosMomentsReleaseGate" not in crypto_text
+            or gate_body is None
+            or re.search(r"\breturn\s+true\b", gate_body)
+            or '== "true"' not in gate_body
+            or "return false" not in gate_body
+            or not re.search(
+                r"isValidProductionMomentsUrl\(\s*momentsBaseUrl\s*\)\s*&&\s*"
+                r"isValidGoogleIosClientId\(\s*googleIosClientId\s*\)",
+                gate_body,
+            )
+        ):
+            errors.append(
+                "IosMomentsAuthCrypto.swift IosMomentsReleaseGate.isReleaseMomentsAllowed must "
+                "fail closed unless requestedFlag == 'true' AND production Moments URL + Google "
+                "iOS Client ID are valid"
+            )
+        url_body = _extract_function_body(crypto_text, "static func isValidProductionMomentsUrl(")
+        if url_body is None or '"https"' not in url_body or '"localhost"' not in crypto_text:
+            errors.append(
+                "IosMomentsAuthCrypto.swift IosMomentsReleaseGate.isValidProductionMomentsUrl "
+                "must enforce non-local https://"
             )
 
 
-def _verify_android_release_docs(repo_root: Path, errors: list[str]) -> None:
+def _verify_android_moments_release_gate(repo_root: Path, errors: list[str]) -> None:
     gradle_path = repo_root / "mobile/androidApp/build.gradle.kts"
     if not gradle_path.is_file():
         errors.append("Missing mobile/androidApp/build.gradle.kts")
     else:
-        release_block = _extract_brace_block(
-            gradle_path.read_text(encoding="utf-8"),
-            'getByName("release")',
+        gradle_text = gradle_path.read_text(encoding="utf-8")
+        release_block = _extract_brace_block(gradle_text, 'getByName("release")')
+        conditional_line = (
+            'buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", releaseEnableMoments.toString())'
         )
-        locked_line = 'buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", "false")'
-        if release_block is None or locked_line not in release_block:
+        if (
+            release_block is None
+            or conditional_line not in release_block
+            or 'buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", "true")' in release_block
+        ):
             errors.append(
-                "mobile/androidApp/build.gradle.kts release buildType must lock "
-                'WORDWAY_ENABLE_MOMENTS to "false"'
+                "mobile/androidApp/build.gradle.kts release buildType must bind "
+                "WORDWAY_ENABLE_MOMENTS to fail-closed releaseEnableMoments"
             )
+        if '"WORDWAY_GOOGLE_WEB_CLIENT_ID"' not in gradle_text:
+            errors.append(
+                "mobile/androidApp/build.gradle.kts must declare WORDWAY_GOOGLE_WEB_CLIENT_ID"
+            )
+        if (
+            'val enableMomentsOverride = resolveConfigValue("WORDWAY_ENABLE_MOMENTS")'
+            not in gradle_text
+            or 'val releaseMomentsRequested = enableMomentsOverride.equals("true", ignoreCase = true)'
+            not in gradle_text
+            or "val releaseEnableMoments = releaseMomentsRequested && releaseMomentsConfigValid"
+            not in gradle_text
+            or "isValidReleaseMomentsUrl(configuredMomentsBaseUrl)" not in gradle_text
+            or "isValidReleaseGoogleClientId(configuredGoogleWebClientId)" not in gradle_text
+            or "releaseMomentsRequested && !releaseMomentsConfigValid" not in gradle_text
+        ):
+            errors.append(
+                "mobile/androidApp/build.gradle.kts must default release WORDWAY_ENABLE_MOMENTS "
+                "to false and validate releaseMomentsConfigValid against WORDWAY_MOMENTS_BASE_URL "
+                "and WORDWAY_GOOGLE_WEB_CLIENT_ID"
+            )
+
+    gate_kt = (
+        repo_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/MomentsReleaseGate.kt"
+    )
+    if not gate_kt.is_file():
+        errors.append(
+            "Missing mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+            "MomentsReleaseGate.kt"
+        )
+    else:
+        gate_text = gate_kt.read_text(encoding="utf-8")
+        gate_body = _extract_function_body(gate_text, "fun isMomentsFeatureEnabled(")
+        if (
+            "object MomentsReleaseGate" not in gate_text
+            or gate_body is None
+            or re.search(r"\breturn\s+true\b", gate_body)
+            or not re.search(
+                r"return\s+flagEnabled\s*&&\s*isValidProductionMomentsUrl\(\s*momentsBaseUrl\s*\)"
+                r"\s*&&\s*isValidGoogleWebClientId\(\s*googleWebClientId\s*\)",
+                gate_body,
+                flags=re.DOTALL,
+            )
+        ):
+            errors.append(
+                "MomentsReleaseGate.kt isMomentsFeatureEnabled must fail closed on release "
+                "unless flagEnabled && isValidProductionMomentsUrl && isValidGoogleWebClientId"
+            )
+
+    main_kt = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/MainActivity.kt"
+    if not main_kt.is_file():
+        errors.append(
+            "Missing mobile/androidApp/src/main/kotlin/com/wordway/android/MainActivity.kt"
+        )
+    else:
+        main_text = main_kt.read_text(encoding="utf-8")
+        if (
+            "MomentsReleaseGate.isMomentsFeatureEnabled(" not in main_text
+            or "BuildConfig.WORDWAY_ENABLE_MOMENTS" not in main_text
+            or "BuildConfig.WORDWAY_MOMENTS_BASE_URL" not in main_text
+            or "BuildConfig.WORDWAY_GOOGLE_WEB_CLIENT_ID" not in main_text
+            or "enableMoments = momentsFeatureEnabled" not in main_text
+        ):
+            errors.append(
+                "MainActivity.kt must route enableMoments through "
+                "MomentsReleaseGate.isMomentsFeatureEnabled"
+            )
+
+
+def _verify_android_release_docs(repo_root: Path, errors: list[str]) -> None:
+    _verify_android_moments_release_gate(repo_root, errors)
 
     ask_kt = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt"
     if not ask_kt.is_file():
@@ -698,25 +882,50 @@ def _verify_android_release_docs(repo_root: Path, errors: list[str]) -> None:
             )
 
     data_safety = repo_root / "docs/release/google-play-data-safety.md"
-    if data_safety.is_file():
+    if not data_safety.is_file():
+        errors.append("Missing docs/release/google-play-data-safety.md")
+    else:
         ds_text = data_safety.read_text(encoding="utf-8")
         if "| **Device or other IDs** | FCM Push Token |" in ds_text:
             errors.append("google-play-data-safety.md must remove unwired FCM Push Token row")
         if "Xóa hồ sơ Moments" in ds_text or "Xóa tài khoản Moments" not in ds_text:
             errors.append("google-play-data-safety.md must use canonical 'Xóa tài khoản Moments'")
+        for required_token in ("Đăng xuất Moments", "CredentialManager", "AndroidKeyStore"):
+            if required_token not in ds_text:
+                errors.append(
+                    f"google-play-data-safety.md must document {required_token} (ADR-0009)"
+                )
 
     review_notes = repo_root / "docs/release/app-store-review-notes.md"
-    if review_notes.is_file():
+    if not review_notes.is_file():
+        errors.append("Missing docs/release/app-store-review-notes.md")
+    else:
         rn_text = review_notes.read_text(encoding="utf-8")
         if "WORDWAY_ENABLE_MOMENTS=false" not in rn_text:
             errors.append(
                 "app-store-review-notes.md must document WORDWAY_ENABLE_MOMENTS=false for v1.0"
             )
+        if "WORDWAY_ENABLE_MOMENTS=true" not in rn_text:
+            errors.append(
+                "app-store-review-notes.md must document fail-closed opt-in "
+                "WORDWAY_ENABLE_MOMENTS=true"
+            )
         if "Xóa hồ sơ Moments" in rn_text or "Xóa tài khoản Moments" not in rn_text:
             errors.append("app-store-review-notes.md must use canonical 'Xóa tài khoản Moments'")
+        for required_token in (
+            "Đăng xuất Moments",
+            "ASWebAuthenticationSession",
+            "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly",
+        ):
+            if required_token not in rn_text:
+                errors.append(
+                    f"app-store-review-notes.md must document {required_token} (ADR-0009)"
+                )
 
     licenses_doc = repo_root / "docs/release/third-party-licenses.md"
-    if licenses_doc.is_file():
+    if not licenses_doc.is_file():
+        errors.append("Missing docs/release/third-party-licenses.md")
+    else:
         lic_text = licenses_doc.read_text(encoding="utf-8")
         if re.search(r"\bKtor\b", lic_text):
             errors.append("third-party-licenses.md must remove stale Ktor entry")
@@ -727,15 +936,33 @@ def _verify_android_release_docs(repo_root: Path, errors: list[str]) -> None:
                 "third-party-licenses.md must document com.google.mediapipe:tasks-vision "
                 "and magic_touch.tflite"
             )
+        for required_token in (
+            "androidx.credentials",
+            "com.google.android.libraries.identity.googleid:googleid",
+            "AuthenticationServices",
+        ):
+            if required_token not in lic_text:
+                errors.append(f"third-party-licenses.md must document {required_token} (ADR-0009)")
 
     runbook_doc = repo_root / "docs/release/v1.0-launch-runbook.md"
-    if runbook_doc.is_file():
+    if not runbook_doc.is_file():
+        errors.append("Missing docs/release/v1.0-launch-runbook.md")
+    else:
         rb_text = runbook_doc.read_text(encoding="utf-8")
         if "drainMediaHardDeleteQueue()" not in rb_text:
             errors.append("v1.0-launch-runbook.md must reference drainMediaHardDeleteQueue()")
+        for required_token in (
+            "003_moments_sessions_refresh.sql",
+            "WORDWAY_GOOGLE_WEB_CLIENT_ID",
+            "WORDWAY_GOOGLE_IOS_CLIENT_ID",
+        ):
+            if required_token not in rb_text:
+                errors.append(f"v1.0-launch-runbook.md must document {required_token} (ADR-0009)")
 
     android_notice = repo_root / "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt"
-    if android_notice.is_file():
+    if not android_notice.is_file():
+        errors.append("Missing mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt")
+    else:
         an_text = android_notice.read_text(encoding="utf-8")
         has_mediapipe = "com.google.mediapipe:tasks-vision" in an_text
         has_magic_touch = "magic_touch.tflite" in an_text
@@ -744,9 +971,18 @@ def _verify_android_release_docs(repo_root: Path, errors: list[str]) -> None:
                 "Android THIRD_PARTY_NOTICE.txt must include com.google.mediapipe:tasks-vision "
                 "and magic_touch.tflite"
             )
+        has_credentials = "AndroidX Credentials" in an_text and "androidx.credentials" in an_text
+        has_googleid = "googleid" in an_text
+        if not has_credentials or not has_googleid:
+            errors.append(
+                "Android THIRD_PARTY_NOTICE.txt must include AndroidX Credentials "
+                "(androidx.credentials) and Google Identity Services (googleid)"
+            )
 
     ios_notice = repo_root / "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt"
-    if ios_notice.is_file():
+    if not ios_notice.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt")
+    else:
         in_text = ios_notice.read_text(encoding="utf-8")
         for forbidden in ANDROID_ONLY_NOTICE_TOKENS:
             if forbidden in in_text:
@@ -754,6 +990,288 @@ def _verify_android_release_docs(repo_root: Path, errors: list[str]) -> None:
                     f"iOS THIRD_PARTY_NOTICE.txt must not list Android-only SDK/library: "
                     f"{forbidden}"
                 )
+
+
+def _verify_android_moments_auth(repo_root: Path, errors: list[str]) -> None:
+    moments_kt = (
+        repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsScreen.kt"
+    )
+    if not moments_kt.is_file():
+        errors.append(
+            "Missing mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsScreen.kt"
+        )
+    else:
+        screen_text = moments_kt.read_text(encoding="utf-8")
+        if (
+            "Email hoặc mã xác thực" in screen_text
+            or re.search(r"WordwayTextField\([^)]*\bproviderToken\b", screen_text, flags=re.DOTALL)
+            or re.search(r"\bvar\s+providerToken\b", screen_text)
+        ):
+            errors.append(
+                "MomentsScreen.kt must not render manual providerToken text input "
+                "('Email hoặc mã xác thực' or providerToken WordwayTextField)"
+            )
+        for required_label in (
+            "MomentsAuthTab.entries",
+            "Tiếp tục với Google",
+            "Tiếp tục bằng Email OTP",
+            "Đăng xuất Moments",
+            "Xóa tài khoản Moments",
+        ):
+            if required_label not in screen_text:
+                errors.append(
+                    f"MomentsScreen.kt missing required auth UI element: {required_label}"
+                )
+        for forbidden_apple in (
+            "Tiếp tục với Apple",
+            "Đăng nhập với Apple",
+            "Đăng nhập bằng Apple",
+            "MomentAuthProvider.APPLE",
+        ):
+            if forbidden_apple in screen_text:
+                errors.append(
+                    f"MomentsScreen.kt must not render Apple Sign-In UI on Android: "
+                    f"{forbidden_apple}"
+                )
+
+    coord_kt = (
+        repo_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsAuthCoordinator.kt"
+    )
+    if not coord_kt.is_file():
+        errors.append(
+            "Missing mobile/androidApp/src/main/kotlin/com/wordway/android/ui/"
+            "MomentsAuthCoordinator.kt"
+        )
+    else:
+        coord_text = coord_kt.read_text(encoding="utf-8")
+        for required_token in (
+            "Tạo tài khoản Moments (16+)",
+            "Đăng nhập",
+            "validateSignUpEligibility(",
+        ):
+            if required_token not in coord_text:
+                errors.append(
+                    f"MomentsAuthCoordinator.kt missing required auth flow token: {required_token}"
+                )
+        if "MomentAuthProvider.APPLE" in coord_text:
+            errors.append("MomentsAuthCoordinator.kt must not expose MomentAuthProvider.APPLE")
+
+    keystore_kt = (
+        repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+        "AndroidKeystoreTokenStorage.kt"
+    )
+    if not keystore_kt.is_file():
+        errors.append(
+            "Missing mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+            "AndroidKeystoreTokenStorage.kt"
+        )
+    else:
+        ks_text = keystore_kt.read_text(encoding="utf-8")
+        for required_token in (
+            "SecureTokenStoragePort",
+            '"AndroidKeyStore"',
+            '"AES/GCM/NoPadding"',
+        ):
+            if required_token not in ks_text:
+                errors.append(
+                    f"AndroidKeystoreTokenStorage.kt missing required Keystore token: "
+                    f"{required_token}"
+                )
+
+    google_kt = (
+        repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+        "AndroidGoogleAuthAdapter.kt"
+    )
+    if not google_kt.is_file():
+        errors.append(
+            "Missing mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+            "AndroidGoogleAuthAdapter.kt"
+        )
+    else:
+        google_text = google_kt.read_text(encoding="utf-8")
+        for required_token in ("CredentialManager", "GetGoogleIdOption", '"SHA-256"'):
+            if required_token not in google_text:
+                errors.append(
+                    f"AndroidGoogleAuthAdapter.kt missing required Credential Manager token: "
+                    f"{required_token}"
+                )
+
+    main_kt = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/MainActivity.kt"
+    if not main_kt.is_file():
+        errors.append(
+            "Missing mobile/androidApp/src/main/kotlin/com/wordway/android/MainActivity.kt"
+        )
+    else:
+        main_text = main_kt.read_text(encoding="utf-8")
+        for required_wiring in (
+            "AndroidKeystoreTokenStorage(",
+            "secureTokenStorage =",
+            "AndroidGoogleAuthAdapter(",
+        ):
+            if required_wiring not in main_text:
+                errors.append(f"MainActivity.kt missing native Moments wiring: {required_wiring}")
+
+    catalog_path = repo_root / "mobile/gradle/libs.versions.toml"
+    if not catalog_path.is_file():
+        errors.append("Missing mobile/gradle/libs.versions.toml")
+    else:
+        catalog_text = catalog_path.read_text(encoding="utf-8")
+        if re.search(r"security[-.]crypto", catalog_text, flags=re.IGNORECASE):
+            errors.append(
+                "mobile/gradle/libs.versions.toml must not include deprecated "
+                "androidx.security:security-crypto (ADR-0009)"
+            )
+        for required_dep in (
+            "androidx.credentials:credentials",
+            "com.google.android.libraries.identity.googleid:googleid",
+        ):
+            if required_dep not in catalog_text:
+                errors.append(f"mobile/gradle/libs.versions.toml missing {required_dep}")
+
+    gradle_path = repo_root / "mobile/androidApp/build.gradle.kts"
+    if not gradle_path.is_file():
+        errors.append("Missing mobile/androidApp/build.gradle.kts")
+    else:
+        gradle_text = gradle_path.read_text(encoding="utf-8")
+        if re.search(r"security[-.]crypto", gradle_text, flags=re.IGNORECASE):
+            errors.append(
+                "mobile/androidApp/build.gradle.kts must not include deprecated "
+                "androidx.security:security-crypto (ADR-0009)"
+            )
+
+
+def _verify_ios_moments_auth(repo_root: Path, errors: list[str]) -> None:
+    ios_dir = repo_root / "mobile/iosApp/WordwayApp"
+
+    moments_swift = ios_dir / "WordwayMomentsTabView.swift"
+    if not moments_swift.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/WordwayMomentsTabView.swift")
+    else:
+        tab_text = moments_swift.read_text(encoding="utf-8")
+        if (
+            "Email hoặc mã xác thực" in tab_text
+            or re.search(r"WordwayTextField\([^)]*\bproviderToken\b", tab_text, flags=re.DOTALL)
+            or re.search(r"@State[^\n]*\bproviderToken\b", tab_text)
+        ):
+            errors.append(
+                "WordwayMomentsTabView.swift must not render manual providerToken text input "
+                "('Email hoặc mã xác thực' or providerToken WordwayTextField)"
+            )
+        for required_label in (
+            "Tạo tài khoản Moments (16+)",
+            "Đăng nhập",
+            "Tiếp tục với Apple",
+            "Tiếp tục với Google",
+            "Tiếp tục bằng Email OTP",
+            "Đăng xuất Moments",
+            "Xóa tài khoản Moments",
+        ):
+            if required_label not in tab_text:
+                errors.append(
+                    f"WordwayMomentsTabView.swift missing required auth UI element: "
+                    f"{required_label}"
+                )
+
+    crypto_swift = ios_dir / "IosMomentsAuthCrypto.swift"
+    if not crypto_swift.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift")
+    else:
+        crypto_text = crypto_swift.read_text(encoding="utf-8")
+        for required_token in (
+            "class IosKeychainTokenStore",
+            "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly",
+            "SecItemAdd",
+            "SecItemCopyMatching",
+            "SecItemUpdate",
+            "SecItemDelete",
+            '"code_challenge_method"',
+            '"S256"',
+        ):
+            if required_token not in crypto_text:
+                errors.append(
+                    f"IosMomentsAuthCrypto.swift missing required Keychain/PKCE token: "
+                    f"{required_token}"
+                )
+
+    auth_adapters_swift = ios_dir / "IosMomentsAuthAdapters.swift"
+    if not auth_adapters_swift.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/IosMomentsAuthAdapters.swift")
+    else:
+        adapters_text = auth_adapters_swift.read_text(encoding="utf-8")
+        for required_token in (
+            "class IosKeychainSecureTokenBridge",
+            "IosSecureTokenStorageBridge",
+            "class IosAppleSignInAdapter",
+            "ASAuthorizationAppleIDProvider",
+            "class IosGoogleSignInAdapter",
+            "ASWebAuthenticationSession",
+            "IosGoogleOAuthPkceHelper",
+        ):
+            if required_token not in adapters_text:
+                errors.append(
+                    f"IosMomentsAuthAdapters.swift missing required native auth adapter token: "
+                    f"{required_token}"
+                )
+
+    store_swift = ios_dir / "WordwayStore.swift"
+    if not store_swift.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/WordwayStore.swift")
+    else:
+        store_text = store_swift.read_text(encoding="utf-8")
+        if (
+            "IosKeychainSecureTokenBridge()" not in store_text
+            or "secureTokenStorageBridge:" not in store_text
+        ):
+            errors.append(
+                "WordwayStore.swift must wire IosKeychainSecureTokenBridge into "
+                "secureTokenStorageBridge:"
+            )
+
+    entitlements_path = ios_dir / "WordwayApp.entitlements"
+    if not entitlements_path.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/WordwayApp.entitlements")
+    else:
+        try:
+            entitlements_data: Any = plistlib.loads(entitlements_path.read_bytes())
+        except (plistlib.InvalidFileException, ExpatError, ValueError, TypeError, OSError) as exc:
+            errors.append(f"Malformed mobile/iosApp/WordwayApp/WordwayApp.entitlements: {exc}")
+        else:
+            if not isinstance(entitlements_data, dict) or not entitlements_data.get(
+                "com.apple.developer.applesignin"
+            ):
+                errors.append(
+                    "WordwayApp.entitlements must declare com.apple.developer.applesignin "
+                    "for native Sign in with Apple"
+                )
+
+
+def _verify_sqldelight_token_scrub(repo_root: Path, errors: list[str]) -> None:
+    migration_2 = repo_root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/2.sqm"
+    if not migration_2.is_file():
+        errors.append(
+            "Missing SQLDelight token-scrub migration: "
+            "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/2.sqm"
+        )
+        return
+    sql = migration_2.read_text(encoding="utf-8")
+    has_update = re.search(r"\bUPDATE\s+moments_account\s+SET\b", sql, flags=re.IGNORECASE)
+    scrubs_access = re.search(r"\baccess_token\s*=\s*NULL\b", sql, flags=re.IGNORECASE)
+    scrubs_refresh = re.search(r"\brefresh_token\s*=\s*NULL\b", sql, flags=re.IGNORECASE)
+    if not has_update or not scrubs_access or not scrubs_refresh:
+        errors.append(
+            "SQLDelight 2.sqm migration must scrub plaintext tokens "
+            "(UPDATE moments_account SET access_token = NULL, refresh_token = NULL)"
+        )
+
+
+def verify_moments_native_auth(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify native Moments OAuth, hardware-backed token storage, and zero plaintext SQLite tokens."""
+    errors: list[str] = []
+    _verify_android_moments_auth(repo_root, errors)
+    _verify_ios_moments_auth(repo_root, errors)
+    _verify_sqldelight_token_scrub(repo_root, errors)
+    return errors
 
 
 def verify_ios_store_metadata(repo_root: Path = REPO_ROOT) -> list[str]:
@@ -775,6 +1293,7 @@ def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
         *verify_third_party_notice_parity(repo_root),
         *verify_release_docs(repo_root),
         *verify_ios_store_metadata(repo_root),
+        *verify_moments_native_auth(repo_root),
     ]
 
 
