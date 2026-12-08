@@ -17,7 +17,7 @@ language certifications. Wordway is an independent product and is not
 endorsed by or affiliated with Google LLC.
 
 ============================================================================
-1. OPEN-WEIGHT AI MODELS (APACHE LICENSE 2.0)
+1. OPEN-WEIGHT AI MODELS (DOWNLOADABLE, BUNDLED & CLOUD)
 ============================================================================
 
 Gemma 4 E2B IT & Gemma 4 E4B IT (LiteRT-LM format)
@@ -31,15 +31,38 @@ Copyright (c) Google LLC
 License: Apache License, Version 2.0
 Source: https://developers.google.com/mediapipe/solutions/vision/interactive_segmenter
 
+Optional Downloadable Offline Speech Models (ONNX — Android, iOS & Cloud;
+zero GPLv3 speech dependencies on mobile):
+- Supertone/supertonic-3 (Multilingual Neural TTS — Unicode text frontend)
+  Copyright (c) Supertone Inc.
+  License: BigScience Open RAIL-M License (OpenRAIL-M)
+  Source: https://huggingface.co/Supertone/supertonic-3
+- VieNeu-TTS v3-Nano (Vietnamese-English Neural TTS — sea-g2p frontend)
+  Copyright (c) VieNeu-TTS contributors
+  License: Apache License, Version 2.0
+- sherpa-onnx-zipformer-vi-30M-int8 (Vietnamese Streaming ASR)
+  Copyright (c) Xiaomi Corporation / Next-gen Kaldi (sherpa-onnx) contributors
+  License: Apache License, Version 2.0
+  Source: https://github.com/k2-fsa/sherpa-onnx
+- Whisper-base INT8 (Multilingual ASR)
+  Copyright (c) OpenAI and ONNX export contributors
+  License: MIT License
+  Source: https://github.com/openai/whisper
+
+Cloud Inference Worker Only (NEVER bundled or downloaded into mobile binaries):
+- NVIDIA Parakeet-CTC-0.6B-Vietnamese (Vietnamese Cloud ASR)
+  Copyright (c) NVIDIA Corporation
+  License: NVIDIA Open Model License
+
 Licensed under the Apache License, Version 2.0 (the "License"); you may not
-use these files except in compliance with the License. You may obtain a copy
-of the License at http://www.apache.org/licenses/LICENSE-2.0.
+use Apache-licensed files except in compliance with the License. You may
+obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0.
 
 ============================================================================
-2. SHARED CORE & MOBILE LIBRARIES (APACHE LICENSE 2.0)
+2. SHARED CORE & MOBILE LIBRARIES
 ============================================================================
 
-The following components are licensed under the Apache License, Version 2.0:
+Apache License, Version 2.0:
 
 Shared KMP Core (Android & iOS):
 - Google AI Edge Gallery (XR Language Teacher architectural reference)
@@ -66,8 +89,21 @@ iOS Only:
 - SKIE (co.touchlab.skie)
   Copyright (c) Touchlab, Inc.
 
+MIT License:
+
+Android Only:
+- ONNX Runtime for Android (com.microsoft.onnxruntime:onnxruntime-android)
+  Copyright (c) Microsoft Corporation
+  Source: https://github.com/microsoft/onnxruntime
+
+iOS Only (optional local XCFramework when enabled in native Xcode builds;
+zero third-party Swift Package Manager dependencies):
+- ONNX Runtime
+  Copyright (c) Microsoft Corporation
+  Source: https://github.com/microsoft/onnxruntime
+
 ============================================================================
-3. PLATFORM SDKs
+3. PLATFORM SDKs & LICENSE ISOLATION
 ============================================================================
 
 Android Only:
@@ -78,15 +114,17 @@ Android Only:
 
 iOS Only:
 - Uses first-party Apple platform frameworks (SwiftUI, Vision, CoreImage,
-  AVFoundation, Speech, DeviceCheck / App Attest, AuthenticationServices,
-  CryptoKit, Security, WidgetKit) with zero third-party Swift Package
-  Manager dependencies.
+  AVFoundation, Speech, Compression, DeviceCheck / App Attest,
+  AuthenticationServices, CryptoKit, Security, WidgetKit) with zero
+  third-party Swift Package Manager dependencies.
 
-NOTE ON SERVER-SIDE COMPONENTS:
+NOTE ON SERVER-SIDE COMPONENTS & MOBILE GPLv3 ISOLATION:
 Server-side Cloud and Inference workers run separately from the mobile
 application. Any GPLv3 components (such as espeak-ng for optional server
 phonemization) are strictly isolated to server containers and are NEVER
-linked or bundled into the Wordway Android APK/AAB or iOS IPA.
+linked or bundled into the Wordway Android APK/AAB or iOS IPA. Mobile
+offline speech execution uses MIT-licensed ONNX Runtime with Unicode or
+permissive text frontends only.
 
 ============================================================================
 4. TYPEFACES (SIL OPEN FONT LICENSE 1.1)
@@ -106,13 +144,31 @@ This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is available with a FAQ at: https://openfontlicense.org
 
 ============================================================================
-5. APACHE LICENSE, VERSION 2.0 SUMMARY
+5. LICENSE SUMMARIES (APACHE 2.0, MIT, OPEN RAIL-M, NVIDIA OPEN MODEL)
 ============================================================================
 
+Apache License, Version 2.0:
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
 WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
 License for the specific language governing permissions and limitations
 under the License.
-
 Full text: https://www.apache.org/licenses/LICENSE-2.0.txt
+
+MIT License:
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, subject to standard MIT copyright and permission
+notice conditions. Full text: https://opensource.org/licenses/MIT
+
+BigScience Open RAIL-M License:
+Permits commercial and non-commercial use, distribution, and integration of
+the Supertone/supertonic-3 speech model weights subject to the use-based
+restrictions in the BigScience Open RAIL-M License. Wordway exposes preset
+educational voices only and prohibits deceptive impersonation.
+
+NVIDIA Open Model License:
+Applies strictly to the optional Cloud-side NVIDIA Parakeet-CTC-0.6B-Vietnamese
+ASR model hosted in server containers; not distributed in mobile binaries.

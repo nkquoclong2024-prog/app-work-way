@@ -315,6 +315,7 @@ ANDROID_ONLY_NOTICE_TOKENS = (
     "com.google.android.play:integrity",
     "com.google.ai.edge.litertlm",
     "com.google.mediapipe:tasks-vision",
+    "onnxruntime-android",
     "Jetpack Compose",
     "CameraX",
     "AndroidX Credentials",
@@ -1610,6 +1611,355 @@ def verify_guided_ux_and_audio_parity(repo_root: Path = REPO_ROOT) -> list[str]:
     return errors
 
 
+# ---------------------------------------------------------------------------
+# Spec B (#110): Zero-espeak Mobile Guard, ONNX Speech Runtimes & License Parity
+# ---------------------------------------------------------------------------
+
+ESPEAK_FORBIDDEN_PATTERN = re.compile(r"espeak(?:[-_]?ng)?", flags=re.IGNORECASE)
+OPEN_RAIL_M_PATTERN = re.compile(r"Open\s*RAIL-M")
+
+MOBILE_ESPEAK_BUILD_FILES = (
+    "mobile/gradle/libs.versions.toml",
+    "mobile/shared/build.gradle.kts",
+    "mobile/androidApp/build.gradle.kts",
+    "mobile/androidApp/proguard-rules.pro",
+    "mobile/iosApp/project.yml",
+)
+
+MOBILE_ESPEAK_PROD_DIRS = (
+    "mobile/androidApp/src/main",
+    "mobile/iosApp/WordwayApp",
+    "mobile/shared/src/commonMain",
+    "mobile/shared/src/jvmMain",
+    "mobile/shared/src/androidMain",
+    "mobile/shared/src/iosMain",
+)
+
+MOBILE_TEXT_SCAN_SUFFIXES = frozenset(
+    {
+        ".kt",
+        ".kts",
+        ".java",
+        ".swift",
+        ".m",
+        ".mm",
+        ".h",
+        ".hpp",
+        ".c",
+        ".cc",
+        ".cpp",
+        ".sq",
+        ".sqm",
+        ".xml",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".plist",
+        ".entitlements",
+        ".xcprivacy",
+        ".xcconfig",
+        ".pro",
+        ".txt",
+        ".md",
+        ".cmake",
+        ".gradle",
+        ".properties",
+        ".pbxproj",
+        ".modulemap",
+    }
+)
+
+MOBILE_TEXT_SCAN_FILENAMES = frozenset({"CMakeLists.txt", "Podfile", "Package.swift"})
+MOBILE_SCAN_IGNORED_PARTS = frozenset({"build", ".gradle", ".git", ".venv"})
+
+REQUIRED_SPEECH_NOTICE_TOKENS = (
+    "Supertone/supertonic-3",
+    "VieNeu-TTS",
+    "zipformer",
+    "Whisper-base",
+    "ONNX Runtime",
+)
+
+SPEECH_SETTINGS_HEADING = "Gói giọng nói ngoại tuyến (ONNX)"
+
+
+def _verify_zero_mobile_espeak(repo_root: Path, errors: list[str]) -> None:
+    for rel in MOBILE_ESPEAK_BUILD_FILES:
+        path = repo_root / rel
+        if not path.is_file():
+            errors.append(f"Missing mobile build file for zero-espeak guard: {rel}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        match = ESPEAK_FORBIDDEN_PATTERN.search(text)
+        if match is not None:
+            errors.append(
+                f"Forbidden GPLv3 espeak reference in mobile build file {rel}: {match.group(0)!r}"
+            )
+
+    for rel_dir in MOBILE_ESPEAK_PROD_DIRS:
+        base = repo_root / rel_dir
+        if not base.is_dir():
+            errors.append(f"Missing mobile production directory for zero-espeak guard: {rel_dir}")
+            continue
+        all_paths = [
+            path
+            for path in sorted(base.rglob("*"))
+            if not any(part in MOBILE_SCAN_IGNORED_PARTS for part in path.relative_to(base).parts)
+        ]
+        scannable_files: list[Path] = []
+        for path in all_paths:
+            rel_path = path.relative_to(repo_root).as_posix()
+            name_match = ESPEAK_FORBIDDEN_PATTERN.search(path.name)
+            if name_match is not None:
+                errors.append(
+                    f"Forbidden GPLv3 espeak artifact in mobile production tree {rel_path}: "
+                    f"{name_match.group(0)!r}"
+                )
+            if path.is_file() and (
+                path.suffix.lower() in MOBILE_TEXT_SCAN_SUFFIXES
+                or path.name in MOBILE_TEXT_SCAN_FILENAMES
+            ):
+                scannable_files.append(path)
+        if not scannable_files:
+            errors.append(f"Mobile production directory contains 0 scannable files: {rel_dir}")
+            continue
+        for path in scannable_files:
+            rel_file = path.relative_to(repo_root).as_posix()
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError) as exc:
+                errors.append(f"Unreadable mobile source file {rel_file}: {exc}")
+                continue
+            match = ESPEAK_FORBIDDEN_PATTERN.search(text)
+            if match is not None:
+                errors.append(
+                    f"Forbidden GPLv3 espeak reference in mobile production source {rel_file}: "
+                    f"{match.group(0)!r}"
+                )
+
+
+def _verify_android_onnx_speech(repo_root: Path, errors: list[str]) -> None:
+    catalog_path = repo_root / "mobile/gradle/libs.versions.toml"
+    if not catalog_path.is_file():
+        errors.append("Missing mobile/gradle/libs.versions.toml for ONNX Runtime check")
+    else:
+        catalog_text = catalog_path.read_text(encoding="utf-8")
+        if "com.microsoft.onnxruntime:onnxruntime-android" not in catalog_text:
+            errors.append(
+                "mobile/gradle/libs.versions.toml must declare MIT "
+                "com.microsoft.onnxruntime:onnxruntime-android (ADR-0010)"
+            )
+
+    gradle_path = repo_root / "mobile/androidApp/build.gradle.kts"
+    if not gradle_path.is_file():
+        errors.append("Missing mobile/androidApp/build.gradle.kts for ONNX Runtime check")
+    else:
+        gradle_text = gradle_path.read_text(encoding="utf-8")
+        if (
+            "libs.onnxruntime.android" not in gradle_text
+            and "com.microsoft.onnxruntime:onnxruntime-android" not in gradle_text
+        ):
+            errors.append(
+                "mobile/androidApp/build.gradle.kts must depend on libs.onnxruntime.android "
+                "(ADR-0010)"
+            )
+        if not re.search(r'noCompress[^\n]*"onnx"', gradle_text):
+            errors.append(
+                'mobile/androidApp/build.gradle.kts androidResources.noCompress must include "onnx"'
+            )
+
+    proguard_path = repo_root / "mobile/androidApp/proguard-rules.pro"
+    if not proguard_path.is_file():
+        errors.append("Missing mobile/androidApp/proguard-rules.pro for ONNX Runtime check")
+    else:
+        proguard_text = proguard_path.read_text(encoding="utf-8")
+        if not re.search(r"-keep\s+class\s+ai\.onnxruntime\.\*", proguard_text):
+            errors.append(
+                "mobile/androidApp/proguard-rules.pro must include '-keep class ai.onnxruntime.**' "
+                "keep rule"
+            )
+
+
+def _verify_ios_onnx_speech(repo_root: Path, errors: list[str]) -> None:
+    project_yml = repo_root / "mobile/iosApp/project.yml"
+    if not project_yml.is_file():
+        errors.append("Missing mobile/iosApp/project.yml for iOS zero-SPM ONNX check")
+    else:
+        try:
+            proj = yaml.safe_load(project_yml.read_text(encoding="utf-8"))
+        except (yaml.YAMLError, OSError) as exc:
+            errors.append(f"Malformed mobile/iosApp/project.yml: {exc}")
+        else:
+            if not isinstance(proj, dict):
+                errors.append("mobile/iosApp/project.yml must parse to a YAML mapping")
+            else:
+                if proj.get("packages"):
+                    errors.append(
+                        "mobile/iosApp/project.yml must keep zero third-party SPM packages "
+                        "(ADR-0009, ADR-0010)"
+                    )
+                for target_name, target_cfg in _as_dict(proj.get("targets")).items():
+                    for dep in _as_list(_as_dict(target_cfg).get("dependencies")):
+                        if isinstance(dep, dict) and "package" in dep:
+                            errors.append(
+                                f"mobile/iosApp/project.yml target '{target_name}' must not link "
+                                f"SPM package {dep.get('package')!r}"
+                            )
+
+    runtime_swift = repo_root / "mobile/iosApp/WordwayApp/IosOnnxSpeechRuntime.swift"
+    if not runtime_swift.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/IosOnnxSpeechRuntime.swift")
+    else:
+        runtime_text = runtime_swift.read_text(encoding="utf-8")
+        if "enum IosZipArchiveExtractor" not in runtime_text:
+            errors.append("IosOnnxSpeechRuntime.swift must declare enum IosZipArchiveExtractor")
+        extract_body = _extract_function_body(runtime_text, "static func extractArchiveAtomically(")
+        exclude_body = _extract_function_body(
+            runtime_text, "private static func excludeFromBackup("
+        )
+        if (
+            extract_body is None
+            or exclude_body is None
+            or "excludeFromBackup(destinationDir)" not in extract_body
+            or not re.search(r"isExcludedFromBackup\s*=\s*true", exclude_body)
+        ):
+            errors.append(
+                "IosOnnxSpeechRuntime.swift must set isExcludedFromBackup = true on extracted "
+                "ONNX speech directories (Apple Guideline 2.23)"
+            )
+
+    adapters_swift = repo_root / "mobile/iosApp/WordwayApp/IosPlatformAdapters.swift"
+    if not adapters_swift.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/IosPlatformAdapters.swift")
+    else:
+        adapters_text = adapters_swift.read_text(encoding="utf-8")
+        storage_block = _extract_brace_block(adapters_text, "class IosModelPackStorageAdapter")
+        if (
+            storage_block is None
+            or "IosZipArchiveExtractor.extractArchiveAtomically(" not in storage_block
+            or "IosZipArchiveExtractor.verifiedDirectoryPath(" not in storage_block
+        ):
+            errors.append(
+                "IosPlatformAdapters.swift IosModelPackStorageAdapter must delegate ZIP archive "
+                "extraction and marker verification to IosZipArchiveExtractor"
+            )
+
+
+def _verify_speech_packs_settings_ui_parity(repo_root: Path, errors: list[str]) -> None:
+    settings_kt = (
+        repo_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt"
+    )
+    if not settings_kt.is_file():
+        errors.append(
+            "Missing Android Settings screen for ONNX speech packs check: "
+            "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt"
+        )
+    else:
+        android_text = settings_kt.read_text(encoding="utf-8")
+        if "speechPackItems" not in android_text:
+            errors.append(
+                "PacksAndSettingsScreen.kt must render modelPacksState.speechPackItems (ADR-0010)"
+            )
+        if SPEECH_SETTINGS_HEADING not in android_text:
+            errors.append(
+                f"PacksAndSettingsScreen.kt missing ONNX speech packs heading: "
+                f"{SPEECH_SETTINGS_HEADING}"
+            )
+
+    tabs_swift = repo_root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
+    if not tabs_swift.is_file():
+        errors.append(
+            "Missing iOS tabs view for ONNX speech packs check: "
+            "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
+        )
+    else:
+        tabs_text = tabs_swift.read_text(encoding="utf-8")
+        settings_block = _extract_brace_block(tabs_text, "struct PacksSettingsTabView")
+        packs_section_block = _extract_brace_block(tabs_text, "struct ModelPackSettingsSectionView")
+        ios_settings_text = (settings_block or "") + "\n" + (packs_section_block or "")
+        if "speechPackItems" not in ios_settings_text:
+            errors.append(
+                "WordwayTabsView.swift Settings must render modelPacksState.speechPackItems "
+                "(ADR-0010)"
+            )
+        if SPEECH_SETTINGS_HEADING not in ios_settings_text:
+            errors.append(
+                f"WordwayTabsView.swift Settings missing ONNX speech packs heading: "
+                f"{SPEECH_SETTINGS_HEADING}"
+            )
+        if "speechRecognizer.isAvailable(" not in tabs_text:
+            errors.append(
+                "WordwayTabsView.swift must query speechRecognizer.isAvailable( for composite "
+                "offline ASR availability (ADR-0010)"
+            )
+
+
+def _verify_onnx_speech_licenses_and_notices(repo_root: Path, errors: list[str]) -> None:
+    doc_paths = (*THIRD_PARTY_NOTICE_PATHS, "docs/release/third-party-licenses.md")
+    texts: dict[str, str] = {}
+    for rel in doc_paths:
+        path = repo_root / rel
+        if not path.is_file() or path.stat().st_size == 0:
+            errors.append(f"Missing or empty ONNX speech license/notice file: {rel}")
+            continue
+        texts[rel] = path.read_text(encoding="utf-8")
+
+    for rel, text in texts.items():
+        for token in REQUIRED_SPEECH_NOTICE_TOKENS:
+            if token.lower() not in text.lower():
+                errors.append(f"{rel} missing required ONNX speech attribution: {token}")
+        if OPEN_RAIL_M_PATTERN.search(text) is None:
+            errors.append(f"{rel} missing BigScience Open RAIL-M attribution for supertonic-3")
+
+    android_notice_rel = "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt"
+    if (
+        android_notice_rel in texts
+        and "com.microsoft.onnxruntime:onnxruntime-android" not in texts[android_notice_rel]
+    ):
+        errors.append(
+            "Android THIRD_PARTY_NOTICE.txt must attribute "
+            "com.microsoft.onnxruntime:onnxruntime-android (MIT)"
+        )
+
+    ios_notice_rel = "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt"
+    if ios_notice_rel in texts and "onnxruntime-android" in texts[ios_notice_rel]:
+        errors.append(
+            "iOS THIRD_PARTY_NOTICE.txt must not leak Android Maven coordinate onnxruntime-android"
+        )
+
+    for cloud_doc_rel in ("THIRD_PARTY_NOTICE.txt", "docs/release/third-party-licenses.md"):
+        if cloud_doc_rel not in texts:
+            continue
+        cloud_text = texts[cloud_doc_rel]
+        if "NVIDIA Open Model" not in cloud_text or "Parakeet-CTC-0.6B" not in cloud_text:
+            errors.append(
+                f"{cloud_doc_rel} must attribute Cloud-only NVIDIA Parakeet-CTC-0.6B-Vietnamese "
+                "(NVIDIA Open Model License)"
+            )
+
+    licenses_rel = "docs/release/third-party-licenses.md"
+    if licenses_rel in texts:
+        lic_text = texts[licenses_rel]
+        if "espeak-ng" not in lic_text or "GPLv3" not in lic_text:
+            errors.append(
+                "docs/release/third-party-licenses.md must preserve strict espeak-ng GPLv3 "
+                "server-only isolation rule"
+            )
+
+
+def verify_onnx_speech_compliance(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify Spec B (#110) zero-espeak mobile isolation, ONNX runtimes, Settings UI & licenses."""
+    errors: list[str] = []
+    _verify_zero_mobile_espeak(repo_root, errors)
+    _verify_android_onnx_speech(repo_root, errors)
+    _verify_ios_onnx_speech(repo_root, errors)
+    _verify_speech_packs_settings_ui_parity(repo_root, errors)
+    _verify_onnx_speech_licenses_and_notices(repo_root, errors)
+    return errors
+
+
 def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
     return [
         *verify_privacy_manifest(repo_root),
@@ -1621,6 +1971,7 @@ def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
         *verify_ios_store_metadata(repo_root),
         *verify_moments_native_auth(repo_root),
         *verify_guided_ux_and_audio_parity(repo_root),
+        *verify_onnx_speech_compliance(repo_root),
     ]
 
 

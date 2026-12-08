@@ -21,10 +21,12 @@ fi
 
 swiftc -typecheck "$ROOT_DIR/mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift"
 swiftc -typecheck "$ROOT_DIR/mobile/iosApp/WordwayApp/IosGuidedUxState.swift"
+swiftc -typecheck "$ROOT_DIR/mobile/iosApp/WordwayApp/IosOnnxSpeechRuntime.swift"
 
 SWIFT_AUTH_BIN="$(mktemp "${TMPDIR:-/tmp}/wordway-ios-auth-crypto.XXXXXX")"
 SWIFT_GUIDED_UX_BIN="$(mktemp "${TMPDIR:-/tmp}/wordway-ios-guided-ux.XXXXXX")"
-trap 'rm -f "$SWIFT_AUTH_BIN" "$SWIFT_GUIDED_UX_BIN"' EXIT INT TERM
+SWIFT_ONNX_SPEECH_BIN="$(mktemp "${TMPDIR:-/tmp}/wordway-ios-onnx-speech.XXXXXX")"
+trap 'rm -f "$SWIFT_AUTH_BIN" "$SWIFT_GUIDED_UX_BIN" "$SWIFT_ONNX_SPEECH_BIN"' EXIT INT TERM
 
 swiftc -parse-as-library \
   "$ROOT_DIR/mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift" \
@@ -37,3 +39,9 @@ swiftc -parse-as-library \
   "$ROOT_DIR/scripts/verify-ios-guided-ux.swift" \
   -o "$SWIFT_GUIDED_UX_BIN"
 "$SWIFT_GUIDED_UX_BIN"
+
+swiftc -parse-as-library \
+  "$ROOT_DIR/mobile/iosApp/WordwayApp/IosOnnxSpeechRuntime.swift" \
+  "$ROOT_DIR/scripts/verify-ios-onnx-speech.swift" \
+  -o "$SWIFT_ONNX_SPEECH_BIN"
+"$SWIFT_ONNX_SPEECH_BIN"
