@@ -1,5 +1,6 @@
 package com.wordway.shared.core
 
+import com.wordway.shared.core.ask.SessionLock
 import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.DuplicateResolution
 import com.wordway.shared.core.moments.CachedMoment
@@ -35,6 +36,7 @@ class MomentsModule internal constructor(
     private val cardLookup: (String) -> Card?,
     private val invalidator: SliceInvalidator,
 ) {
+    private val stateLock = SessionLock()
     private var latestInvite: FriendInvite? = null
     private var cachedSentMoments: List<SentMomentItem> = emptyList()
     private var missingTrackRequirement: MissingTrackRequirement? = null
@@ -78,9 +80,11 @@ class MomentsModule internal constructor(
     fun discoverFeed(): List<DiscoverMoment> = _state.value.discoverFeed
 
     fun dismissMissingTrackRequirement() {
-        if (missingTrackRequirement != null) {
-            missingTrackRequirement = null
-            _state.value = _state.value.copy(missingTrackRequirement = null)
+        stateLock.withLock {
+            if (missingTrackRequirement != null) {
+                missingTrackRequirement = null
+                _state.value = _state.value.copy(missingTrackRequirement = null)
+            }
         }
     }
 
@@ -132,9 +136,11 @@ class MomentsModule internal constructor(
     suspend fun deleteAccount(): DeleteMomentsAccountOutcome =
         when (val result = momentsManager.deleteMomentsAccount()) {
             is CoreResult.Success -> {
-                latestInvite = null
-                cachedSentMoments = emptyList()
-                missingTrackRequirement = null
+                stateLock.withLock {
+                    latestInvite = null
+                    cachedSentMoments = emptyList()
+                    missingTrackRequirement = null
+                }
                 invalidator.invalidate(
                     DomainChange.MOMENTS_ACCOUNT,
                     DomainChange.MOMENTS_CIRCLE,
@@ -151,8 +157,10 @@ class MomentsModule internal constructor(
     suspend fun createFriendInvite(): FriendInviteOutcome =
         when (val result = momentsManager.createFriendInvite()) {
             is CoreResult.Success -> {
-                latestInvite = result.value
-                _state.value = _state.value.copy(latestInvite = result.value)
+                stateLock.withLock {
+                    latestInvite = result.value
+                    _state.value = _state.value.copy(latestInvite = result.value)
+                }
                 FriendInviteOutcome.Created(result.value)
             }
             is CoreResult.Failure -> FriendInviteOutcome.Failed(result.error)
@@ -241,8 +249,10 @@ class MomentsModule internal constructor(
     suspend fun listSentMoments(): SentMomentsOutcome =
         when (val result = momentsManager.listSentMoments()) {
             is CoreResult.Success -> {
-                cachedSentMoments = result.value
-                _state.value = _state.value.copy(sentMoments = result.value)
+                stateLock.withLock {
+                    cachedSentMoments = result.value
+                    _state.value = _state.value.copy(sentMoments = result.value)
+                }
                 SentMomentsOutcome.Loaded(result.value)
             }
             is CoreResult.Failure -> SentMomentsOutcome.Failed(result.error)
@@ -287,7 +297,9 @@ class MomentsModule internal constructor(
             is CoreResult.Success ->
                 when (val out = result.value) {
                     is SaveMomentOutcome.Saved -> {
-                        missingTrackRequirement = null
+                        stateLock.withLock {
+                            missingTrackRequirement = null
+                        }
                         invalidator.invalidate(
                             DomainChange.MOMENTS_INBOX,
                             DomainChange.CARDS,
@@ -296,14 +308,18 @@ class MomentsModule internal constructor(
                         SaveReceivedMomentOutcome.Saved(out.card, out.trackCreated)
                     }
                     is SaveMomentOutcome.DuplicateFound -> {
-                        missingTrackRequirement = null
-                        _state.value = _state.value.copy(missingTrackRequirement = null)
+                        stateLock.withLock {
+                            missingTrackRequirement = null
+                            _state.value = _state.value.copy(missingTrackRequirement = null)
+                        }
                         SaveReceivedMomentOutcome.DuplicateFound(out.existingCardId, out.momentId)
                     }
                     is SaveMomentOutcome.TrackRequired -> {
                         val req = MissingTrackRequirement(out.momentId, out.targetLanguage)
-                        missingTrackRequirement = req
-                        _state.value = _state.value.copy(missingTrackRequirement = req)
+                        stateLock.withLock {
+                            missingTrackRequirement = req
+                            _state.value = _state.value.copy(missingTrackRequirement = req)
+                        }
                         SaveReceivedMomentOutcome.TrackRequired(out.momentId, out.targetLanguage)
                     }
                 }
@@ -505,21 +521,24 @@ class MomentsModule internal constructor(
                 current.discoverExhaustedNoticeVi
             }
 
-        val updated =
-            MomentsSlice(
-                account = nextAccount,
-                circleFriends = nextFriends,
-                inboxMoments = nextInbox,
-                sentMoments = cachedSentMoments,
-                pendingSends = nextOutbox,
-                latestWidgetMoment = nextWidget,
-                latestInvite = latestInvite,
-                discoverFeed = nextDiscover,
-                discoverExhaustedNoticeVi = nextExhausted,
-                missingTrackRequirement = missingTrackRequirement,
-            )
-        if (updated != current) {
-            _state.value = updated
+        stateLock.withLock {
+            val latest = _state.value
+            val updated =
+                MomentsSlice(
+                    account = nextAccount,
+                    circleFriends = nextFriends,
+                    inboxMoments = nextInbox,
+                    sentMoments = cachedSentMoments,
+                    pendingSends = nextOutbox,
+                    latestWidgetMoment = nextWidget,
+                    latestInvite = latestInvite,
+                    discoverFeed = nextDiscover,
+                    discoverExhaustedNoticeVi = nextExhausted,
+                    missingTrackRequirement = missingTrackRequirement,
+                )
+            if (updated != latest) {
+                _state.value = updated
+            }
         }
     }
 }

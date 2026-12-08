@@ -11,7 +11,6 @@ import com.wordway.shared.core.WordwayEndpointConfig
 import com.wordway.shared.db.WordwayDatabase
 import kotlinx.serialization.Serializable
 import kotlin.concurrent.Volatile
-import kotlin.math.roundToInt
 
 @Serializable
 data class ModelPackDescriptor(
@@ -73,36 +72,6 @@ data class NetworkPolicy(
     val allowCellularDownload: Boolean = false,
 )
 
-/**
- * Canonical cross-platform telemetry snapshot for an active or recently failed ModelPack transfer,
- * shared between Android (`AndroidModelPackDownloader`) and iOS (`IosModelPackDownloader`).
- */
-@Serializable
-data class ModelPackDownloadSnapshot(
-    val packId: String,
-    val downloadedBytes: Long = 0L,
-    val totalBytes: Long = 0L,
-    val bytesPerSecond: Long = 0L,
-    val isVerifying: Boolean = false,
-    val errorMessage: String? = null,
-) {
-    val progressFraction: Float
-        get() =
-            if (totalBytes <= 0L) {
-                0f
-            } else {
-                (downloadedBytes.toDouble() / totalBytes.toDouble())
-                    .toFloat()
-                    .coerceIn(0f, 1f)
-            }
-
-    val percent: Int
-        get() = (progressFraction * 100f).roundToInt().coerceIn(0, 100)
-}
-
-/**
- * Canonical 3-tier offline ModelPack catalog per PRD F-27 and ADR-0002.
- */
 @Serializable
 data class OfflineBenchmarkMetrics(
     val packId: String,
@@ -118,6 +87,9 @@ data class OfflineBenchmarkMetrics(
     ): Boolean = ttftMs in 1L..maxAcceptableTtftMs
 }
 
+/**
+ * Canonical 3-tier offline ModelPack catalog per PRD F-27 and ADR-0002.
+ */
 object ModelPackCatalog {
     const val CORE_OFFLINE_PACK_ID = "core-offline-v1"
     const val CORE_OFFLINE_E4B_PACK_ID = "core-offline-e4b-v1"
@@ -261,8 +233,6 @@ object ModelPackCatalog {
 
     fun descriptorFor(packId: String): ModelPackDescriptor? = entries.firstOrNull { it.id == packId }
 
-    fun coreDescriptors(): List<ModelPackDescriptor> = entries.filter { it.tier == ModelPackTier.CORE_OFFLINE }
-
     /**
      * Production v1.0 catalog filter (M10-T1 / Q5): expose only model packs backed by an active
      * native runtime (Gemma 4 E2B & E4B) so learners never download unused language/PAM packs.
@@ -289,8 +259,6 @@ internal class ModelPackManager(
     private var failureReasonsByPackId: Map<String, String> = emptyMap()
 
     private fun descriptorFor(packId: String): ModelPackDescriptor? = catalogDescriptors.firstOrNull { it.id == packId }
-
-    fun catalog(): List<ModelPackEntry> = catalog(currentPacks())
 
     fun catalog(persistedPacks: List<ModelPack>): List<ModelPackEntry> {
         val persistedById = persistedPacks.associateBy { it.id }
@@ -439,8 +407,6 @@ internal class ModelPackManager(
         return CoreResult.Success(pack)
     }
 
-    fun failDownload(packId: String): CoreResult<ModelPack> = failModelPackDownload(packId = packId, reason = "")
-
     fun failModelPackDownload(
         packId: String,
         reason: String = "",
@@ -564,23 +530,6 @@ internal class ModelPackManager(
         refreshState()
         return CoreResult.Success(Unit)
     }
-
-    fun isOfflineCoreReady(): Boolean =
-        currentPacks().any { it.tier == ModelPackTier.CORE_OFFLINE && it.status == ModelPackStatus.INSTALLED }
-
-    fun isTargetLanguagePackReady(targetLanguage: TargetLanguage): Boolean {
-        if (targetLanguage == TargetLanguage.EN && isOfflineCoreReady()) {
-            return true
-        }
-        return currentPacks().any {
-            it.tier == ModelPackTier.TARGET_LANGUAGE &&
-                it.targetLanguage == targetLanguage &&
-                it.status == ModelPackStatus.INSTALLED
-        }
-    }
-
-    fun isPronunciationPamReady(): Boolean =
-        currentPacks().any { it.tier == ModelPackTier.PRONUNCIATION_PAM && it.status == ModelPackStatus.INSTALLED }
 
     private fun setFailureReason(
         packId: String,

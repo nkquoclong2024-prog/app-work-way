@@ -45,7 +45,7 @@ class LiteRtOnDeviceInferencePort(
 ) : OnDeviceInferencePort,
     AutoCloseable {
     private val stateLock = SessionLock()
-    private val cancelledAskIds = mutableSetOf<String>()
+    private val cancelledAskIds = LinkedHashSet<String>()
     private val activeJobs = mutableMapOf<String, Job>()
 
     @Volatile
@@ -224,7 +224,13 @@ class LiteRtOnDeviceInferencePort(
                 ?: return
         withContext(ioDispatcher) {
             if (!closed) {
-                runCatching { nativeRuntime.prewarm(modelPath) }
+                try {
+                    nativeRuntime.prewarm(modelPath)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Prewarm is best-effort.
+                }
             }
         }
     }
@@ -235,7 +241,13 @@ class LiteRtOnDeviceInferencePort(
         if (normalized.isEmpty()) return
         withContext(ioDispatcher) {
             if (!closed) {
-                runCatching { nativeRuntime.prewarm(normalized) }
+                try {
+                    nativeRuntime.prewarm(normalized)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Prewarm is best-effort.
+                }
             }
         }
     }
@@ -250,13 +262,17 @@ class LiteRtOnDeviceInferencePort(
         val askId = "benchmark-$packId-${clock.utcMs}"
         val sample =
             withContext(ioDispatcher) {
-                runCatching {
+                try {
                     nativeRuntime.runBenchmark(
                         modelPath = normalizedPath,
                         prompt = CANONICAL_BENCHMARK_PROMPT,
                         askId = askId,
                     )
-                }.getOrNull()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
             } ?: return null
 
         val wallMs = sample.wallElapsedMs.coerceAtLeast(1L)
@@ -289,11 +305,22 @@ class LiteRtOnDeviceInferencePort(
     override suspend fun cancel(askId: String) {
         val activeJob =
             stateLock.withLock {
+                cancelledAskIds.remove(askId)
                 cancelledAskIds.add(askId)
+                while (cancelledAskIds.size > MAX_CANCELLED_ASK_IDS) {
+                    val oldest = cancelledAskIds.firstOrNull() ?: break
+                    cancelledAskIds.remove(oldest)
+                }
                 activeJobs[askId]
             }
         activeJob?.cancel()
-        runCatching { nativeRuntime.cancel(askId) }
+        try {
+            nativeRuntime.cancel(askId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Native runtime cancel is best-effort.
+        }
         fallbackPort.cancel(askId)
     }
 
@@ -366,6 +393,7 @@ class LiteRtOnDeviceInferencePort(
         const val CANONICAL_BENCHMARK_PROMPT =
             "Translate 'cốc cà phê' into English in one short sentence."
         private const val BENCHMARK_ESTIMATED_PROMPT_TOKENS = 16.0
+        private const val MAX_CANCELLED_ASK_IDS = 256
 
         const val OOM_FALLBACK_NOTICE_VI =
             "RAM thiết bị chưa đủ cho Gemma 4 — đang dùng bản mẫu ngoại tuyến"

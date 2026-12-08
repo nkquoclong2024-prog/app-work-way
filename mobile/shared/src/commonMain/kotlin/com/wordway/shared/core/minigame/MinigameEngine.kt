@@ -1,7 +1,6 @@
 package com.wordway.shared.core.minigame
 
 import com.wordway.shared.contracts.Mastery
-import com.wordway.shared.contracts.RecallSource
 import com.wordway.shared.core.Clock
 import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.ProcessingMode
@@ -98,6 +97,148 @@ data class MinigameAnswerOutcome(
     val dailyPointsTotal: Int,
     val dailyCapReached: Boolean,
 )
+
+@Serializable
+data class ArcadeBlitzState(
+    val score: Int = 0,
+    val streak: Int = 0,
+    val maxStreak: Int = 0,
+    val heartsRemaining: Int = DEFAULT_HEARTS,
+    val correctCount: Int = 0,
+    val totalAnswered: Int = 0,
+    val uniqueCorrectCardIds: Set<String> = emptySet(),
+) {
+    val currentMultiplier: Int
+        get() = MinigameRules.arcadeBlitzMultiplier(streak)
+
+    val isGameOver: Boolean
+        get() = heartsRemaining <= 0
+
+    companion object {
+        const val DEFAULT_DURATION_SECONDS = 60
+        const val DEFAULT_HEARTS = 3
+        const val BASE_POINTS_PER_CORRECT = 10
+        const val MAX_MULTIPLIER = 4
+        const val STREAK_STEP_PER_MULTIPLIER = 3
+    }
+}
+
+@Serializable
+data class ArcadeBlitzStepResult(
+    val state: ArcadeBlitzState,
+    val correct: Boolean,
+    val multiplierApplied: Int,
+    val pointsAwarded: Int,
+)
+
+@Serializable
+data class LetterScrambleEvaluation(
+    val assembledAnswer: String,
+    val expectedAnswer: String,
+    val isComplete: Boolean,
+    val isCorrect: Boolean,
+)
+
+/**
+ * Pure, SKIE-friendly KMP minigame rules shared across Android and iOS (ADR-0001).
+ */
+object MinigameRules {
+    fun arcadeBlitzMultiplier(streak: Int): Int =
+        (1 + (streak.coerceAtLeast(0) / ArcadeBlitzState.STREAK_STEP_PER_MULTIPLIER))
+            .coerceAtMost(ArcadeBlitzState.MAX_MULTIPLIER)
+
+    fun stepArcadeBlitz(
+        state: ArcadeBlitzState,
+        cardId: String,
+        correct: Boolean,
+    ): ArcadeBlitzStepResult {
+        if (correct) {
+            val multiplier = arcadeBlitzMultiplier(state.streak)
+            val points = ArcadeBlitzState.BASE_POINTS_PER_CORRECT * multiplier
+            val nextStreak = state.streak + 1
+            val nextState =
+                state.copy(
+                    score = state.score + points,
+                    streak = nextStreak,
+                    maxStreak = maxOf(state.maxStreak, nextStreak),
+                    correctCount = state.correctCount + 1,
+                    totalAnswered = state.totalAnswered + 1,
+                    uniqueCorrectCardIds = state.uniqueCorrectCardIds + cardId,
+                )
+            return ArcadeBlitzStepResult(
+                state = nextState,
+                correct = true,
+                multiplierApplied = multiplier,
+                pointsAwarded = points,
+            )
+        }
+        val nextState =
+            state.copy(
+                streak = 0,
+                heartsRemaining = (state.heartsRemaining - 1).coerceAtLeast(0),
+                totalAnswered = state.totalAnswered + 1,
+            )
+        return ArcadeBlitzStepResult(
+            state = nextState,
+            correct = false,
+            multiplierApplied = 1,
+            pointsAwarded = 0,
+        )
+    }
+
+    fun formatCountdown(secondsRemaining: Int): String {
+        val clamped = secondsRemaining.coerceAtLeast(0)
+        val minutes = clamped / 60
+        val seconds = clamped % 60
+        return "$minutes:${seconds.toString().padStart(2, '0')}"
+    }
+
+    fun letterScrambleTiles(question: MinigameQuestion): List<String> =
+        question.scrambledLetters.ifEmpty {
+            question.targetTerm.filter { !it.isWhitespace() }.map { it.toString() }
+        }
+
+    fun letterScramblePrefixHint(
+        tiles: List<String>,
+        targetTerm: String,
+        selectedIndices: List<Int>,
+    ): List<Int> {
+        val expectedChars = targetTerm.filter { !it.isWhitespace() }.map { it.toString() }
+        val validPrefix = mutableListOf<Int>()
+        val used = mutableSetOf<Int>()
+        for (idx in selectedIndices) {
+            if (validPrefix.size >= expectedChars.size) break
+            if (idx !in tiles.indices || idx in used) break
+            if (!tiles[idx].equals(expectedChars[validPrefix.size], ignoreCase = true)) break
+            validPrefix.add(idx)
+            used.add(idx)
+        }
+        if (validPrefix.size >= expectedChars.size) return validPrefix
+        val neededChar = expectedChars[validPrefix.size]
+        val nextIdx =
+            tiles.indices.firstOrNull { idx ->
+                idx !in used && tiles[idx].equals(neededChar, ignoreCase = true)
+            }
+        return if (nextIdx != null) validPrefix + nextIdx else validPrefix
+    }
+
+    fun evaluateLetterScramble(
+        tiles: List<String>,
+        targetTerm: String,
+        selectedIndices: List<Int>,
+    ): LetterScrambleEvaluation {
+        val expected = targetTerm.filter { !it.isWhitespace() }
+        val assembled = selectedIndices.mapNotNull { tiles.getOrNull(it) }.joinToString("")
+        val isComplete = expected.isNotEmpty() && selectedIndices.size == expected.length
+        val isCorrect = isComplete && assembled.equals(expected, ignoreCase = true)
+        return LetterScrambleEvaluation(
+            assembledAnswer = assembled,
+            expectedAnswer = expected,
+            isComplete = isComplete,
+            isCorrect = isCorrect,
+        )
+    }
+}
 
 /**
  * Offline-first Minigame round generator, eligibility evaluator, and grader (EPIC-05: F-52..F-58,
@@ -562,9 +703,5 @@ internal class MinigameEngine(
         if (letters.size <= 1) return letters
         val rotated = rotateList(letters, (seed % (letters.size - 1)) + 1)
         return if (rotated == letters) letters.reversed() else rotated
-    }
-
-    companion object {
-        val RECALL_SOURCE = RecallSource.MINIGAME
     }
 }

@@ -164,7 +164,7 @@ class AskSession internal constructor(
                         )
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (_: Throwable) {
+                    } catch (_: Exception) {
                         ObjectStickerResult(stickerUri = null)
                     }
 
@@ -270,13 +270,16 @@ class AskSession internal constructor(
 
         prevStickerJob?.cancel()
         if (upgradeTarget != null) {
-            cardManager.addPhotoToCard(
-                activeTrack = activeTrack(),
-                cardId = upgradeTarget,
-                uri = normalized,
-                setAsCover = true,
-            )
-            onCardsMutated()
+            val added =
+                cardManager.addPhotoToCard(
+                    activeTrack = activeTrack(),
+                    cardId = upgradeTarget,
+                    uri = normalized,
+                    setAsCover = true,
+                )
+            if (added is CoreResult.Success) {
+                onCardsMutated()
+            }
         }
     }
 
@@ -316,13 +319,16 @@ class AskSession internal constructor(
 
         prevStickerJob?.cancel()
         if (upgradeTarget != null) {
-            cardManager.addPhotoToCard(
-                activeTrack = activeTrack(),
-                cardId = upgradeTarget,
-                uri = normalized,
-                setAsCover = true,
-            )
-            onCardsMutated()
+            val added =
+                cardManager.addPhotoToCard(
+                    activeTrack = activeTrack(),
+                    cardId = upgradeTarget,
+                    uri = normalized,
+                    setAsCover = true,
+                )
+            if (added is CoreResult.Success) {
+                onCardsMutated()
+            }
         }
     }
 
@@ -488,9 +494,7 @@ class AskSession internal constructor(
         ttsOrchestrator?.stop()
         ttsOrchestrator?.clearWarnings()
         turnPrep.previousAskId?.let { prevId ->
-            scope.launch {
-                runCatching { askCoordinator.cancelAsk(prevId) }
-            }
+            cancelAskAsync(prevId)
         }
 
         var outcome: AskTurnOutcome = AskTurnOutcome.Cancelled
@@ -706,6 +710,7 @@ class AskSession internal constructor(
                                     val sorted = liveSegmentsBySeq.values.sortedBy { it.seq }
                                     val autoSavedCard =
                                         (event.outcome.autoSaveOutcome as? AutoSaveOutcome.AutoSaved)?.card
+                                    val activeQueued = askCoordinator.loadActiveQueuedAsks()
 
                                     val lateStickerUpgrade: Pair<String, String>? =
                                         lock.withLock {
@@ -750,7 +755,7 @@ class AskSession internal constructor(
                                                     savedCardIdsByTerm = nextSavedMap,
                                                     saveBurstNonce = nextBurstNonce,
                                                     statusNoticeVi = nextNotice,
-                                                    queuedAsks = askCoordinator.loadActiveQueuedAsks(),
+                                                    queuedAsks = activeQueued,
                                                 )
                                             outcome =
                                                 AskTurnOutcome.Completed(
@@ -769,13 +774,16 @@ class AskSession internal constructor(
                                                 photoEpoch == turnPrep.photoEpoch && !pinnedManualCropInPhotoEpoch
                                             }
                                         if (stillValid) {
-                                            cardManager.addPhotoToCard(
-                                                activeTrack = activeTrack(),
-                                                cardId = cardId,
-                                                uri = stickerUri,
-                                                setAsCover = true,
-                                            )
-                                            onCardsMutated()
+                                            val added =
+                                                cardManager.addPhotoToCard(
+                                                    activeTrack = activeTrack(),
+                                                    cardId = cardId,
+                                                    uri = stickerUri,
+                                                    setAsCover = true,
+                                                )
+                                            if (added is CoreResult.Success) {
+                                                onCardsMutated()
+                                            }
                                         }
                                     }
                                     if (autoSavedCard != null) {
@@ -784,6 +792,7 @@ class AskSession internal constructor(
                                 }
 
                                 is AskStreamEvent.Queued -> {
+                                    val activeQueued = askCoordinator.loadActiveQueuedAsks()
                                     lock.withLock {
                                         if (turnEpoch != turnPrep.turnEpoch) {
                                             outcome = AskTurnOutcome.Superseded
@@ -799,7 +808,7 @@ class AskSession internal constructor(
                                                         noticeVi = notice,
                                                     ),
                                                 statusNoticeVi = notice,
-                                                queuedAsks = askCoordinator.loadActiveQueuedAsks(),
+                                                queuedAsks = activeQueued,
                                             )
                                         outcome =
                                             AskTurnOutcome.Queued(
@@ -811,6 +820,7 @@ class AskSession internal constructor(
 
                                 is AskStreamEvent.Failed -> {
                                     val formatted = CoreErrorFormatter.formatVi(event.error)
+                                    val activeQueued = askCoordinator.loadActiveQueuedAsks()
                                     lock.withLock {
                                         if (turnEpoch != turnPrep.turnEpoch) {
                                             outcome = AskTurnOutcome.Superseded
@@ -825,7 +835,7 @@ class AskSession internal constructor(
                                                         messageVi = formatted,
                                                     ),
                                                 statusNoticeVi = formatted,
-                                                queuedAsks = askCoordinator.loadActiveQueuedAsks(),
+                                                queuedAsks = activeQueued,
                                             )
                                         outcome =
                                             AskTurnOutcome.Failed(
@@ -894,9 +904,7 @@ class AskSession internal constructor(
         cancelTtsControlJob()
         ttsOrchestrator?.stop()
         if (askIdToCancel != null) {
-            scope.launch {
-                runCatching { askCoordinator.cancelAsk(askIdToCancel) }
-            }
+            cancelAskAsync(askIdToCancel)
         }
     }
 
@@ -937,9 +945,7 @@ class AskSession internal constructor(
         ttsOrchestrator?.stop()
         askCoordinator.resetEngineFollowUpSessions()
         if (askIdToCancel != null) {
-            scope.launch {
-                runCatching { askCoordinator.cancelAsk(askIdToCancel) }
-            }
+            cancelAskAsync(askIdToCancel)
         }
     }
 
@@ -1440,9 +1446,7 @@ class AskSession internal constructor(
             )
         }
         if (askIdToCancel != null) {
-            scope.launch {
-                runCatching { askCoordinator.cancelAsk(askIdToCancel) }
-            }
+            cancelAskAsync(askIdToCancel)
         }
     }
 
@@ -1570,18 +1574,28 @@ class AskSession internal constructor(
         }
     }
 
+    private fun cancelAskAsync(askId: String) {
+        scope.launch {
+            try {
+                askCoordinator.cancelAsk(askId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Best-effort remote/local ask cancellation.
+            }
+        }
+    }
+
     private fun launchTtsControlJob(block: suspend () -> Unit) {
-        val prev =
+        val (prev, next) =
             lock.withLock {
                 val old = activeTtsControlJob
-                activeTtsControlJob = null
-                old
+                val created = scope.launch(start = CoroutineStart.LAZY) { block() }
+                activeTtsControlJob = created
+                old to created
             }
         prev?.cancel()
-        val job = scope.launch { block() }
-        lock.withLock {
-            activeTtsControlJob = job
-        }
+        next.start()
     }
 
     private fun cancelTtsControlJob() {

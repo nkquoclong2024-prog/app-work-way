@@ -15,7 +15,6 @@ data class MomentsSessionPayload(
     val displayName: String,
     val authProvider: MomentAuthProvider,
     val accessToken: String,
-    val refreshToken: String,
     val expiresAtUtcMs: Long,
     val discoverEnabled: Boolean,
     val circleCount: Int,
@@ -229,20 +228,6 @@ class InMemoryDemoMomentsTransport(
     private val idGenerator: IdGenerator = RandomUuidGenerator,
     private val includeOfficialSeeds: Boolean = true,
 ) : MomentsTransport {
-    var simulateOffline: Boolean = false
-    var forcePendingPublicModeration: Boolean = false
-    var forceRejectPublicReason: String? = null
-
-    data class RecordedDiscoverRequest(
-        val targetLanguage: TargetLanguage,
-        val cursor: String?,
-        val limit: Int,
-    )
-
-    private val _recordedDiscoverRequests = mutableListOf<RecordedDiscoverRequest>()
-    val recordedDiscoverRequests: List<RecordedDiscoverRequest>
-        get() = _recordedDiscoverRequests.toList()
-
     private data class AccountRec(
         val accountId: String,
         val providerKey: String,
@@ -330,33 +315,17 @@ class InMemoryDemoMomentsTransport(
         }
     }
 
-    fun seedFriendMoment(
+    private fun seedDemoFriendMoment(
         senderAccountId: String,
         senderDisplayName: String,
         recipientAccountId: String,
         term: String,
         sense: String,
-        partOfSpeech: PartOfSpeech = PartOfSpeech.NOUN,
-        phonetic: String = "/$term/",
-        topic: String = "daily",
-        difficulty: Difficulty = Difficulty.A2,
-        targetLanguage: TargetLanguage = TargetLanguage.EN,
-        photoUrl: String = "https://cdn.wordway.app/demo/$term.webp",
-        ttl: DirectMomentTtl = DirectMomentTtl.DAYS_7,
-        ensureFriends: Boolean = true,
-    ): CachedMoment {
-        if (!accounts.containsKey(senderAccountId)) {
-            accounts[senderAccountId] =
-                AccountRec(
-                    accountId = senderAccountId,
-                    providerKey = "seed:$senderAccountId",
-                    provider = MomentAuthProvider.EMAIL_OTP,
-                    displayName = senderDisplayName,
-                )
-        }
-        if (ensureFriends) {
-            connectAccounts(senderAccountId, recipientAccountId)
-        }
+        phonetic: String,
+        topic: String,
+        difficulty: Difficulty,
+        targetLanguage: TargetLanguage,
+    ) {
         val now = clock.utcMs
         val momentId = idGenerator.nextId()
         val cached =
@@ -367,36 +336,19 @@ class InMemoryDemoMomentsTransport(
                 visibility = MomentVisibility.DIRECT,
                 term = term,
                 sense = sense,
-                partOfSpeech = partOfSpeech,
+                partOfSpeech = PartOfSpeech.NOUN,
                 phonetic = phonetic,
                 topic = topic,
                 difficulty = difficulty,
                 targetLanguage = targetLanguage,
                 nativeLanguage = LanguageCode.VI,
-                photoUrl = photoUrl,
+                photoUrl = "https://cdn.wordway.app/demo/$term.webp",
                 moderationStatus = MomentModerationStatus.APPROVED,
                 createdAtUtcMs = now,
-                expiresAtUtcMs = now + ttl.durationMs,
+                expiresAtUtcMs = now + DirectMomentTtl.DAYS_7.durationMs,
             )
         moments[momentId] = MomentRec(moment = cached, recipientAccountIds = listOf(recipientAccountId))
-        return cached
     }
-
-    fun withdrawMomentAsServer(momentId: String) {
-        moments[momentId]?.withdrawn = true
-    }
-
-    fun suspendAccountAsServer(accountId: String) {
-        accounts[accountId]?.suspended = true
-        moments.values.filter { it.moment.senderAccountId == accountId }.forEach { it.withdrawn = true }
-    }
-
-    fun reportCount(): Int = reports.size
-
-    fun registeredPushToken(
-        accountId: String,
-        platform: PushTokenPlatform,
-    ): String? = pushTokens[accountId]?.get(platform)
 
     private fun pairKey(
         a: String,
@@ -423,9 +375,6 @@ class InMemoryDemoMomentsTransport(
     }
 
     private fun requireAccount(accessToken: String): MomentsTransportResult<AccountRec> {
-        if (simulateOffline) {
-            return MomentsTransportResult.Failure(MomentsTransportFailure.NetworkUnavailable)
-        }
         val accountId =
             sessions[accessToken]
                 ?: return MomentsTransportResult.Failure(
@@ -456,9 +405,6 @@ class InMemoryDemoMomentsTransport(
         dateOfBirth: String,
         ageAttested16Plus: Boolean,
     ): MomentsTransportResult<MomentsSessionPayload> {
-        if (simulateOffline) {
-            return MomentsTransportResult.Failure(MomentsTransportFailure.NetworkUnavailable)
-        }
         val age =
             MomentsAgeCalculator.completedAgeYearsUtc(dateOfBirth, clock.utcMs)
                 ?: return MomentsTransportResult.Failure(
@@ -487,16 +433,17 @@ class InMemoryDemoMomentsTransport(
         provider: MomentAuthProvider,
         providerToken: String,
     ): MomentsTransportResult<MomentsSessionPayload> {
-        if (simulateOffline) {
-            return MomentsTransportResult.Failure(MomentsTransportFailure.NetworkUnavailable)
-        }
         val key = "${provider.name}:${providerToken.trim()}"
         val accountId =
             accountsByProvider[key]
                 ?: return MomentsTransportResult.Failure(
                     MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Account not found"),
                 )
-        val rec = accounts[accountId]!!
+        val rec =
+            accounts[accountId]
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Account not found"),
+                )
         if (rec.deleted) {
             return MomentsTransportResult.Failure(
                 MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Account deleted"),
@@ -519,7 +466,6 @@ class InMemoryDemoMomentsTransport(
                 displayName = rec.displayName,
                 authProvider = rec.provider,
                 accessToken = token,
-                refreshToken = "ref_${idGenerator.nextId()}",
                 expiresAtUtcMs = clock.utcMs + 86_400_000L,
                 discoverEnabled = rec.discoverEnabled,
                 circleCount = friendSet(rec.accountId).size,
@@ -654,7 +600,7 @@ class InMemoryDemoMomentsTransport(
                         acc.accountId in rec.recipientAccountIds
                 }
             if (!alreadySeededForUser) {
-                seedFriendMoment(
+                seedDemoFriendMoment(
                     senderAccountId = DEMO_FRIEND_ACCOUNT_ID,
                     senderDisplayName = DEMO_FRIEND_DISPLAY_NAME,
                     recipientAccountId = acc.accountId,
@@ -664,7 +610,6 @@ class InMemoryDemoMomentsTransport(
                     topic = "cafe",
                     difficulty = Difficulty.A1,
                     targetLanguage = TargetLanguage.EN,
-                    ensureFriends = false,
                 )
             }
             return MomentsTransportResult.Success(
@@ -833,12 +778,10 @@ class InMemoryDemoMomentsTransport(
             }
         val (modStatus, rejectReason) =
             if (payload.visibility == MomentVisibility.PUBLIC) {
-                when {
-                    forceRejectPublicReason != null -> MomentModerationStatus.REJECTED to forceRejectPublicReason
-                    forcePendingPublicModeration -> MomentModerationStatus.PENDING to null
-                    payload.isLearnerEdited && payload.term.contains("http", ignoreCase = true) ->
-                        MomentModerationStatus.REJECTED to "External links are not allowed in public Moments."
-                    else -> MomentModerationStatus.APPROVED to null
+                if (payload.isLearnerEdited && payload.term.contains("http", ignoreCase = true)) {
+                    MomentModerationStatus.REJECTED to "External links are not allowed in public Moments."
+                } else {
+                    MomentModerationStatus.APPROVED to null
                 }
             } else {
                 MomentModerationStatus.APPROVED to null
@@ -1074,8 +1017,6 @@ class InMemoryDemoMomentsTransport(
             )
         }
         val clampedLimit = limit.coerceIn(1, 50)
-        _recordedDiscoverRequests.add(RecordedDiscoverRequest(targetLanguage, cursor, clampedLimit))
-
         val offset = cursor?.toIntOrNull()?.coerceAtLeast(0) ?: 0
         val matching =
             moments.values

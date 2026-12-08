@@ -1,5 +1,7 @@
 package com.wordway.shared.core
 
+import com.wordway.shared.core.ask.SessionLock
+
 internal enum class DomainChange {
     LEARNER_PROFILE,
     TRACKS,
@@ -26,14 +28,19 @@ internal enum class DomainChange {
  * `activeTrack` after a `Track` switch) and eliminates redundant SQLite scans across unrelated slices.
  */
 internal class SliceInvalidator {
+    private val lock = SessionLock()
     private var batchDepth: Int = 0
     private val pendingChanges = mutableSetOf<DomainChange>()
 
-    private var onLearnerRefresh: ((Set<DomainChange>) -> Unit)? = null
-    private var onModelPacksRefresh: ((Set<DomainChange>) -> Unit)? = null
-    private var onAskRefresh: ((Set<DomainChange>) -> Unit)? = null
-    private var onCardsRefresh: ((Set<DomainChange>) -> Unit)? = null
-    private var onMomentsRefresh: ((Set<DomainChange>) -> Unit)? = null
+    private data class Listeners(
+        val onLearner: ((Set<DomainChange>) -> Unit)? = null,
+        val onModelPacks: ((Set<DomainChange>) -> Unit)? = null,
+        val onAsk: ((Set<DomainChange>) -> Unit)? = null,
+        val onCards: ((Set<DomainChange>) -> Unit)? = null,
+        val onMoments: ((Set<DomainChange>) -> Unit)? = null,
+    )
+
+    private var listeners: Listeners = Listeners()
 
     fun bind(
         onLearner: (Set<DomainChange>) -> Unit,
@@ -42,20 +49,32 @@ internal class SliceInvalidator {
         onCards: (Set<DomainChange>) -> Unit,
         onMoments: (Set<DomainChange>) -> Unit,
     ) {
-        onLearnerRefresh = onLearner
-        onModelPacksRefresh = onModelPacks
-        onAskRefresh = onAsk
-        onCardsRefresh = onCards
-        onMomentsRefresh = onMoments
+        lock.withLock {
+            listeners =
+                Listeners(
+                    onLearner = onLearner,
+                    onModelPacks = onModelPacks,
+                    onAsk = onAsk,
+                    onCards = onCards,
+                    onMoments = onMoments,
+                )
+        }
     }
 
     fun invalidate(vararg changes: DomainChange) {
         if (changes.isEmpty()) return
-        if (batchDepth > 0) {
-            pendingChanges.addAll(changes)
-            return
+        val toFlush =
+            lock.withLock {
+                if (batchDepth > 0) {
+                    pendingChanges.addAll(changes)
+                    null
+                } else {
+                    changes.toSet()
+                }
+            }
+        if (toFlush != null) {
+            flush(toFlush)
         }
-        flush(changes.toSet())
     }
 
     inline fun <T> batch(block: () -> T): T {
@@ -68,38 +87,49 @@ internal class SliceInvalidator {
     }
 
     fun beginBatch() {
-        batchDepth += 1
+        lock.withLock {
+            batchDepth += 1
+        }
     }
 
     fun endBatch() {
-        batchDepth = (batchDepth - 1).coerceAtLeast(0)
-        if (batchDepth == 0 && pendingChanges.isNotEmpty()) {
-            val snapshot = pendingChanges.toSet()
-            pendingChanges.clear()
-            flush(snapshot)
+        val toFlush =
+            lock.withLock {
+                batchDepth = (batchDepth - 1).coerceAtLeast(0)
+                if (batchDepth == 0 && pendingChanges.isNotEmpty()) {
+                    val snapshot = pendingChanges.toSet()
+                    pendingChanges.clear()
+                    snapshot
+                } else {
+                    null
+                }
+            }
+        if (toFlush != null) {
+            flush(toFlush)
         }
     }
 
     private fun flush(changes: Set<DomainChange>) {
+        val snapshot = lock.withLock { listeners }
         // Phase 1: Learner (profile, tracks, consents, streak)
         if (changes.any { it in LEARNER_TRIGGERS }) {
-            onLearnerRefresh?.invoke(changes)
+            snapshot.onLearner?.invoke(changes)
         }
         // Phase 2: ModelPacks (lifecycle + progress)
         if (changes.any { it in MODEL_PACK_TRIGGERS }) {
-            onModelPacksRefresh?.invoke(changes)
+            snapshot.onModelPacks?.invoke(changes)
         }
         // Phase 3: Ask (queued asks + durable offline-core readiness; ignores 350ms progress ticks)
         if (changes.any { it in ASK_TRIGGERS }) {
-            onAskRefresh?.invoke(changes)
+            snapshot.onAsk?.invoke(changes)
         }
         // Phase 4: Cards (cards, trips, active track, pronunciation capability)
         if (changes.any { it in CARDS_TRIGGERS }) {
-            onCardsRefresh?.invoke(changes)
+            snapshot.onCards?.invoke(changes)
         }
         // Phase 5: Moments (account, circle, inbox/widget, outbox, discover)
         if (changes.any { it in MOMENTS_TRIGGERS }) {
-            onMomentsRefresh?.invoke(changes)
+            snapshot.onMoments?.invoke(changes)
         }
     }
 

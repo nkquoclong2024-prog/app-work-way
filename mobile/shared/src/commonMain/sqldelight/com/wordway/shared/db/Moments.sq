@@ -98,13 +98,12 @@ INSERT OR REPLACE INTO moments_account (
     display_name,
     auth_provider,
     access_token,
-    refresh_token,
     expires_at_utc_ms,
     discover_enabled,
     age_gate_blocked,
     age_gate_blocked_at_utc_ms,
     updated_at_utc_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 selectAllCircleFriends:
 SELECT *
@@ -188,10 +187,6 @@ SELECT COUNT(*)
 FROM moments_cache
 WHERE sender_account_id = ?;
 
-deleteCachedMomentById:
-DELETE FROM moments_cache
-WHERE moment_id = ?;
-
 deleteAllCachedMoments:
 DELETE FROM moments_cache;
 
@@ -255,9 +250,6 @@ INSERT OR REPLACE INTO blocked_accounts (
     account_id,
     blocked_at_utc_ms
 ) VALUES (?, ?);
-
-deleteAllBlockedAccounts:
-DELETE FROM blocked_accounts;
 
 selectAllSeenMomentIds:
 SELECT moment_id

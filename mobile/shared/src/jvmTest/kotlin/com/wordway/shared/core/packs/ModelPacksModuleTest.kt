@@ -1,12 +1,7 @@
 package com.wordway.shared.core.packs
 
-import app.cash.sqldelight.Query
-import app.cash.sqldelight.Transacter
-import app.cash.sqldelight.db.QueryResult
-import app.cash.sqldelight.db.SqlCursor
-import app.cash.sqldelight.db.SqlDriver
-import app.cash.sqldelight.db.SqlPreparedStatement
 import com.wordway.shared.core.CorePackActivationOutcome
+import com.wordway.shared.core.CountingSqlDriver
 import com.wordway.shared.core.FakeClock
 import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.ModelPackTier
@@ -59,59 +54,6 @@ class ModelPacksModuleTest {
             localFileName = "$id.litertlm",
             downloadUrl = downloadUrl,
         )
-
-    private class CountingDriver(
-        private val delegate: SqlDriver,
-    ) : SqlDriver by delegate {
-        var selectCount: Int = 0
-            private set
-        var writeCount: Int = 0
-            private set
-
-        fun reset() {
-            selectCount = 0
-            writeCount = 0
-        }
-
-        override fun <R> executeQuery(
-            identifier: Int?,
-            sql: String,
-            mapper: (SqlCursor) -> QueryResult<R>,
-            parameters: Int,
-            binders: (SqlPreparedStatement.() -> Unit)?,
-        ): QueryResult<R> {
-            selectCount++
-            return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
-        }
-
-        override fun execute(
-            identifier: Int?,
-            sql: String,
-            parameters: Int,
-            binders: (SqlPreparedStatement.() -> Unit)?,
-        ): QueryResult<Long> {
-            writeCount++
-            return delegate.execute(identifier, sql, parameters, binders)
-        }
-
-        override fun newTransaction(): QueryResult<Transacter.Transaction> = delegate.newTransaction()
-
-        override fun currentTransaction(): Transacter.Transaction? = delegate.currentTransaction()
-
-        override fun addListener(
-            vararg queryKeys: String,
-            listener: Query.Listener,
-        ) = delegate.addListener(*queryKeys, listener = listener)
-
-        override fun removeListener(
-            vararg queryKeys: String,
-            listener: Query.Listener,
-        ) = delegate.removeListener(*queryKeys, listener = listener)
-
-        override fun notifyListeners(vararg queryKeys: String) = delegate.notifyListeners(*queryKeys)
-
-        override fun close() = delegate.close()
-    }
 
     private class InMemoryModelPackStoragePort(
         var freeBytes: Long = 10L * 1024L * 1024L * 1024L,
@@ -493,7 +435,7 @@ class ModelPacksModuleTest {
             val storage = InMemoryModelPackStoragePort()
             var monoMs = 1_000L
 
-            val countingDriver = CountingDriver(createInMemorySqlDriver())
+            val countingDriver = CountingSqlDriver(createInMemorySqlDriver())
             val writesAfterFirst3RamTicks = mutableListOf<Int>()
             val selectsAfterFirst3RamTicks = mutableListOf<Int>()
             val observedSpeeds = mutableListOf<Long>()
@@ -503,7 +445,7 @@ class ModelPacksModuleTest {
                 FakeModelPackTransferPort { _, _, onHeaders, onChunk ->
                     val headers = SingleHopHeaders(statusCode = 200, contentLength = payload.size.toLong())
                     assertTrue(onHeaders(headers))
-                    countingDriver.reset()
+                    countingDriver.resetCounts()
 
                     var offset = 0
                     var chunkIndex = 0
@@ -519,7 +461,7 @@ class ModelPacksModuleTest {
                         if (chunkIndex <= 3) {
                             // 512 KB, 1.0 MB, 1.5 MB -> strictly below 2 MB SQLite checkpoint threshold!
                             writesAfterFirst3RamTicks.add(countingDriver.writeCount)
-                            selectsAfterFirst3RamTicks.add(countingDriver.selectCount)
+                            selectsAfterFirst3RamTicks.add(countingDriver.queryCount)
                         }
                         if (chunkIndex == 4) {
                             // Exactly 2.0 MB -> triggers 1 coarse SQLite checkpoint!
@@ -667,7 +609,7 @@ class ModelPacksModuleTest {
                         .status,
                 )
 
-                // 2. User allows cellular & retries -> hits InsufficientStorage prompt next!
+                // 2. Learner allows cellular & retries -> hits InsufficientStorage prompt next!
                 val storageOutcome =
                     assertIs<PackDownloadOutcome.PromptRequired>(
                         core.modelPacks.resolvePrompt(PackPromptChoice.ALLOW_CELLULAR_AND_RETRY),

@@ -2,6 +2,9 @@ package com.wordway.shared.core
 
 import com.wordway.shared.contracts.PartOfSpeech
 import com.wordway.shared.core.moments.DirectMomentTtl
+import com.wordway.shared.core.packs.DeviceLimitation
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /**
  * Shared Vietnamese display labels, BCP-47 speech locales, and calendar weekday formatting
@@ -64,6 +67,70 @@ object WordwayDisplayLabels {
             DirectMomentTtl.DAYS_7 -> "7 ngày"
             DirectMomentTtl.DAYS_30 -> "30 ngày"
         }
+
+    fun modelPackTierVi(tier: ModelPackTier): String =
+        when (tier) {
+            ModelPackTier.CORE_OFFLINE -> "Gói lõi ngoại tuyến"
+            ModelPackTier.TARGET_LANGUAGE -> "Gói ngôn ngữ"
+            ModelPackTier.PRONUNCIATION_PAM -> "Gói chấm phát âm"
+        }
+
+    fun deviceLimitationVi(limitation: DeviceLimitation): String =
+        when (limitation) {
+            DeviceLimitation.INSUFFICIENT_RAM -> "RAM thiết bị thấp"
+            DeviceLimitation.INSUFFICIENT_JETSAM_HEADROOM -> "Bộ nhớ khả dụng hạn chế"
+            DeviceLimitation.INSUFFICIENT_STORAGE -> "Dung lượng trống chưa đủ"
+            DeviceLimitation.NO_NPU_ACCELERATOR -> "Chưa có bộ tăng tốc AI phần cứng"
+            DeviceLimitation.BENCHMARK_LATENCY_HIGH -> "Độ trễ chạy ngoại tuyến cao"
+            DeviceLimitation.OS_VERSION_UNSUPPORTED -> "Phiên bản hệ điều hành chưa được hỗ trợ"
+        }
+
+    fun formatBytesVi(bytes: Long): String {
+        val clamped = bytes.coerceAtLeast(0L)
+        return when {
+            clamped >= BYTES_PER_GB -> "${formatFixedDecimals(clamped.toDouble() / BYTES_PER_GB, 2)} GB"
+            clamped >= BYTES_PER_MB -> "${formatFixedDecimals(clamped.toDouble() / BYTES_PER_MB, 1)} MB"
+            clamped >= BYTES_PER_KB -> "${clamped / BYTES_PER_KB} KB"
+            else -> "$clamped B"
+        }
+    }
+
+    fun formatTransferSpeedVi(bytesPerSecond: Long): String =
+        when {
+            bytesPerSecond <= 0L -> "Đang kết nối..."
+            bytesPerSecond >= BYTES_PER_MB ->
+                "${formatFixedDecimals(bytesPerSecond.toDouble() / BYTES_PER_MB, 1)} MB/s"
+            bytesPerSecond >= BYTES_PER_KB -> "${bytesPerSecond / BYTES_PER_KB} KB/s"
+            else -> "$bytesPerSecond B/s"
+        }
+
+    fun formatEtaVi(etaSeconds: Long?): String {
+        if (etaSeconds == null || etaSeconds <= 0L) return ""
+        val hours = etaSeconds / 3_600L
+        val minutes = (etaSeconds % 3_600L) / 60L
+        val seconds = etaSeconds % 60L
+        return when {
+            hours > 0L -> "${hours}g ${minutes}p"
+            minutes > 0L -> "${minutes}p ${seconds}s"
+            else -> "${seconds}s"
+        }
+    }
+
+    private const val BYTES_PER_KB = 1_024L
+    private const val BYTES_PER_MB = 1_024L * 1_024L
+    private const val BYTES_PER_GB = 1_024L * 1_024L * 1_024L
+
+    private fun formatFixedDecimals(
+        value: Double,
+        decimals: Int,
+    ): String {
+        var factor = 1L
+        repeat(decimals) { factor *= 10L }
+        val scaled = (value * factor.toDouble()).roundToLong()
+        val whole = scaled / factor
+        val frac = abs(scaled % factor).toString().padStart(decimals, '0')
+        return "$whole.$frac"
+    }
 
     /**
      * Converts an ISO local date (`YYYY-MM-DD`) to its Vietnamese short weekday (`T2`..`CN`)

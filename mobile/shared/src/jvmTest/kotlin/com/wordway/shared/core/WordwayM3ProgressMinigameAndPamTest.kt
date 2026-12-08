@@ -267,18 +267,10 @@ class WordwayM3ProgressMinigameAndPamTest {
                 // Advance threeCard to MASTERED first via public Review recalls.
                 var guard = 0
                 while (core.cards.card(threeCard.id)?.mastery != Mastery.MASTERED && guard < 12) {
-                    val due = requireNotNull(core.cards.card(threeCard.id)).dueLocalDay
-                    val today =
-                        com.wordway.shared.core.cards.LocalDateCodec
-                            .localDateString(clock)
-                    val diff =
-                        (
-                            com.wordway.shared.core.cards.LocalDateCodec
-                                .isoDateToEpochDay(due) -
-                                com.wordway.shared.core.cards.LocalDateCodec
-                                    .isoDateToEpochDay(today)
-                        ).toInt()
-                    if (diff > 0) clock.advanceDays(diff.toLong())
+                    val intervalDays = requireNotNull(core.cards.card(threeCard.id)).schedule.intervalDays
+                    if (intervalDays > 0) {
+                        clock.advanceDays(intervalDays.toLong())
+                    }
                     assertIs<RecallMutationOutcome.Recorded>(
                         core.cards.recordRecall(threeCard.id, RecallSource.REVIEW, passed = true),
                     )

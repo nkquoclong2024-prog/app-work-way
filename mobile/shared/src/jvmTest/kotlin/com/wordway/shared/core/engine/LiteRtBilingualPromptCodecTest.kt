@@ -414,7 +414,7 @@ class LiteRtBilingualPromptCodecTest {
     }
 
     @Test
-    fun liteRtPromptCodecIntegratesEndToEndWithLocalEngineAndWordwayViewModel() =
+    fun liteRtPromptCodecIntegratesEndToEndWithLocalEngineAndWordwayCore() =
         runTest {
             val driver = createInMemorySqlDriver()
             driver.use {

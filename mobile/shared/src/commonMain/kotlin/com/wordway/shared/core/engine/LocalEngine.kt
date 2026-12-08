@@ -1,17 +1,14 @@
 package com.wordway.shared.core.engine
 
-import com.wordway.shared.contracts.ContractCodec
 import com.wordway.shared.contracts.LanguageCode
 import com.wordway.shared.contracts.Response
 import com.wordway.shared.contracts.ResponseSegment
 import com.wordway.shared.core.ProcessingMode
+import com.wordway.shared.core.ask.SessionLock
 import com.wordway.shared.core.demo.OfflineDemoBundle
 import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
-import kotlinx.serialization.SerializationException
 
 data class FollowUpTurn(
     val questionText: String,
@@ -25,8 +22,7 @@ data class OnDeviceInferenceInput(
 )
 
 /**
- * Platform adapter seam satisfied by LiteRT / MediaPipe (and optional Android AICore)
- * on Android & iOS per ADR-0001 and ADR-0002.
+ * Platform adapter seam satisfied by LiteRT-LM on Android & iOS per ADR-0001 and ADR-0002.
  */
 interface OnDeviceInferencePort {
     fun streamInference(input: OnDeviceInferenceInput): Flow<EngineAskEvent>
@@ -35,25 +31,19 @@ interface OnDeviceInferencePort {
 }
 
 /**
- * Optional on-device quantized PAM port (only active when PRONUNCIATION_PAM pack is installed).
- */
-interface OnDevicePamPort {
-    suspend fun assess(request: EnginePronunciationRequest): EnginePronunciationResult
-
-    suspend fun cancel(attemptId: String)
-}
-
-/**
  * Deterministic zero-network inference port backed by OfflineDemoBundle (F-30).
  * Emits language-tagged segments progressively before extracting CardCandidates (AC-01.1).
  */
 class DemoOnDeviceInferencePort : OnDeviceInferencePort {
-    private val cancelledIds = mutableSetOf<String>()
+    private val cancelLock = SessionLock()
+    private val cancelledIds = LinkedHashSet<String>()
+
+    private fun isCancelled(askId: String): Boolean = cancelLock.withLock { askId in cancelledIds }
 
     override fun streamInference(input: OnDeviceInferenceInput): Flow<EngineAskEvent> =
         flow {
             val req = input.request
-            if (req.askId in cancelledIds) {
+            if (isCancelled(req.askId)) {
                 emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                 return@flow
             }
@@ -94,7 +84,7 @@ class DemoOnDeviceInferencePort : OnDeviceInferencePort {
                         followUpSuggestion = "Thử tiếp lượt tiếp theo hoặc lưu cụm từ này nhé!",
                     )
                 for (segment in response.segments) {
-                    if (req.askId in cancelledIds) {
+                    if (isCancelled(req.askId)) {
                         emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                         return@flow
                     }
@@ -142,7 +132,7 @@ class DemoOnDeviceInferencePort : OnDeviceInferencePort {
 
             // Pass 1 (F-08 / AC-01.1): emit language-tagged segments progressively before CardCandidates.
             for (segment in response.segments) {
-                if (req.askId in cancelledIds) {
+                if (isCancelled(req.askId)) {
                     emit(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                     return@flow
                 }
@@ -166,7 +156,17 @@ class DemoOnDeviceInferencePort : OnDeviceInferencePort {
         }
 
     override suspend fun cancel(askId: String) {
-        cancelledIds.add(askId)
+        cancelLock.withLock {
+            cancelledIds.add(askId)
+            while (cancelledIds.size > MAX_CANCELLED_IDS) {
+                val oldest = cancelledIds.firstOrNull() ?: break
+                cancelledIds.remove(oldest)
+            }
+        }
+    }
+
+    companion object {
+        private const val MAX_CANCELLED_IDS = 256
     }
 }
 
@@ -179,20 +179,17 @@ class LocalEngine(
     private val inferencePort: OnDeviceInferencePort,
     private val isCorePackReady: () -> Boolean,
     private val allowDemoFallback: Boolean = false,
-    private val pamPort: OnDevicePamPort? = null,
-    private val isPamPackReady: () -> Boolean = { false },
     private val maxFollowUpTurns: Int = DEFAULT_MAX_FOLLOW_UP_TURNS,
 ) : StreamingEngine {
+    private val sessionLock = SessionLock()
     private var activePhotoUri: String? = null
     private val followUpHistory = mutableListOf<FollowUpTurn>()
 
-    fun currentFollowUpCount(): Int = followUpHistory.size
-
-    fun activeFollowUpPhotoUri(): String? = activePhotoUri
-
     fun resetFollowUpSession() {
-        activePhotoUri = null
-        followUpHistory.clear()
+        sessionLock.withLock {
+            activePhotoUri = null
+            followUpHistory.clear()
+        }
     }
 
     override fun resetFollowUpSessions() {
@@ -238,70 +235,59 @@ class LocalEngine(
             }
 
             val incomingPhoto = request.photoUri?.trim()?.takeIf { it.isNotEmpty() }
-            val effectivePhotoUri = resolveFollowUpPhoto(incomingPhoto)
+            val (effectivePhotoUri, historySnapshot) =
+                sessionLock.withLock {
+                    resolveFollowUpPhotoLocked(incomingPhoto) to followUpHistory.toList()
+                }
             val input =
                 OnDeviceInferenceInput(
                     request = request,
                     effectivePhotoUri = effectivePhotoUri,
-                    followUpHistory = followUpHistory.toList(),
+                    followUpHistory = historySnapshot,
                 )
 
             var completedResponse: ResponseContract? = null
-            try {
-                inferencePort.streamInference(input).collect { event ->
-                    when (event) {
-                        is EngineAskEvent.ObjectDetected -> emit(event)
-                        is EngineAskEvent.TextDelta -> emit(event)
-                        is EngineAskEvent.Segment -> emit(event)
-                        is EngineAskEvent.ResponseCompleted -> {
-                            val validated = validateResponse(event.response)
-                            if (validated == null) {
-                                emit(
-                                    EngineAskEvent.Failed(
-                                        askId = request.askId,
-                                        idempotencyKey = request.idempotencyKey,
-                                        failure =
-                                            EngineFailure.InvalidRequest(
-                                                "On-device Response violated canonical contract",
-                                            ),
-                                    ),
-                                )
-                                return@collect
-                            }
-                            completedResponse = validated
-                            emit(EngineAskEvent.ResponseCompleted(validated))
-                        }
-                        is EngineAskEvent.CardCandidatesReady -> {
-                            val resp = completedResponse
-                            val safeCandidates =
-                                if (resp?.isLowConfidence == true) {
-                                    // EC-02 / F-11: low confidence never emits CardCandidates.
-                                    emptyList()
-                                } else {
-                                    event.candidates.mapNotNull(::validateCandidate)
-                                }
-                            emit(
-                                EngineAskEvent.CardCandidatesReady(
-                                    askId = event.askId,
-                                    responseId = event.responseId,
-                                    candidates = safeCandidates,
-                                ),
-                            )
-                        }
-                        is EngineAskEvent.RuntimeFallback -> emit(event)
-                        is EngineAskEvent.Failed -> emit(event)
+            inferencePort.streamInference(input).collect { event ->
+                when (event) {
+                    is EngineAskEvent.ObjectDetected -> emit(event)
+                    is EngineAskEvent.TextDelta -> emit(event)
+                    is EngineAskEvent.Segment -> emit(event)
+                    is EngineAskEvent.ResponseCompleted -> {
+                        completedResponse = event.response
+                        emit(event)
                     }
+                    is EngineAskEvent.CardCandidatesReady -> {
+                        val resp = completedResponse
+                        val safeCandidates =
+                            if (resp?.isLowConfidence == true) {
+                                // EC-02 / F-11: low confidence never emits CardCandidates.
+                                emptyList()
+                            } else {
+                                event.candidates
+                            }
+                        emit(
+                            EngineAskEvent.CardCandidatesReady(
+                                askId = event.askId,
+                                responseId = event.responseId,
+                                candidates = safeCandidates,
+                            ),
+                        )
+                    }
+                    is EngineAskEvent.RuntimeFallback -> emit(event)
+                    is EngineAskEvent.Failed -> emit(event)
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
             }
 
             val finalResponse = completedResponse
             if (finalResponse != null && effectivePhotoUri != null) {
-                recordFollowUpTurn(
-                    question = request.questionText?.trim().orEmpty(),
-                    response = finalResponse,
-                )
+                sessionLock.withLock {
+                    if (activePhotoUri == effectivePhotoUri) {
+                        recordFollowUpTurnLocked(
+                            question = request.questionText?.trim().orEmpty(),
+                            response = finalResponse,
+                        )
+                    }
+                }
             }
         }
 
@@ -358,25 +344,17 @@ class LocalEngine(
             )
         }
         // F-68: Offline purity — never call Cloud silently when on-device PAM is unavailable.
-        val activePam = pamPort
-        if (activePam == null || !isPamPackReady()) {
-            return EnginePronunciationResult.Failure(
-                attemptId = request.attemptId,
-                idempotencyKey = request.idempotencyKey,
-                failure =
-                    EngineFailure.ModelUnavailable(
-                        "On-device PAM pack not installed; use WordCheck or switch ProcessingMode to CLOUD",
-                    ),
-            )
-        }
-        return activePam.assess(request)
+        return EnginePronunciationResult.Failure(
+            attemptId = request.attemptId,
+            idempotencyKey = request.idempotencyKey,
+            failure =
+                EngineFailure.ModelUnavailable(
+                    "On-device PAM pack not installed; use WordCheck or switch ProcessingMode to CLOUD",
+                ),
+        )
     }
 
-    override suspend fun cancelPronunciation(attemptId: String) {
-        pamPort?.cancel(attemptId)
-    }
-
-    private fun resolveFollowUpPhoto(incomingPhoto: String?): String? {
+    private fun resolveFollowUpPhotoLocked(incomingPhoto: String?): String? {
         if (incomingPhoto != null) {
             if (incomingPhoto != activePhotoUri) {
                 activePhotoUri = incomingPhoto
@@ -387,7 +365,7 @@ class LocalEngine(
         return activePhotoUri
     }
 
-    private fun recordFollowUpTurn(
+    private fun recordFollowUpTurnLocked(
         question: String,
         response: ResponseContract,
     ) {
@@ -406,26 +384,6 @@ class LocalEngine(
             followUpHistory.removeAt(0)
         }
     }
-
-    private fun validateResponse(response: ResponseContract): ResponseContract? =
-        try {
-            val encoded = ContractCodec.encodeResponse(response)
-            ContractCodec.decodeResponse(encoded)
-        } catch (_: IllegalArgumentException) {
-            null
-        } catch (_: SerializationException) {
-            null
-        }
-
-    private fun validateCandidate(candidate: CardCandidateContract): CardCandidateContract? =
-        try {
-            val encoded = ContractCodec.encodeCardCandidate(candidate)
-            ContractCodec.decodeCardCandidate(encoded)
-        } catch (_: IllegalArgumentException) {
-            null
-        } catch (_: SerializationException) {
-            null
-        }
 
     companion object {
         const val DEFAULT_MAX_FOLLOW_UP_TURNS = 3

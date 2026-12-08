@@ -2,7 +2,6 @@ package com.wordway.shared.core.engine
 
 import com.wordway.shared.contracts.CardCandidate
 import com.wordway.shared.contracts.CardExample
-import com.wordway.shared.contracts.ContractCodec
 import com.wordway.shared.contracts.Difficulty
 import com.wordway.shared.contracts.PartOfSpeech
 import com.wordway.shared.contracts.Response
@@ -188,23 +187,23 @@ object LiteRtBilingualPromptCodec {
                 ?: "litert-resp-${request.askId}"
         val followUpSuggestion = responseObj["follow_up_suggestion"]?.asNonBlankStringOrNull()
 
-        val rawResponse =
-            Response(
-                responseId = responseId,
-                askId = request.askId,
-                nativeLanguage = request.nativeLanguage,
-                targetLanguage = request.targetLanguage,
-                processingMode = ProcessingMode.OFFLINE,
-                confidence = confidence,
-                isLowConfidence = isLowConfidence,
-                modelVersion = normalizedModelVersion,
-                segments = segments,
-                followUpSuggestion = followUpSuggestion,
-            )
-
         val validatedResponse =
-            validateResponseThroughContract(rawResponse)
-                ?: return buildPlainTextFallback(rawText, request, normalizedModelVersion)
+            try {
+                Response(
+                    responseId = responseId,
+                    askId = request.askId,
+                    nativeLanguage = request.nativeLanguage,
+                    targetLanguage = request.targetLanguage,
+                    processingMode = ProcessingMode.OFFLINE,
+                    confidence = confidence,
+                    isLowConfidence = isLowConfidence,
+                    modelVersion = normalizedModelVersion,
+                    segments = segments,
+                    followUpSuggestion = followUpSuggestion,
+                )
+            } catch (_: IllegalArgumentException) {
+                return buildPlainTextFallback(rawText, request, normalizedModelVersion)
+            }
 
         val candidates =
             if (validatedResponse.isLowConfidence) {
@@ -424,8 +423,7 @@ object LiteRtBilingualPromptCodec {
                     continue
                 }
 
-            val roundTripped = validateCandidateThroughContract(candidate) ?: continue
-            validated.add(roundTripped)
+            validated.add(candidate)
         }
         return validated
     }
@@ -461,12 +459,8 @@ object LiteRtBilingualPromptCodec {
                 segments = listOf(ResponseSegment(seq = 0, lang = segmentLang, text = segmentText)),
                 followUpSuggestion = null,
             )
-        val validated =
-            requireNotNull(validateResponseThroughContract(fallbackResponse)) {
-                "Fallback LiteRT Response failed canonical contract validation"
-            }
         return LiteRtParsedAsk(
-            response = validated,
+            response = fallbackResponse,
             cardCandidates = emptyList(),
             usedPlainTextFallback = true,
         )
@@ -559,26 +553,6 @@ object LiteRtBilingualPromptCodec {
             Level.C1 -> Difficulty.C1
         }
     }
-
-    private fun validateResponseThroughContract(response: Response): Response? =
-        try {
-            val encoded = ContractCodec.encodeResponse(response)
-            ContractCodec.decodeResponse(encoded)
-        } catch (_: IllegalArgumentException) {
-            null
-        } catch (_: SerializationException) {
-            null
-        }
-
-    private fun validateCandidateThroughContract(candidate: CardCandidate): CardCandidate? =
-        try {
-            val encoded = ContractCodec.encodeCardCandidate(candidate)
-            ContractCodec.decodeCardCandidate(encoded)
-        } catch (_: IllegalArgumentException) {
-            null
-        } catch (_: SerializationException) {
-            null
-        }
 
     private fun findMatchingScenario(scenarioId: String?) =
         scenarioId
@@ -702,7 +676,7 @@ object LiteRtBilingualPromptCodec {
             TermNormalizer
                 .normalizeCanonicalTerm(cleanTerm, request.targetLanguage)
                 .ifBlank { cleanTerm.lowercase() }
-        val candidate =
+        return try {
             CardCandidate(
                 term = cleanTerm,
                 canonicalTerm = canonical,
@@ -716,10 +690,10 @@ object LiteRtBilingualPromptCodec {
                 nativeLanguage = request.nativeLanguage,
                 confidence = confidence.coerceIn(0.0, 1.0),
             )
-        return validateCandidateThroughContract(candidate)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
     }
-
-    internal fun validateStreamResponse(response: Response): Response? = validateResponseThroughContract(response)
 
     internal fun fallbackPlainAsk(
         rawText: String,
@@ -971,24 +945,25 @@ class LiteRtIncrementalStreamParser internal constructor(
             (parsedConfidence ?: if (explicitLowConfidence == true) 0.35 else 0.88).coerceIn(0.0, 1.0)
         val isLowConfidence = explicitLowConfidence ?: (confidence < 0.6)
 
-        val response =
-            Response(
-                responseId = responseId,
-                askId = request.askId,
-                nativeLanguage = request.nativeLanguage,
-                targetLanguage = request.targetLanguage,
-                processingMode = ProcessingMode.OFFLINE,
-                confidence = confidence,
-                isLowConfidence = isLowConfidence,
-                modelVersion = modelVersion,
-                segments = finalizedSegments.toList(),
-                followUpSuggestion = followUpSuggestion,
-            )
         val validatedResponse =
-            LiteRtBilingualPromptCodec.validateStreamResponse(response)
-                ?: LiteRtBilingualPromptCodec
+            try {
+                Response(
+                    responseId = responseId,
+                    askId = request.askId,
+                    nativeLanguage = request.nativeLanguage,
+                    targetLanguage = request.targetLanguage,
+                    processingMode = ProcessingMode.OFFLINE,
+                    confidence = confidence,
+                    isLowConfidence = isLowConfidence,
+                    modelVersion = modelVersion,
+                    segments = finalizedSegments.toList(),
+                    followUpSuggestion = followUpSuggestion,
+                )
+            } catch (_: IllegalArgumentException) {
+                LiteRtBilingualPromptCodec
                     .fallbackPlainAsk(rawAll.toString(), request, modelVersion)
                     .response
+            }
 
         val finalCandidates =
             if (validatedResponse.isLowConfidence) {
@@ -1206,6 +1181,7 @@ class LiteRtIncrementalStreamParser internal constructor(
             MetaTag.CARD -> {
                 val parts = value.split('|').map { it.trim().trim('*') }
                 val confidence = (parsedConfidence ?: 0.90).coerceIn(0.0, 1.0)
+                val obj = detectedObject
                 val candidate =
                     if (parts.size >= 8) {
                         // Full 8-field CARD2: term | sense | phonetic | pos | topic | difficulty | exTarget | exNative
@@ -1221,9 +1197,8 @@ class LiteRtIncrementalStreamParser internal constructor(
                             request = request,
                             confidence = confidence,
                         )
-                    } else if (parts.size >= 3 && detectedObject != null) {
+                    } else if (parts.size >= 3 && obj != null) {
                         // Compact 5-field CARD reusing OBJ: pos | topic | difficulty | exTarget | exNative
-                        val obj = detectedObject!!
                         LiteRtBilingualPromptCodec.buildTaggedCardCandidate(
                             term = obj.term,
                             sense = obj.senseVi,

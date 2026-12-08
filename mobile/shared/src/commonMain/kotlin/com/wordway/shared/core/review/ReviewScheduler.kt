@@ -338,14 +338,6 @@ internal class ReviewScheduler(
             .map { it.toDomain() }
     }
 
-    fun masteredCardCount(activeTrackId: String?): Int {
-        val trackId = activeTrackId ?: return 0
-        return database.cardsQueries
-            .countMasteredCardsByTrack(trackId)
-            .executeAsOne()
-            .toInt()
-    }
-
     private inline fun runClockGuardedRecallTx(
         observedUtcMs: Long,
         tzOffsetMinutes: Int,

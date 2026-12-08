@@ -53,27 +53,27 @@ internal class StreakTracker(
                 observedUtcMs = observedUtcMs,
                 tzOffsetMinutes = tzOffsetMinutes,
             )
-        if (transition is StreakTransition.ClockRollbackRejected) {
-            return transition
+        return when (transition) {
+            is StreakTransition.ClockRollbackRejected -> transition
+            is StreakTransition.Accepted -> {
+                val next = transition.nextState
+                database.streakStateQueries.upsertStreakState(
+                    learner_id = learnerId,
+                    current_count = next.currentCount.toLong(),
+                    longest_count = next.longestCount.toLong(),
+                    last_learning_day = next.lastLearningDay,
+                    last_learning_utc_ms = next.lastLearningUtcMs,
+                    high_water_utc_ms = next.highWaterUtcMs,
+                    updated_at_utc_ms = observedUtcMs,
+                )
+                upsertLearningDayInTx(
+                    localDay = transition.activityLocalDay,
+                    activityType = activityType,
+                    activityUtcMs = transition.activityUtcMs,
+                )
+                transition
+            }
         }
-
-        val accepted = transition as StreakTransition.Accepted
-        val next = accepted.nextState
-        database.streakStateQueries.upsertStreakState(
-            learner_id = learnerId,
-            current_count = next.currentCount.toLong(),
-            longest_count = next.longestCount.toLong(),
-            last_learning_day = next.lastLearningDay,
-            last_learning_utc_ms = next.lastLearningUtcMs,
-            high_water_utc_ms = next.highWaterUtcMs,
-            updated_at_utc_ms = observedUtcMs,
-        )
-        upsertLearningDayInTx(
-            localDay = accepted.activityLocalDay,
-            activityType = activityType,
-            activityUtcMs = accepted.activityUtcMs,
-        )
-        return accepted
     }
 
     private fun upsertLearningDayInTx(

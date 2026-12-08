@@ -8,6 +8,7 @@ import com.wordway.shared.core.ask.ConnectivityPort
 import com.wordway.shared.core.ask.NoOpObjectCutoutPort
 import com.wordway.shared.core.ask.ObjectCutoutPort
 import com.wordway.shared.core.cards.CardManager
+import com.wordway.shared.core.cards.LocalDateCodec
 import com.wordway.shared.core.engine.AskEngineCoordinator
 import com.wordway.shared.core.engine.Engine
 import com.wordway.shared.core.minigame.MinigameEngine
@@ -27,7 +28,6 @@ import com.wordway.shared.core.speech.TextToSpeechPort
 import com.wordway.shared.core.speech.TtsOrchestrator
 import com.wordway.shared.core.streak.StreakTracker
 import com.wordway.shared.db.WordwayDatabase
-import com.wordway.shared.db.createWordwayDatabase
 import kotlinx.coroutines.CoroutineScope
 
 /**
@@ -77,7 +77,7 @@ class WordwayCore(
         modelPackCheckpointIntervalBytes: Long = ModelPacksModule.DEFAULT_CHECKPOINT_INTERVAL_BYTES,
         sessionScope: CoroutineScope? = null,
     ) : this(
-        database = createWordwayDatabase(driver),
+        database = WordwayDatabase(driver),
         clock = clock,
         idGenerator = idGenerator,
         engine = engine,
@@ -226,7 +226,6 @@ class WordwayCore(
                         activate = false,
                     )
                 },
-                refreshState = {},
             )
 
         learnerModuleRef =
@@ -325,6 +324,14 @@ class WordwayCore(
         moments = momentsModuleRef
     }
 
+    fun currentUtcMs(): Long = clock.utcMs
+
+    fun currentLocalDateIso(): String = LocalDateCodec.localDateString(clock)
+
+    fun localDateIsoForUtcMs(utcMs: Long): String = LocalDateCodec.localDateString(utcMs, clock.tzOffsetMinutes)
+
+    fun localDateIsoOffsetDays(daysOffset: Int): String = LocalDateCodec.addDays(currentLocalDateIso(), daysOffset)
+
     override fun close() {
         modelPacks.close()
         ask.close()
@@ -392,7 +399,5 @@ class WordwayCore(
     companion object {
         const val DEFAULT_DAILY_REVIEW_CAP: Int = 20
         const val DEFAULT_CONSENT_POLICY_VERSION: String = "v1.0"
-        const val MAX_QUEUED_ASKS: Int = AskEngineCoordinator.MAX_QUEUED_ASKS
-        const val QUEUED_ASK_TTL_MS: Long = AskEngineCoordinator.QUEUED_ASK_TTL_MS
     }
 }

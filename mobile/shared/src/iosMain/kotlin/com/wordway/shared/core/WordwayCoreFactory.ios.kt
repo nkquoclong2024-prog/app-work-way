@@ -5,6 +5,7 @@ import com.wordway.shared.core.ask.ConnectivityPort
 import com.wordway.shared.core.ask.NoOpObjectCutoutPort
 import com.wordway.shared.core.ask.ObjectCutoutPort
 import com.wordway.shared.core.ask.ObjectStickerResult
+import com.wordway.shared.core.ask.SessionLock
 import com.wordway.shared.core.engine.AppAttestationProvider
 import com.wordway.shared.core.engine.CloudEngine
 import com.wordway.shared.core.engine.CloudHttpRequest
@@ -20,7 +21,6 @@ import com.wordway.shared.core.engine.NativeBenchmarkSample
 import com.wordway.shared.core.engine.NativeLiteRtRuntimePort
 import com.wordway.shared.core.engine.OnDeviceInferencePort
 import com.wordway.shared.core.engine.PassthroughImageResizerPort
-import com.wordway.shared.core.moments.InMemoryDemoMomentsTransport
 import com.wordway.shared.core.moments.MomentsRawHttpClient
 import com.wordway.shared.core.moments.MomentsRawHttpRequest
 import com.wordway.shared.core.moments.MomentsRawHttpResponse
@@ -200,15 +200,28 @@ class WordwayIosBackendHandle(
 
 private class BridgedIosCloudTransport(
     private val bridge: IosCloudHttpBridge,
+    private val onCancelAskStream: ((String) -> Unit)? = null,
 ) : CloudHttpTransport {
     override fun streamAsk(request: CloudHttpRequest): Flow<CloudSseFrame> =
         callbackFlow {
+            val completionLock = SessionLock()
+            var completed = false
             bridge.streamAsk(
                 request = request,
                 onFrame = { frame -> trySend(frame) },
-                onComplete = { close() },
+                onComplete = {
+                    completionLock.withLock { completed = true }
+                    close()
+                },
             )
-            awaitClose { }
+            awaitClose {
+                val wasCompleted = completionLock.withLock { completed }
+                if (!wasCompleted) {
+                    request.fields["ask_id"]?.takeIf { it.isNotBlank() }?.let { askId ->
+                        onCancelAskStream?.invoke(askId)
+                    }
+                }
+            }
         }
 
     override suspend fun cancelAsk(request: CloudHttpRequest): CloudHttpResponse =
@@ -493,13 +506,6 @@ object WordwayIosFactory {
             onOfflineCoreInstalled = onOfflineCoreInstalled,
         )
 
-    fun createOfflineDemoCore(databaseName: String = "wordway.db"): WordwayCore =
-        createCore(
-            databaseName = databaseName,
-            engine = LocalEngine.demo(),
-            momentsTransport = InMemoryDemoMomentsTransport(),
-        )
-
     /**
      * Constructs an offline-first `WordwayCore` wired with `HybridEngine` (when Cloud URL
      * and bridge are provided) and `HttpMomentsTransport` (when Moments URL and bridge are provided).
@@ -525,6 +531,7 @@ object WordwayIosFactory {
         allowDemoFallback: Boolean = false,
         allowDemoMomentsFallback: Boolean = false,
         localPhotoBytesLoader: (String) -> ByteArray? = { null },
+        onCancelAskStream: ((String) -> Unit)? = null,
     ): WordwayIosBackendHandle {
         var readyCheck: () -> Boolean = { false }
         var coreRef: WordwayCore? = null
@@ -582,7 +589,10 @@ object WordwayIosFactory {
                 localEngine = localEngine,
                 config = effectiveConfig,
                 cloudTransportFactory = {
-                    BridgedIosCloudTransport(requireNotNull(cloudBridge))
+                    BridgedIosCloudTransport(
+                        bridge = requireNotNull(cloudBridge),
+                        onCancelAskStream = onCancelAskStream,
+                    )
                 },
                 momentsHttpClientFactory = {
                     BridgedIosMomentsHttpClient(requireNotNull(momentsBridge))
