@@ -316,9 +316,9 @@ class WordwayM9XrLanguageTeacherTest {
                 0,
             )
 
-            // Run real SQLDelight v1 -> v2 migration
-            assertEquals(2L, WordwayDatabase.Schema.version)
-            WordwayDatabase.Schema.migrate(driver, oldVersion = 1L, newVersion = 2L)
+            // Run real SQLDelight v1 -> v2 migration (current schema version is 3 after 2.sqm token scrub)
+            assertEquals(3L, WordwayDatabase.Schema.version)
+            WordwayDatabase.Schema.migrate(driver, oldVersion = 1L, newVersion = 3L)
 
             // Boot WordwayCore directly against upgraded DB
             WordwayCore(driver = driver, clock = FakeClock(utcMs = baseUtcMs)).use { core ->

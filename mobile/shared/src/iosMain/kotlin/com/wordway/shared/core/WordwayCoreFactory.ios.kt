@@ -21,10 +21,13 @@ import com.wordway.shared.core.engine.NativeBenchmarkSample
 import com.wordway.shared.core.engine.NativeLiteRtRuntimePort
 import com.wordway.shared.core.engine.OnDeviceInferencePort
 import com.wordway.shared.core.engine.PassthroughImageResizerPort
+import com.wordway.shared.core.moments.InMemorySecureTokenStorage
 import com.wordway.shared.core.moments.MomentsRawHttpClient
 import com.wordway.shared.core.moments.MomentsRawHttpRequest
 import com.wordway.shared.core.moments.MomentsRawHttpResponse
+import com.wordway.shared.core.moments.MomentsSessionTokens
 import com.wordway.shared.core.moments.MomentsTransport
+import com.wordway.shared.core.moments.SecureTokenStoragePort
 import com.wordway.shared.core.packs.DeviceCapabilities
 import com.wordway.shared.core.packs.ModelPackBenchmarkPort
 import com.wordway.shared.core.packs.ModelPackDescriptor
@@ -85,6 +88,22 @@ interface IosMomentsHttpBridge {
         headers: Map<String, String>,
         completion: (MomentsRawHttpResponse) -> Unit,
     )
+}
+
+/**
+ * Synchronous iOS Keychain bridge for [SecureTokenStoragePort] (ADR-0009).
+ */
+interface IosSecureTokenStorageBridge {
+    fun readAccessToken(): String?
+
+    fun readRefreshToken(): String?
+
+    fun writeTokens(
+        accessToken: String,
+        refreshToken: String?,
+    )
+
+    fun clearTokens()
 }
 
 /**
@@ -316,6 +335,30 @@ private class BridgedIosMomentsHttpClient(
                 }
             }
         }
+}
+
+private class BridgedIosSecureTokenStoragePort(
+    private val bridge: IosSecureTokenStorageBridge,
+) : SecureTokenStoragePort {
+    override fun read(): MomentsSessionTokens? {
+        val accessToken = bridge.readAccessToken()?.takeIf { it.isNotBlank() } ?: return null
+        val refreshToken = bridge.readRefreshToken()?.takeIf { it.isNotBlank() }
+        return MomentsSessionTokens(
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+        )
+    }
+
+    override fun write(tokens: MomentsSessionTokens) {
+        bridge.writeTokens(
+            accessToken = tokens.accessToken,
+            refreshToken = tokens.refreshToken,
+        )
+    }
+
+    override fun clear() {
+        bridge.clearTokens()
+    }
 }
 
 private class BridgedIosAttestationProvider(
@@ -626,6 +669,9 @@ private class BridgedIosModelPackStoragePort(
 }
 
 object WordwayIosFactory {
+    fun wrapSecureTokenStorage(bridge: IosSecureTokenStorageBridge): SecureTokenStoragePort =
+        BridgedIosSecureTokenStoragePort(bridge)
+
     fun createCore(
         databaseName: String = "wordway.db",
         engine: Engine? = null,
@@ -638,11 +684,13 @@ object WordwayIosFactory {
         modelPackBenchmarkPort: ModelPackBenchmarkPort? = null,
         modelPackMirrorBaseUrl: String = "",
         onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
+        secureTokenStorage: SecureTokenStoragePort = InMemorySecureTokenStorage(),
     ): WordwayCore =
         WordwayCore(
             driver = createNativeSqlDriver(databaseName = databaseName),
             engine = engine,
             momentsTransport = momentsTransport,
+            secureTokenStorage = secureTokenStorage,
             textToSpeechPort = textToSpeechPort,
             objectCutoutPort = objectCutoutPort,
             connectivityPort = connectivityPort,
@@ -678,6 +726,7 @@ object WordwayIosFactory {
         allowDemoMomentsFallback: Boolean = false,
         localPhotoBytesLoader: (String) -> ByteArray? = { null },
         onCancelAskStream: ((String) -> Unit)? = null,
+        secureTokenStorageBridge: IosSecureTokenStorageBridge? = null,
     ): WordwayIosBackendHandle {
         var readyCheck: () -> Boolean = { false }
         var coreRef: WordwayCore? = null
@@ -768,6 +817,9 @@ object WordwayIosFactory {
                 modelPackBenchmarkPort = resolvedBenchmarkPort,
                 modelPackMirrorBaseUrl = effectiveConfig.modelPackBaseUrl,
                 onOfflineCoreInstalled = onOfflineCoreInstalled,
+                secureTokenStorage =
+                    secureTokenStorageBridge?.let { BridgedIosSecureTokenStoragePort(it) }
+                        ?: InMemorySecureTokenStorage(),
             )
         coreRef = core
         readyCheck = { core.modelPacks.isOfflineCoreReady() }

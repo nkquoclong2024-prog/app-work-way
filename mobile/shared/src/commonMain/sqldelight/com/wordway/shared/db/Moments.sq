@@ -105,6 +105,13 @@ INSERT OR REPLACE INTO moments_account (
     updated_at_utc_ms
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+scrubMomentsAccountTokens:
+UPDATE moments_account
+SET access_token = NULL,
+    refresh_token = NULL,
+    updated_at_utc_ms = ?
+WHERE learner_id = ?;
+
 selectAllCircleFriends:
 SELECT *
 FROM circle_friends

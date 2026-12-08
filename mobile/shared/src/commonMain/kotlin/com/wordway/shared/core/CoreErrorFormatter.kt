@@ -77,6 +77,20 @@ object CoreErrorFormatter {
                 "Moments chỉ dành cho người học từ 16 tuổi trở lên."
             CoreError.MomentsAccountRequired ->
                 "Vui lòng bật hồ sơ Moments trước khi sử dụng."
+            CoreError.MomentsSessionExpired ->
+                "Phiên đăng nhập Moments đã hết hạn. Vui lòng đăng nhập lại."
+            CoreError.MomentsAccountNotFound ->
+                "Chưa tìm thấy tài khoản Moments với thông tin này. Hãy chuyển sang Tạo tài khoản."
+            CoreError.MomentsAccountAlreadyExists ->
+                "Tài khoản Moments này đã tồn tại. Hãy chuyển sang Đăng nhập."
+            is CoreError.MomentsRateLimited ->
+                if (error.retryAfterSeconds != null && error.retryAfterSeconds > 0) {
+                    "Bạn thao tác quá nhanh. Vui lòng thử lại sau ${error.retryAfterSeconds} giây."
+                } else {
+                    "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít phút."
+                }
+            is CoreError.MomentsUnauthorized ->
+                "Xác thực thất bại hoặc mã xác nhận không đúng. Vui lòng thử lại."
             CoreError.MomentsTransportNotConfigured ->
                 "Tính năng Moments hiện chưa sẵn sàng trên phiên bản này."
             is CoreError.MomentsAccountSuspended ->
