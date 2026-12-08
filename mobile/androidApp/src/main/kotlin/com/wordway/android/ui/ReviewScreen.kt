@@ -30,6 +30,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37,15 +38,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.wordway.android.platform.AndroidAudioRecorder
+import com.wordway.android.platform.WordwayAndroidHaptics
 import com.wordway.shared.contracts.Band
 import com.wordway.shared.contracts.Mastery
 import com.wordway.shared.contracts.PhonemeAssessment
 import com.wordway.shared.contracts.RecallSource
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.LearningSessionSummary
 import com.wordway.shared.core.NextPhotoOutcome
 import com.wordway.shared.core.PronunciationEvaluationOutcome
 import com.wordway.shared.core.RecallMutationOutcome
@@ -54,6 +58,7 @@ import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.cards.CardPhoto
 import com.wordway.shared.core.speech.PronunciationCapability
 import com.wordway.shared.core.speech.PronunciationFeedback
+import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,9 +76,16 @@ fun ReviewScreen(
     onOpenPlay: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
+    val hapticsEnabled = learnerState.learner.hapticsEnabled
+    var sessionStartUtcMs by remember { mutableLongStateOf(0L) }
     var reviewedInSession by remember { mutableIntStateOf(0) }
+    var passedInSession by remember { mutableIntStateOf(0) }
+    var consecutiveCorrectStreak by remember { mutableIntStateOf(0) }
+    var completedSummary by remember { mutableStateOf<LearningSessionSummary?>(null) }
+    var showCompletionCelebration by remember { mutableStateOf(false) }
     var revealed by remember { mutableStateOf(false) }
     var showOfflineWordCheck by remember { mutableStateOf(false) }
     var activePhotoCue by remember { mutableStateOf<CardPhoto?>(null) }
@@ -89,6 +101,7 @@ fun ReviewScreen(
         onDispose {
             recordingTimerJob?.cancel()
             recordingTimerJob = null
+            core.setMicrophoneDucking(false)
             audioRecorder.cancelAndRelease()
         }
     }
@@ -146,6 +159,7 @@ fun ReviewScreen(
             isRecordingPronunciation = false
             scope.launch {
                 val recorded = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
+                core.setMicrophoneDucking(false)
                 micAmplitude = 0f
                 val uri = recorded.audioUri
                 if (uri.isNullOrBlank()) {
@@ -166,6 +180,7 @@ fun ReviewScreen(
                 micAmplitude = level
             }
         if (startedLive) {
+            core.setMicrophoneDucking(true)
             isRecordingPronunciation = true
             pronunciationNotice = "Đang ghi âm phát âm... Chạm lại để chấm ngay."
             recordingTimerJob?.cancel()
@@ -175,6 +190,7 @@ fun ReviewScreen(
                     if (isRecordingPronunciation) {
                         isRecordingPronunciation = false
                         val recorded = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
+                        core.setMicrophoneDucking(false)
                         micAmplitude = 0f
                         val uri = recorded.audioUri
                         if (uri.isNullOrBlank()) {
@@ -213,11 +229,31 @@ fun ReviewScreen(
     val totalInSession = (reviewedInSession + queue.size).coerceAtLeast(1)
 
     LaunchedEffect(currentCard?.id) {
+        if (currentCard != null && sessionStartUtcMs == 0L) {
+            sessionStartUtcMs = core.currentUtcMs()
+        }
+        if (currentCard == null && reviewedInSession > 0 && completedSummary == null) {
+            val elapsedSec =
+                if (sessionStartUtcMs > 0L) {
+                    ((core.currentUtcMs() - sessionStartUtcMs) / 1000L).toInt().coerceAtLeast(1)
+                } else {
+                    0
+                }
+            completedSummary =
+                LearningSessionSummary.fromReview(
+                    reviewedCount = reviewedInSession,
+                    passedCount = passedInSession,
+                    elapsedSeconds = elapsedSec,
+                    streakDays = learnerState.streakCount,
+                )
+            showCompletionCelebration = true
+        }
         recordingTimerJob?.cancel()
         recordingTimerJob = null
         if (isRecordingPronunciation) {
             isRecordingPronunciation = false
             micAmplitude = 0f
+            core.setMicrophoneDucking(false)
             audioRecorder.cancelAndRelease()
         }
         revealed = false
@@ -248,7 +284,16 @@ fun ReviewScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
-        if (currentCard == null) {
+        val activeSummary = completedSummary
+        if (currentCard == null && showCompletionCelebration && activeSummary != null) {
+            CompletionCelebrationScreen(
+                summary = activeSummary,
+                hapticsEnabled = hapticsEnabled,
+                onPlayFanfare = { core.playSoundEffect(SoundCue.LESSON_FANFARE) },
+                onContinue = { showCompletionCelebration = false },
+                modifier = Modifier.fillMaxSize().padding(bottom = 96.dp),
+            )
+        } else if (currentCard == null) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 116.dp),
@@ -782,7 +827,13 @@ fun ReviewScreen(
                                             )
                                     ) {
                                         is RecallMutationOutcome.Recorded -> {
+                                            if (sessionStartUtcMs == 0L) {
+                                                sessionStartUtcMs = core.currentUtcMs()
+                                            }
+                                            consecutiveCorrectStreak = 0
                                             reviewedInSession += 1
+                                            core.playSoundEffect(SoundCue.WRONG_SOFT)
+                                            WordwayAndroidHaptics.performError(view, hapticsEnabled)
                                         }
                                         is RecallMutationOutcome.Failed -> {
                                             pronunciationNotice = res.messageVi
@@ -807,8 +858,15 @@ fun ReviewScreen(
                                             )
                                     ) {
                                         is RecallMutationOutcome.Recorded -> {
+                                            if (sessionStartUtcMs == 0L) {
+                                                sessionStartUtcMs = core.currentUtcMs()
+                                            }
+                                            consecutiveCorrectStreak += 1
+                                            passedInSession += 1
                                             celebrationNonce += 1
                                             reviewedInSession += 1
+                                            core.playCorrectStreakSound(consecutiveCorrectStreak)
+                                            WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
                                         }
                                         is RecallMutationOutcome.Failed -> {
                                             pronunciationNotice = res.messageVi

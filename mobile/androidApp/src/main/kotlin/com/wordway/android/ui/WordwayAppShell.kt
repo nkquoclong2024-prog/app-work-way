@@ -90,6 +90,7 @@ fun WordwayAppShell(
     enableMoments: Boolean = true,
     isCloudConfigured: Boolean = false,
 ) {
+    val learnerState by core.learner.state.collectAsState()
     // Camera is the default launch screen for instant Point & Speak without artificial splash delays.
     var activeTab by remember { mutableStateOf(WordwayNavTab.CAMERA) }
     var cardsSubSection by remember { mutableStateOf(CardsSubSection.COLLECTION) }
@@ -97,6 +98,7 @@ fun WordwayAppShell(
     var isPlayImmersive by remember { mutableStateOf(false) }
     var isCameraDarkStage by remember { mutableStateOf(true) }
     var isCameraSheetOpen by remember { mutableStateOf(false) }
+    var isCameraBottomBarHidden by remember { mutableStateOf(false) }
     var pendingShareCardId by remember { mutableStateOf<String?>(null) }
     var pendingCreateCard by remember { mutableStateOf(false) }
     var pendingTripSheet by remember { mutableStateOf(false) }
@@ -126,13 +128,33 @@ fun WordwayAppShell(
     }
 
     WordwayTheme {
-        val isDarkTop = !showSettings && activeTab == WordwayNavTab.CAMERA && isCameraDarkStage
+        val needsOnboarding = !learnerState.learner.onboardingCompleted
+        val isDarkTop = !needsOnboarding && !showSettings && activeTab == WordwayNavTab.CAMERA && isCameraDarkStage
         val view = LocalView.current
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             val insetsController = WindowCompat.getInsetsController(window, view)
             insetsController.isAppearanceLightStatusBars = !isDarkTop
             insetsController.isAppearanceLightNavigationBars = !isDarkTop
+        }
+
+        if (needsOnboarding) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(WordwayColors.CanvasCream)
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
+            ) {
+                OnboardingFlowScreen(
+                    core = core,
+                    cameraController = cameraController,
+                    speechRecognizer = speechRecognizer,
+                    isCloudConfigured = isCloudConfigured,
+                )
+            }
+            return@WordwayTheme
         }
 
         Box(
@@ -165,7 +187,12 @@ fun WordwayAppShell(
                                 core = core,
                                 ttsOrchestrator = ttsOrchestrator,
                                 isCloudConfigured = isCloudConfigured,
+                                enableMoments = enableMoments,
                                 showBackButton = true,
+                                onOpenMoments = {
+                                    showSettings = false
+                                    activeTab = WordwayNavTab.MOMENTS
+                                },
                                 onShowError = { shellErrorNotice = it },
                                 onNavigateBack = { showSettings = false },
                             )
@@ -248,6 +275,7 @@ fun WordwayAppShell(
                                         onShowError = { shellErrorNotice = it },
                                         onDarkStageChanged = { isCameraDarkStage = it },
                                         onResultsSheetOpenChanged = { isCameraSheetOpen = it },
+                                        onHideBottomBarChanged = { isCameraBottomBarHidden = it },
                                     )
                                 WordwayNavTab.PLAY ->
                                     ProgressAndPlayScreen(
@@ -274,6 +302,7 @@ fun WordwayAppShell(
                                             core = core,
                                             ttsOrchestrator = ttsOrchestrator,
                                             isCloudConfigured = isCloudConfigured,
+                                            enableMoments = false,
                                             showBackButton = false,
                                             onShowError = { shellErrorNotice = it },
                                             onNavigateBack = { activeTab = WordwayNavTab.HOME },
@@ -284,7 +313,9 @@ fun WordwayAppShell(
                                         core = core,
                                         ttsOrchestrator = ttsOrchestrator,
                                         isCloudConfigured = isCloudConfigured,
+                                        enableMoments = enableMoments,
                                         showBackButton = false,
+                                        onOpenMoments = { activeTab = WordwayNavTab.MOMENTS },
                                         onShowError = { shellErrorNotice = it },
                                         onNavigateBack = { activeTab = WordwayNavTab.HOME },
                                     )
@@ -293,7 +324,11 @@ fun WordwayAppShell(
                     }
                 }
 
-                if (!showSettings && !(activeTab == WordwayNavTab.PLAY && isPlayImmersive)) {
+                val hideBottomBar =
+                    showSettings ||
+                        (activeTab == WordwayNavTab.PLAY && isPlayImmersive) ||
+                        (activeTab == WordwayNavTab.CAMERA && isCameraBottomBarHidden)
+                if (!hideBottomBar) {
                     val useDarkNavScrim = isDarkTop && !isCameraSheetOpen
                     val navScrimEnd =
                         if (useDarkNavScrim) {

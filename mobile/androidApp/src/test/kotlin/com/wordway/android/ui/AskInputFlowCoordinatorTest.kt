@@ -1,0 +1,376 @@
+package com.wordway.android.ui
+
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.wordway.shared.contracts.Response
+import com.wordway.shared.contracts.ResponseSegment
+import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.Level
+import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.WordwayCore
+import com.wordway.shared.core.ask.AskInputStyle
+import com.wordway.shared.core.ask.AskPhase
+import com.wordway.shared.core.engine.Engine
+import com.wordway.shared.core.engine.EngineAskRequest
+import com.wordway.shared.core.engine.EngineAskResult
+import com.wordway.shared.core.engine.EnginePronunciationRequest
+import com.wordway.shared.core.engine.EnginePronunciationResult
+import com.wordway.shared.core.speech.SoundCue
+import com.wordway.shared.core.speech.SoundEffectsPort
+import com.wordway.shared.core.speech.SpeechRecognitionResult
+import com.wordway.shared.core.speech.SpeechRecognizerPort
+import com.wordway.shared.db.WordwayDatabase
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class AskInputFlowCoordinatorTest {
+    private class RecordingEngine : Engine {
+        val requests = mutableListOf<EngineAskRequest>()
+
+        override suspend fun submitAsk(request: EngineAskRequest): EngineAskResult {
+            requests += request
+            return EngineAskResult.Success(
+                askId = request.askId,
+                idempotencyKey = request.idempotencyKey,
+                response =
+                    Response(
+                        responseId = "resp-${requests.size}",
+                        askId = request.askId,
+                        nativeLanguage = request.nativeLanguage,
+                        targetLanguage = request.targetLanguage,
+                        processingMode = request.processingMode,
+                        confidence = 0.94,
+                        isLowConfidence = false,
+                        modelVersion = "test-local-v1",
+                        segments =
+                            listOf(
+                                ResponseSegment(0, LanguageCode.VI, "Đây là"),
+                                ResponseSegment(1, LanguageCode.EN, "coffee cup"),
+                            ),
+                    ),
+                cardCandidates = emptyList(),
+            )
+        }
+
+        override suspend fun cancelAsk(askId: String) = Unit
+
+        override suspend fun assessPronunciation(request: EnginePronunciationRequest): EnginePronunciationResult =
+            error("Unused in AskInputFlowCoordinatorTest")
+    }
+
+    private class RecordingSoundPort : SoundEffectsPort {
+        val duckTransitions = mutableListOf<Boolean>()
+
+        override fun playEffect(cue: SoundCue) = Unit
+
+        override fun setBackgroundMusicPlaying(playing: Boolean) = Unit
+
+        override fun duckBackgroundMusic(ducked: Boolean) {
+            duckTransitions += ducked
+        }
+
+        override fun stopAll() = Unit
+    }
+
+    private suspend fun awaitAnsweredPhase(
+        core: WordwayCore,
+        expectedRequestCount: Int,
+        engine: RecordingEngine,
+    ) {
+        repeat(60) {
+            if (engine.requests.size >= expectedRequestCount && core.ask.state.value.phase is AskPhase.Answered) {
+                return
+            }
+            delay(20L)
+        }
+        error(
+            "Timed out awaiting AskPhase.Answered (requests=${engine.requests.size}, phase=${core.ask.state.value.phase})",
+        )
+    }
+
+    private fun withCore(
+        engine: RecordingEngine = RecordingEngine(),
+        speechPort: SpeechRecognizerPort,
+        soundPort: SoundEffectsPort = RecordingSoundPort(),
+        block: suspend (WordwayCore, RecordingEngine) -> Unit,
+    ) = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        WordwayDatabase.Schema.create(driver)
+        val core =
+            WordwayCore(
+                driver = driver,
+                engine = engine,
+                soundEffectsPort = soundPort,
+                speechRecognizerPort = speechPort,
+            )
+        core.learner.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
+        try {
+            block(core, engine)
+        } finally {
+            core.close()
+            driver.close()
+        }
+    }
+
+    @Test
+    fun photoStyleGalleryPickImmediatelyTriggersInferenceAndSupportsReturnToLiveCamera() {
+        val noopSpeech =
+            object : SpeechRecognizerPort {
+                override fun isAvailable(language: LanguageCode): Boolean = true
+
+                override suspend fun listenOnce(
+                    languageTag: String,
+                    onPartial: (String) -> Unit,
+                    onRmsChanged: (Float) -> Unit,
+                ): SpeechRecognitionResult = SpeechRecognitionResult.Cancelled
+
+                override fun stopListening() = Unit
+
+                override fun cancel() = Unit
+            }
+
+        withCore(speechPort = noopSpeech) { core, engine ->
+            val coordinator =
+                AskInputFlowCoordinator(
+                    askSession = core.ask,
+                    speechRecognizer = core.speechRecognizer,
+                    captureLiveFrame = { CapturedCameraPhoto("file:///live.jpg", "file:///live_crop.jpg") },
+                    prepareGalleryPhoto = { uri ->
+                        CapturedCameraPhoto(rawPhotoUri = uri, croppedPhotoUri = "$uri#crop")
+                    },
+                    isLiveViewfinderReady = { true },
+                )
+
+            coordinator.selectStyle(AskInputStyle.PHOTO)
+            assertEquals(AskInputStyle.PHOTO, core.ask.state.value.inputStyle)
+
+            coordinator.handleGalleryPhotoSelected("file:///gallery/mug.jpg")
+            awaitAnsweredPhase(core, expectedRequestCount = 1, engine = engine)
+
+            assertEquals("file:///gallery/mug.jpg#crop", engine.requests.single().photoUri)
+            assertTrue(coordinator.hasAnchoredPhoto())
+            assertIs<AskPhase.Answered>(core.ask.state.value.phase)
+
+            // Returning to live camera resets session cleanly back to Viewfinder
+            coordinator.returnToLiveCamera()
+            assertEquals(AskPhase.Viewfinder, core.ask.state.value.phase)
+            assertFalse(coordinator.hasAnchoredPhoto())
+            assertNull(core.ask.state.value.rawPhotoUri)
+        }
+    }
+
+    @Test
+    fun voiceStyleCapturesLiveFrameStrictlyBeforeStartingAsrAndSupportsReusingGalleryAndEditingQuestion() {
+        val timeline = mutableListOf<String>()
+        val soundPort = RecordingSoundPort()
+        val speechPort =
+            object : SpeechRecognizerPort {
+                override fun isAvailable(language: LanguageCode): Boolean = true
+
+                override suspend fun listenOnce(
+                    languageTag: String,
+                    onPartial: (String) -> Unit,
+                    onRmsChanged: (Float) -> Unit,
+                ): SpeechRecognitionResult {
+                    timeline += "asrListenOnce"
+                    onPartial("Cái tách này")
+                    return SpeechRecognitionResult.Transcript("Cái tách này tiếng Anh là gì?")
+                }
+
+                override fun stopListening() = Unit
+
+                override fun cancel() = Unit
+            }
+
+        withCore(speechPort = speechPort, soundPort = soundPort) { core, engine ->
+            core.setBackgroundMusicActive(true)
+            var liveCaptureCount = 0
+            val coordinator =
+                AskInputFlowCoordinator(
+                    askSession = core.ask,
+                    speechRecognizer = core.speechRecognizer,
+                    captureLiveFrame = {
+                        liveCaptureCount += 1
+                        timeline += "captureLiveFrame"
+                        CapturedCameraPhoto(
+                            rawPhotoUri = "file:///live_$liveCaptureCount.jpg",
+                            croppedPhotoUri = "file:///live_${liveCaptureCount}_crop.jpg",
+                        )
+                    },
+                    prepareGalleryPhoto = { uri -> CapturedCameraPhoto(uri, "$uri#crop") },
+                    isLiveViewfinderReady = { true },
+                )
+
+            coordinator.selectStyle(AskInputStyle.VOICE)
+            coordinator.triggerVoiceCapture(isFollowUp = false)
+            awaitAnsweredPhase(core, expectedRequestCount = 1, engine = engine)
+
+            // Regression: live camera frame MUST be captured strictly BEFORE ASR starts
+            assertEquals(listOf("captureLiveFrame", "asrListenOnce"), timeline)
+            assertEquals("file:///live_1_crop.jpg", engine.requests[0].photoUri)
+            assertEquals("Cái tách này tiếng Anh là gì?", engine.requests[0].questionText)
+            // BGM ducked during ASR listenOnce and unducked after
+            assertEquals(listOf(true, false), soundPort.duckTransitions)
+
+            // "Sửa câu hỏi" chip resubmits edited text keeping the exact same anchored photo
+            assertTrue(coordinator.resubmitEditedVoiceQuestion("Cái cốc sứ này tiếng Anh là gì?"))
+            awaitAnsweredPhase(core, expectedRequestCount = 2, engine = engine)
+            assertEquals(1, liveCaptureCount, "Editing spoken question must reuse anchored photo without recapturing")
+            assertEquals("file:///live_1_crop.jpg", engine.requests[1].photoUri)
+            assertEquals("Cái cốc sứ này tiếng Anh là gì?", engine.requests[1].questionText)
+
+            // Picking a gallery photo first in VOICE style anchors it and reuses it without live recapture
+            coordinator.returnToLiveCamera()
+            timeline.clear()
+            coordinator.handleGalleryPhotoSelected("file:///gallery/kettle.jpg")
+            assertEquals(AskPhase.Viewfinder, core.ask.state.value.phase)
+            assertTrue(coordinator.hasAnchoredPhoto())
+
+            coordinator.triggerVoiceCapture(isFollowUp = false)
+            awaitAnsweredPhase(core, expectedRequestCount = 3, engine = engine)
+            assertEquals(listOf("asrListenOnce"), timeline)
+            assertEquals(1, liveCaptureCount)
+            assertEquals("file:///gallery/kettle.jpg#crop", engine.requests[2].photoUri)
+        }
+    }
+
+    @Test
+    fun textStyleAttachesLivePhotoByDefaultAndRespectsDetachToggle() {
+        val noopSpeech =
+            object : SpeechRecognizerPort {
+                override fun isAvailable(language: LanguageCode): Boolean = false
+
+                override suspend fun listenOnce(
+                    languageTag: String,
+                    onPartial: (String) -> Unit,
+                    onRmsChanged: (Float) -> Unit,
+                ): SpeechRecognitionResult = SpeechRecognitionResult.Unavailable("off")
+
+                override fun stopListening() = Unit
+
+                override fun cancel() = Unit
+            }
+
+        withCore(speechPort = noopSpeech) { core, engine ->
+            var liveCaptures = 0
+            val coordinator =
+                AskInputFlowCoordinator(
+                    askSession = core.ask,
+                    speechRecognizer = core.speechRecognizer,
+                    captureLiveFrame = {
+                        liveCaptures += 1
+                        CapturedCameraPhoto(
+                            rawPhotoUri = "file:///live_text_$liveCaptures.jpg",
+                            croppedPhotoUri = "file:///live_text_${liveCaptures}_crop.jpg",
+                        )
+                    },
+                    prepareGalleryPhoto = { uri -> CapturedCameraPhoto(uri, "$uri#crop") },
+                    isLiveViewfinderReady = { true },
+                )
+
+            coordinator.selectStyle(AskInputStyle.TEXT)
+            assertTrue(
+                coordinator.submitTextAsk(
+                    questionText = "Cái này gọi là gì?",
+                    includePhoto = true,
+                    isFollowUp = false,
+                ),
+            )
+            awaitAnsweredPhase(core, expectedRequestCount = 1, engine = engine)
+            assertEquals(1, liveCaptures)
+            assertEquals("file:///live_text_1_crop.jpg", engine.requests[0].photoUri)
+            assertEquals("Cái này gọi là gì?", engine.requests[0].questionText)
+
+            // Detaching photo via × clears attached photo and sends text-only Ask without recapturing
+            coordinator.returnToLiveCamera()
+            coordinator.handleGalleryPhotoSelected("file:///gallery/book.jpg")
+            assertTrue(coordinator.hasAnchoredPhoto())
+            coordinator.detachTextPhoto()
+            assertFalse(coordinator.hasAnchoredPhoto())
+
+            assertTrue(
+                coordinator.submitTextAsk(
+                    questionText = "Phân biệt affect và effect giúp mình",
+                    includePhoto = false,
+                    isFollowUp = false,
+                ),
+            )
+            awaitAnsweredPhase(core, expectedRequestCount = 2, engine = engine)
+            assertEquals(1, liveCaptures, "Detached text-only Ask must not capture live camera frame")
+            assertNull(engine.requests[1].photoUri)
+            assertEquals("Phân biệt affect và effect giúp mình", engine.requests[1].questionText)
+        }
+    }
+
+    @Test
+    fun enforcesPermissionZOrderAndBottomNavVisibilityPolicies() {
+        // Offline setup card MUST NEVER occlude Camera permission CTA when camera permission is missing
+        assertFalse(
+            AskInputFlowPolicy.shouldShowOfflineSetupCard(
+                hasCameraPermission = false,
+                needsOfflineCoreSetup = true,
+                showResultOverlay = false,
+                inputStyle = AskInputStyle.PHOTO,
+            ),
+        )
+        assertTrue(
+            AskInputFlowPolicy.shouldShowOfflineSetupCard(
+                hasCameraPermission = true,
+                needsOfflineCoreSetup = true,
+                showResultOverlay = false,
+                inputStyle = AskInputStyle.PHOTO,
+            ),
+        )
+        assertFalse(
+            AskInputFlowPolicy.shouldShowOfflineSetupCard(
+                hasCameraPermission = true,
+                needsOfflineCoreSetup = true,
+                showResultOverlay = false,
+                inputStyle = AskInputStyle.TEXT,
+            ),
+        )
+
+        // Bottom nav pill hides during results, crop/scenario/persona sheets, or TEXT inline composer
+        assertFalse(
+            AskInputFlowPolicy.shouldHideBottomNavBar(
+                showResultOverlay = false,
+                showCropSheet = false,
+                showScenarioSheet = false,
+                showPersonaSheet = false,
+                inputStyle = AskInputStyle.PHOTO,
+            ),
+        )
+        assertTrue(
+            AskInputFlowPolicy.shouldHideBottomNavBar(
+                showResultOverlay = true,
+                showCropSheet = false,
+                showScenarioSheet = false,
+                showPersonaSheet = false,
+                inputStyle = AskInputStyle.PHOTO,
+            ),
+        )
+        assertTrue(
+            AskInputFlowPolicy.shouldHideBottomNavBar(
+                showResultOverlay = false,
+                showCropSheet = false,
+                showScenarioSheet = false,
+                showPersonaSheet = false,
+                inputStyle = AskInputStyle.TEXT,
+            ),
+        )
+        assertTrue(
+            AskInputFlowPolicy.shouldHideBottomNavBar(
+                showResultOverlay = false,
+                showCropSheet = true,
+                showScenarioSheet = false,
+                showPersonaSheet = false,
+                inputStyle = AskInputStyle.VOICE,
+            ),
+        )
+    }
+}

@@ -137,6 +137,8 @@ fun ArcadeBlitzPlayStage(
     onSubmitAnswer: (MinigameQuestion, Boolean) -> Unit,
     onRecordFinalScore: (Int) -> Unit,
     onCelebration: () -> Unit,
+    onAnswerFeedback: (isCorrect: Boolean, nextStreak: Int) -> Unit = { _, _ -> },
+    onArcadeFinished: (totalAnswered: Int, correctCount: Int, elapsedSeconds: Int) -> Unit = { _, _, _ -> },
     onRequestExit: (isFinished: Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -182,6 +184,8 @@ fun ArcadeBlitzPlayStage(
             if (!hasRecordedFinal) {
                 hasRecordedFinal = true
                 onRecordFinalScore(blitzState.score)
+                val elapsed = (ArcadeBlitzState.DEFAULT_DURATION_SECONDS - remainingSeconds).coerceAtLeast(1)
+                onArcadeFinished(blitzState.totalAnswered, blitzState.correctCount, elapsed)
             }
         }
     }
@@ -210,6 +214,9 @@ fun ArcadeBlitzPlayStage(
 
         val stepResult = onStepArcadeBlitz(blitzState, question.targetCardId, isCorrect)
         blitzState = stepResult.state
+        if (!isMuted) {
+            onAnswerFeedback(isCorrect, blitzState.streak)
+        }
         if (isCorrect) {
             onCelebration()
             if (!isMuted) {

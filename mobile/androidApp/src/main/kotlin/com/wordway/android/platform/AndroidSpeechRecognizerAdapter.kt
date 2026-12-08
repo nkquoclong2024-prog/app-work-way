@@ -119,6 +119,8 @@ class AndroidSpeechRecognizerAdapter(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var activeCallback: ((SpeechDictationResult) -> Unit)? = null
+    private var activePartialCallback: ((String) -> Unit)? = null
+    private var activeRmsCallback: ((Float) -> Unit)? = null
     private var latestPartial: String = ""
     private var activeSessionOnDevice: Boolean = false
     private var completedCurrentSession: Boolean = false
@@ -159,6 +161,8 @@ class AndroidSpeechRecognizerAdapter(
      */
     fun startListening(
         localeTag: String = SpeechDictationPolicy.DEFAULT_LOCALE_TAG,
+        onPartial: ((String) -> Unit)? = null,
+        onRmsChanged: ((Float) -> Unit)? = null,
         onResult: (SpeechDictationResult) -> Unit,
     ): Boolean {
         val avail = refreshAvailability()
@@ -172,6 +176,8 @@ class AndroidSpeechRecognizerAdapter(
             startListeningOnMainThread(
                 localeTag = localeTag,
                 preferOnDevice = avail == SpeechRecognitionAvailability.ON_DEVICE_READY,
+                onPartial = onPartial,
+                onRmsChanged = onRmsChanged,
                 onResult = onResult,
             )
         }
@@ -188,6 +194,8 @@ class AndroidSpeechRecognizerAdapter(
         mainHandler.post {
             completedCurrentSession = true
             activeCallback = null
+            activePartialCallback = null
+            activeRmsCallback = null
             latestPartial = ""
             runCatching { recognizer?.cancel() }
             _state.value =
@@ -202,6 +210,8 @@ class AndroidSpeechRecognizerAdapter(
         mainHandler.post {
             completedCurrentSession = true
             activeCallback = null
+            activePartialCallback = null
+            activeRmsCallback = null
             latestPartial = ""
             runCatching {
                 recognizer?.cancel()
@@ -219,6 +229,8 @@ class AndroidSpeechRecognizerAdapter(
     private fun startListeningOnMainThread(
         localeTag: String,
         preferOnDevice: Boolean,
+        onPartial: ((String) -> Unit)?,
+        onRmsChanged: ((Float) -> Unit)?,
         onResult: (SpeechDictationResult) -> Unit,
     ) {
         runCatching {
@@ -229,6 +241,8 @@ class AndroidSpeechRecognizerAdapter(
         latestPartial = ""
         completedCurrentSession = false
         activeCallback = onResult
+        activePartialCallback = onPartial
+        activeRmsCallback = onRmsChanged
         activeSessionOnDevice = preferOnDevice
 
         val created =
@@ -267,16 +281,19 @@ class AndroidSpeechRecognizerAdapter(
                 override fun onBeginningOfSpeech() = Unit
 
                 override fun onRmsChanged(rmsdB: Float) {
+                    val normalized = SpeechDictationPolicy.normalizeRmsDb(rmsdB)
                     _state.value =
                         _state.value.copy(
-                            normalizedRmsLevel = SpeechDictationPolicy.normalizeRmsDb(rmsdB),
+                            normalizedRmsLevel = normalized,
                         )
+                    activeRmsCallback?.invoke(normalized)
                 }
 
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                 override fun onEndOfSpeech() {
                     _state.value = _state.value.copy(normalizedRmsLevel = 0f)
+                    activeRmsCallback?.invoke(0f)
                 }
 
                 override fun onError(error: Int) {
@@ -318,6 +335,7 @@ class AndroidSpeechRecognizerAdapter(
                     if (partial.isNotEmpty()) {
                         latestPartial = partial
                         _state.value = _state.value.copy(partialTranscript = partial)
+                        activePartialCallback?.invoke(partial)
                     }
                 }
 
@@ -370,6 +388,8 @@ class AndroidSpeechRecognizerAdapter(
         completedCurrentSession = true
         val callback = activeCallback
         activeCallback = null
+        activePartialCallback = null
+        activeRmsCallback = null
         _state.value =
             _state.value.copy(
                 isListening = false,
