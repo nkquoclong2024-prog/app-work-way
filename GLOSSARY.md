@@ -30,6 +30,10 @@ _Avoid_: Query, Prompt, Request
 A live interactive session anchoring a Learner's captured Photo, optional ObjectSticker, follow-up Ask turns, streaming Response playback, and pending CardCandidate or duplicate confirmation until the Learner starts a new capture or switches Track.
 _Avoid_: ChatThread, AskState, CaptureFlow
 
+**AskInputStyle (Kiểu hỏi)**:
+The Learner's chosen interaction style for composing an Ask on the camera stage: `PHOTO` (Chụp — capture or pick a Photo for direct visual inference), `VOICE` (Nói — anchor a Photo and transcribe spoken Vietnamese into the question input), or `TEXT` (Nhập — attach a Photo thumbnail with typed question text). Never called a "mode" or "chế độ".
+_Avoid_: CameraMode, CaptureMode, InputMode
+
 **QueuedAsk (Lượt hỏi chờ xử lý)**:
 An Ask captured while offline in Cloud Mode that waits in a bounded local queue with an expiration window until connectivity returns.
 _Avoid_: PendingJob, DraftAsk
