@@ -194,6 +194,26 @@ export function createMomentsHttpServer(
           return;
         }
 
+        if (method === "POST" && subPath === "/sessions/refresh") {
+          const limited = await service.checkEndpointRateLimit("sessions_refresh", clientIp);
+          if (limited) {
+            sendResult(res, limited);
+            return;
+          }
+          const parsed = await readJsonBody(req);
+          if (!parsed.ok) {
+            sendResult(res, { statusCode: 400, body: parsed.error });
+            return;
+          }
+          sendResult(res, await service.refreshSession(parsed.value));
+          return;
+        }
+
+        if (method === "DELETE" && subPath === "/sessions/me") {
+          sendResult(res, await service.signOutCurrentSession(auth));
+          return;
+        }
+
         if (method === "GET" && subPath === "/friends") {
           sendResult(res, await service.listFriends(auth));
           return;

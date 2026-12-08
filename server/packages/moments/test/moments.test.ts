@@ -1,7 +1,13 @@
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
-import { createMomentsHttpServer, MomentsService } from "../src/index.js";
+import {
+  createMomentsHttpServer,
+  EmailOtpProvider,
+  InMemoryMomentsRepository,
+  MomentsService,
+  ProductionProviderTokenVerifier,
+} from "../src/index.js";
 import type {
   AccountSuspensionResponse,
   AuthSessionResponse,
@@ -181,6 +187,28 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
       headers: { authorization: `Bearer ${exact16.access_token}` },
     });
     expect(postDeleteInbox.status).toBe(401);
+  });
+
+  it("evaluates 16+ age gate in Asia/Ho_Chi_Minh (ICT) so a learner turning 16 at 00:30 ICT (17:30 UTC previous day) is accepted", async () => {
+    // 2026-12-04T17:30:00Z == 2026-12-05T00:30:00+07:00 (Asia/Ho_Chi_Minh)
+    const { baseUrl } = await startServer("2026-12-04T17:30:00Z");
+
+    const ict16 = await registerAccount(baseUrl, "ict-turning-16", "Minh ICT", "2010-12-05", "GOOGLE");
+    expect(ict16.account.display_name).toBe("Minh ICT");
+
+    const ictStill15Res = await fetch(`${baseUrl}/accounts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "GOOGLE",
+        provider_token: "ict-still-15",
+        display_name: "Linh 15",
+        date_of_birth: "2010-12-06",
+        age_attested_16_plus: true,
+      }),
+    });
+    expect(ictStill15Res.status).toBe(403);
+    expect(await ictStill15Res.json()).toMatchObject({ code: "AGE_GATE_UNDER_16" });
   });
 
   it("enforces symmetric Circle cap of 20 friends on both sides (F-76, EC-40, ADR-0004)", async () => {
@@ -810,5 +838,375 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
     });
     expect(secondResolve.status).toBe(409);
     expect(await service.getAccountWarningCount(sender.account.account_id)).toBe(1);
+  });
+
+  it("preserves single-use Email OTP across 404 ACCOUNT_NOT_FOUND, 409 ACCOUNT_ALREADY_EXISTS, and 403 ACCOUNT_SUSPENDED without burning the code", async () => {
+    const now = new Date("2026-12-05T10:00:00Z");
+    const repo = new InMemoryMomentsRepository();
+    const sentCodes: string[] = [];
+    const emailOtpProvider = new EmailOtpProvider({
+      store: repo,
+      clock: () => now,
+      pepper: "prod-strong-otp-pepper-0123456789",
+      nodeEnv: "production",
+      sender: {
+        async sendOtp({ code }) {
+          sentCodes.push(code);
+        },
+      },
+    });
+    const service = new MomentsService({
+      repository: repo,
+      emailOtpProvider,
+      providerTokenVerifier: new ProductionProviderTokenVerifier({
+        emailOtpProvider,
+        nodeEnv: "production",
+      }),
+      clock: () => now,
+      moderatorAuthVerifier: createStaticStaffBearerVerifier({
+        [MODERATOR_TOKEN]: { subject: "mod-linh@wordway.app", role: "MODERATOR" },
+      }),
+    });
+    const server = createMomentsHttpServer(service);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as AddressInfo;
+    openServers.push({
+      close: () =>
+        new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve()))),
+    });
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/moments/v1`;
+
+    // 1. Request OTP for dev-lan@gmail.com (not yet registered)
+    const otp1Res = await fetch(`${baseUrl}/auth/email-otp`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "dev-lan@gmail.com" }),
+    });
+    expect(otp1Res.status).toBe(201);
+    const otp1 = (await otp1Res.json()) as { challenge_id: string };
+    const code1 = sentCodes[0] ?? "";
+    const token1 = JSON.stringify({
+      email: "dev-lan@gmail.com",
+      code: code1,
+      challenge_id: otp1.challenge_id,
+    });
+
+    // Learner accidentally taps Sign-In (POST /sessions) -> 404 ACCOUNT_NOT_FOUND without burning OTP
+    const missingSignIn = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "EMAIL_OTP",
+        provider_token: token1,
+      }),
+    });
+    expect(missingSignIn.status).toBe(404);
+    expect(await missingSignIn.json()).toMatchObject({ code: "ACCOUNT_NOT_FOUND" });
+
+    // Switching to Sign-Up (POST /accounts) with the SAME OTP succeeds!
+    const signUpRes = await fetch(`${baseUrl}/accounts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "EMAIL_OTP",
+        provider_token: token1,
+        display_name: "Lan Dev",
+        date_of_birth: "2002-05-10",
+        age_attested_16_plus: true,
+      }),
+    });
+    expect(signUpRes.status).toBe(201);
+    const createdAccount = (await signUpRes.json()) as AuthSessionResponse;
+
+    // OTP 1 is now consumed and cannot be replayed
+    const replaySignIn = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "EMAIL_OTP",
+        provider_token: token1,
+      }),
+    });
+    expect(replaySignIn.status).toBe(401);
+
+    // 2. Request OTP 2; learner accidentally taps Sign-Up (POST /accounts) -> 409 ACCOUNT_ALREADY_EXISTS without burning OTP
+    const otp2Res = await fetch(`${baseUrl}/auth/email-otp`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "dev-lan@gmail.com" }),
+    });
+    expect(otp2Res.status).toBe(201);
+    const otp2 = (await otp2Res.json()) as { challenge_id: string };
+    const token2 = JSON.stringify({
+      email: "dev-lan@gmail.com",
+      code: sentCodes[1] ?? "",
+      challenge_id: otp2.challenge_id,
+    });
+
+    const dupSignUp = await fetch(`${baseUrl}/accounts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "EMAIL_OTP",
+        provider_token: token2,
+        display_name: "Lan Dev",
+        date_of_birth: "2002-05-10",
+        age_attested_16_plus: true,
+      }),
+    });
+    expect(dupSignUp.status).toBe(409);
+    expect(await dupSignUp.json()).toMatchObject({ code: "ACCOUNT_ALREADY_EXISTS" });
+
+    // Suspend account -> POST /sessions returns 403 ACCOUNT_SUSPENDED without burning OTP 2
+    const suspendRes = await fetch(
+      `${baseUrl}/admin/accounts/${createdAccount.account.account_id}/suspend`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${MODERATOR_TOKEN}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ reason: "Review", audit_notes: "Temp hold" }),
+      },
+    );
+    expect(suspendRes.status).toBe(200);
+
+    const suspendedSignIn = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "EMAIL_OTP",
+        provider_token: token2,
+      }),
+    });
+    expect(suspendedSignIn.status).toBe(403);
+    expect(await suspendedSignIn.json()).toMatchObject({ code: "ACCOUNT_SUSPENDED" });
+
+    // Unsuspend -> switching back to POST /sessions with the SAME OTP 2 succeeds!
+    const unsuspendRes = await fetch(
+      `${baseUrl}/admin/accounts/${createdAccount.account.account_id}/suspend`,
+      {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${MODERATOR_TOKEN}` },
+      },
+    );
+    expect(unsuspendRes.status).toBe(200);
+
+    const finalSignIn = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "EMAIL_OTP",
+        provider_token: token2,
+      }),
+    });
+    expect(finalSignIn.status).toBe(200);
+  });
+
+  it("rotates 24h access / 30d sliding refresh sessions on POST /sessions/refresh, revokes all sessions on rotated-token replay, and supports single-session DELETE /sessions/me (ADR-0009)", async () => {
+    const { baseUrl, advanceHours } = await startServer("2026-12-05T09:00:00Z");
+
+    const deviceA = await registerAccount(baseUrl, "rotate-learner", "Minh Rotate", "2001-01-10");
+    const friend = await registerAccount(baseUrl, "rotate-friend", "Lan Friend", "2001-02-15");
+    await connectFriends(baseUrl, deviceA.access_token, friend.access_token);
+
+    // Second concurrent session on Device B
+    const deviceBRes = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ auth_provider: "EMAIL_OTP", provider_token: "rotate-learner" }),
+    });
+    expect(deviceBRes.status).toBe(200);
+    const deviceB = (await deviceBRes.json()) as AuthSessionResponse;
+
+    // Missing / blank refresh_token -> 400 BAD_REQUEST
+    const blankRefresh = await fetch(`${baseUrl}/sessions/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refresh_token: "   " }),
+    });
+    expect(blankRefresh.status).toBe(400);
+    expect(await blankRefresh.json()).toMatchObject({ code: "BAD_REQUEST" });
+
+    // Unknown refresh_token -> 401 UNAUTHORIZED
+    const unknownRefresh = await fetch(`${baseUrl}/sessions/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refresh_token: "ww_ref_does_not_exist" }),
+    });
+    expect(unknownRefresh.status).toBe(401);
+
+    // Advance 25 hours: 24h access token expires, but 30d refresh token still rotates cleanly
+    advanceHours(25);
+    expect(
+      (
+        await fetch(`${baseUrl}/friends`, {
+          headers: { authorization: `Bearer ${deviceA.access_token}` },
+        })
+      ).status,
+    ).toBe(401);
+
+    const rotated1Res = await fetch(`${baseUrl}/sessions/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refresh_token: deviceA.refresh_token }),
+    });
+    expect(rotated1Res.status).toBe(200);
+    const rotated1 = (await rotated1Res.json()) as AuthSessionResponse;
+    expect(rotated1.access_token).not.toBe(deviceA.access_token);
+    expect(rotated1.refresh_token).not.toBe(deviceA.refresh_token);
+    expect(rotated1.account.circle_count).toBe(1);
+    expect(
+      (
+        await fetch(`${baseUrl}/friends`, {
+          headers: { authorization: `Bearer ${rotated1.access_token}` },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Advance 24 more days (day 25 total): sliding 30d window rotates again; extends to day 55
+    advanceHours(24 * 24);
+    const rotated2Res = await fetch(`${baseUrl}/sessions/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refresh_token: rotated1.refresh_token }),
+    });
+    expect(rotated2Res.status).toBe(200);
+    const rotated2 = (await rotated2Res.json()) as AuthSessionResponse;
+
+    // Advance 10 more days (day 35 since original login): Device B's unrotated 30d refresh expired (401),
+    // but does NOT revoke rotated2 (which slid out to day 55)
+    advanceHours(10 * 24);
+    const expiredDeviceB = await fetch(`${baseUrl}/sessions/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refresh_token: deviceB.refresh_token }),
+    });
+    expect(expiredDeviceB.status).toBe(401);
+
+    // rotated2 still refreshes cleanly on day 35
+    const rotated3Res = await fetch(`${baseUrl}/sessions/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refresh_token: rotated2.refresh_token }),
+    });
+    expect(rotated3Res.status).toBe(200);
+    const rotated3 = (await rotated3Res.json()) as AuthSessionResponse;
+
+    // Open another active session (Device C), then replay already-rotated refresh token -> revokes ALL sessions!
+    const deviceCRes = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ auth_provider: "EMAIL_OTP", provider_token: "rotate-learner" }),
+    });
+    expect(deviceCRes.status).toBe(200);
+    const deviceC = (await deviceCRes.json()) as AuthSessionResponse;
+
+    const replayRes = await fetch(`${baseUrl}/sessions/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refresh_token: rotated1.refresh_token }),
+    });
+    expect(replayRes.status).toBe(401);
+    expect(await replayRes.json()).toMatchObject({ code: "UNAUTHORIZED" });
+
+    // Both rotated3 AND Device C are immediately revoked!
+    expect(
+      (
+        await fetch(`${baseUrl}/friends`, {
+          headers: { authorization: `Bearer ${rotated3.access_token}` },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await fetch(`${baseUrl}/friends`, {
+          headers: { authorization: `Bearer ${deviceC.access_token}` },
+        })
+      ).status,
+    ).toBe(401);
+
+    // Single-session logout (DELETE /sessions/me): two fresh sessions D & E
+    const sessionD = (await (
+      await fetch(`${baseUrl}/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ auth_provider: "EMAIL_OTP", provider_token: "rotate-learner" }),
+      })
+    ).json()) as AuthSessionResponse;
+    const sessionE = (await (
+      await fetch(`${baseUrl}/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ auth_provider: "EMAIL_OTP", provider_token: "rotate-learner" }),
+      })
+    ).json()) as AuthSessionResponse;
+
+    const signOutD = await fetch(`${baseUrl}/sessions/me`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${sessionD.access_token}` },
+    });
+    expect(signOutD.status).toBe(200);
+    expect(await signOutD.json()).toEqual({ signed_out: true });
+
+    // Session D access token fails immediately; Session E stays valid!
+    expect(
+      (
+        await fetch(`${baseUrl}/friends`, {
+          headers: { authorization: `Bearer ${sessionD.access_token}` },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await fetch(`${baseUrl}/friends`, {
+          headers: { authorization: `Bearer ${sessionE.access_token}` },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Replaying Session D's logged-out refresh token fails 401 AND revokes Session E
+    const replayLoggedOut = await fetch(`${baseUrl}/sessions/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refresh_token: sessionD.refresh_token }),
+    });
+    expect(replayLoggedOut.status).toBe(401);
+    expect(
+      (
+        await fetch(`${baseUrl}/friends`, {
+          headers: { authorization: `Bearer ${sessionE.access_token}` },
+        })
+      ).status,
+    ).toBe(401);
+
+    // Suspended account returns 403 ACCOUNT_SUSPENDED on POST /sessions/refresh
+    const sessionF = (await (
+      await fetch(`${baseUrl}/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ auth_provider: "EMAIL_OTP", provider_token: "rotate-learner" }),
+      })
+    ).json()) as AuthSessionResponse;
+    const suspendRes = await fetch(
+      `${baseUrl}/admin/accounts/${deviceA.account.account_id}/suspend`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${MODERATOR_TOKEN}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ reason: "Policy check", audit_notes: "Testing suspended refresh" }),
+      },
+    );
+    expect(suspendRes.status).toBe(200);
+
+    const suspendedRefresh = await fetch(`${baseUrl}/sessions/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refresh_token: sessionF.refresh_token }),
+    });
+    expect(suspendedRefresh.status).toBe(403);
+    expect(await suspendedRefresh.json()).toMatchObject({ code: "ACCOUNT_SUSPENDED" });
   });
 });

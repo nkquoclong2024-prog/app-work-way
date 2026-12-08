@@ -34,6 +34,11 @@ export interface RedisRateLimitClient {
   quit(): Promise<void>;
 }
 
+export interface RedisNonceReplayClient {
+  setNxPx(key: string, value: string, ttlMs: number): Promise<boolean>;
+  quit(): Promise<void>;
+}
+
 export function createIoRedisRateLimitClient(redisOrUrl: Redis | string): RedisRateLimitClient {
   const client =
     typeof redisOrUrl === "string"
@@ -50,6 +55,27 @@ export function createIoRedisRateLimitClient(redisOrUrl: Redis | string): RedisR
     },
     ping(): Promise<string> {
       return client.ping();
+    },
+    async quit(): Promise<void> {
+      if (client.status !== "end") {
+        await client.quit();
+      }
+    },
+  };
+}
+
+export function createIoRedisNonceReplayClient(
+  redisOrUrl: Redis | string,
+): RedisNonceReplayClient {
+  const client =
+    typeof redisOrUrl === "string"
+      ? new Redis(redisOrUrl, { lazyConnect: true, maxRetriesPerRequest: 2 })
+      : redisOrUrl;
+
+  return {
+    async setNxPx(key: string, value: string, ttlMs: number): Promise<boolean> {
+      const result = await client.set(key, value, "PX", Math.max(1, Math.trunc(ttlMs)), "NX");
+      return result === "OK";
     },
     async quit(): Promise<void> {
       if (client.status !== "end") {

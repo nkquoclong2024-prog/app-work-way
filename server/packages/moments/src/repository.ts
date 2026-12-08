@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { TZDate } from "@date-fns/tz";
 import { format } from "date-fns";
 import {
+  isValidUuid,
   pushBoundedEntry,
   resolveMaxEntries,
   setBoundedEntry,
@@ -51,9 +52,26 @@ export interface PersistedSessionRecord {
   readonly accessTokenHash: string;
   readonly refreshTokenHash: string;
   readonly expiresAtMs: number;
+  readonly refreshExpiresAtMs: number;
   readonly createdAtMs: number;
+  readonly rotatedAtMs: number | null;
   readonly revokedAtMs: number | null;
 }
+
+export type RotateSessionRepoResult =
+  | {
+      readonly status: "OK";
+      readonly account: PersistedAccountRecord;
+      readonly circleCount: number;
+    }
+  | {
+      readonly status:
+        | "NOT_FOUND"
+        | "REPLAY_REVOKED"
+        | "EXPIRED"
+        | "ACCOUNT_DELETED"
+        | "ACCOUNT_SUSPENDED";
+    };
 
 export interface EmailOtpChallengeRecord {
   readonly challengeId: string;
@@ -205,6 +223,10 @@ export type ResolveModerationCaseResult =
 export interface EmailOtpChallengeStore {
   saveEmailOtpChallenge(challenge: EmailOtpChallengeRecord): Promise<void>;
   findLatestActiveEmailOtpChallenge(normalizedEmail: string): Promise<EmailOtpChallengeRecord | null>;
+  findActiveEmailOtpChallengeById(
+    challengeId: string,
+    normalizedEmail: string,
+  ): Promise<EmailOtpChallengeRecord | null>;
   incrementEmailOtpAttempts(
     challengeId: string,
     nowMs?: number,
@@ -288,6 +310,7 @@ export interface MomentsRepository extends EmailOtpChallengeStore {
 
   // Single-table writes
   saveSession(session: PersistedSessionRecord): Promise<void>;
+  revokeSessionById(sessionId: string, revokedAtMs: number): Promise<boolean>;
   saveFriendInvite(invite: PersistedInviteRecord): Promise<void>;
   deleteFriendship(accountA: string, accountB: string): Promise<boolean>;
   saveMediaUpload(upload: PersistedMediaUploadRecord): Promise<void>;
@@ -306,6 +329,17 @@ export interface MomentsRepository extends EmailOtpChallengeStore {
   markMediaHardDeleteCompleted(queueId: string, completedAtMs: number): Promise<void>;
 
   // Atomic multi-table domain writes (Postgres transaction / InMemory atomic mirror)
+  rotateSessionByRefreshToken(params: {
+    readonly refreshTokenHash: string;
+    readonly nowMs: number;
+    readonly nextSession: {
+      readonly sessionId: string;
+      readonly accessTokenHash: string;
+      readonly refreshTokenHash: string;
+      readonly expiresAtMs: number;
+      readonly refreshExpiresAtMs: number;
+    };
+  }): Promise<RotateSessionRepoResult>;
   createAccountWithSession(
     account: PersistedAccountRecord,
     session: PersistedSessionRecord,
@@ -457,14 +491,24 @@ function mapAccountRow(row: Record<string, unknown>): PersistedAccountRecord {
   };
 }
 
+const DEFAULT_REFRESH_FALLBACK_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
 function mapSessionRow(row: Record<string, unknown>): PersistedSessionRecord {
+  const expiresAtMs = toTimestampMs(row["expires_at"]);
+  const createdAtMs = toTimestampMs(row["created_at"]);
+  const refreshExpiresAtMs =
+    row["refresh_expires_at"] !== null && row["refresh_expires_at"] !== undefined
+      ? toTimestampMs(row["refresh_expires_at"])
+      : Math.max(expiresAtMs, createdAtMs + DEFAULT_REFRESH_FALLBACK_TTL_MS);
   return {
     sessionId: String(row["session_id"]),
     accountId: String(row["account_id"]),
     accessTokenHash: String(row["access_token_hash"]),
     refreshTokenHash: String(row["refresh_token_hash"]),
-    expiresAtMs: toTimestampMs(row["expires_at"]),
-    createdAtMs: toTimestampMs(row["created_at"]),
+    expiresAtMs,
+    refreshExpiresAtMs,
+    createdAtMs,
+    rotatedAtMs: toNullableTimestampMs(row["rotated_at"]),
     revokedAtMs: toNullableTimestampMs(row["revoked_at"]),
   };
 }
@@ -654,6 +698,8 @@ export class InMemoryMomentsRepository implements MomentsRepository {
   private readonly maxEntries: number;
   private readonly accounts = new Map<string, PersistedAccountRecord>();
   private readonly sessions = new Map<string, PersistedSessionRecord>();
+  private readonly accessHashToSessionId = new Map<string, string>();
+  private readonly refreshHashToSessionId = new Map<string, string>();
   private readonly otpChallenges = new Map<string, EmailOtpChallengeRecord>();
   private readonly invites = new Map<string, PersistedInviteRecord>();
   private readonly friendships = new Map<string, PersistedFriendshipRecord>();
@@ -804,6 +850,28 @@ export class InMemoryMomentsRepository implements MomentsRepository {
     return null;
   }
 
+  private storeSessionSync(session: PersistedSessionRecord): void {
+    const existing = this.sessions.get(session.sessionId);
+    if (existing) {
+      this.accessHashToSessionId.delete(existing.accessTokenHash);
+      this.refreshHashToSessionId.delete(existing.refreshTokenHash);
+      this.sessions.delete(session.sessionId);
+    } else if (this.sessions.size >= this.maxEntries) {
+      const oldestKey = this.sessions.keys().next().value;
+      if (oldestKey !== undefined) {
+        const evicted = this.sessions.get(oldestKey);
+        this.sessions.delete(oldestKey);
+        if (evicted) {
+          this.accessHashToSessionId.delete(evicted.accessTokenHash);
+          this.refreshHashToSessionId.delete(evicted.refreshTokenHash);
+        }
+      }
+    }
+    this.sessions.set(session.sessionId, { ...session });
+    this.accessHashToSessionId.set(session.accessTokenHash, session.sessionId);
+    this.refreshHashToSessionId.set(session.refreshTokenHash, session.sessionId);
+  }
+
   async findActiveSessionWithAccount(
     accessTokenHash: string,
     nowMs: number,
@@ -811,7 +879,8 @@ export class InMemoryMomentsRepository implements MomentsRepository {
     readonly session: PersistedSessionRecord;
     readonly account: PersistedAccountRecord;
   } | null> {
-    const session = this.sessions.get(accessTokenHash);
+    const sessionId = this.accessHashToSessionId.get(accessTokenHash);
+    const session = sessionId ? this.sessions.get(sessionId) : undefined;
     if (!session || session.revokedAtMs !== null || session.expiresAtMs <= nowMs) {
       return null;
     }
@@ -849,6 +918,18 @@ export class InMemoryMomentsRepository implements MomentsRepository {
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
     const latest = candidates[0];
     return latest ? { ...latest } : null;
+  }
+
+  async findActiveEmailOtpChallengeById(
+    challengeId: string,
+    normalizedEmail: string,
+  ): Promise<EmailOtpChallengeRecord | null> {
+    const existing = this.otpChallenges.get(challengeId.trim());
+    const target = normalizedEmail.trim().toLowerCase();
+    if (!existing || existing.email !== target || existing.consumedAtMs !== null) {
+      return null;
+    }
+    return { ...existing };
   }
 
   async incrementEmailOtpAttempts(
@@ -1145,7 +1226,74 @@ export class InMemoryMomentsRepository implements MomentsRepository {
   }
 
   async saveSession(session: PersistedSessionRecord): Promise<void> {
-    setBoundedEntry(this.sessions, session.accessTokenHash, { ...session }, this.maxEntries);
+    this.storeSessionSync(session);
+  }
+
+  async revokeSessionById(sessionId: string, revokedAtMs: number): Promise<boolean> {
+    const existing = this.sessions.get(sessionId);
+    if (!existing || existing.revokedAtMs !== null) {
+      return false;
+    }
+    this.sessions.set(sessionId, { ...existing, revokedAtMs });
+    return true;
+  }
+
+  async rotateSessionByRefreshToken(params: {
+    readonly refreshTokenHash: string;
+    readonly nowMs: number;
+    readonly nextSession: {
+      readonly sessionId: string;
+      readonly accessTokenHash: string;
+      readonly refreshTokenHash: string;
+      readonly expiresAtMs: number;
+      readonly refreshExpiresAtMs: number;
+    };
+  }): Promise<RotateSessionRepoResult> {
+    const existingSessionId = this.refreshHashToSessionId.get(params.refreshTokenHash);
+    const session = existingSessionId ? this.sessions.get(existingSessionId) : undefined;
+    if (!session) {
+      return { status: "NOT_FOUND" };
+    }
+    const account = this.accounts.get(session.accountId);
+    if (!account || account.status === "DELETED" || account.deletedAtMs !== null) {
+      return { status: "ACCOUNT_DELETED" };
+    }
+    if (account.status === "SUSPENDED") {
+      return { status: "ACCOUNT_SUSPENDED" };
+    }
+    if (session.rotatedAtMs !== null || session.revokedAtMs !== null) {
+      for (const [id, candidate] of this.sessions.entries()) {
+        if (candidate.accountId === session.accountId && candidate.revokedAtMs === null) {
+          this.sessions.set(id, { ...candidate, revokedAtMs: params.nowMs });
+        }
+      }
+      return { status: "REPLAY_REVOKED" };
+    }
+    if (session.refreshExpiresAtMs <= params.nowMs) {
+      return { status: "EXPIRED" };
+    }
+
+    this.sessions.set(session.sessionId, {
+      ...session,
+      rotatedAtMs: params.nowMs,
+      revokedAtMs: params.nowMs,
+    });
+    this.storeSessionSync({
+      sessionId: params.nextSession.sessionId,
+      accountId: session.accountId,
+      accessTokenHash: params.nextSession.accessTokenHash,
+      refreshTokenHash: params.nextSession.refreshTokenHash,
+      expiresAtMs: params.nextSession.expiresAtMs,
+      refreshExpiresAtMs: params.nextSession.refreshExpiresAtMs,
+      createdAtMs: params.nowMs,
+      rotatedAtMs: null,
+      revokedAtMs: null,
+    });
+    return {
+      status: "OK",
+      account: { ...account, rejectionTimestampsMs: [...account.rejectionTimestampsMs] },
+      circleCount: this.countFriendsSync(account.accountId),
+    };
   }
 
   async saveFriendInvite(invite: PersistedInviteRecord): Promise<void> {
@@ -1225,7 +1373,7 @@ export class InMemoryMomentsRepository implements MomentsRepository {
       },
       this.maxEntries,
     );
-    setBoundedEntry(this.sessions, session.accessTokenHash, { ...session }, this.maxEntries);
+    this.storeSessionSync(session);
     return { ok: true };
   }
 
@@ -1975,7 +2123,7 @@ export class PostgresMomentsRepository implements MomentsRepository {
   } | null> {
     const sessRes = await this.sql.query(
       `SELECT session_id, account_id, access_token_hash, refresh_token_hash,
-              expires_at, created_at, revoked_at
+              expires_at, refresh_expires_at, created_at, rotated_at, revoked_at
        FROM sessions
        WHERE access_token_hash = $1 AND revoked_at IS NULL`,
       [accessTokenHash],
@@ -2029,6 +2177,25 @@ export class PostgresMomentsRepository implements MomentsRepository {
        ORDER BY created_at DESC
        LIMIT 1`,
       [normalizedEmail.trim().toLowerCase()],
+    );
+    const row = result.rows[0];
+    return row ? mapEmailOtpChallengeRow(row) : null;
+  }
+
+  async findActiveEmailOtpChallengeById(
+    challengeId: string,
+    normalizedEmail: string,
+  ): Promise<EmailOtpChallengeRecord | null> {
+    const trimmedId = challengeId.trim();
+    if (!isValidUuid(trimmedId)) {
+      return null;
+    }
+    const result = await this.sql.query(
+      `SELECT challenge_id, email, otp_hash, salt, expires_at, attempts, consumed_at, created_at
+       FROM email_otp_challenges
+       WHERE challenge_id = $1 AND lower(email) = lower($2) AND consumed_at IS NULL
+       LIMIT 1`,
+      [trimmedId, normalizedEmail.trim().toLowerCase()],
     );
     const row = result.rows[0];
     return row ? mapEmailOtpChallengeRow(row) : null;
@@ -2497,18 +2664,128 @@ export class PostgresMomentsRepository implements MomentsRepository {
     await this.sql.query(
       `INSERT INTO sessions (
          session_id, account_id, access_token_hash, refresh_token_hash,
-         expires_at, created_at, revoked_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+         expires_at, refresh_expires_at, created_at, rotated_at, revoked_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [
         session.sessionId,
         session.accountId,
         session.accessTokenHash,
         session.refreshTokenHash,
         toIsoString(session.expiresAtMs),
+        toIsoString(session.refreshExpiresAtMs),
         toIsoString(session.createdAtMs),
+        toNullableIsoString(session.rotatedAtMs),
         toNullableIsoString(session.revokedAtMs),
       ],
     );
+  }
+
+  async revokeSessionById(sessionId: string, revokedAtMs: number): Promise<boolean> {
+    const res = await this.sql.query<{ session_id: string }>(
+      `UPDATE sessions
+       SET revoked_at = $2
+       WHERE session_id = $1 AND revoked_at IS NULL
+       RETURNING session_id`,
+      [sessionId, toIsoString(revokedAtMs)],
+    );
+    return res.rows.length > 0;
+  }
+
+  async rotateSessionByRefreshToken(params: {
+    readonly refreshTokenHash: string;
+    readonly nowMs: number;
+    readonly nextSession: {
+      readonly sessionId: string;
+      readonly accessTokenHash: string;
+      readonly refreshTokenHash: string;
+      readonly expiresAtMs: number;
+      readonly refreshExpiresAtMs: number;
+    };
+  }): Promise<RotateSessionRepoResult> {
+    return runInTransaction(this.sql, async (tx) => {
+      const sessRes = await tx.query(
+        `SELECT session_id, account_id, access_token_hash, refresh_token_hash,
+                expires_at, refresh_expires_at, created_at, rotated_at, revoked_at
+         FROM sessions
+         WHERE refresh_token_hash = $1
+         FOR UPDATE`,
+        [params.refreshTokenHash],
+      );
+      const sessRow = sessRes.rows[0];
+      if (!sessRow) {
+        return { status: "NOT_FOUND" };
+      }
+      const session = mapSessionRow(sessRow);
+
+      const accRes = await tx.query(
+        `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
+                discover_enabled, status, warning_count, public_posting_suspended_until,
+                recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
+         FROM accounts
+         WHERE account_id = $1`,
+        [session.accountId],
+      );
+      const accRow = accRes.rows[0];
+      if (!accRow) {
+        return { status: "ACCOUNT_DELETED" };
+      }
+      const account = mapAccountRow(accRow);
+      if (account.status === "DELETED" || account.deletedAtMs !== null) {
+        return { status: "ACCOUNT_DELETED" };
+      }
+      if (account.status === "SUSPENDED") {
+        return { status: "ACCOUNT_SUSPENDED" };
+      }
+
+      const nowIso = toIsoString(params.nowMs);
+      if (session.rotatedAtMs !== null || session.revokedAtMs !== null) {
+        await tx.query(
+          `UPDATE sessions
+           SET revoked_at = $2
+           WHERE account_id = $1 AND revoked_at IS NULL`,
+          [session.accountId, nowIso],
+        );
+        return { status: "REPLAY_REVOKED" };
+      }
+      if (session.refreshExpiresAtMs <= params.nowMs) {
+        return { status: "EXPIRED" };
+      }
+
+      await tx.query(
+        `UPDATE sessions
+         SET rotated_at = $2, revoked_at = $2
+         WHERE session_id = $1`,
+        [session.sessionId, nowIso],
+      );
+      await tx.query(
+        `INSERT INTO sessions (
+           session_id, account_id, access_token_hash, refresh_token_hash,
+           expires_at, refresh_expires_at, created_at, rotated_at, revoked_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          params.nextSession.sessionId,
+          session.accountId,
+          params.nextSession.accessTokenHash,
+          params.nextSession.refreshTokenHash,
+          toIsoString(params.nextSession.expiresAtMs),
+          toIsoString(params.nextSession.refreshExpiresAtMs),
+          nowIso,
+          null,
+          null,
+        ],
+      );
+      const friendsRes = await tx.query(
+        `SELECT friendship_id
+         FROM friendships
+         WHERE account_a = $1 OR account_b = $1`,
+        [account.accountId],
+      );
+      return {
+        status: "OK",
+        account,
+        circleCount: friendsRes.rows.length,
+      };
+    });
   }
 
   async saveFriendInvite(invite: PersistedInviteRecord): Promise<void> {
@@ -2635,15 +2912,17 @@ export class PostgresMomentsRepository implements MomentsRepository {
         await tx.query(
           `INSERT INTO sessions (
              session_id, account_id, access_token_hash, refresh_token_hash,
-             expires_at, created_at, revoked_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+             expires_at, refresh_expires_at, created_at, rotated_at, revoked_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
           [
             session.sessionId,
             session.accountId,
             session.accessTokenHash,
             session.refreshTokenHash,
             toIsoString(session.expiresAtMs),
+            toIsoString(session.refreshExpiresAtMs),
             toIsoString(session.createdAtMs),
+            toNullableIsoString(session.rotatedAtMs),
             toNullableIsoString(session.revokedAtMs),
           ],
         );

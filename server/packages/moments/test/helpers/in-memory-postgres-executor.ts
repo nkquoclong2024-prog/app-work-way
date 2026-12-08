@@ -256,8 +256,17 @@ export function createInMemoryPostgresExecutor(
 
     // sessions
     if (/^INSERT INTO sessions\b/i.test(sql)) {
-      const [sessionId, accountId, accessHash, refreshHash, expiresAt, createdAt, revokedAt] =
-        params;
+      const [
+        sessionId,
+        accountId,
+        accessHash,
+        refreshHash,
+        expiresAt,
+        refreshExpiresAt,
+        createdAt,
+        rotatedAt,
+        revokedAt,
+      ] = params;
       if (!target.accounts.has(String(accountId))) {
         throw new Error(`FK violation sessions.account_id=${String(accountId)}`);
       }
@@ -268,6 +277,9 @@ export function createInMemoryPostgresExecutor(
         if (s["access_token_hash"] === String(accessHash)) {
           throw pgUniqueError("sessions_access_token_hash_key");
         }
+        if (s["refresh_token_hash"] === String(refreshHash)) {
+          throw pgUniqueError("sessions_refresh_token_hash_key");
+        }
       }
       target.sessions.set(String(sessionId), {
         session_id: String(sessionId),
@@ -275,7 +287,9 @@ export function createInMemoryPostgresExecutor(
         access_token_hash: String(accessHash),
         refresh_token_hash: String(refreshHash),
         expires_at: toIso(expiresAt),
+        refresh_expires_at: toIso(refreshExpiresAt),
         created_at: toIso(createdAt),
+        rotated_at: toIso(rotatedAt),
         revoked_at: toIso(revokedAt),
       });
       return queryResult<Row>([], 1);
@@ -286,11 +300,34 @@ export function createInMemoryPostgresExecutor(
       );
       return queryResult<Row>(match ? [structuredClone(match)] : []);
     }
+    if (/^SELECT .+ FROM sessions WHERE refresh_token_hash = \$1(?:\s+FOR\s+UPDATE)?$/i.test(sql)) {
+      const match = [...target.sessions.values()].find(
+        (s) => s["refresh_token_hash"] === String(params[0]),
+      );
+      return queryResult<Row>(match ? [structuredClone(match)] : []);
+    }
     if (/^SELECT .+ FROM sessions WHERE revoked_at IS NULL/i.test(sql)) {
       const rows = [...target.sessions.values()]
         .filter((s) => s["revoked_at"] === null)
         .map((r) => structuredClone(r));
       return queryResult<Row>(rows);
+    }
+    if (/^UPDATE sessions SET rotated_at = \$2, revoked_at = \$2 WHERE session_id = \$1/i.test(sql)) {
+      const row = target.sessions.get(String(params[0]));
+      if (row) {
+        row["rotated_at"] = toIso(params[1]);
+        row["revoked_at"] = toIso(params[1]);
+        return queryResult<Row>([], 1);
+      }
+      return queryResult<Row>([], 0);
+    }
+    if (/^UPDATE sessions SET revoked_at = \$2 WHERE session_id = \$1/i.test(sql)) {
+      const row = target.sessions.get(String(params[0]));
+      if (row && row["revoked_at"] === null) {
+        row["revoked_at"] = toIso(params[1]);
+        return queryResult<Row>([{ session_id: row["session_id"] }], 1);
+      }
+      return queryResult<Row>([], 0);
     }
     if (/^UPDATE sessions SET revoked_at = \$2 WHERE account_id = \$1/i.test(sql)) {
       let count = 0;
@@ -332,6 +369,15 @@ export function createInMemoryPostgresExecutor(
         created_at: toIso(createdAt),
       });
       return queryResult<Row>([], 1);
+    }
+    if (/^SELECT .+ FROM email_otp_challenges WHERE challenge_id = \$1 AND lower\(email\) = lower\(\$2\)/i.test(sql)) {
+      const targetId = String(params[0]);
+      const targetEmail = String(params[1]).toLowerCase();
+      const row = target.email_otp_challenges.get(targetId);
+      if (row && String(row["email"]).toLowerCase() === targetEmail && row["consumed_at"] === null) {
+        return queryResult<Row>([structuredClone(row)]);
+      }
+      return queryResult<Row>([]);
     }
     if (/^SELECT .+ FROM email_otp_challenges WHERE lower\(email\) = lower\(\$1\)/i.test(sql)) {
       const targetEmail = String(params[0]).toLowerCase();

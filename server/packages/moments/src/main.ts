@@ -27,6 +27,7 @@ import {
 } from "./push.js";
 import type { PushDispatcher } from "./push.js";
 import {
+  createIoRedisNonceReplayClient,
   createIoRedisRateLimitClient,
   InMemoryMomentsRateLimiter,
   RedisMomentsRateLimiter,
@@ -38,13 +39,15 @@ import {
   AppleIdTokenVerifier,
   EmailOtpProvider,
   GoogleIdTokenVerifier,
+  InMemoryNonceReplayStore,
   ProductionProviderTokenVerifier,
+  RedisNonceReplayStore,
   ResendEmailOtpSender,
   SmtpEmailOtpSender,
   createDefaultProviderTokenVerifier,
   isValidEmailAddress,
 } from "./security.js";
-import type { EmailOtpSender, ProviderTokenVerifier } from "./security.js";
+import type { EmailOtpSender, NonceReplayStore, ProviderTokenVerifier } from "./security.js";
 import { createMomentsHttpServer } from "./server.js";
 import { MomentsService } from "./service.js";
 import { LocalFallbackObjectStorage, S3CompatibleObjectStorage } from "./storage.js";
@@ -493,6 +496,7 @@ export interface InitializeMomentsServiceOptions extends AssertProductionMoments
   readonly moderatorAuthVerifier?: StaffAuthVerifier;
   readonly sqlExecutor?: SqlExecutor;
   readonly rateLimiter?: MomentsRateLimiter;
+  readonly nonceReplayStore?: NonceReplayStore;
   readonly clock?: () => Date;
 }
 
@@ -502,6 +506,7 @@ function buildMomentsRuntimeFromConfig(
 ): {
   readonly service: MomentsService;
   readonly sql: SqlExecutor | undefined;
+  readonly nonceReplayStore: NonceReplayStore | undefined;
 } {
   let sql: SqlExecutor | undefined;
   let repository: MomentsRepository;
@@ -521,6 +526,13 @@ function buildMomentsRuntimeFromConfig(
       ? new RedisMomentsRateLimiter(createIoRedisRateLimitClient(cfg.redisUrl))
       : new InMemoryMomentsRateLimiter());
 
+  const ownedNonceReplayStore =
+    !overrides.nonceReplayStore && cfg.redisUrl
+      ? new RedisNonceReplayStore(createIoRedisNonceReplayClient(cfg.redisUrl))
+      : undefined;
+  const nonceReplayStore: NonceReplayStore =
+    overrides.nonceReplayStore ?? ownedNonceReplayStore ?? new InMemoryNonceReplayStore();
+
   const emailSender = buildEmailOtpSenderFromConfig(cfg);
   const emailOtpProvider = emailSender
     ? new EmailOtpProvider({
@@ -536,6 +548,7 @@ function buildMomentsRuntimeFromConfig(
     cfg.googleClientIds.length > 0
       ? new GoogleIdTokenVerifier({
           clientIds: cfg.googleClientIds,
+          nonceReplayStore,
           ...(overrides.clock ? { clock: overrides.clock } : {}),
         })
       : undefined;
@@ -543,6 +556,7 @@ function buildMomentsRuntimeFromConfig(
   const appleVerifier = cfg.appleBundleId
     ? new AppleIdTokenVerifier({
         bundleId: cfg.appleBundleId,
+        nonceReplayStore,
         ...(overrides.clock ? { clock: overrides.clock } : {}),
       })
     : undefined;
@@ -637,7 +651,7 @@ function buildMomentsRuntimeFromConfig(
     ...(overrides.clock ? { clock: overrides.clock } : {}),
   });
 
-  return { service, sql };
+  return { service, sql, nonceReplayStore: ownedNonceReplayStore };
 }
 
 export function buildMomentsServiceFromEnv(
@@ -657,7 +671,7 @@ export async function initializeMomentsServiceFromEnv(
   readonly close: () => Promise<void>;
 }> {
   const config = parseMomentsEnv(env, options);
-  const { service, sql } = buildMomentsRuntimeFromConfig(config, options);
+  const { service, sql, nonceReplayStore } = buildMomentsRuntimeFromConfig(config, options);
   if (sql) {
     await runMomentsMigrations(sql);
   }
@@ -665,7 +679,11 @@ export async function initializeMomentsServiceFromEnv(
     config,
     service,
     close: async () => {
-      await Promise.allSettled([service.close(), sql?.close ? sql.close() : Promise.resolve()]);
+      await Promise.allSettled([
+        service.close(),
+        nonceReplayStore?.close ? nonceReplayStore.close() : Promise.resolve(),
+        sql?.close ? sql.close() : Promise.resolve(),
+      ]);
     },
   };
 }

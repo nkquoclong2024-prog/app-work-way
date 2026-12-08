@@ -119,10 +119,11 @@ describe("Seam A: Moments PostgreSQL SQL migrations & schema invariants", () => 
     // Hard-delete queue indexed on delete_after_at
     expect(ddl).toMatch(/CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+\w+\s+ON\s+media_hard_delete_queue\s*\(\s*delete_after_at\s*\)/i);
 
-    // 002_moments_hardening.sql forward-only hardening migration
+    // 002_moments_hardening.sql and 003_moments_sessions_refresh.sql forward-only migrations
     expect(migrations.map((m) => m.version)).toEqual([
       "001_moments_init",
       "002_moments_hardening",
+      "003_moments_sessions_refresh",
     ]);
     const hardening = migrations.find((m) => m.version === "002_moments_hardening");
     expect(hardening).toBeDefined();
@@ -135,16 +136,31 @@ describe("Seam A: Moments PostgreSQL SQL migrations & schema invariants", () => 
     expect(hardeningSql).toMatch(/CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+\w+\s+ON\s+moments\s*\(\s*media_key\s*\)/i);
     expect(hardeningSql).toMatch(/CREATE\s+UNIQUE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_moments_active_media_key\s+ON\s+moments\s*\(\s*media_key\s*\)\s+WHERE\s+withdrawn_at\s+IS\s+NULL/i);
     expect(hardeningSql).toMatch(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+moment_reports\b/i);
+
+    const refreshMigration = migrations.find((m) => m.version === "003_moments_sessions_refresh");
+    expect(refreshMigration).toBeDefined();
+    const refreshSql = refreshMigration?.sql ?? "";
+    expect(refreshSql).toMatch(/ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+refresh_expires_at\s+TIMESTAMPTZ/i);
+    expect(refreshSql).toMatch(/SET\s+refresh_expires_at\s*=\s*GREATEST\(/i);
+    expect(refreshSql).toMatch(/ALTER\s+COLUMN\s+refresh_expires_at\s+SET\s+NOT\s+NULL/i);
+    expect(refreshSql).toMatch(/ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+rotated_at\s+TIMESTAMPTZ/i);
+    expect(refreshSql).toMatch(/DROP\s+CONSTRAINT\s+IF\s+EXISTS\s+accounts_age_16_plus_check/i);
+    expect(refreshSql).toMatch(/AT\s+TIME\s+ZONE\s+'Asia\/Ho_Chi_Minh'/i);
   });
 
   it("applies migrations idempotently under a PostgreSQL advisory lock and unlocks in finally even on checksum drift", async () => {
     const { sql, appliedRows, executedStatements } = createMigrationTrackingExecutor();
 
     const firstRun = await runMomentsMigrations(sql);
-    expect(firstRun.applied).toEqual(["001_moments_init", "002_moments_hardening"]);
+    expect(firstRun.applied).toEqual([
+      "001_moments_init",
+      "002_moments_hardening",
+      "003_moments_sessions_refresh",
+    ]);
     expect(firstRun.skipped).toEqual([]);
     expect(appliedRows.has("001_moments_init")).toBe(true);
     expect(appliedRows.has("002_moments_hardening")).toBe(true);
+    expect(appliedRows.has("003_moments_sessions_refresh")).toBe(true);
 
     const firstLockIdx = executedStatements.findIndex((s) => /pg_advisory_lock\(/i.test(s));
     const firstSelectIdx = executedStatements.findIndex((s) => /FROM\s+schema_migrations/i.test(s));
@@ -155,7 +171,11 @@ describe("Seam A: Moments PostgreSQL SQL migrations & schema invariants", () => 
 
     const secondRun = await runMomentsMigrations(sql);
     expect(secondRun.applied).toEqual([]);
-    expect(secondRun.skipped).toEqual(["001_moments_init", "002_moments_hardening"]);
+    expect(secondRun.skipped).toEqual([
+      "001_moments_init",
+      "002_moments_hardening",
+      "003_moments_sessions_refresh",
+    ]);
 
     const locksBeforeFailure = executedStatements.filter((s) => /pg_advisory_lock\(/i.test(s)).length;
     const unlocksBeforeFailure = executedStatements.filter((s) => /pg_advisory_unlock\(/i.test(s)).length;
@@ -244,7 +264,9 @@ function runRepositoryContractSuite(
           accessTokenHash: aliceAccessHash,
           refreshTokenHash: "b".repeat(64),
           expiresAtMs: nowMs + 86_400_000,
+          refreshExpiresAtMs: nowMs + 30 * 86_400_000,
           createdAtMs: nowMs,
+          rotatedAtMs: null,
           revokedAtMs: null,
         },
       );
@@ -273,7 +295,9 @@ function runRepositoryContractSuite(
           accessTokenHash: "9".repeat(64),
           refreshTokenHash: "8".repeat(64),
           expiresAtMs: nowMs + 86_400_000,
+          refreshExpiresAtMs: nowMs + 30 * 86_400_000,
           createdAtMs: nowMs,
+          rotatedAtMs: null,
           revokedAtMs: null,
         },
       );
@@ -302,7 +326,9 @@ function runRepositoryContractSuite(
             accessTokenHash: bobAccessHash,
             refreshTokenHash: "2".repeat(64),
             expiresAtMs: nowMs + 86_400_000,
+            refreshExpiresAtMs: nowMs + 30 * 86_400_000,
             createdAtMs: nowMs,
+            rotatedAtMs: null,
             revokedAtMs: null,
           },
         ),
@@ -409,7 +435,9 @@ function runRepositoryContractSuite(
           accessTokenHash: "5".repeat(64),
           refreshTokenHash: "6".repeat(64),
           expiresAtMs: nowMs + 86_400_000,
+          refreshExpiresAtMs: nowMs + 30 * 86_400_000,
           createdAtMs: nowMs,
+          rotatedAtMs: null,
           revokedAtMs: null,
         },
       );
@@ -435,7 +463,9 @@ function runRepositoryContractSuite(
           accessTokenHash: "7".repeat(64),
           refreshTokenHash: "4".repeat(64),
           expiresAtMs: nowMs + 86_400_000,
+          refreshExpiresAtMs: nowMs + 30 * 86_400_000,
           createdAtMs: nowMs,
+          rotatedAtMs: null,
           revokedAtMs: null,
         },
       );
@@ -649,7 +679,9 @@ function runRepositoryContractSuite(
           accessTokenHash: "a".repeat(64),
           refreshTokenHash: "b".repeat(64),
           expiresAtMs: nowMs + 86_400_000,
+          refreshExpiresAtMs: nowMs + 30 * 86_400_000,
           createdAtMs: nowMs,
+          rotatedAtMs: null,
           revokedAtMs: null,
         },
       );
@@ -717,6 +749,94 @@ function runRepositoryContractSuite(
         expect(auditSelect).toMatch(/LIMIT \$1/i);
       }
     });
+
+    it("rotates refresh tokens atomically, revokes all account sessions on rotated-token replay, and supports single-session revokeSessionById", async () => {
+      const { repo } = await createRepo();
+      const nowMs = Date.parse("2026-12-05T11:00:00Z");
+      const accId = randomUUID();
+      const sess1Id = randomUUID();
+      const sess2Id = randomUUID();
+      const sess3Id = randomUUID();
+
+      await repo.createAccountWithSession(
+        {
+          accountId: accId,
+          provider: "GOOGLE",
+          providerSubject: "google:rotate-repo-sub",
+          displayName: "Rotate Repo",
+          dateOfBirth: "2000-01-01",
+          discoverEnabled: false,
+          status: "ACTIVE",
+          warningCount: 0,
+          publicPostingSuspendedUntilMs: null,
+          rejectionTimestampsMs: [],
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+          deletedAtMs: null,
+        },
+        {
+          sessionId: sess1Id,
+          accountId: accId,
+          accessTokenHash: "1".repeat(64),
+          refreshTokenHash: "a".repeat(64),
+          expiresAtMs: nowMs + 86_400_000,
+          refreshExpiresAtMs: nowMs + 30 * 86_400_000,
+          createdAtMs: nowMs,
+          rotatedAtMs: null,
+          revokedAtMs: null,
+        },
+      );
+      await repo.saveSession({
+        sessionId: sess2Id,
+        accountId: accId,
+        accessTokenHash: "2".repeat(64),
+        refreshTokenHash: "b".repeat(64),
+        expiresAtMs: nowMs + 86_400_000,
+        refreshExpiresAtMs: nowMs + 30 * 86_400_000,
+        createdAtMs: nowMs,
+        rotatedAtMs: null,
+        revokedAtMs: null,
+      });
+
+      // Rotate session 1 -> session 3
+      const rot = await repo.rotateSessionByRefreshToken({
+        refreshTokenHash: "a".repeat(64),
+        nowMs: nowMs + 1000,
+        nextSession: {
+          sessionId: sess3Id,
+          accessTokenHash: "3".repeat(64),
+          refreshTokenHash: "c".repeat(64),
+          expiresAtMs: nowMs + 1000 + 86_400_000,
+          refreshExpiresAtMs: nowMs + 1000 + 30 * 86_400_000,
+        },
+      });
+      expect(rot.status).toBe("OK");
+      expect(await repo.findActiveSessionWithAccount("1".repeat(64), nowMs + 2000)).toBeNull();
+      expect(
+        (await repo.findActiveSessionWithAccount("3".repeat(64), nowMs + 2000))?.session.sessionId,
+      ).toBe(sess3Id);
+
+      // Single-session revoke of session 2 leaves session 3 active
+      expect(await repo.revokeSessionById(sess2Id, nowMs + 2000)).toBe(true);
+      expect(await repo.revokeSessionById(sess2Id, nowMs + 2500)).toBe(false);
+      expect(await repo.findActiveSessionWithAccount("2".repeat(64), nowMs + 3000)).toBeNull();
+      expect(await repo.findActiveSessionWithAccount("3".repeat(64), nowMs + 3000)).not.toBeNull();
+
+      // Replaying rotated session 1 revokes session 3 too
+      const replay = await repo.rotateSessionByRefreshToken({
+        refreshTokenHash: "a".repeat(64),
+        nowMs: nowMs + 4000,
+        nextSession: {
+          sessionId: randomUUID(),
+          accessTokenHash: "4".repeat(64),
+          refreshTokenHash: "d".repeat(64),
+          expiresAtMs: nowMs + 4000 + 86_400_000,
+          refreshExpiresAtMs: nowMs + 4000 + 30 * 86_400_000,
+        },
+      });
+      expect(replay.status).toBe("REPLAY_REVOKED");
+      expect(await repo.findActiveSessionWithAccount("3".repeat(64), nowMs + 5000)).toBeNull();
+    });
   });
 }
 
@@ -769,7 +889,9 @@ describe("Seam B2: PostgresMomentsRepository 23505 mapping, FOR UPDATE ordering 
         accessTokenHash: "1".repeat(64),
         refreshTokenHash: "2".repeat(64),
         expiresAtMs: nowMs + 86_400_000,
+        refreshExpiresAtMs: nowMs + 30 * 86_400_000,
         createdAtMs: nowMs,
+        rotatedAtMs: null,
         revokedAtMs: null,
       },
     );
@@ -803,7 +925,9 @@ describe("Seam B2: PostgresMomentsRepository 23505 mapping, FOR UPDATE ordering 
         accessTokenHash: "0".repeat(64),
         refreshTokenHash: "5".repeat(64),
         expiresAtMs: nowMs + 60_000,
+        refreshExpiresAtMs: nowMs + 30 * 86_400_000,
         createdAtMs: nowMs,
+        rotatedAtMs: null,
         revokedAtMs: null,
       },
     );
@@ -814,7 +938,9 @@ describe("Seam B2: PostgresMomentsRepository 23505 mapping, FOR UPDATE ordering 
         accessTokenHash: String(i).repeat(64),
         refreshTokenHash: String(i + 5).repeat(64),
         expiresAtMs: nowMs + 60_000,
+        refreshExpiresAtMs: nowMs + 30 * 86_400_000,
         createdAtMs: nowMs,
+        rotatedAtMs: null,
         revokedAtMs: null,
       });
     }

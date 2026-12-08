@@ -1,11 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  createIoRedisNonceReplayClient,
   createIoRedisRateLimitClient,
   createPgSqlExecutor,
   EmailOtpProvider,
   PostgresMomentsRepository,
   RedisMomentsRateLimiter,
+  RedisNonceReplayStore,
   runMomentsMigrations,
 } from "../src/index.js";
 import type {
@@ -58,6 +60,8 @@ function makeSession(accountId: string, saltHex: string): PersistedSessionRecord
     accessTokenHash: `${cleanHex}a`.padEnd(64, "0").slice(0, 64),
     refreshTokenHash: `${cleanHex}b`.padEnd(64, "1").slice(0, 64),
     expiresAtMs: FIXED_NOW_MS + 24 * 60 * 60 * 1000,
+    refreshExpiresAtMs: FIXED_NOW_MS + 30 * 24 * 60 * 60 * 1000,
+    rotatedAtMs: null,
     revokedAtMs: null,
     createdAtMs: FIXED_NOW_MS,
   };
@@ -80,28 +84,38 @@ describe("Docker PostgreSQL & Redis real concurrency + migration invariants (#86
     await Promise.allSettled([poolA.close?.(), poolB.close?.()]);
   });
 
-  it("applies 001 + 002 migrations concurrently under pg_advisory_lock without 23505 races and enforces hardened schema indexes", async () => {
+  it("applies 001 + 002 + 003 migrations concurrently under pg_advisory_lock without 23505 races and enforces hardened schema indexes", async () => {
     const [resA, resB] = await Promise.all([
       runMomentsMigrations(poolA),
       runMomentsMigrations(poolB),
     ]);
 
     const totalApplied = [...resA.applied, ...resB.applied].sort();
-    expect(totalApplied).toEqual(["001_moments_init", "002_moments_hardening"]);
+    expect(totalApplied).toEqual([
+      "001_moments_init",
+      "002_moments_hardening",
+      "003_moments_sessions_refresh",
+    ]);
 
     // Subsequent run is a clean idempotent no-op
     const resC = await runMomentsMigrations(poolA);
     expect(resC.applied).toEqual([]);
-    expect(resC.skipped).toEqual(["001_moments_init", "002_moments_hardening"]);
+    expect(resC.skipped).toEqual([
+      "001_moments_init",
+      "002_moments_hardening",
+      "003_moments_sessions_refresh",
+    ]);
 
-    // Verify catalog indexes & constraints from 002_moments_hardening.sql
+    // Verify catalog indexes & constraints from 002_moments_hardening.sql and 003_moments_sessions_refresh.sql
     const indexes = await poolA.query<{ indexname: string; indexdef: string }>(
-      `SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname IN ($1, $2, $3, $4)`,
+      `SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname IN ($1, $2, $3, $4, $5, $6)`,
       [
         "idx_moderation_cases_open_moment",
         "idx_moments_active_media_key",
         "idx_moments_media_key",
         "idx_moments_media_key_withdrawn",
+        "sessions_refresh_token_hash_key",
+        "idx_sessions_active_refresh_expiry",
       ],
     );
     const byName = new Map(indexes.rows.map((r) => [r.indexname, r.indexdef]));
@@ -109,6 +123,18 @@ describe("Docker PostgreSQL & Redis real concurrency + migration invariants (#86
     expect(byName.get("idx_moments_active_media_key")).toContain("CREATE UNIQUE INDEX");
     expect(byName.get("idx_moments_media_key")).toBeDefined();
     expect(byName.get("idx_moments_media_key_withdrawn")).toBeDefined();
+    expect(byName.get("sessions_refresh_token_hash_key")).toContain("CREATE UNIQUE INDEX");
+    expect(byName.get("idx_sessions_active_refresh_expiry")).toBeDefined();
+
+    const sessionCols = await poolA.query<{ column_name: string; is_nullable: string }>(
+      `SELECT column_name, is_nullable
+       FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'sessions'
+         AND column_name IN ('refresh_expires_at', 'rotated_at')`,
+    );
+    const colNullable = new Map(sessionCols.rows.map((r) => [r.column_name, r.is_nullable]));
+    expect(colNullable.get("refresh_expires_at")).toBe("NO");
+    expect(colNullable.get("rotated_at")).toBe("YES");
 
     const droppedConstraint = await poolA.query<{ conname: string }>(
       `SELECT conname FROM pg_constraint WHERE conname = 'blocks_unique_pair'`,
@@ -469,6 +495,131 @@ describe("Docker PostgreSQL & Redis real concurrency + migration invariants (#86
       }
     } finally {
       await limiter.close();
+    }
+  });
+
+  it("enforces ICT 16+ PostgreSQL CHECK constraint, atomic concurrent session refresh rotation/replay revocation, and single-session DELETE /sessions/me (#92)", async () => {
+    // 1. ICT 16+ CHECK constraint: 2026-12-04T17:30:00Z == 2026-12-05T00:30:00+07:00
+    const ictMidnightPlus30Ms = Date.parse("2026-12-04T17:30:00.000Z");
+    const ictAllowedId = randomUUID();
+    const ictAllowedRes = await repoA.createAccountWithSession(
+      {
+        ...makeAccount(ictAllowedId, `email:ict16-${ictAllowedId}@wordway.app`, "ICT 16", "2010-12-05"),
+        createdAtMs: ictMidnightPlus30Ms,
+        updatedAtMs: ictMidnightPlus30Ms,
+      },
+      {
+        ...makeSession(ictAllowedId, ictAllowedId.replace(/-/g, "")),
+        createdAtMs: ictMidnightPlus30Ms,
+        expiresAtMs: ictMidnightPlus30Ms + 24 * 60 * 60 * 1000,
+        refreshExpiresAtMs: ictMidnightPlus30Ms + 30 * 24 * 60 * 60 * 1000,
+      },
+    );
+    expect(ictAllowedRes).toEqual({ ok: true });
+
+    const ictUnder16Id = randomUUID();
+    await expect(
+      repoA.createAccountWithSession(
+        {
+          ...makeAccount(ictUnder16Id, `email:ict15-${ictUnder16Id}@wordway.app`, "ICT 15", "2010-12-06"),
+          createdAtMs: ictMidnightPlus30Ms,
+          updatedAtMs: ictMidnightPlus30Ms,
+        },
+        {
+          ...makeSession(ictUnder16Id, ictUnder16Id.replace(/-/g, "")),
+          createdAtMs: ictMidnightPlus30Ms,
+          expiresAtMs: ictMidnightPlus30Ms + 24 * 60 * 60 * 1000,
+          refreshExpiresAtMs: ictMidnightPlus30Ms + 30 * 24 * 60 * 60 * 1000,
+        },
+      ),
+    ).rejects.toThrow(/accounts_age_16_plus_check/i);
+
+    // 2. Concurrent refresh race under FOR UPDATE: 1 OK, 1 REPLAY_REVOKED revoking all sessions (including sibling)
+    const siblingSess = makeSession(ictAllowedId, randomUUID().replace(/-/g, ""));
+    await repoA.saveSession(siblingSess);
+    const raceSess = makeSession(ictAllowedId, randomUUID().replace(/-/g, ""));
+    await repoA.saveSession(raceSess);
+
+    const nextA = {
+      sessionId: randomUUID(),
+      accessTokenHash: createHash("sha256").update(`acc-a-${randomUUID()}`).digest("hex"),
+      refreshTokenHash: createHash("sha256").update(`ref-a-${randomUUID()}`).digest("hex"),
+      expiresAtMs: FIXED_NOW_MS + 24 * 60 * 60 * 1000,
+      refreshExpiresAtMs: FIXED_NOW_MS + 30 * 24 * 60 * 60 * 1000,
+    };
+    const nextB = {
+      sessionId: randomUUID(),
+      accessTokenHash: createHash("sha256").update(`acc-b-${randomUUID()}`).digest("hex"),
+      refreshTokenHash: createHash("sha256").update(`ref-b-${randomUUID()}`).digest("hex"),
+      expiresAtMs: FIXED_NOW_MS + 24 * 60 * 60 * 1000,
+      refreshExpiresAtMs: FIXED_NOW_MS + 30 * 24 * 60 * 60 * 1000,
+    };
+
+    const [rot1, rot2] = await Promise.all([
+      repoA.rotateSessionByRefreshToken({
+        refreshTokenHash: raceSess.refreshTokenHash,
+        nowMs: FIXED_NOW_MS + 1000,
+        nextSession: nextA,
+      }),
+      repoB.rotateSessionByRefreshToken({
+        refreshTokenHash: raceSess.refreshTokenHash,
+        nowMs: FIXED_NOW_MS + 1001,
+        nextSession: nextB,
+      }),
+    ]);
+    expect([rot1.status, rot2.status].sort()).toEqual(["OK", "REPLAY_REVOKED"]);
+
+    // Because replay occurred, sibling + winning rotated session are ALL revoked in PostgreSQL!
+    expect(await repoA.findActiveSessionWithAccount(siblingSess.accessTokenHash, FIXED_NOW_MS + 2000)).toBeNull();
+    expect(await repoA.findActiveSessionWithAccount(nextA.accessTokenHash, FIXED_NOW_MS + 2000)).toBeNull();
+    expect(await repoA.findActiveSessionWithAccount(nextB.accessTokenHash, FIXED_NOW_MS + 2000)).toBeNull();
+
+    // 3. Single-session logout (revokeSessionById) leaves sibling active until logged-out refresh token is replayed
+    const sessC = makeSession(ictAllowedId, randomUUID().replace(/-/g, ""));
+    const sessD = makeSession(ictAllowedId, randomUUID().replace(/-/g, ""));
+    await repoA.saveSession(sessC);
+    await repoA.saveSession(sessD);
+
+    expect(await repoA.revokeSessionById(sessC.sessionId, FIXED_NOW_MS + 3000)).toBe(true);
+    expect(await repoA.findActiveSessionWithAccount(sessC.accessTokenHash, FIXED_NOW_MS + 3500)).toBeNull();
+    expect(await repoA.findActiveSessionWithAccount(sessD.accessTokenHash, FIXED_NOW_MS + 3500)).not.toBeNull();
+
+    const loggedOutReplay = await repoB.rotateSessionByRefreshToken({
+      refreshTokenHash: sessC.refreshTokenHash,
+      nowMs: FIXED_NOW_MS + 4000,
+      nextSession: {
+        sessionId: randomUUID(),
+        accessTokenHash: createHash("sha256").update(`acc-c-${randomUUID()}`).digest("hex"),
+        refreshTokenHash: createHash("sha256").update(`ref-c-${randomUUID()}`).digest("hex"),
+        expiresAtMs: FIXED_NOW_MS + 4000 + 24 * 60 * 60 * 1000,
+        refreshExpiresAtMs: FIXED_NOW_MS + 4000 + 30 * 24 * 60 * 60 * 1000,
+      },
+    });
+    expect(loggedOutReplay.status).toBe("REPLAY_REVOKED");
+    expect(await repoA.findActiveSessionWithAccount(sessD.accessTokenHash, FIXED_NOW_MS + 4500)).toBeNull();
+  });
+
+  it("blocks concurrent OAuth provider_nonce replay atomically via real Redis SET PX NX when WORDWAY_TEST_REDIS_URL is set (#92)", async () => {
+    if (!redisUrl) {
+      return;
+    }
+    const store = new RedisNonceReplayStore(createIoRedisNonceReplayClient(redisUrl));
+    try {
+      const nonceHash = createHash("sha256").update(`nonce-${randomUUID()}`, "utf8").digest("hex");
+      const googleKey = `wordway:moments:nonce:google:${nonceHash}`;
+      const appleKey = `wordway:moments:nonce:apple:${nonceHash}`;
+
+      const results = await Promise.all(
+        Array.from({ length: 5 }, () => store.claimNonce(googleKey, 60_000, FIXED_NOW_MS)),
+      );
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(results.filter((ok) => !ok)).toHaveLength(4);
+
+      // Distinct provider namespace is independent and succeeds once
+      expect(await store.claimNonce(appleKey, 60_000, FIXED_NOW_MS)).toBe(true);
+      expect(await store.claimNonce(appleKey, 60_000, FIXED_NOW_MS)).toBe(false);
+    } finally {
+      await store.close();
     }
   });
 });

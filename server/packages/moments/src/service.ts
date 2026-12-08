@@ -13,6 +13,7 @@ import type {
   PersistedMediaUploadRecord,
   PersistedModerationCaseRecord,
   PersistedMomentRecord,
+  PersistedSessionRecord,
 } from "./repository.js";
 import { createDefaultAutomatedModerator } from "./moderation.js";
 import type { AutomatedModerator } from "./moderation.js";
@@ -37,7 +38,9 @@ import type {
   EmailOtpRequestResponse,
   ModeratorAuthVerifier,
   ModeratorPrincipal,
+  PreparedProviderVerification,
   ProviderTokenVerifier,
+  ProviderTokenVerifyOptions,
 } from "./security.js";
 import type {
   AccountSummary,
@@ -75,6 +78,7 @@ import type {
   MomentsErrorCode,
   PushPlatform,
   RecordSaveResponse,
+  RefreshSessionRequest,
   RegisterPushTokenRequest,
   RegisterPushTokenResponse,
   ReportCreatedResponse,
@@ -82,13 +86,15 @@ import type {
   SentMomentFeedResponse,
   SentMomentSummary,
   ServiceResult,
+  SignOutSessionResponse,
   SuspendAccountRequest,
   UpdateMomentRequest,
 } from "./types.js";
 
 const CIRCLE_LIMIT = 20 as const;
 const MINIMUM_AGE_YEARS = 16;
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const ACCESS_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const REFRESH_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MEDIA_UPLOAD_URL_TTL_MS = 15 * 60 * 1000;
 const HARD_DELETE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -171,6 +177,7 @@ export type MomentsRateLimitScope =
   | "email_otp"
   | "accounts"
   | "sessions"
+  | "sessions_refresh"
   | "invite_create"
   | "invite_accept";
 
@@ -180,6 +187,7 @@ export interface MomentsRateLimitConfig {
   readonly emailOtpPerEmailLimit: number;
   readonly accountsPerIpLimit: number;
   readonly sessionsPerIpLimit: number;
+  readonly sessionsRefreshPerIpLimit: number;
   readonly inviteCreatePerIpLimit: number;
   readonly inviteAcceptPerIpLimit: number;
 }
@@ -190,6 +198,7 @@ const DEFAULT_RATE_LIMITS: MomentsRateLimitConfig = {
   emailOtpPerEmailLimit: 5,
   accountsPerIpLimit: 30,
   sessionsPerIpLimit: 30,
+  sessionsRefreshPerIpLimit: 30,
   inviteCreatePerIpLimit: 30,
   inviteAcceptPerIpLimit: 30,
 };
@@ -392,7 +401,8 @@ export class MomentsService {
   }
 
   private createSessionTokens(accountId: string, nowMs: number) {
-    const expiresAtMs = nowMs + SESSION_TTL_MS;
+    const expiresAtMs = nowMs + ACCESS_SESSION_TTL_MS;
+    const refreshExpiresAtMs = nowMs + REFRESH_SESSION_TTL_MS;
     const sessionId = randomUUID();
     const accessToken = `ww_acc_${randomBytes(24).toString("hex")}`;
     const refreshToken = `ww_ref_${randomBytes(24).toString("hex")}`;
@@ -400,13 +410,16 @@ export class MomentsService {
       accessToken,
       refreshToken,
       expiresAtMs,
+      refreshExpiresAtMs,
       record: {
         sessionId,
         accountId,
         accessTokenHash: hashSessionToken(accessToken),
         refreshTokenHash: hashSessionToken(refreshToken),
         expiresAtMs,
+        refreshExpiresAtMs,
         createdAtMs: nowMs,
+        rotatedAtMs: null,
         revokedAtMs: null,
       },
     };
@@ -414,7 +427,10 @@ export class MomentsService {
 
   private async requireAccountSession(
     authorizationHeader: string | undefined,
-  ): Promise<{ readonly account: PersistedAccountRecord } | { readonly error: ServiceResult<never> }> {
+  ): Promise<
+    | { readonly account: PersistedAccountRecord; readonly session: PersistedSessionRecord }
+    | { readonly error: ServiceResult<never> }
+  > {
     const token = parseBearerToken(authorizationHeader);
     if (!token) {
       return { error: fail(401, "UNAUTHORIZED", "Missing or invalid session bearer token") };
@@ -432,7 +448,7 @@ export class MomentsService {
     if (found.account.status === "SUSPENDED") {
       return { error: fail(403, "ACCOUNT_SUSPENDED", "Account is currently suspended") };
     }
-    return { account: found.account };
+    return { account: found.account, session: found.session };
   }
 
   private async requireModerator(
@@ -513,6 +529,8 @@ export class MomentsService {
         return this.rateLimits.accountsPerIpLimit;
       case "sessions":
         return this.rateLimits.sessionsPerIpLimit;
+      case "sessions_refresh":
+        return this.rateLimits.sessionsRefreshPerIpLimit;
       case "invite_create":
         return this.rateLimits.inviteCreatePerIpLimit;
       case "invite_accept":
@@ -552,6 +570,24 @@ export class MomentsService {
     return { statusCode: 201, body: issued };
   }
 
+  private async prepareProviderAuth(
+    provider: AuthProvider,
+    token: string,
+    options?: ProviderTokenVerifyOptions,
+  ): Promise<PreparedProviderVerification | null> {
+    if (this.providerTokenVerifier.prepareVerification) {
+      return this.providerTokenVerifier.prepareVerification(provider, token, options);
+    }
+    const identity = await this.providerTokenVerifier.verify(provider, token, options);
+    if (!identity) {
+      return null;
+    }
+    return {
+      identity,
+      commit: async () => true,
+    };
+  }
+
   async createAccount(payload: unknown): Promise<ServiceResult<AuthSessionResponse>> {
     if (!payload || typeof payload !== "object") {
       return fail(400, "BAD_REQUEST", "Request body must be a JSON object");
@@ -566,6 +602,13 @@ export class MomentsService {
     }
     if (typeof req.provider_token !== "string" || req.provider_token.trim().length === 0) {
       return fail(400, "BAD_REQUEST", "provider_token is required");
+    }
+    let providerNonce: string | undefined;
+    if (req.provider_nonce !== undefined) {
+      if (typeof req.provider_nonce !== "string" || req.provider_nonce.trim().length === 0) {
+        return fail(400, "BAD_REQUEST", "provider_nonce must be a non-empty string when provided");
+      }
+      providerNonce = req.provider_nonce.trim();
     }
     if (
       typeof req.display_name !== "string" ||
@@ -591,11 +634,30 @@ export class MomentsService {
       );
     }
 
-    const verified = await this.providerTokenVerifier.verify(
+    const prepared = await this.prepareProviderAuth(
       req.auth_provider as AuthProvider,
       req.provider_token,
+      providerNonce !== undefined ? { providerNonce } : undefined,
     );
-    if (!verified) {
+    if (!prepared) {
+      return fail(400, "BAD_REQUEST", "Invalid provider authentication token");
+    }
+    const verified = prepared.identity;
+
+    const existing = await this.repository.findActiveAccountByProvider(
+      verified.provider,
+      verified.subject,
+    );
+    if (existing) {
+      return fail(
+        409,
+        "ACCOUNT_ALREADY_EXISTS",
+        "An account already exists for this sign-in identity",
+      );
+    }
+
+    const committed = await prepared.commit();
+    if (!committed) {
       return fail(400, "BAD_REQUEST", "Invalid provider authentication token");
     }
 
@@ -619,7 +681,11 @@ export class MomentsService {
     const session = this.createSessionTokens(accountId, nowMs);
     const created = await this.repository.createAccountWithSession(account, session.record);
     if (!created.ok) {
-      return fail(409, "BAD_REQUEST", "An account already exists for this sign-in identity");
+      return fail(
+        409,
+        "ACCOUNT_ALREADY_EXISTS",
+        "An account already exists for this sign-in identity",
+      );
     }
 
     return {
@@ -644,24 +710,38 @@ export class MomentsService {
     if (typeof req.provider_token !== "string" || req.provider_token.trim().length === 0) {
       return fail(400, "BAD_REQUEST", "provider_token is required");
     }
+    let providerNonce: string | undefined;
+    if (req.provider_nonce !== undefined) {
+      if (typeof req.provider_nonce !== "string" || req.provider_nonce.trim().length === 0) {
+        return fail(400, "BAD_REQUEST", "provider_nonce must be a non-empty string when provided");
+      }
+      providerNonce = req.provider_nonce.trim();
+    }
 
-    const verified = await this.providerTokenVerifier.verify(
+    const prepared = await this.prepareProviderAuth(
       req.auth_provider as AuthProvider,
       req.provider_token,
+      providerNonce !== undefined ? { providerNonce } : undefined,
     );
-    if (!verified) {
+    if (!prepared) {
       return fail(401, "UNAUTHORIZED", "Invalid provider credentials");
     }
+    const verified = prepared.identity;
 
     const account = await this.repository.findActiveAccountByProvider(
       verified.provider,
       verified.subject,
     );
     if (!account || account.status === "DELETED" || account.deletedAtMs !== null) {
-      return fail(401, "UNAUTHORIZED", "No Moments account registered for these credentials");
+      return fail(404, "ACCOUNT_NOT_FOUND", "No Moments account registered for these credentials");
     }
     if (account.status === "SUSPENDED") {
       return fail(403, "ACCOUNT_SUSPENDED", "Account is suspended");
+    }
+
+    const committed = await prepared.commit();
+    if (!committed) {
+      return fail(401, "UNAUTHORIZED", "Invalid provider credentials");
     }
 
     const nowMs = this.nowMs();
@@ -679,6 +759,65 @@ export class MomentsService {
         expires_at_utc: new Date(session.expiresAtMs).toISOString(),
         account: this.toAccountSummary(account, circleCount),
       },
+    };
+  }
+
+  async refreshSession(payload: unknown): Promise<ServiceResult<AuthSessionResponse>> {
+    if (!payload || typeof payload !== "object") {
+      return fail(400, "BAD_REQUEST", "Request body must be a JSON object");
+    }
+    const req = payload as Partial<RefreshSessionRequest>;
+    if (typeof req.refresh_token !== "string" || req.refresh_token.trim().length === 0) {
+      return fail(400, "BAD_REQUEST", "refresh_token is required");
+    }
+
+    const nowMs = this.nowMs();
+    const nextSessionId = randomUUID();
+    const nextAccessToken = `ww_acc_${randomBytes(24).toString("hex")}`;
+    const nextRefreshToken = `ww_ref_${randomBytes(24).toString("hex")}`;
+    const nextExpiresAtMs = nowMs + ACCESS_SESSION_TTL_MS;
+    const nextRefreshExpiresAtMs = nowMs + REFRESH_SESSION_TTL_MS;
+
+    const rotated = await this.repository.rotateSessionByRefreshToken({
+      refreshTokenHash: hashSessionToken(req.refresh_token.trim()),
+      nowMs,
+      nextSession: {
+        sessionId: nextSessionId,
+        accessTokenHash: hashSessionToken(nextAccessToken),
+        refreshTokenHash: hashSessionToken(nextRefreshToken),
+        expiresAtMs: nextExpiresAtMs,
+        refreshExpiresAtMs: nextRefreshExpiresAtMs,
+      },
+    });
+    if (rotated.status === "ACCOUNT_SUSPENDED") {
+      return fail(403, "ACCOUNT_SUSPENDED", "Account is suspended");
+    }
+    if (rotated.status !== "OK") {
+      return fail(401, "UNAUTHORIZED", "Refresh token is invalid or expired");
+    }
+
+    return {
+      statusCode: 200,
+      body: {
+        access_token: nextAccessToken,
+        refresh_token: nextRefreshToken,
+        expires_at_utc: new Date(nextExpiresAtMs).toISOString(),
+        account: this.toAccountSummary(rotated.account, rotated.circleCount),
+      },
+    };
+  }
+
+  async signOutCurrentSession(
+    authorizationHeader: string | undefined,
+  ): Promise<ServiceResult<SignOutSessionResponse>> {
+    const auth = await this.requireAccountSession(authorizationHeader);
+    if ("error" in auth) {
+      return auth.error;
+    }
+    await this.repository.revokeSessionById(auth.session.sessionId, this.nowMs());
+    return {
+      statusCode: 200,
+      body: { signed_out: true },
     };
   }
 
