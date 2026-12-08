@@ -73,5 +73,5 @@ jobs:
       - name: Compile KMP iOS Simulator target with SKIE
         run: (cd mobile && ./gradlew :shared:compileKotlinIosSimulatorArm64 --no-daemon --warning-mode=summary)
 
-      - name: Syntax-check iOS SwiftUI app sources
-        run: swiftc -parse mobile/iosApp/WordwayApp/*.swift
+      - name: Verify iOS Swift syntax, typecheck & Moments auth crypto
+        run: ./scripts/verify-ios-swift.sh

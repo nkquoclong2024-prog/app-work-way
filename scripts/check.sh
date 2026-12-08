@@ -62,23 +62,6 @@ echo "==> [4/4] Cross-stack enum parity, GLOSSARY bans, Seam 1 guardrails, relea
 "$VENV_DIR/bin/python" "$ROOT_DIR/scripts/check-domain-guardrails.py"
 "$VENV_DIR/bin/python" "$ROOT_DIR/scripts/verify-release-readiness.py"
 
-if command -v swiftc >/dev/null 2>&1; then
-  swiftc -parse "$ROOT_DIR"/mobile/iosApp/WordwayApp/*.swift
-  swiftc -typecheck "$ROOT_DIR/mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift"
-  (
-    SWIFT_TEST_BIN="$(mktemp "${TMPDIR:-/tmp}/wordway-ios-auth-crypto.XXXXXX")"
-    trap 'rm -f "$SWIFT_TEST_BIN"' EXIT INT TERM
-    swiftc -parse-as-library \
-      "$ROOT_DIR/mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift" \
-      "$ROOT_DIR/scripts/verify-ios-auth-crypto.swift" \
-      -o "$SWIFT_TEST_BIN"
-    "$SWIFT_TEST_BIN"
-  )
-elif [[ "$(uname -s)" == "Darwin" ]]; then
-  echo "ERROR: Darwin host requires swiftc for iOS Swift verification (fail-closed)." >&2
-  exit 1
-else
-  echo "NOTE: swiftc not installed on $(uname -s); iOS Swift checks run on macOS CI job."
-fi
+"$ROOT_DIR/scripts/verify-ios-swift.sh"
 
 echo "==> All Wordway monorepo checks passed."
