@@ -1,0 +1,166 @@
+package com.wordway.android.ui
+
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.wordway.shared.core.Level
+import com.wordway.shared.core.OnboardingCompletionOutcome
+import com.wordway.shared.core.Persona
+import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.WordwayCore
+import com.wordway.shared.core.speech.SoundCue
+import com.wordway.shared.core.speech.SoundEffectsPort
+import com.wordway.shared.db.WordwayDatabase
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class OnboardingFlowReducerTest {
+    private class RecordingSoundEffectsPort : SoundEffectsPort {
+        val playedCues = mutableListOf<SoundCue>()
+        val bgmStates = mutableListOf<Boolean>()
+        val duckStates = mutableListOf<Boolean>()
+        var stoppedAll: Boolean = false
+
+        override fun playEffect(cue: SoundCue) {
+            playedCues += cue
+        }
+
+        override fun setBackgroundMusicPlaying(playing: Boolean) {
+            bgmStates += playing
+        }
+
+        override fun duckBackgroundMusic(ducked: Boolean) {
+            duckStates += ducked
+        }
+
+        override fun stopAll() {
+            stoppedAll = true
+        }
+    }
+
+    private fun withFreshCore(
+        soundPort: SoundEffectsPort = RecordingSoundEffectsPort(),
+        block: (WordwayCore) -> Unit,
+    ) {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        WordwayDatabase.Schema.create(driver)
+        val core = WordwayCore(driver = driver, soundEffectsPort = soundPort)
+        try {
+            block(core)
+        } finally {
+            core.close()
+            driver.close()
+        }
+    }
+
+    @Test
+    fun navigatesCleanlyAcrossAllSixOnboardingSteps() {
+        var state = OnboardingDraftState()
+        assertEquals(OnboardingStep.WELCOME, state.currentStep)
+        assertFalse(state.canGoBack)
+        assertFalse(state.isFinalStep)
+        assertEquals(1, state.currentStep.stepNumber)
+
+        // Going back from step 1 stays on step 1
+        assertEquals(OnboardingStep.WELCOME, OnboardingFlowReducer.previousStep(state).currentStep)
+
+        val expectedOrder =
+            listOf(
+                OnboardingStep.WELCOME,
+                OnboardingStep.LANGUAGE,
+                OnboardingStep.LEVEL_AND_PERSONA,
+                OnboardingStep.DAILY_GOAL,
+                OnboardingStep.PERMISSIONS,
+                OnboardingStep.AI_SETUP,
+            )
+        expectedOrder.forEachIndexed { idx, expected ->
+            assertEquals(expected, state.currentStep)
+            assertEquals(idx + 1, state.currentStep.stepNumber)
+            if (idx < expectedOrder.lastIndex) {
+                state = OnboardingFlowReducer.nextStep(state)
+            }
+        }
+        assertTrue(state.isFinalStep)
+        assertTrue(state.canGoBack)
+        assertEquals(1f, state.progressFraction)
+
+        // Advancing past final step stays on AI_SETUP
+        assertEquals(OnboardingStep.AI_SETUP, OnboardingFlowReducer.nextStep(state).currentStep)
+
+        // Stepping back returns to PERMISSIONS
+        state = OnboardingFlowReducer.previousStep(state)
+        assertEquals(OnboardingStep.PERMISSIONS, state.currentStep)
+
+        // Skipping permissions advances directly to AI_SETUP
+        state = OnboardingFlowReducer.skipPermissions(state)
+        assertTrue(state.permissionsSkipped)
+        assertEquals(OnboardingStep.AI_SETUP, state.currentStep)
+    }
+
+    @Test
+    fun updatesSelectionsAndRejectsInvalidDailyGoalMinutes() {
+        var state = OnboardingDraftState()
+        assertEquals(TargetLanguage.EN, state.selectedLanguage)
+        assertEquals(Level.A1, state.selectedLevel)
+        assertEquals(Persona.BUDDY, state.selectedPersona)
+        assertEquals(10, state.dailyGoalMinutes)
+
+        state = OnboardingFlowReducer.selectLanguage(state, TargetLanguage.JA)
+        state = OnboardingFlowReducer.selectLevel(state, Level.B1)
+        state = OnboardingFlowReducer.selectPersona(state, Persona.COACH)
+        state = OnboardingFlowReducer.selectDailyGoal(state, 15)
+        state = OnboardingFlowReducer.updatePermissions(state, cameraGranted = true, micGranted = false)
+
+        assertEquals(TargetLanguage.JA, state.selectedLanguage)
+        assertEquals(Level.B1, state.selectedLevel)
+        assertEquals(Persona.COACH, state.selectedPersona)
+        assertEquals(15, state.dailyGoalMinutes)
+        assertTrue(state.cameraPermissionGranted)
+        assertFalse(state.micPermissionGranted)
+
+        // Invalid daily goal minutes are ignored safely
+        val unchanged = OnboardingFlowReducer.selectDailyGoal(state, 7)
+        assertEquals(15, unchanged.dailyGoalMinutes)
+    }
+
+    @Test
+    fun completingOnboardingPersistsTrackPrefsStopsBgmAndPlaysFanfare() {
+        val soundPort = RecordingSoundEffectsPort()
+        withFreshCore(soundPort = soundPort) { core ->
+            assertFalse(core.learner.state.value.learner.onboardingCompleted)
+            assertNull(core.learner.activeTrack())
+
+            // Simulate welcome step BGM activation
+            core.setBackgroundMusicActive(true)
+            assertEquals(listOf(true), soundPort.bgmStates)
+
+            var draft = OnboardingDraftState()
+            draft = OnboardingFlowReducer.selectLanguage(draft, TargetLanguage.KO)
+            draft = OnboardingFlowReducer.selectLevel(draft, Level.B2)
+            draft = OnboardingFlowReducer.selectPersona(draft, Persona.TRAVELER)
+            draft = OnboardingFlowReducer.selectDailyGoal(draft, 20)
+
+            val outcome = OnboardingFlowReducer.complete(core = core, draft = draft)
+            val completed = assertIs<OnboardingCompletionOutcome.Completed>(outcome)
+
+            assertTrue(completed.learner.onboardingCompleted)
+            assertEquals(TargetLanguage.KO, completed.track.targetLanguage)
+            assertEquals(Level.B2, completed.track.level)
+            assertEquals(Persona.TRAVELER, completed.learner.persona)
+            assertEquals(20, completed.learner.dailyGoalMinutes)
+
+            // Verify persisted in LearnerSlice
+            val slice = core.learner.state.value
+            assertTrue(slice.learner.onboardingCompleted)
+            assertEquals(completed.track.id, slice.activeTrack?.id)
+            assertEquals(TargetLanguage.KO, slice.activeTrack?.targetLanguage)
+            assertEquals(Level.B2, slice.activeTrack?.level)
+
+            // Verify BGM stopped and completion fanfare played
+            assertEquals(listOf(true, false), soundPort.bgmStates)
+            assertTrue(SoundCue.LESSON_FANFARE in soundPort.playedCues)
+        }
+    }
+}

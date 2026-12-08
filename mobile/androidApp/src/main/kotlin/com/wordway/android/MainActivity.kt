@@ -29,7 +29,9 @@ import com.wordway.android.platform.AndroidModelPackTransferAdapter
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPlayIntegrityProvider
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
+import com.wordway.android.platform.AndroidSoundEffectsAdapter
 import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
+import com.wordway.android.platform.AndroidSpeechRecognizerPortAdapter
 import com.wordway.android.platform.AndroidTextToSpeechAdapter
 import com.wordway.android.platform.GoogleAiEdgeLiteRtAdapter
 import com.wordway.android.platform.GooglePlayIntegritySdkBridge
@@ -61,6 +63,7 @@ class MainActivity : ComponentActivity() {
     private var cameraController: AndroidCameraController? = null
     private var audioRecorder: AndroidAudioRecorder? = null
     private var speechRecognizer: AndroidSpeechRecognizerAdapter? = null
+    private var soundEffectsAdapter: AndroidSoundEffectsAdapter? = null
     private var stickerProcessor: AndroidMagicTouchStickerProcessor? = null
     private var modelPackTransferAdapter: AndroidModelPackTransferAdapter? = null
     private val httpTransports = mutableListOf<AndroidHttpTransport>()
@@ -118,6 +121,9 @@ class MainActivity : ComponentActivity() {
         audioRecorder = recorder
         val speechAdapter = AndroidSpeechRecognizerAdapter(applicationContext)
         speechRecognizer = speechAdapter
+        val speechPortAdapter = AndroidSpeechRecognizerPortAdapter(speechAdapter)
+        val soundEffects = AndroidSoundEffectsAdapter(applicationContext)
+        soundEffectsAdapter = soundEffects
         val magicTouchProcessor = AndroidMagicTouchStickerProcessor(applicationContext)
         stickerProcessor = magicTouchProcessor
         val privacyBlurProcessor = AndroidPrivacyBlurProcessor(applicationContext)
@@ -233,12 +239,15 @@ class MainActivity : ComponentActivity() {
                 modelPackBenchmarkPort = benchmarkAdapter,
                 modelPackMirrorBaseUrl = endpointConfig.modelPackBaseUrl,
                 onOfflineCoreInstalled = { _, _ -> launchPrewarm() },
+                soundEffectsPort = soundEffects,
+                speechRecognizerPort = speechPortAdapter,
             )
         core = wordwayCore
         readyCheck = { wordwayCore.modelPacks.isOfflineCoreReady() }
         val ttsOrchestrator = requireNotNull(wordwayCore.ttsOrchestrator)
 
-        if (wordwayCore.learner.activeTrack() == null) {
+        val currentLearner = wordwayCore.learner.current()
+        if (currentLearner.onboardingCompleted && wordwayCore.learner.activeTrack() == null) {
             wordwayCore.learner.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
         }
         val savedBenchmarkTtftMs =
@@ -311,7 +320,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        core?.setBackgroundMusicActive(false)
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        core?.setBackgroundMusicActive(false)
         activityIoScope.cancel()
         synchronized(prewarmLock) {
             prewarmJob?.cancel()
@@ -323,6 +338,8 @@ class MainActivity : ComponentActivity() {
         httpTransports.clear()
         core?.close()
         core = null
+        soundEffectsAdapter?.stopAll()
+        soundEffectsAdapter = null
         liteRtInferencePort?.close()
         liteRtInferencePort = null
         stickerProcessor?.close()

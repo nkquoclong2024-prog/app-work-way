@@ -30,6 +30,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,15 +41,18 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
+import com.wordway.android.platform.WordwayAndroidHaptics
 import com.wordway.shared.contracts.Band
 import com.wordway.shared.core.ArcadeScoreOutcome
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.LearningSessionSummary
 import com.wordway.shared.core.PronunciationEvaluationOutcome
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
@@ -60,6 +64,7 @@ import com.wordway.shared.core.minigame.MinigameRound
 import com.wordway.shared.core.minigame.MinigameRules
 import com.wordway.shared.core.speech.PronunciationCapability
 import com.wordway.shared.core.speech.PronunciationFeedback
+import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.TtsOrchestrator
 import com.wordway.shared.core.speech.WordCheckEvaluator
 import kotlinx.coroutines.Dispatchers
@@ -99,20 +104,35 @@ fun ProgressAndPlayScreen(
     onImmersiveChanged: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
+    val hapticsEnabled = learnerState.learner.hapticsEnabled
     var answerNonce by remember { mutableIntStateOf(0) }
     var activeRound by remember { mutableStateOf<MinigameRound?>(null) }
+    var roundStartUtcMs by remember { mutableLongStateOf(0L) }
     var questionIndex by remember { mutableIntStateOf(0) }
+    var roundCorrectCount by remember { mutableIntStateOf(0) }
     var streakCount by remember { mutableIntStateOf(0) }
     var celebrationNonce by remember { mutableIntStateOf(0) }
     var roundNotice by remember { mutableStateOf<String?>(null) }
     var showHint by remember { mutableStateOf(false) }
     var showExitConfirm by remember { mutableStateOf(false) }
+    var completedSummary by remember { mutableStateOf<LearningSessionSummary?>(null) }
+    var completedKind by remember { mutableStateOf<MinigameKind?>(null) }
+    var completedWasDemo by remember { mutableStateOf(false) }
 
-    val immersive = activeRound != null || showExitConfirm
+    val immersive = activeRound != null || showExitConfirm || completedSummary != null
+    val isBgmActive = activeRound != null && completedSummary == null
     LaunchedEffect(immersive) { onImmersiveChanged(immersive) }
-    DisposableEffect(Unit) { onDispose { onImmersiveChanged(false) } }
+    LaunchedEffect(isBgmActive) { core.setBackgroundMusicActive(isBgmActive) }
+    DisposableEffect(Unit) {
+        onDispose {
+            core.setBackgroundMusicActive(false)
+            core.setMicrophoneDucking(false)
+            onImmersiveChanged(false)
+        }
+    }
 
     fun launchGame(
         kind: MinigameKind,
@@ -127,10 +147,15 @@ fun ProgressAndPlayScreen(
                 else ->
                     core.cards.startMinigameRound(kind)
             }
+        roundStartUtcMs = core.currentUtcMs()
         questionIndex = 0
+        roundCorrectCount = 0
         streakCount = 0
         showHint = false
         roundNotice = null
+        completedSummary = null
+        completedKind = kind
+        completedWasDemo = useDemoCards
     }
 
     val availability =
@@ -141,8 +166,30 @@ fun ProgressAndPlayScreen(
     val pronunciationCapability = cardsState.pronunciationCapability
 
     val currentRound = activeRound
+    val activeCelebration = completedSummary
 
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
+        if (activeCelebration != null) {
+            CompletionCelebrationScreen(
+                summary = activeCelebration,
+                hapticsEnabled = hapticsEnabled,
+                onPlayFanfare = { core.playSoundEffect(SoundCue.LESSON_FANFARE) },
+                primaryButtonText = "Tiếp tục",
+                onContinue = {
+                    completedSummary = null
+                    activeRound = null
+                    streakCount = 0
+                    showHint = false
+                },
+                secondaryButtonText = completedKind?.let { "Chơi lại ${cleanMinigameTitle(it)}" },
+                onSecondaryAction =
+                    completedKind?.let { kind ->
+                        { launchGame(kind = kind, useDemoCards = completedWasDemo) }
+                    },
+            )
+            return@Box
+        }
+
         if (currentRound != null) {
             WordwaySceneryBackdrop(
                 showCornerBlobs = false,
@@ -183,6 +230,25 @@ fun ProgressAndPlayScreen(
                                 answerNonce += 1
                             },
                             onCelebration = { celebrationNonce += 1 },
+                            onAnswerFeedback = { isCorrect, nextStreak ->
+                                if (isCorrect) {
+                                    core.playCorrectStreakSound(nextStreak)
+                                    WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
+                                } else {
+                                    core.playSoundEffect(SoundCue.WRONG_SOFT)
+                                    WordwayAndroidHaptics.performError(view, hapticsEnabled)
+                                }
+                            },
+                            onArcadeFinished = { totalAnswered, correctCount, elapsedSeconds ->
+                                completedSummary =
+                                    LearningSessionSummary.fromMinigame(
+                                        gameTitleVi = cleanMinigameTitle(MinigameKind.ARCADE_BLITZ),
+                                        totalQuestions = totalAnswered,
+                                        correctCount = correctCount,
+                                        elapsedSeconds = elapsedSeconds,
+                                        streakDays = learnerState.streakCount,
+                                    )
+                            },
                             onRequestExit = { isFinished ->
                                 if (isFinished) {
                                     activeRound = null
@@ -214,6 +280,7 @@ fun ProgressAndPlayScreen(
                             pamAvailable = pamAvailable,
                             audioRecorder = audioRecorder,
                             speechRecognizer = speechRecognizer,
+                            onMicrophoneActiveChanged = { active -> core.setMicrophoneDucking(active) },
                             onEvaluatePronunciation = { q, audioUri ->
                                 when (
                                     val res =
@@ -257,8 +324,17 @@ fun ProgressAndPlayScreen(
                             },
                             onAnswer = { q, isCorrect ->
                                 val outcome = core.cards.submitMinigameAnswer(q, isCorrect)
-                                streakCount = if (isCorrect) streakCount + 1 else 0
-                                if (isCorrect) celebrationNonce += 1
+                                val nextStreak = if (isCorrect) streakCount + 1 else 0
+                                streakCount = nextStreak
+                                if (isCorrect) {
+                                    roundCorrectCount += 1
+                                    celebrationNonce += 1
+                                    core.playCorrectStreakSound(nextStreak)
+                                    WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
+                                } else {
+                                    core.playSoundEffect(SoundCue.WRONG_SOFT)
+                                    WordwayAndroidHaptics.performError(view, hapticsEnabled)
+                                }
                                 showHint = false
                                 roundNotice =
                                     if (isCorrect) {
@@ -266,14 +342,40 @@ fun ProgressAndPlayScreen(
                                     } else {
                                         "Chưa đúng. Đáp án là '${q.targetTerm}' (${q.targetSense})."
                                     }
-                                questionIndex += 1
+                                val nextIndex = questionIndex + 1
+                                questionIndex = nextIndex
                                 answerNonce += 1
+                                if (nextIndex >= currentRound.questions.size) {
+                                    val elapsedSec =
+                                        ((core.currentUtcMs() - roundStartUtcMs) / 1000L).toInt().coerceAtLeast(1)
+                                    completedSummary =
+                                        LearningSessionSummary.fromMinigame(
+                                            gameTitleVi = cleanMinigameTitle(currentRound.kind),
+                                            totalQuestions = currentRound.questions.size,
+                                            correctCount = roundCorrectCount,
+                                            elapsedSeconds = elapsedSec,
+                                            streakDays = learnerState.streakCount,
+                                        )
+                                }
                             },
                             onSkip = {
                                 streakCount = 0
                                 showHint = false
-                                questionIndex += 1
+                                val nextIndex = questionIndex + 1
+                                questionIndex = nextIndex
                                 roundNotice = "Đã chuyển sang câu tiếp theo."
+                                if (nextIndex >= currentRound.questions.size) {
+                                    val elapsedSec =
+                                        ((core.currentUtcMs() - roundStartUtcMs) / 1000L).toInt().coerceAtLeast(1)
+                                    completedSummary =
+                                        LearningSessionSummary.fromMinigame(
+                                            gameTitleVi = cleanMinigameTitle(currentRound.kind),
+                                            totalQuestions = currentRound.questions.size,
+                                            correctCount = roundCorrectCount,
+                                            elapsedSeconds = elapsedSec,
+                                            streakDays = learnerState.streakCount,
+                                        )
+                                }
                             },
                             onRequestExit = {
                                 if (question == null) {
@@ -463,6 +565,7 @@ private fun MinigameArenaStage(
     pamAvailable: Boolean,
     audioRecorder: AndroidAudioRecorder,
     speechRecognizer: AndroidSpeechRecognizerAdapter,
+    onMicrophoneActiveChanged: (Boolean) -> Unit,
     onEvaluatePronunciation: suspend (MinigameQuestion, String) -> SayWordEvalOutcome,
     onToggleHint: () -> Unit,
     onLetterScrambleHint: (tiles: List<String>, targetTerm: String, selectedIndices: List<Int>) -> List<Int>,
@@ -582,6 +685,7 @@ private fun MinigameArenaStage(
                         pamAvailable = pamAvailable,
                         audioRecorder = audioRecorder,
                         speechRecognizer = speechRecognizer,
+                        onMicrophoneActiveChanged = onMicrophoneActiveChanged,
                         onEvaluatePronunciation = onEvaluatePronunciation,
                         onSpeakSlow = { onSpeakTerm(question.targetTerm, true) },
                         onAnswer = onAnswer,
@@ -862,6 +966,7 @@ private fun SayTheWordArena(
     pamAvailable: Boolean,
     audioRecorder: AndroidAudioRecorder,
     speechRecognizer: AndroidSpeechRecognizerAdapter,
+    onMicrophoneActiveChanged: (Boolean) -> Unit,
     onEvaluatePronunciation: suspend (MinigameQuestion, String) -> SayWordEvalOutcome,
     onSpeakSlow: () -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
@@ -881,9 +986,14 @@ private fun SayTheWordArena(
         onDispose {
             recordingTimerJob?.cancel()
             recordingTimerJob = null
+            onMicrophoneActiveChanged(false)
             audioRecorder.cancelAndRelease()
             speechRecognizer.cancel()
         }
+    }
+
+    LaunchedEffect(isListeningAny) {
+        onMicrophoneActiveChanged(isListeningAny)
     }
 
     fun startAsrCheck() {

@@ -1,0 +1,196 @@
+package com.wordway.android.ui
+
+import com.wordway.android.platform.SpeechDictationPolicy
+import com.wordway.shared.core.ask.AskInputStyle
+import com.wordway.shared.core.ask.AskSession
+import com.wordway.shared.core.ask.AskSessionState
+import com.wordway.shared.core.speech.SpeechRecognitionResult
+import com.wordway.shared.core.speech.SpeechRecognizerPort
+
+data class CapturedCameraPhoto(
+    val rawPhotoUri: String,
+    val croppedPhotoUri: String,
+)
+
+object AskInputFlowPolicy {
+    fun shouldShowOfflineSetupCard(
+        hasCameraPermission: Boolean,
+        needsOfflineCoreSetup: Boolean,
+        showResultOverlay: Boolean,
+        inputStyle: AskInputStyle,
+    ): Boolean =
+        hasCameraPermission &&
+            needsOfflineCoreSetup &&
+            !showResultOverlay &&
+            inputStyle != AskInputStyle.TEXT
+
+    fun shouldHideBottomNavBar(
+        showResultOverlay: Boolean,
+        showCropSheet: Boolean,
+        showScenarioSheet: Boolean,
+        showPersonaSheet: Boolean,
+        inputStyle: AskInputStyle,
+    ): Boolean =
+        showResultOverlay ||
+            showCropSheet ||
+            showScenarioSheet ||
+            showPersonaSheet ||
+            inputStyle == AskInputStyle.TEXT
+}
+
+/**
+ * Pure-Kotlin coordinator for Wordway's 3-style camera [AskInputStyle] (`Chụp` · `Nói` · `Nhập`):
+ * - `PHOTO`: instant auto-inference on shutter AND gallery pick, with clean return-to-live-camera reset.
+ * - `VOICE`: anchors live frame strictly BEFORE starting ASR (or reuses an existing gallery photo)
+ *   and supports editing misheard spoken questions without losing the anchored photo.
+ * - `TEXT`: reliably attaches anchored or freshly captured live photo unless explicitly detached.
+ */
+class AskInputFlowCoordinator(
+    private val askSession: AskSession,
+    private val speechRecognizer: SpeechRecognizerPort,
+    private val captureLiveFrame: suspend () -> CapturedCameraPhoto?,
+    private val prepareGalleryPhoto: suspend (String) -> CapturedCameraPhoto,
+    private val isLiveViewfinderReady: () -> Boolean,
+) {
+    fun selectStyle(style: AskInputStyle) {
+        askSession.setInputStyle(style)
+    }
+
+    fun hasAnchoredPhoto(state: AskSessionState = askSession.state.value): Boolean =
+        !state.rawPhotoUri.isNullOrBlank() || !state.activeDisplayPhotoUri.isNullOrBlank()
+
+    suspend fun handleGalleryPhotoSelected(rawUri: String) {
+        val trimmed = rawUri.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("demo://", ignoreCase = true)) return
+        val prepared = prepareGalleryPhoto(trimmed)
+        askSession.attachCapturedPhoto(
+            rawPhotoUri = prepared.rawPhotoUri,
+            croppedPhotoUri = prepared.croppedPhotoUri,
+        )
+        if (askSession.state.value.inputStyle == AskInputStyle.PHOTO) {
+            askSession.askPhoto()
+        }
+    }
+
+    suspend fun triggerPhotoShutter() {
+        val current = askSession.state.value
+        if (current.activeScenarioSession == null && !hasAnchoredPhoto(current) && isLiveViewfinderReady()) {
+            captureLiveFrame()?.let { captured ->
+                askSession.attachCapturedPhoto(
+                    rawPhotoUri = captured.rawPhotoUri,
+                    croppedPhotoUri = captured.croppedPhotoUri,
+                )
+            }
+        }
+        askSession.askPhoto()
+    }
+
+    suspend fun triggerVoiceCapture(
+        isFollowUp: Boolean,
+        languageTag: String = SpeechDictationPolicy.DEFAULT_LOCALE_TAG,
+        onPartial: (String) -> Unit = {},
+        onRmsChanged: (Float) -> Unit = {},
+        onFallbackToRawAudio: suspend (isFollowUp: Boolean) -> Unit = {},
+        onNotice: (String) -> Unit = {},
+    ) {
+        val current = askSession.state.value
+        // Regression guard (ADR-0010): anchor camera frame strictly BEFORE speech recognition begins
+        // so movement while speaking never captures a blurry/shifted frame. Reuse existing gallery photo if anchored.
+        if (!isFollowUp &&
+            current.activeScenarioSession == null &&
+            !hasAnchoredPhoto(current) &&
+            isLiveViewfinderReady()
+        ) {
+            captureLiveFrame()?.let { captured ->
+                askSession.attachCapturedPhoto(
+                    rawPhotoUri = captured.rawPhotoUri,
+                    croppedPhotoUri = captured.croppedPhotoUri,
+                )
+            }
+        }
+
+        when (
+            val result =
+                speechRecognizer.listenOnce(
+                    languageTag = languageTag,
+                    onPartial = onPartial,
+                    onRmsChanged = onRmsChanged,
+                )
+        ) {
+            is SpeechRecognitionResult.Transcript -> {
+                val spoken = result.text.trim()
+                if (spoken.isNotEmpty()) {
+                    if (isFollowUp) {
+                        askSession.askFollowUp(questionText = spoken)
+                    } else {
+                        askSession.askPhoto(questionText = spoken)
+                    }
+                } else {
+                    val notice = "Chưa nghe rõ câu hỏi. Hãy thử nói lại hoặc chuyển sang Nhập."
+                    askSession.setStatusNotice(notice)
+                    onNotice(notice)
+                }
+            }
+            is SpeechRecognitionResult.Failed -> {
+                if (result.shouldFallbackToAudio) {
+                    onFallbackToRawAudio(isFollowUp)
+                } else {
+                    val notice = result.reason.ifBlank { "Chưa nghe rõ câu hỏi. Hãy thử nói lại nhé." }
+                    askSession.setStatusNotice(notice)
+                    onNotice(notice)
+                }
+            }
+            is SpeechRecognitionResult.Unavailable -> {
+                onFallbackToRawAudio(isFollowUp)
+            }
+            SpeechRecognitionResult.Cancelled -> Unit
+        }
+    }
+
+    fun resubmitEditedVoiceQuestion(editedText: String): Boolean {
+        val trimmed = editedText.trim()
+        if (trimmed.isEmpty()) return false
+        askSession.askPhoto(questionText = trimmed)
+        return true
+    }
+
+    fun detachTextPhoto() {
+        askSession.clearAttachedPhoto()
+    }
+
+    suspend fun submitTextAsk(
+        questionText: String,
+        includePhoto: Boolean,
+        isFollowUp: Boolean,
+    ): Boolean {
+        val trimmed = questionText.trim()
+        if (trimmed.isEmpty()) return false
+        val current = askSession.state.value
+        val effectiveIncludePhoto = includePhoto && current.activeScenarioSession == null
+
+        if (effectiveIncludePhoto && !isFollowUp && !hasAnchoredPhoto(current) && isLiveViewfinderReady()) {
+            captureLiveFrame()?.let { captured ->
+                askSession.attachCapturedPhoto(
+                    rawPhotoUri = captured.rawPhotoUri,
+                    croppedPhotoUri = captured.croppedPhotoUri,
+                )
+            }
+        }
+
+        if (isFollowUp) {
+            askSession.askFollowUp(questionText = trimmed, includePhoto = effectiveIncludePhoto)
+        } else {
+            askSession.askText(
+                questionText = trimmed,
+                photoUri = null,
+                includePhoto = effectiveIncludePhoto,
+            )
+        }
+        return true
+    }
+
+    fun returnToLiveCamera() {
+        speechRecognizer.cancel()
+        askSession.resetToViewfinder()
+    }
+}
