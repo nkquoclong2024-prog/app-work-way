@@ -29,8 +29,14 @@ EXPECTED_CUES: tuple[tuple[str, int, float, float], ...] = (
     ("ww_card_saved.wav", 22050, 0.22, 0.40),
     ("ww_onboarding_welcome.wav", 22050, 0.85, 1.30),
     ("ww_lesson_fanfare.wav", 22050, 1.60, 2.40),
-    ("ww_upbeat_bgm_loop.wav", 16000, 5.50, 6.50),
+    ("ww_upbeat_bgm_loop.wav", 11025, 12.00, 22.00),
 )
+BGM_FILENAME = "ww_upbeat_bgm_loop.wav"
+MIN_BGM_SAMPLE_RATE = 11025
+MIN_BGM_DURATION_SEC = 12.0
+MAX_BGM_DURATION_SEC = 22.0
+MIN_BGM_EDGE_RMS_RATIO = 0.25
+MAX_BGM_SEAM_DISCONTINUITY = 0.04
 
 CLEAN_SUBPROCESS_ENV = {
     "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -62,6 +68,10 @@ def _run_generator(*args: str) -> subprocess.CompletedProcess[str]:
         env=CLEAN_SUBPROCESS_ENV,
         timeout=30,
     )
+
+
+def _rms(samples: tuple[int, ...]) -> float:
+    return math.sqrt(sum(sample * sample for sample in samples) / len(samples))
 
 
 def test_all_expected_wav_assets_exist_and_match_across_android_and_ios() -> None:
@@ -101,28 +111,53 @@ def test_each_wav_is_valid_16bit_mono_pcm_clean_audio(
         f"{filename}: peak {peak_abs} exceeds safe 0.85 headroom target"
     )
 
-    rms = math.sqrt(sum(sample * sample for sample in samples) / len(samples))
+    rms = _rms(samples)
     assert rms > 600.0, f"{filename}: signal appears silent or too quiet (rms={rms:.1f})"
 
     dc_offset = abs(sum(samples) / len(samples))
     assert dc_offset < 350.0, f"{filename}: excessive DC offset ({dc_offset:.1f})"
 
-    assert abs(samples[0]) <= 32, f"{filename}: non-zero onset sample ({samples[0]})"
-    assert abs(samples[-1]) <= 32, f"{filename}: non-zero release sample ({samples[-1]})"
+    if filename != BGM_FILENAME:
+        assert abs(samples[0]) <= 32, f"{filename}: non-zero onset sample ({samples[0]})"
+        assert abs(samples[-1]) <= 32, f"{filename}: non-zero release sample ({samples[-1]})"
 
 
-def test_bgm_loop_has_click_free_loop_endpoints() -> None:
-    _rate, samples = _read_pcm16_mono(ANDROID_RAW_DIR / "ww_upbeat_bgm_loop.wav")
-    edge_window = 32
+def test_bgm_loop_is_seamless_and_click_free() -> None:
+    sample_rate, samples = _read_pcm16_mono(ANDROID_RAW_DIR / BGM_FILENAME)
+    duration_sec = len(samples) / sample_rate
 
-    start_edge_peak = max(abs(sample) for sample in samples[:edge_window])
-    end_edge_peak = max(abs(sample) for sample in samples[-edge_window:])
+    assert sample_rate >= MIN_BGM_SAMPLE_RATE, (
+        f"BGM sample rate {sample_rate} Hz is below {MIN_BGM_SAMPLE_RATE} Hz minimum"
+    )
+    assert MIN_BGM_DURATION_SEC <= duration_sec <= MAX_BGM_DURATION_SEC, (
+        f"BGM duration {duration_sec:.3f}s outside "
+        f"[{MIN_BGM_DURATION_SEC:.1f}s, {MAX_BGM_DURATION_SEC:.1f}s]"
+    )
 
-    assert abs(samples[0]) <= 8, f"BGM start sample too loud for seamless loop: {samples[0]}"
-    assert abs(samples[-1]) <= 8, f"BGM end sample too loud for seamless loop: {samples[-1]}"
-    assert abs(samples[0] - samples[-1]) <= 16, "BGM loop boundary step risks audible click"
-    assert start_edge_peak <= 160, f"BGM start window too abrupt: peak={start_edge_peak}"
-    assert end_edge_peak <= 160, f"BGM end window too abrupt: peak={end_edge_peak}"
+    overall_rms = _rms(samples)
+    edge_samples = round(sample_rate * 0.100)
+    first_100ms_rms = _rms(samples[:edge_samples])
+    last_100ms_rms = _rms(samples[-edge_samples:])
+
+    assert last_100ms_rms >= MIN_BGM_EDGE_RMS_RATIO * overall_rms, (
+        f"BGM tail fades toward silence (last 100ms RMS={last_100ms_rms:.1f}, "
+        f"overall RMS={overall_rms:.1f}, ratio={last_100ms_rms / overall_rms:.3f})"
+    )
+    assert first_100ms_rms >= MIN_BGM_EDGE_RMS_RATIO * overall_rms, (
+        f"BGM onset has fade-in dip (first 100ms RMS={first_100ms_rms:.1f}, "
+        f"overall RMS={overall_rms:.1f}, ratio={first_100ms_rms / overall_rms:.3f})"
+    )
+
+    seam_discontinuity = abs(samples[-1] - samples[0]) / 32768.0
+    assert seam_discontinuity < MAX_BGM_SEAM_DISCONTINUITY, (
+        f"BGM loop wraparound step {seam_discontinuity:.4f} risks audible click "
+        f"(last={samples[-1]}, first={samples[0]})"
+    )
+
+    peak_normalized = max(abs(sample) for sample in samples) / INT16_MAX
+    assert 0.30 <= peak_normalized <= 0.44, (
+        f"BGM peak {peak_normalized:.3f} outside cozy background headroom [0.30, 0.44]"
+    )
 
 
 def test_total_asset_size_per_platform_stays_under_budget() -> None:
