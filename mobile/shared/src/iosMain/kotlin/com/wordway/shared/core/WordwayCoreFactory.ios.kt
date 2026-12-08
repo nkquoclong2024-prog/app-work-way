@@ -82,6 +82,7 @@ interface IosMomentsHttpBridge {
         uploadUrl: String,
         contentType: String,
         bytes: ByteArray,
+        headers: Map<String, String>,
         completion: (MomentsRawHttpResponse) -> Unit,
     )
 }
@@ -306,9 +307,10 @@ private class BridgedIosMomentsHttpClient(
         uploadUrl: String,
         contentType: String,
         bytes: ByteArray,
+        headers: Map<String, String>,
     ): MomentsRawHttpResponse =
         suspendCancellableCoroutine { cont ->
-            bridge.uploadPresignedPhoto(uploadUrl, contentType, bytes) { response ->
+            bridge.uploadPresignedPhoto(uploadUrl, contentType, bytes, headers) { response ->
                 if (cont.isActive) {
                     cont.resume(response)
                 }

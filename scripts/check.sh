@@ -32,7 +32,7 @@ echo "==> [2/4] TypeScript server workspace + contracts/OpenAPI validation (lint
 SERVER_LOCK_STAMP="$ROOT_DIR/server/node_modules/.pnpm-lock.sha256"
 SERVER_LOCK_HASH="$(python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$ROOT_DIR/server/pnpm-lock.yaml")"
 if [[ ! -d "$ROOT_DIR/server/node_modules" || ! -f "$SERVER_LOCK_STAMP" || "$(cat "$SERVER_LOCK_STAMP")" != "$SERVER_LOCK_HASH" ]]; then
-  pnpm --dir "$ROOT_DIR/server" install --frozen-lockfile
+  pnpm --dir "$ROOT_DIR/server" install --frozen-lockfile --ignore-scripts
   printf '%s' "$SERVER_LOCK_HASH" > "$SERVER_LOCK_STAMP"
 fi
 pnpm --dir "$ROOT_DIR/server" run check

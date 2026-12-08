@@ -46,7 +46,7 @@ Wordway uses a single, self-contained visual material across Android and iOS so 
 
 ### Bundled Typefaces (SIL OFL 1.1, Full Vietnamese `Ắ ế ữ ộ ẳ` Coverage)
 - **Display & Button Labels**: **Nunito** (`Bold 700`, `ExtraBold 800`) — rounded, friendly, Duolingo-grade punch.
-- **Body, Bilingual Glosses & Labels**: **Be Vietnam Pro** (`Regular 400`, `Medium 500`, `SemiBold 600`, `Bold 700`) — native Vietnamese diacritic vertical metrics, `1.50–1.57×` body leading, `11sp/pt` minimum floor, `tnum`/`.monospacedDigit()` on every numeral, never `ALL CAPS` on Vietnamese text.
+- **Body, Bilingual Glosses & Labels**: **Be Vietnam Pro** (Android bundles `Regular 400`, `Medium 500`, `SemiBold 600`, `Bold 700`; iOS bundles the 2 rendered weights `Regular 400`, `SemiBold 600` matching `mobile/iosApp/project.yml` and `mobile/iosApp/README.md`) — native Vietnamese diacritic vertical metrics, `1.50–1.57×` body leading, `11sp/pt` minimum floor, `tnum`/`.monospacedDigit()` on every numeral, never `ALL CAPS` on Vietnamese text.
 
 ---
 

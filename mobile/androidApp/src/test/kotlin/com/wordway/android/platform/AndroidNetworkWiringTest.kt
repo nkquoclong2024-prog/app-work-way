@@ -654,6 +654,8 @@ class AndroidNetworkWiringTest {
                 assertEquals("PUT", putReq.method)
                 assertEquals("/r2-presigned/moments/acc-1/blurred.webp?X-Amz-Signature=deadbeef", putReq.path)
                 assertEquals("image/webp", putReq.headers["content-type"])
+                assertEquals(exactPhotoBytes.size.toString(), putReq.headers["content-length"])
+                assertEquals(photo.sha256.lowercase(), putReq.headers["x-amz-content-sha256"])
                 assertNull(putReq.headers["authorization"])
                 assertContentEquals(exactPhotoBytes, putReq.rawBody)
 

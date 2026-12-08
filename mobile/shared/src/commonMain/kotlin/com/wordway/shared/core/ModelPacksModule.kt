@@ -432,6 +432,7 @@ class ModelPacksModule internal constructor(
         transferToCancel?.cancellation?.cancel()
         transferToCancel?.job?.cancel()
 
+        val diskBytes = storagePort.partFileSize(descriptor).coerceIn(0L, descriptor.sizeBytes)
         val dbResult =
             dbLock.withLock {
                 val stillPaused =
@@ -441,7 +442,6 @@ class ModelPacksModule internal constructor(
                 if (!stillPaused) {
                     null
                 } else {
-                    val diskBytes = storagePort.partFileSize(descriptor).coerceIn(0L, descriptor.sizeBytes)
                     if (diskBytes > 0L) {
                         modelPackManager.updateDownloadProgress(packId, diskBytes)
                     }

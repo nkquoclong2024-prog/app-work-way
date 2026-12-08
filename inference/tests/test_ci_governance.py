@@ -86,6 +86,8 @@ def test_ci_workflow_enforces_sha_pinning_permissions_timeouts_draft_skip_and_pn
                 )
                 assert step_with.get("runtime") == "node@22"
                 assert step_with.get("install") is False
+                assert step_with.get("cache") is False
+                assert "cache-dependency-path" not in step_with
                 assert "runner.temp" in str(step_with.get("dest", ""))
     assert pnpm_setup_found, "verify job must provision pnpm + Node via pnpm/setup"
 
@@ -238,6 +240,7 @@ def test_check_sh_enforces_python_gates_and_fails_closed_when_ci_lacks_android_s
         timeout=15,
     )
     assert syntax.returncode == 0, syntax.stderr
+    assert "--frozen-lockfile --ignore-scripts" in text
     assert "ruff" in text and "format --check" in text
     assert "mypy" in text
 

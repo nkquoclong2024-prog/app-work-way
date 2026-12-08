@@ -192,6 +192,12 @@ describe("@wordway/admin-web internal Web Moderation console (MODERATOR role, PR
     expect(resolvedHtml).toContain("HIDE_MOMENT");
     expect(resolvedHtml).toContain("mod@wordway.app");
     expect(resolvedHtml).toContain("Barcode exposed personal flight info");
+
+    const invalidStatusRes = await fetch(`${baseUrl}/moderation?status=INVALID`, {
+      headers: { authorization: `Bearer ${MODERATOR_TOKEN}` },
+    });
+    expect(invalidStatusRes.status).toBe(400);
+    expect(await invalidStatusRes.json()).toMatchObject({ code: "BAD_REQUEST" });
   });
 
   it("shares repository state immediately across independent MomentsService instances without hydration or flush (ADR-0006)", async () => {

@@ -39,8 +39,7 @@ jobs:
           runtime: node@22
           working-directory: server
           install: false
-          cache: true
-          cache-dependency-path: server/pnpm-lock.yaml
+          cache: false
           dest: ${{ runner.temp }}/setup-pnpm
 
       - name: Set up Python

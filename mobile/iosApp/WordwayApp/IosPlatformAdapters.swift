@@ -1392,6 +1392,7 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
         uploadUrl: String,
         contentType: String,
         bytes: KotlinByteArray,
+        headers: [String: String],
         completion: @escaping (MomentsRawHttpResponse) -> Void
     ) {
         guard let url = URL(string: uploadUrl) else {
@@ -1401,6 +1402,13 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "PUT"
         urlRequest.timeoutInterval = 30
+        for (key, value) in headers {
+            if key.caseInsensitiveCompare("Content-Type") != .orderedSame &&
+                key.caseInsensitiveCompare("Authorization") != .orderedSame
+            {
+                urlRequest.setValue(value, forHTTPHeaderField: key)
+            }
+        }
         urlRequest.setValue(contentType, forHTTPHeaderField: "Content-Type")
         let bodyData = Self.dataFromKotlinByteArray(bytes)
 

@@ -4,7 +4,6 @@ import { TZDate } from "@date-fns/tz";
 import { format } from "date-fns";
 import type {
   AdminMetricsResponse,
-  AdminRuntimeConfig,
   AdminRuntimeConfigResponse,
   CloudService,
 } from "@wordway/cloud";
@@ -30,10 +29,6 @@ const HTML_SECURITY_HEADERS = {
 export interface AdminWebServerOptions {
   readonly clock?: () => Date;
 }
-
-type ReadinessMomentsService = MomentsService & {
-  readonly pingRepository?: () => Promise<boolean>;
-};
 
 function escapeHtml(raw: string): string {
   return raw
@@ -311,12 +306,8 @@ async function probeMomentsReadiness(momentsService?: MomentsService): Promise<b
   if (!momentsService) {
     return null;
   }
-  const probe = (momentsService as ReadinessMomentsService).pingRepository;
-  if (typeof probe !== "function") {
-    return true;
-  }
   try {
-    return await probe.call(momentsService);
+    return await momentsService.pingRepository();
   } catch {
     return false;
   }
@@ -389,9 +380,9 @@ export function createAdminWebServer(
 
         if (method === "PUT" && url.pathname === "/admin/config") {
           const raw = await readBodyText(req);
-          let payload: AdminRuntimeConfig;
+          let payload: unknown;
           try {
-            payload = JSON.parse(raw) as AdminRuntimeConfig;
+            payload = JSON.parse(raw);
           } catch {
             writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
             return;
@@ -407,7 +398,15 @@ export function createAdminWebServer(
 
         if (momentsService && url.pathname.startsWith("/moderation")) {
           if (method === "GET" && url.pathname === "/moderation") {
-            const statusParam = (url.searchParams.get("status") ?? "OPEN") as ModerationCaseStatus;
+            const rawStatus = url.searchParams.get("status") ?? "OPEN";
+            if (rawStatus !== "OPEN" && rawStatus !== "RESOLVED") {
+              writeJson(res, 400, {
+                code: "BAD_REQUEST",
+                message: "Query parameter status must be OPEN or RESOLVED",
+              });
+              return;
+            }
+            const statusParam: ModerationCaseStatus = rawStatus;
             const casesResult = await momentsService.listModerationCases(auth, {
               status: statusParam,
             });

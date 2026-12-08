@@ -155,6 +155,7 @@ class WordwayM10ProductionHardeningTest {
                         uploadUrl: String,
                         contentType: String,
                         bytes: ByteArray,
+                        headers: Map<String, String>,
                     ): MomentsRawHttpResponse = MomentsRawHttpResponse.Http(200, "")
                 }
             val transport =

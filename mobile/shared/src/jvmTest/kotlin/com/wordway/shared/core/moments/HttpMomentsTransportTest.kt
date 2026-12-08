@@ -329,6 +329,7 @@ class HttpMomentsTransportTest {
                         uploadUrl: String,
                         contentType: String,
                         bytes: ByteArray,
+                        headers: Map<String, String>,
                     ): MomentsRawHttpResponse {
                         putCalls += 1
                         return MomentsRawHttpResponse.Http(200, "")
@@ -370,6 +371,78 @@ class HttpMomentsTransportTest {
                 assertEquals("INVALID_UPLOAD_URL", invalidMedia.code)
             }
             assertEquals(0, putCalls)
+        }
+
+    @Test
+    fun uploadSquarePhotoSendsLowercaseAmzContentSha256HeaderAndStripsAuthorization() =
+        runTest {
+            val capturedRequests = mutableListOf<MomentsRawHttpRequest>()
+            val client =
+                object : MomentsRawHttpClient {
+                    override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse {
+                        capturedRequests.add(request)
+                        return MomentsRawHttpResponse.Http(200, "")
+                    }
+                }
+            val transport = HttpMomentsTransport("https://moments.wordway.app/api/moments/v1", client)
+            val upperDigest = "  " + "A1B2C3D4".repeat(8) + "  "
+            val photoWithDigest = samplePhoto().copy(sha256 = upperDigest)
+
+            val okWithDigest =
+                transport.uploadSquarePhoto(
+                    ticket =
+                        MediaUploadTicket(
+                            mediaKey = "moments/acc-1/pic.webp",
+                            uploadUrl = "https://r2.wordway.app/bucket/moments/acc-1/pic.webp?X-Amz-Signature=deadbeef",
+                            expiresAtUtcMs = 1_000L,
+                        ),
+                    photo = photoWithDigest,
+                )
+            assertIs<MomentsTransportResult.Success<Unit>>(okWithDigest)
+            assertEquals(1, capturedRequests.size)
+            val signedPut = capturedRequests.single()
+            assertEquals("PUT", signedPut.method)
+            assertEquals("image/webp", signedPut.headers["Content-Type"])
+            assertEquals("a1b2c3d4".repeat(8), signedPut.headers["x-amz-content-sha256"])
+            assertNull(signedPut.headers["Authorization"])
+
+            // Blank sha256 omits x-amz-content-sha256 while preserving Content-Type;
+            // explicit extra Authorization / duplicate Content-Type headers are stripped cleanly.
+            capturedRequests.clear()
+            val okBlankDigest =
+                transport.uploadSquarePhoto(
+                    ticket =
+                        MediaUploadTicket(
+                            mediaKey = "moments/acc-1/pic2.webp",
+                            uploadUrl = "https://r2.wordway.app/bucket/moments/acc-1/pic2.webp?sig=deadbeef",
+                            expiresAtUtcMs = 1_000L,
+                        ),
+                    photo = samplePhoto().copy(sha256 = "   "),
+                )
+            assertIs<MomentsTransportResult.Success<Unit>>(okBlankDigest)
+            val blankPut = capturedRequests.single()
+            assertEquals("image/webp", blankPut.headers["Content-Type"])
+            assertNull(blankPut.headers["x-amz-content-sha256"])
+
+            capturedRequests.clear()
+            val sanitized =
+                transport.uploadSquarePhoto(
+                    uploadUrl = "https://r2.wordway.app/bucket/moments/acc-1/pic3.webp",
+                    contentType = "image/jpeg",
+                    bytes = byteArrayOf(1, 2, 3),
+                    headers =
+                        mapOf(
+                            "Authorization" to "Bearer must-not-leak",
+                            "content-type" to "text/plain",
+                            "x-amz-content-sha256" to "c".repeat(64),
+                        ),
+                )
+            assertIs<MomentsTransportResult.Success<Unit>>(sanitized)
+            val sanitizedPut = capturedRequests.single()
+            assertEquals("image/jpeg", sanitizedPut.headers["Content-Type"])
+            assertEquals("c".repeat(64), sanitizedPut.headers["x-amz-content-sha256"])
+            assertNull(sanitizedPut.headers["Authorization"])
+            assertNull(sanitizedPut.headers["content-type"])
         }
 
     @Test

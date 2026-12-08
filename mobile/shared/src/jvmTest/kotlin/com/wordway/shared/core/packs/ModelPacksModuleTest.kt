@@ -18,6 +18,8 @@ import kotlinx.coroutines.yield
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -55,7 +57,7 @@ class ModelPacksModuleTest {
             downloadUrl = downloadUrl,
         )
 
-    private class InMemoryModelPackStoragePort(
+    private open class InMemoryModelPackStoragePort(
         var freeBytes: Long = 10L * 1024L * 1024L * 1024L,
     ) : ModelPackStoragePort {
         val installedFiles = mutableMapOf<String, ByteArray>()
@@ -851,6 +853,76 @@ class ModelPacksModuleTest {
                 assertEquals(slowMetrics, bench.metrics)
                 assertTrue(bench.summaryVi.contains("5200 ms"))
                 core.close()
+            }
+        }
+
+    @Test
+    fun pauseDownloadReadsPartFileSizeOutsideDbLock() =
+        runTest(StandardTestDispatcher()) {
+            val installedPayload = ByteArray(4 * 1024) { 1 }
+            val downloadingPayload = ByteArray(64 * 1024) { 2 }
+            val descInstalled =
+                testDescriptor(id = ModelPackCatalog.CORE_OFFLINE_PACK_ID, payload = installedPayload)
+            val descDownloading =
+                testDescriptor(id = ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID, payload = downloadingPayload)
+
+            var onPausePartSizeHook: (() -> Unit)? = null
+            val storage =
+                object : InMemoryModelPackStoragePort() {
+                    override fun partFileSize(descriptor: ModelPackDescriptor): Long {
+                        if (descriptor.id == descDownloading.id) {
+                            onPausePartSizeHook?.invoke()
+                        }
+                        return super.partFileSize(descriptor)
+                    }
+                }
+            storage.installedFiles[descInstalled.localFileName] = installedPayload
+            val partialSize = 12 * 1024
+            storage.partFiles[descDownloading.localFileName] = downloadingPayload.copyOfRange(0, partialSize)
+
+            val transferHold = CompletableDeferred<Unit>()
+            val transfer =
+                FakeModelPackTransferPort { _, _, onHeaders, _ ->
+                    onHeaders(SingleHopHeaders(statusCode = 200, contentLength = downloadingPayload.size.toLong()))
+                    transferHold.await()
+                    SingleHopOutcome.Cancelled
+                }
+
+            val executor = Executors.newSingleThreadExecutor()
+            try {
+                createInMemorySqlDriver().use { driver ->
+                    val core =
+                        WordwayCore(
+                            driver = driver,
+                            clock = FakeClock(utcMs = baseUtcMs),
+                            modelPackTransferPort = transfer,
+                            modelPackStoragePort = storage,
+                            modelPackCatalogDescriptors = listOf(descInstalled, descDownloading),
+                            sessionScope = this,
+                        )
+                    core.modelPacks.reconcileOnStartup()
+                    assertIs<PackDownloadOutcome.Started>(core.modelPacks.downloadPack(descDownloading.id))
+
+                    // While pauseDownload calls storagePort.partFileSize, another thread acquires dbLock
+                    // via activateCorePack. If partFileSize ran inside dbLock, this future would deadlock.
+                    var concurrentActivation: CorePackActivationOutcome? = null
+                    onPausePartSizeHook = {
+                        val future =
+                            executor.submit<CorePackActivationOutcome> {
+                                core.modelPacks.activateCorePack(descInstalled.id)
+                            }
+                        concurrentActivation = future.get(2, TimeUnit.SECONDS)
+                    }
+
+                    val paused = assertIs<PackPauseOutcome.Paused>(core.modelPacks.pauseDownload(descDownloading.id))
+                    assertEquals(partialSize.toLong(), paused.downloadedBytes)
+                    assertIs<CorePackActivationOutcome.Activated>(concurrentActivation)
+                    transferHold.complete(Unit)
+                    advanceUntilIdle()
+                    core.close()
+                }
+            } finally {
+                executor.shutdownNow()
             }
         }
 }

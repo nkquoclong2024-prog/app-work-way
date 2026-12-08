@@ -171,6 +171,7 @@ export type MomentsRateLimitScope =
   | "email_otp"
   | "accounts"
   | "sessions"
+  | "invite_create"
   | "invite_accept";
 
 export interface MomentsRateLimitConfig {
@@ -179,6 +180,7 @@ export interface MomentsRateLimitConfig {
   readonly emailOtpPerEmailLimit: number;
   readonly accountsPerIpLimit: number;
   readonly sessionsPerIpLimit: number;
+  readonly inviteCreatePerIpLimit: number;
   readonly inviteAcceptPerIpLimit: number;
 }
 
@@ -188,6 +190,7 @@ const DEFAULT_RATE_LIMITS: MomentsRateLimitConfig = {
   emailOtpPerEmailLimit: 5,
   accountsPerIpLimit: 30,
   sessionsPerIpLimit: 30,
+  inviteCreatePerIpLimit: 30,
   inviteAcceptPerIpLimit: 30,
 };
 
@@ -510,6 +513,8 @@ export class MomentsService {
         return this.rateLimits.accountsPerIpLimit;
       case "sessions":
         return this.rateLimits.sessionsPerIpLimit;
+      case "invite_create":
+        return this.rateLimits.inviteCreatePerIpLimit;
       case "invite_accept":
         return this.rateLimits.inviteAcceptPerIpLimit;
     }

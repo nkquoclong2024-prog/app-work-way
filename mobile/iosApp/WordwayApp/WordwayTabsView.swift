@@ -2902,26 +2902,9 @@ struct PacksSettingsTabView: View {
             }
 
             if showCloudConsentDialog {
-                WordwayDialogOverlay(
-                    title: "Bật xử lý AI đám mây?",
-                    message: "Ảnh đã nén và câu hỏi được gửi tạm tới máy chủ Wordway để trả lời nhanh hơn, không lưu lại lịch sử ảnh của bạn.",
-                    confirmText: "Đồng ý bật",
-                    confirmTone: .burntOrange,
-                    dismissText: "Giữ ngoại tuyến",
-                    headerTint: WordwayColors.heroPeachBg,
-                    highlightNote: "Ảnh xóa ngay sau khi xử lý · Có thể đổi lại bất kỳ lúc nào",
+                WordwayCloudConsentDialog(
                     onConfirm: {
-                        _ = store.core.learner.recordConsent(
-                            type: ConsentType.cloudProcessing,
-                            decision: ConsentDecision.granted,
-                            policyVersion: WordwayCore.companion.DEFAULT_CONSENT_POLICY_VERSION
-                        )
-                        switch onEnum(of: store.core.learner.setProcessingMode(mode: ProcessingMode.cloud)) {
-                        case .succeeded:
-                            break
-                        case .failed(let failed):
-                            store.lastErrorMessage = failed.messageVi
-                        }
+                        store.confirmCloudProcessingConsent()
                         showCloudConsentDialog = false
                     },
                     onDismiss: { showCloudConsentDialog = false }

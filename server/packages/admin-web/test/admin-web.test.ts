@@ -335,7 +335,7 @@ describe("@wordway/admin-web internal Cloud Ops console (F-42)", () => {
       moderatorAuthVerifier: createStaticStaffBearerVerifier({
         [MODERATOR_TOKEN]: { subject: "mod@wordway.app", role: "MODERATOR" },
       }),
-    }) as MomentsService & { pingRepository?: () => Promise<boolean> };
+    });
     momentsService.pingRepository = async () => momentsHealthy;
 
     const { baseUrl } = await startAdminServer({ cloudService, momentsService });

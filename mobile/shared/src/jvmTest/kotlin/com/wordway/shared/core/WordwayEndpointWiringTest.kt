@@ -410,6 +410,7 @@ class WordwayEndpointWiringTest {
             var capturedPutUrl: String? = null
             var capturedPutContentType: String? = null
             var capturedPutBytes: ByteArray? = null
+            var capturedPutHeaders: Map<String, String> = emptyMap()
             var nextUploadUrl = "https://r2.wordway.app/wordway-media/moments/acc_1/p1.jpg?X-Amz-Signature=abc"
             var nextPutStatusCode = 200
 
@@ -477,11 +478,13 @@ class WordwayEndpointWiringTest {
                         uploadUrl: String,
                         contentType: String,
                         bytes: ByteArray,
+                        headers: Map<String, String>,
                     ): MomentsRawHttpResponse {
                         sequence.add("PUT $uploadUrl")
                         capturedPutUrl = uploadUrl
                         capturedPutContentType = contentType
                         capturedPutBytes = bytes.copyOf()
+                        capturedPutHeaders = headers
                         return if (nextPutStatusCode in 200..299) {
                             MomentsRawHttpResponse.Http(nextPutStatusCode, "")
                         } else {
@@ -578,6 +581,7 @@ class WordwayEndpointWiringTest {
                     capturedPutUrl,
                 )
                 assertEquals("image/jpeg", capturedPutContentType)
+                assertEquals("a".repeat(64), capturedPutHeaders["x-amz-content-sha256"])
                 assertContentEquals(realPhotoBytes, capturedPutBytes)
 
                 // Synthetic local:// or demo:// upload URLs skip binary PUT gracefully

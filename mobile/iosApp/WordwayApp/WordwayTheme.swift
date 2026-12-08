@@ -879,6 +879,27 @@ struct WordwayPackPromptDialog: View {
     }
 }
 
+/// Shared Cloud AI disclosure dialog before enabling Cloud `ProcessingMode`
+/// across Ask and Settings, mirroring Android's `WordwayCloudConsentDialog`.
+struct WordwayCloudConsentDialog: View {
+    let onConfirm: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        WordwayDialogOverlay(
+            title: "Bật xử lý AI đám mây?",
+            message: "Ảnh đã nén và câu hỏi được gửi tạm tới máy chủ Wordway để trả lời nhanh hơn, không lưu lại lịch sử ảnh của bạn.",
+            confirmText: "Đồng ý bật",
+            confirmTone: .burntOrange,
+            dismissText: "Giữ ngoại tuyến",
+            headerTint: WordwayColors.heroPeachBg,
+            highlightNote: "Ảnh xóa ngay sau khi xử lý · Có thể đổi lại bất kỳ lúc nào",
+            onConfirm: onConfirm,
+            onDismiss: onDismiss
+        )
+    }
+}
+
 /// Tactile Crisp 60-30-10 card (zero blurry shadow; crisp 1.5pt outline + optional hard 3D lip).
 struct WordwayCard<Content: View>: View {
     var cornerRadius: CGFloat = 22

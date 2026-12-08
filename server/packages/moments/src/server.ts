@@ -227,6 +227,11 @@ export function createMomentsHttpServer(
         }
 
         if (method === "POST" && subPath === "/friends/invites") {
+          const limited = await service.checkEndpointRateLimit("invite_create", clientIp);
+          if (limited) {
+            sendResult(res, limited);
+            return;
+          }
           sendResult(res, await service.createFriendInvite(auth));
           return;
         }

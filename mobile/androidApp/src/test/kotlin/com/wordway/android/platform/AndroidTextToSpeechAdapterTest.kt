@@ -30,7 +30,7 @@ class AndroidTextToSpeechAdapterTest {
             assertEquals(1, registry.pendingCount())
 
             // Android TextToSpeech.QUEUE_FLUSH invokes onStop(utteranceId, interrupted = true) instead of onDone.
-            registry.onStop("utt-flushed-1", interrupted = true)
+            registry.onStop("utt-flushed-1")
 
             withTimeout(2_000L) { firstUtterance.await() }
             assertEquals(0, registry.pendingCount())
@@ -38,7 +38,7 @@ class AndroidTextToSpeechAdapterTest {
             // Late duplicate callbacks from OEM TTS engines must be idempotent and never throw AlreadyResumed.
             registry.onDone("utt-flushed-1")
             registry.onError("utt-flushed-1")
-            registry.onStop("utt-flushed-1", interrupted = false)
+            registry.onStop("utt-flushed-1")
             assertEquals(0, registry.pendingCount())
         }
 

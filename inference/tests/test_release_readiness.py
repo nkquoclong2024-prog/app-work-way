@@ -459,6 +459,8 @@ def test_compose_hardening_tags_networks_redis_oidc_and_placeholders(tmp_path: P
     assert moments_api["depends_on"]["redis"]["condition"] == "service_healthy"
     for key in (
         "WORDWAY_ENV",
+        "WORDWAY_TRUST_PROXY",
+        "WORDWAY_TRUSTED_PROXY_HOPS",
         "WORDWAY_MODERATOR_OIDC_JWKS_JSON",
         "WORDWAY_OIDC_ISSUER",
         "WORDWAY_OIDC_AUDIENCE",
@@ -467,7 +469,8 @@ def test_compose_hardening_tags_networks_redis_oidc_and_placeholders(tmp_path: P
     ):
         assert key in moments_api["environment"], f"moments-api missing {key}"
 
-    assert "WORDWAY_ENV" in services["cloud-api"]["environment"]
+    for key in ("WORDWAY_ENV", "WORDWAY_TRUST_PROXY", "WORDWAY_TRUSTED_PROXY_HOPS"):
+        assert key in services["cloud-api"]["environment"], f"cloud-api missing {key}"
 
     # Negative check: verify_deployables rejects :latest image tags and legacy dockerfile paths
     verifier = _load_verifier()
@@ -513,6 +516,8 @@ def test_env_example_documents_runtime_vars_and_avoids_bypass_placeholders() -> 
         "WORDWAY_MODULE",
         "HOST",
         "PORT",
+        "WORDWAY_TRUST_PROXY",
+        "WORDWAY_TRUSTED_PROXY_HOPS",
         "WORDWAY_MODERATOR_OIDC_JWKS_JSON",
         "WORDWAY_PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER",
         "WORDWAY_ALLOW_UNSIGNED_RELEASE",

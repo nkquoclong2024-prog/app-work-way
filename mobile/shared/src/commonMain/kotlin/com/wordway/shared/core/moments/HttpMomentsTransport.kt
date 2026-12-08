@@ -60,21 +60,35 @@ interface MomentsRawHttpClient {
 
     /**
      * Executes an HTTP `PUT` of raw binary square photo bytes to a presigned S3/R2 upload URL
-     * with the signed `Content-Type` header (and no Bearer `Authorization` header).
+     * with the signed `Content-Type` header and any extra signed headers (such as
+     * `x-amz-content-sha256`), without forwarding Bearer `Authorization`.
      */
     suspend fun uploadPresignedPhoto(
         uploadUrl: String,
         contentType: String,
         bytes: ByteArray,
-    ): MomentsRawHttpResponse =
-        execute(
+        headers: Map<String, String> = emptyMap(),
+    ): MomentsRawHttpResponse {
+        val requestHeaders =
+            buildMap {
+                headers.forEach { (key, value) ->
+                    if (!key.equals("Content-Type", ignoreCase = true) &&
+                        !key.equals("Authorization", ignoreCase = true)
+                    ) {
+                        put(key, value)
+                    }
+                }
+                put("Content-Type", contentType)
+            }
+        return execute(
             MomentsRawHttpRequest(
                 method = "PUT",
                 url = uploadUrl,
-                headers = mapOf("Content-Type" to contentType),
+                headers = requestHeaders,
                 binaryBody = bytes,
             ),
         )
+    }
 }
 
 @Serializable
@@ -637,10 +651,18 @@ class HttpMomentsTransport(
                         message = "Không thể đọc dữ liệu ảnh hợp lệ để tải lên.",
                     ),
                 )
+        val uploadHeaders =
+            photo.sha256
+                .trim()
+                .lowercase()
+                .takeIf { it.isNotEmpty() }
+                ?.let { mapOf("x-amz-content-sha256" to it) }
+                ?: emptyMap()
         return uploadSquarePhoto(
             uploadUrl = uploadUrl,
             contentType = photo.contentType,
             bytes = resolvedBytes,
+            headers = uploadHeaders,
         )
     }
 
@@ -648,6 +670,7 @@ class HttpMomentsTransport(
         uploadUrl: String,
         contentType: String,
         bytes: ByteArray,
+        headers: Map<String, String> = emptyMap(),
     ): MomentsTransportResult<Unit> {
         val normalizedUrl = uploadUrl.trim()
         if (isExplicitLocalOrDemoUploadUrl(normalizedUrl)) {
@@ -675,6 +698,7 @@ class HttpMomentsTransport(
                     uploadUrl = normalizedUrl,
                     contentType = contentType,
                     bytes = bytes,
+                    headers = headers,
                 )
         ) {
             is MomentsRawHttpResponse.NetworkError ->

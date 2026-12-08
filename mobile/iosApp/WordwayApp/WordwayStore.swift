@@ -225,12 +225,17 @@ final class WordwayStore {
         _ = core.learner.setPersona(persona: persona)
     }
 
-    func selectActiveCorePack(packId: String) {
-        switch onEnum(of: core.modelPacks.activateCorePack(packId: packId)) {
-        case .activated:
-            statusNotice = "Đã chuyển gói AI đang dùng."
+    func confirmCloudProcessingConsent() {
+        _ = core.learner.recordConsent(
+            type: ConsentType.cloudProcessing,
+            decision: ConsentDecision.granted,
+            policyVersion: WordwayCore.companion.DEFAULT_CONSENT_POLICY_VERSION
+        )
+        switch onEnum(of: core.learner.setProcessingMode(mode: ProcessingMode.cloud)) {
+        case .succeeded:
+            break
         case .failed(let failed):
-            statusNotice = failed.messageVi
+            lastErrorMessage = failed.messageVi
         }
     }
 

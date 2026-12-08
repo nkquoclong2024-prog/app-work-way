@@ -162,7 +162,7 @@ describe("@wordway/moments env bootstrap, readiness probes, error sanitization &
     expect(JSON.stringify(body)).not.toContain("pg://secret");
   });
 
-  it("enforces atomic Redis Lua sliding-window rate limits (429 RATE_LIMITED + Retry-After) on /auth/email-otp, /accounts, /sessions, and /friends/invites/:code/accept", async () => {
+  it("enforces atomic Redis Lua sliding-window rate limits (429 RATE_LIMITED + Retry-After) on /auth/email-otp, /accounts, /sessions, /friends/invites, and /friends/invites/:code/accept", async () => {
     let nowMs = Date.parse("2026-12-05T12:00:00.000Z");
     const fakeRedis = createFakeLuaRedisClient();
     const rateLimiter = new RedisMomentsRateLimiter(fakeRedis.client);
@@ -175,6 +175,7 @@ describe("@wordway/moments env bootstrap, readiness probes, error sanitization &
         emailOtpPerEmailLimit: 2,
         accountsPerIpLimit: 2,
         sessionsPerIpLimit: 2,
+        inviteCreatePerIpLimit: 2,
         inviteAcceptPerIpLimit: 2,
       },
     });
@@ -255,6 +256,20 @@ describe("@wordway/moments env bootstrap, readiness probes, error sanitization &
     });
     expect(sessBlocked.status).toBe(429);
     expect(await sessBlocked.json()).toMatchObject({ code: "RATE_LIMITED" });
+
+    // /friends/invites (create) limited to 2 per window
+    for (let i = 0; i < 2; i += 1) {
+      const res = await fetch(`${baseUrl}/api/moments/v1/friends/invites`, {
+        method: "POST",
+      });
+      expect(res.status).toBe(401);
+    }
+    const invCreateBlocked = await fetch(`${baseUrl}/api/moments/v1/friends/invites`, {
+      method: "POST",
+    });
+    expect(invCreateBlocked.status).toBe(429);
+    expect(Number(invCreateBlocked.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+    expect(await invCreateBlocked.json()).toMatchObject({ code: "RATE_LIMITED" });
 
     // /friends/invites/:code/accept limited to 2 per window
     for (let i = 0; i < 2; i += 1) {

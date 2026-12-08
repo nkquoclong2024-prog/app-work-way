@@ -253,15 +253,28 @@ class AndroidHttpTransport(
         uploadUrl: String,
         contentType: String,
         bytes: ByteArray,
-    ): MomentsRawHttpResponse =
-        execute(
+        headers: Map<String, String>,
+    ): MomentsRawHttpResponse {
+        val requestHeaders =
+            buildMap {
+                headers.forEach { (key, value) ->
+                    if (!key.equals("Content-Type", ignoreCase = true) &&
+                        !key.equals("Authorization", ignoreCase = true)
+                    ) {
+                        put(key, value)
+                    }
+                }
+                put("Content-Type", contentType)
+            }
+        return execute(
             MomentsRawHttpRequest(
                 method = "PUT",
                 url = uploadUrl,
-                headers = mapOf("Content-Type" to contentType),
+                headers = requestHeaders,
                 binaryBody = bytes,
             ),
         )
+    }
 
     private fun resolveCloudUrl(path: String): String {
         val normalizedPath = if (path.startsWith("/")) path else "/$path"

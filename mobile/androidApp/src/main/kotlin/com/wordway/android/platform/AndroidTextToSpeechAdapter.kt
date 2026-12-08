@@ -38,10 +38,7 @@ internal class TtsUtteranceContinuationRegistry {
         complete(utteranceId)
     }
 
-    fun onStop(
-        utteranceId: String?,
-        @Suppress("UNUSED_PARAMETER") interrupted: Boolean,
-    ) {
+    fun onStop(utteranceId: String?) {
         complete(utteranceId)
     }
 
@@ -88,7 +85,7 @@ class AndroidTextToSpeechAdapter(
                         utteranceId: String?,
                         interrupted: Boolean,
                     ) {
-                        registry.onStop(utteranceId, interrupted)
+                        registry.onStop(utteranceId)
                     }
 
                     // Required abstract method on Android UtteranceProgressListener despite API 21 deprecation.
