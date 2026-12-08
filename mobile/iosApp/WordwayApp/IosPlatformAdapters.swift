@@ -1988,9 +1988,9 @@ private final class IosPartFileWriter: NSObject, IosPartFileWriterBridge {
     }
 }
 
-/// Thin OS filesystem & CryptoKit SHA-256 adapter behind KMP `IosModelPackStorageBridge` (ADR-0008).
-/// Marks `Application Support/model_packs` and all `.part`/`.litertlm` files with
-/// `isExcludedFromBackup = true` (Apple Guideline 2.23) and propagates every disk I/O error to KMP.
+/// Thin OS filesystem & CryptoKit SHA-256 adapter behind KMP `IosModelPackStorageBridge` (ADR-0008, ADR-0010).
+/// Marks `Application Support/model_packs`, `.part`/`.litertlm` files, and extracted ONNX archive
+/// directories with `isExcludedFromBackup = true` (Apple Guideline 2.23) and propagates every disk I/O error to KMP.
 final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
     private let storageDir: URL
     private static let hashBufferBytes = 64 * 1024
@@ -2021,7 +2021,11 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
         var installedIds = Set<String>()
         var partialBytes: [String: KotlinLong] = [:]
         for descriptor in descriptors {
-            if installedFilePath(descriptor: descriptor) != nil {
+            let installedPath: String? =
+                descriptor.archiveFormat == .zipArchive
+                ? installedDirectoryPath(descriptor: descriptor)
+                : installedFilePath(descriptor: descriptor)
+            if installedPath != nil {
                 installedIds.insert(descriptor.id)
             } else {
                 let size = partFileSize(descriptor: descriptor)
@@ -2037,13 +2041,31 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
     }
 
     func partFileSize(descriptor: ModelPackDescriptor) -> Int64 {
-        fileSizeBytes(at: partFileUrl(descriptor: descriptor))
+        let partUrl = partFileUrl(descriptor: descriptor)
+        guard isRegularFile(at: partUrl) else { return 0 }
+        return fileSizeBytes(at: partUrl)
     }
 
     func installedFilePath(descriptor: ModelPackDescriptor) -> String? {
+        if descriptor.archiveFormat == .zipArchive {
+            return installedDirectoryPath(descriptor: descriptor)
+        }
         let target = installedFileUrl(descriptor: descriptor)
-        guard fileSizeBytes(at: target) > 0 else { return nil }
+        guard isRegularFile(at: target), fileSizeBytes(at: target) > 0 else {
+            return nil
+        }
         return target.path
+    }
+
+    func installedDirectoryPath(descriptor: ModelPackDescriptor) -> String? {
+        guard descriptor.archiveFormat == .zipArchive else {
+            return nil
+        }
+        let target = installedFileUrl(descriptor: descriptor)
+        return IosZipArchiveExtractor.verifiedDirectoryPath(
+            at: target,
+            expectedSha256: descriptor.checksumSha256
+        )
     }
 
     func openPartWriter(descriptor: ModelPackDescriptor, startOffset: Int64) -> IosPartFileOpenResult {
@@ -2064,36 +2086,21 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
         fromPartFile: Bool,
         cancellation: TransferCancellationToken
     ) -> String? {
+        if cancellation.isCancelled {
+            return nil
+        }
+        if !fromPartFile && descriptor.archiveFormat == .zipArchive {
+            return IosZipArchiveExtractor.readVerifiedMarkerSha256(
+                at: installedFileUrl(descriptor: descriptor)
+            )
+        }
         let targetUrl = fromPartFile
             ? partFileUrl(descriptor: descriptor)
             : installedFileUrl(descriptor: descriptor)
-        guard FileManager.default.fileExists(atPath: targetUrl.path) else {
+        guard isRegularFile(at: targetUrl) else {
             return nil
         }
-        #if canImport(CryptoKit)
-        do {
-            let handle = try FileHandle(forReadingFrom: targetUrl)
-            defer { try? handle.close() }
-            var hasher = SHA256()
-            while true {
-                if cancellation.isCancelled {
-                    return nil
-                }
-                let chunk = try handle.read(upToCount: Self.hashBufferBytes) ?? Data()
-                if chunk.isEmpty { break }
-                hasher.update(data: chunk)
-            }
-            if cancellation.isCancelled {
-                return nil
-            }
-            let digest = hasher.finalize()
-            return digest.map { String(format: "%02x", $0) }.joined()
-        } catch {
-            return nil
-        }
-        #else
-        return nil
-        #endif
+        return computeFileSha256Hex(at: targetUrl, cancellation: cancellation)
     }
 
     func atomicCommitPart(descriptor: ModelPackDescriptor) -> IosAtomicCommitResult {
@@ -2101,6 +2108,23 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
             try ensureStorageDirExcluded()
             let partUrl = partFileUrl(descriptor: descriptor)
             let finalUrl = installedFileUrl(descriptor: descriptor)
+            if descriptor.archiveFormat == .zipArchive {
+                guard isRegularFile(at: partUrl),
+                      let partSha256 = computeFileSha256Hex(at: partUrl, cancellation: nil),
+                      !partSha256.isEmpty else {
+                    return IosAtomicCommitResult(
+                        installedPath: nil,
+                        errorMessage: "Không thể xác minh tệp nén gói mô hình trước khi giải nén."
+                    )
+                }
+                let extractedPath = try IosZipArchiveExtractor.extractArchiveAtomically(
+                    archiveUrl: partUrl,
+                    destinationDir: finalUrl,
+                    verifiedSha256: partSha256
+                )
+                try? FileManager.default.removeItem(at: partUrl)
+                return IosAtomicCommitResult(installedPath: extractedPath, errorMessage: nil)
+            }
             if FileManager.default.fileExists(atPath: finalUrl.path) {
                 _ = try FileManager.default.replaceItemAt(
                     finalUrl,
@@ -2126,9 +2150,42 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
         if deleteInstalled {
             try? FileManager.default.removeItem(at: installedFileUrl(descriptor: descriptor))
         }
+        if deleteInstalled || deletePart {
+            try? FileManager.default.removeItem(at: stagingDirUrl(descriptor: descriptor))
+        }
         if deletePart {
             try? FileManager.default.removeItem(at: partFileUrl(descriptor: descriptor))
         }
+    }
+
+    private func computeFileSha256Hex(
+        at targetUrl: URL,
+        cancellation: TransferCancellationToken?
+    ) -> String? {
+        #if canImport(CryptoKit)
+        do {
+            let handle = try FileHandle(forReadingFrom: targetUrl)
+            defer { try? handle.close() }
+            var hasher = SHA256()
+            while true {
+                if cancellation?.isCancelled == true {
+                    return nil
+                }
+                let chunk = try handle.read(upToCount: Self.hashBufferBytes) ?? Data()
+                if chunk.isEmpty { break }
+                hasher.update(data: chunk)
+            }
+            if cancellation?.isCancelled == true {
+                return nil
+            }
+            let digest = hasher.finalize()
+            return digest.map { String(format: "%02x", $0) }.joined()
+        } catch {
+            return nil
+        }
+        #else
+        return nil
+        #endif
     }
 
     private func ensureStorageDirExcluded() throws {
@@ -2140,8 +2197,23 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
         storageDir.appendingPathComponent(descriptor.localFileName)
     }
 
+    private func stagingDirUrl(descriptor: ModelPackDescriptor) -> URL {
+        storageDir.appendingPathComponent(
+            "\(descriptor.localFileName)\(IosZipArchiveExtractor.stagingSuffix)",
+            isDirectory: true
+        )
+    }
+
     private func partFileUrl(descriptor: ModelPackDescriptor) -> URL {
         storageDir.appendingPathComponent("\(descriptor.localFileName).part")
+    }
+
+    private func isRegularFile(at url: URL) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let fileType = attrs[.type] as? FileAttributeType else {
+            return false
+        }
+        return fileType == .typeRegular
     }
 
     private func fileSizeBytes(at url: URL) -> Int64 {

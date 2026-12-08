@@ -26,6 +26,8 @@ final class WordwayStore {
     private let modelPackStorageAdapter: IosModelPackStorageAdapter
     private let soundEffectsAdapter: IosSoundEffectsBridgeAdapter
     private let speechRecognizerBridgeAdapter: IosSpeechRecognizerBridgeAdapter
+    private let neuralTtsBridgeAdapter: IosNeuralTtsBridgeAdapter
+    private let neuralAsrBridgeAdapter: IosNeuralAsrBridgeAdapter
     let tts = IosTextToSpeechAdapter()
     let cameraController = IosCameraController()
     let audioRecorder = IosAudioRecorderAdapter()
@@ -77,6 +79,8 @@ final class WordwayStore {
         let speechAdapter = IosSpeechRecognizerAdapter()
         let soundBridge = IosSoundEffectsBridgeAdapter()
         let speechBridge = IosSpeechRecognizerBridgeAdapter(adapter: speechAdapter)
+        let neuralTtsBridge = IosNeuralTtsBridgeAdapter()
+        let neuralAsrBridge = IosNeuralAsrBridgeAdapter()
         weak var inferencePortRef: LiteRtOnDeviceInferencePort? = nil
         #if DEBUG
         let allowDemoMomentsFallback = true
@@ -115,7 +119,11 @@ final class WordwayStore {
             },
             secureTokenStorageBridge: tokenStorageBridge,
             soundEffectsBridge: soundBridge,
-            speechRecognizerBridge: speechBridge
+            speechRecognizerBridge: speechBridge,
+            speechMemoryGate: nil,
+            neuralTtsBridge: neuralTtsBridge,
+            neuralAsrBridge: neuralAsrBridge,
+            preferredTtsPackIdProvider: { nil }
         )
         let core = handle.core
         let inferencePort = handle.inferencePort
@@ -133,6 +141,8 @@ final class WordwayStore {
         self.modelPackStorageAdapter = storageAdapter
         self.soundEffectsAdapter = soundBridge
         self.speechRecognizerBridgeAdapter = speechBridge
+        self.neuralTtsBridgeAdapter = neuralTtsBridge
+        self.neuralAsrBridgeAdapter = neuralAsrBridge
         self.speechRecognizer = speechAdapter
         self.deviceProbe = probe
         self.core = core
@@ -215,6 +225,8 @@ final class WordwayStore {
         startupReconcileTask?.cancel()
         httpTransport.cancelAllAskStreams()
         soundEffectsAdapter.stopAll()
+        neuralTtsBridgeAdapter.evictSessions()
+        neuralAsrBridgeAdapter.evictSessions()
         tts.stop()
         cameraController.stopSessionImmediate()
         let cam = cameraController

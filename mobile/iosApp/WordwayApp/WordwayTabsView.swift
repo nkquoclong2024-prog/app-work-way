@@ -2185,10 +2185,12 @@ struct ProgressPlayTabView: View {
 
     var body: some View {
         let _ = store.cardsState.revision
+        let _ = store.modelPacksState.packs
         let activeTargetLang = store.learnerState.activeTrack?.targetLanguage ?? TargetLanguageCode.en
+        let activeLanguageCode = LanguageCode.companion.fromIsoCode(isoCode: activeTargetLang.isoCode)
         let asrLocale = WordwayDisplayLabels.shared.speechLocaleTag(language: activeTargetLang)
         let availability = store.core.cards.minigameAvailability(
-            osOfflineAsrAvailable: store.speechRecognizer.supportsOnDeviceRecognition(localeIdentifier: asrLocale),
+            osOfflineAsrAvailable: store.core.speechRecognizer.isAvailable(language: activeLanguageCode),
             remainingCloudAsks: nil,
             includeObjectHunt: false
         )
@@ -3613,6 +3615,223 @@ private struct ModelPackSettingsSectionView: View {
         }
     }
 
+    @ViewBuilder
+    private func packCard(
+        for item: ModelPackItemUi,
+        isRecommended: Bool,
+        isSpeechPack: Bool
+    ) -> some View {
+        let desc = item.descriptor
+        let sizeLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: desc.sizeBytes)
+        let packTitle = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: desc.id)
+        let packSubtitle = WordwayDisplayLabels.shared.offlinePackFriendlySubtitleVi(packId: desc.id)
+        let badge = statusBadge(for: item.stage)
+
+        VStack(alignment: .leading, spacing: 10) {
+            if isRecommended {
+                WordwayPillTag(
+                    text: "Khuyên dùng cho máy này",
+                    icon: .star,
+                    background: WordwayColors.actionGreenSoft,
+                    foreground: WordwayColors.pamGoodInk,
+                    borderColor: WordwayColors.actionGreenPrimary.opacity(0.35)
+                )
+            } else if isSpeechPack {
+                let isAsr = desc.packRole == ModelPackRole.speechAsr
+                HStack(spacing: 6) {
+                    WordwayPillTag(
+                        text: isAsr ? "Nhận dạng ASR" : "Giọng đọc TTS",
+                        icon: isAsr ? .mic : .speaker,
+                        background: WordwayColors.heroPeachBg,
+                        foreground: WordwayColors.actionOrangeInk,
+                        borderColor: WordwayColors.borderTonal
+                    )
+                    WordwayPillTag(
+                        text: desc.licenseSpdx,
+                        background: WordwayColors.surfaceTonal,
+                        foreground: WordwayColors.inkSecondary,
+                        borderColor: WordwayColors.borderCrisp
+                    )
+                }
+            }
+
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(packTitle).font(WordwayFonts.titleSmall)
+                    if isSpeechPack {
+                        let extractedLabel = desc.extractedSizeBytes.map {
+                            WordwayDisplayLabels.shared.formatBytesVi(bytes: $0.int64Value)
+                        }
+                        let sizeSummary = extractedLabel.map {
+                            "Tải \(sizeLabel) · Giải nén ~\($0)"
+                        } ?? sizeLabel
+                        Text(sizeSummary)
+                            .font(WordwayFonts.labelChip)
+                            .monospacedDigit()
+                            .foregroundColor(WordwayColors.inkSecondary)
+                        Text(packSubtitle)
+                            .font(WordwayFonts.labelNav)
+                            .monospacedDigit()
+                            .foregroundColor(WordwayColors.inkSecondary)
+                    } else {
+                        Text("\(sizeLabel) · \(packSubtitle)")
+                            .font(WordwayFonts.labelNav)
+                            .monospacedDigit()
+                            .foregroundColor(WordwayColors.inkSecondary)
+                    }
+                }
+                Spacer()
+                WordwayPillTag(
+                    text: badge.text,
+                    background: badge.bg,
+                    foreground: badge.fg,
+                    borderColor: nil
+                )
+            }
+
+            switch onEnum(of: item.stage) {
+            case .notDownloaded:
+                let ctaLabel = store.modelPacksState.allowCellularDownload
+                    ? "Tải xuống"
+                    : "Tải qua Wi-Fi"
+                HStack(spacing: 10) {
+                    WordwayPrimaryButton(text: ctaLabel, tone: .tangerine, compact: true) {
+                        startDownload(packId: desc.id)
+                    }
+                }
+
+            case .downloading(let dl):
+                let etaRaw = WordwayDisplayLabels.shared.formatEtaVi(etaSeconds: dl.etaSeconds)
+                let etaSuffix = etaRaw.isEmpty ? "" : " · còn \(etaRaw)"
+                let downloadedLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.downloadedBytes)
+                let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.totalBytes)
+                let speedLabel = WordwayDisplayLabels.shared.formatTransferSpeedVi(bytesPerSecond: dl.speedBytesPerSec)
+                WordwayProgressBar(
+                    progress: min(1.0, max(0.0, Double(item.progressFraction))),
+                    fillColor: WordwayColors.brandTangerine
+                )
+                Text("\(item.percent)% · \(downloadedLabel) / \(totalLabel) · \(speedLabel)\(etaSuffix)")
+                    .font(WordwayFonts.labelChip)
+                    .monospacedDigit()
+                    .foregroundColor(WordwayColors.inkSecondary)
+
+                HStack(spacing: 10) {
+                    WordwaySecondaryButton(text: "Tạm dừng", compact: true) {
+                        pauseDownload(packId: desc.id)
+                    }
+                }
+
+            case .verifying(let verifying):
+                let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: verifying.totalBytes)
+                let verifyPrompt = desc.archiveFormat == ModelPackArchiveFormat.zipArchive
+                    ? "Đang xác minh & giải nén (\(totalLabel))..."
+                    : "Đang kiểm tra tệp tải về (\(totalLabel))..."
+                WordwayProgressBar(
+                    progress: 1.0,
+                    fillColor: WordwayColors.actionGreenPrimary
+                )
+                Text(verifyPrompt)
+                    .font(WordwayFonts.labelChip)
+                    .monospacedDigit()
+                    .foregroundColor(WordwayColors.pamGoodInk)
+
+                HStack(spacing: 10) {
+                    WordwaySecondaryButton(text: "Tạm dừng", compact: true) {
+                        pauseDownload(packId: desc.id)
+                    }
+                }
+
+            case .paused(let paused):
+                let downloadedLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: paused.downloadedBytes)
+                let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: paused.totalBytes)
+                WordwayProgressBar(
+                    progress: min(1.0, max(0.0, Double(item.progressFraction))),
+                    fillColor: WordwayColors.brandTangerine
+                )
+                Text("\(item.percent)% · Đã lưu \(downloadedLabel) / \(totalLabel)")
+                    .font(WordwayFonts.labelChip)
+                    .monospacedDigit()
+                    .foregroundColor(WordwayColors.inkSecondary)
+
+                HStack(spacing: 10) {
+                    WordwayPrimaryButton(text: "Tiếp tục tải", tone: .tangerine, compact: true) {
+                        startDownload(packId: desc.id)
+                    }
+                    WordwayGhostButton(text: "Hủy & xóa tạm", isDanger: true) {
+                        removePack(packId: desc.id)
+                    }
+                }
+
+            case .installed(let installed):
+                HStack(spacing: 8) {
+                    if desc.tier == ModelPackTier.coreOffline {
+                        if installed.isActiveCore {
+                            WordwayPillTag(
+                                text: "Đang dùng",
+                                icon: .check,
+                                background: WordwayColors.actionGreenSoft,
+                                foreground: WordwayColors.pamGoodInk,
+                                borderColor: WordwayColors.actionGreenPrimary
+                            )
+                        } else {
+                            WordwayPrimaryButton(text: "Kích hoạt", tone: .success, compact: true) {
+                                activateCorePack(packId: desc.id)
+                            }
+                        }
+                    } else if isSpeechPack {
+                        WordwayPillTag(
+                            text: "Sẵn sàng",
+                            icon: .check,
+                            background: WordwayColors.actionGreenSoft,
+                            foreground: WordwayColors.pamGoodInk,
+                            borderColor: WordwayColors.actionGreenPrimary
+                        )
+                    }
+                    Spacer()
+                    WordwayGhostButton(text: "Gỡ gói", icon: .trash, isDanger: true) {
+                        removePack(packId: desc.id)
+                    }
+                }
+
+            case .failed(let failed):
+                if failed.downloadedBytes > 0 {
+                    WordwayProgressBar(
+                        progress: min(1.0, max(0.0, Double(item.progressFraction))),
+                        fillColor: WordwayColors.brandTangerine
+                    )
+                }
+                noticeBox(text: failed.messageVi, isError: true)
+
+                HStack(spacing: 10) {
+                    WordwayPrimaryButton(text: "Thử tải lại", tone: .tangerine, compact: true) {
+                        startDownload(packId: desc.id)
+                    }
+                    if failed.downloadedBytes > 0 {
+                        WordwayGhostButton(text: "Hủy & xóa tạm", isDanger: true) {
+                            removePack(packId: desc.id)
+                        }
+                    }
+                }
+
+            case .mirrorUnavailable(let unavailable):
+                noticeBox(text: unavailable.noticeVi, isError: false)
+                HStack(spacing: 10) {
+                    WordwaySecondaryButton(text: "Chưa khả dụng", compact: true, enabled: false) {}
+                }
+            }
+        }
+        .padding(14)
+        .background(WordwayColors.canvasCream)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(
+                    isRecommended ? WordwayColors.actionGreenPrimary.opacity(0.45) : WordwayColors.borderCrisp,
+                    lineWidth: isRecommended ? 1.8 : 1.2
+                )
+        )
+    }
+
     var body: some View {
         let recommendedPackId = store.learnerState.recommendedOfflinePackId
 
@@ -3622,171 +3841,32 @@ private struct ModelPackSettingsSectionView: View {
                 .foregroundColor(WordwayColors.inkSecondary)
 
             ForEach(store.modelPacksState.visibleV1Items, id: \.descriptor.id) { item in
-                let desc = item.descriptor
-                let sizeLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: desc.sizeBytes)
-                let packTitle = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: desc.id)
-                let packSubtitle = WordwayDisplayLabels.shared.offlinePackFriendlySubtitleVi(packId: desc.id)
-                let badge = statusBadge(for: item.stage)
-                let isRecommended = desc.id == recommendedPackId
-
-                VStack(alignment: .leading, spacing: 10) {
-                    if isRecommended {
-                        WordwayPillTag(
-                            text: "Khuyên dùng cho máy này",
-                            icon: .star,
-                            background: WordwayColors.actionGreenSoft,
-                            foreground: WordwayColors.pamGoodInk,
-                            borderColor: WordwayColors.actionGreenPrimary.opacity(0.35)
-                        )
-                    }
-
-                    HStack(alignment: .center, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(packTitle).font(WordwayFonts.titleSmall)
-                            Text("\(sizeLabel) · \(packSubtitle)")
-                                .font(WordwayFonts.labelNav)
-                                .monospacedDigit()
-                                .foregroundColor(WordwayColors.inkSecondary)
-                        }
-                        Spacer()
-                        WordwayPillTag(
-                            text: badge.text,
-                            background: badge.bg,
-                            foreground: badge.fg,
-                            borderColor: nil
-                        )
-                    }
-
-                    switch onEnum(of: item.stage) {
-                    case .notDownloaded:
-                        let ctaLabel = store.modelPacksState.allowCellularDownload
-                            ? "Tải xuống"
-                            : "Tải qua Wi-Fi"
-                        HStack(spacing: 10) {
-                            WordwayPrimaryButton(text: ctaLabel, tone: .tangerine, compact: true) {
-                                startDownload(packId: desc.id)
-                            }
-                        }
-
-                    case .downloading(let dl):
-                        let etaRaw = WordwayDisplayLabels.shared.formatEtaVi(etaSeconds: dl.etaSeconds)
-                        let etaSuffix = etaRaw.isEmpty ? "" : " · còn \(etaRaw)"
-                        let downloadedLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.downloadedBytes)
-                        let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.totalBytes)
-                        let speedLabel = WordwayDisplayLabels.shared.formatTransferSpeedVi(bytesPerSecond: dl.speedBytesPerSec)
-                        WordwayProgressBar(
-                            progress: min(1.0, max(0.0, Double(item.progressFraction))),
-                            fillColor: WordwayColors.brandTangerine
-                        )
-                        Text("\(item.percent)% · \(downloadedLabel) / \(totalLabel) · \(speedLabel)\(etaSuffix)")
-                            .font(WordwayFonts.labelChip)
-                            .monospacedDigit()
-                            .foregroundColor(WordwayColors.inkSecondary)
-
-                        HStack(spacing: 10) {
-                            WordwaySecondaryButton(text: "Tạm dừng", compact: true) {
-                                pauseDownload(packId: desc.id)
-                            }
-                        }
-
-                    case .verifying(let verifying):
-                        let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: verifying.totalBytes)
-                        WordwayProgressBar(
-                            progress: 1.0,
-                            fillColor: WordwayColors.actionGreenPrimary
-                        )
-                        Text("Đang kiểm tra tệp tải về (\(totalLabel))...")
-                            .font(WordwayFonts.labelChip)
-                            .monospacedDigit()
-                            .foregroundColor(WordwayColors.pamGoodInk)
-
-                        HStack(spacing: 10) {
-                            WordwaySecondaryButton(text: "Tạm dừng", compact: true) {
-                                pauseDownload(packId: desc.id)
-                            }
-                        }
-
-                    case .paused(let paused):
-                        let downloadedLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: paused.downloadedBytes)
-                        let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: paused.totalBytes)
-                        WordwayProgressBar(
-                            progress: min(1.0, max(0.0, Double(item.progressFraction))),
-                            fillColor: WordwayColors.brandTangerine
-                        )
-                        Text("\(item.percent)% · Đã lưu \(downloadedLabel) / \(totalLabel)")
-                            .font(WordwayFonts.labelChip)
-                            .monospacedDigit()
-                            .foregroundColor(WordwayColors.inkSecondary)
-
-                        HStack(spacing: 10) {
-                            WordwayPrimaryButton(text: "Tiếp tục tải", tone: .tangerine, compact: true) {
-                                startDownload(packId: desc.id)
-                            }
-                            WordwayGhostButton(text: "Hủy & xóa tạm", isDanger: true) {
-                                removePack(packId: desc.id)
-                            }
-                        }
-
-                    case .installed(let installed):
-                        HStack(spacing: 8) {
-                            if desc.tier == ModelPackTier.coreOffline {
-                                if installed.isActiveCore {
-                                    WordwayPillTag(
-                                        text: "Đang dùng",
-                                        icon: .check,
-                                        background: WordwayColors.actionGreenSoft,
-                                        foreground: WordwayColors.pamGoodInk,
-                                        borderColor: WordwayColors.actionGreenPrimary
-                                    )
-                                } else {
-                                    WordwayPrimaryButton(text: "Kích hoạt", tone: .success, compact: true) {
-                                        activateCorePack(packId: desc.id)
-                                    }
-                                }
-                            }
-                            Spacer()
-                            WordwayGhostButton(text: "Gỡ gói", icon: .trash, isDanger: true) {
-                                removePack(packId: desc.id)
-                            }
-                        }
-
-                    case .failed(let failed):
-                        if failed.downloadedBytes > 0 {
-                            WordwayProgressBar(
-                                progress: min(1.0, max(0.0, Double(item.progressFraction))),
-                                fillColor: WordwayColors.brandTangerine
-                            )
-                        }
-                        noticeBox(text: failed.messageVi, isError: true)
-
-                        HStack(spacing: 10) {
-                            WordwayPrimaryButton(text: "Thử tải lại", tone: .tangerine, compact: true) {
-                                startDownload(packId: desc.id)
-                            }
-                            if failed.downloadedBytes > 0 {
-                                WordwayGhostButton(text: "Hủy & xóa tạm", isDanger: true) {
-                                    removePack(packId: desc.id)
-                                }
-                            }
-                        }
-
-                    case .mirrorUnavailable(let unavailable):
-                        noticeBox(text: unavailable.noticeVi, isError: false)
-                        HStack(spacing: 10) {
-                            WordwaySecondaryButton(text: "Chưa khả dụng", compact: true, enabled: false) {}
-                        }
-                    }
-                }
-                .padding(14)
-                .background(WordwayColors.canvasCream)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(
-                            isRecommended ? WordwayColors.actionGreenPrimary.opacity(0.45) : WordwayColors.borderCrisp,
-                            lineWidth: isRecommended ? 1.8 : 1.2
-                        )
+                packCard(
+                    for: item,
+                    isRecommended: item.descriptor.id == recommendedPackId,
+                    isSpeechPack: false
                 )
+            }
+
+            if !store.modelPacksState.speechPackItems.isEmpty {
+                WordwayDivider()
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Gói giọng nói ngoại tuyến (ONNX)")
+                        .font(WordwayFonts.titleSmall)
+                        .foregroundColor(WordwayColors.inkSecondary)
+                    Text("Tùy chọn tải thêm giọng đọc và nhận dạng giọng nói ngoại tuyến chất lượng cao. Khi chưa tải hoặc bộ nhớ thiết bị thấp, ứng dụng tự động chuyển sang giọng đọc và nhận dạng hệ thống ngay lập tức.")
+                        .font(WordwayFonts.labelNav)
+                        .foregroundColor(WordwayColors.inkSecondary)
+                }
+
+                ForEach(store.modelPacksState.speechPackItems, id: \.descriptor.id) { item in
+                    packCard(
+                        for: item,
+                        isRecommended: false,
+                        isSpeechPack: true
+                    )
+                }
             }
         }
     }
