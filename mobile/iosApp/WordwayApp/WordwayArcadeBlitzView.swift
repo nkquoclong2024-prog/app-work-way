@@ -69,17 +69,16 @@ struct ArcadeBlitzPlayView: View {
     var onStepArcade: (ArcadeBlitzState, String, Bool) -> ArcadeBlitzStepResult
     var onRecordFinalScore: (Int32) -> Void
     var onCelebration: () -> Void
+    var onArcadeFinished: (_ totalAnswered: Int32, _ correctCount: Int32, _ elapsedSeconds: Int32) -> Void
     var onRequestExit: (Bool) -> Void
 
     @State private var round: MinigameRound
     @State private var questionIndex: Int = 0
     @State private var remainingSeconds: Int = Int(ArcadeBlitzState.companion.DEFAULT_DURATION_SECONDS)
     @State private var blitzState: ArcadeBlitzState = Self.freshBlitzState()
-    @State private var isMuted: Bool = false
     @State private var selectedChoiceId: String? = nil
     @State private var isLocked: Bool = false
     @State private var hasRecordedFinal: Bool = false
-    @State private var sessionNonce: Int = 0
     @State private var advanceTask: Task<Void, Never>? = nil
 
     private static func freshBlitzState() -> ArcadeBlitzState {
@@ -104,6 +103,7 @@ struct ArcadeBlitzPlayView: View {
         onStepArcade: @escaping (ArcadeBlitzState, String, Bool) -> ArcadeBlitzStepResult,
         onRecordFinalScore: @escaping (Int32) -> Void,
         onCelebration: @escaping () -> Void,
+        onArcadeFinished: @escaping (_ totalAnswered: Int32, _ correctCount: Int32, _ elapsedSeconds: Int32) -> Void,
         onRequestExit: @escaping (Bool) -> Void
     ) {
         self.store = store
@@ -115,41 +115,34 @@ struct ArcadeBlitzPlayView: View {
         self.onStepArcade = onStepArcade
         self.onRecordFinalScore = onRecordFinalScore
         self.onCelebration = onCelebration
+        self.onArcadeFinished = onArcadeFinished
         self.onRequestExit = onRequestExit
         _round = State(initialValue: initialRound)
+    }
+
+    private var isAudioMuted: Bool {
+        !store.learnerState.learner.soundEffectsEnabled && !store.learnerState.learner.backgroundMusicEnabled
     }
 
     private var isFinished: Bool { remainingSeconds <= 0 || blitzState.isGameOver }
     private var hearts: Int { Int(blitzState.heartsRemaining) }
     private var score: Int { Int(blitzState.score) }
-    private var maxStreak: Int { Int(blitzState.maxStreak) }
     private var multiplier: Int { Int(blitzState.currentMultiplier) }
     private var uniqueCorrectCount: Int { blitzState.uniqueCorrectCardIds.count }
     private var liveBest: Int { max(initialBestScore, score) }
     private var currentQuestion: MinigameQuestion? {
         questionIndex < round.questions.count ? round.questions[questionIndex] : nil
     }
-    private var timerTaskId: String { "\(sessionNonce)-\(isFinished)" }
 
     private func recordFinalIfNeeded() {
         if isFinished && !hasRecordedFinal {
             hasRecordedFinal = true
+            advanceTask?.cancel()
+            advanceTask = nil
             onRecordFinalScore(blitzState.score)
+            let elapsed = max(1, Int(ArcadeBlitzState.companion.DEFAULT_DURATION_SECONDS) - remainingSeconds)
+            onArcadeFinished(blitzState.totalAnswered, blitzState.correctCount, Int32(elapsed))
         }
-    }
-
-    private func restartArcade() {
-        advanceTask?.cancel()
-        advanceTask = nil
-        round = onLoadNextBatch()
-        questionIndex = 0
-        remainingSeconds = Int(ArcadeBlitzState.companion.DEFAULT_DURATION_SECONDS)
-        blitzState = Self.freshBlitzState()
-        selectedChoiceId = nil
-        isLocked = false
-        hasRecordedFinal = false
-        sessionNonce += 1
-        store.setBackgroundMusicActive(!isMuted)
     }
 
     private func handleChoiceTap(_ q: MinigameQuestion, choiceId: String) {
@@ -165,15 +158,13 @@ struct ArcadeBlitzPlayView: View {
         let hapticsEnabled = store.learnerState.learner.hapticsEnabled
         if step.correct {
             onCelebration()
-            if !isMuted {
-                store.playCorrectStreakSound(consecutiveCorrect: Int(step.state.streak))
+            store.playCorrectStreakSound(consecutiveCorrect: Int(step.state.streak))
+            if !isAudioMuted {
                 onSpeakTerm(q.targetTerm)
             }
             WordwayHaptics.success(enabled: hapticsEnabled)
         } else {
-            if !isMuted {
-                store.playSoundEffect(.wrongSoft)
-            }
+            store.playSoundEffect(.wrongSoft)
             WordwayHaptics.error(enabled: hapticsEnabled)
         }
 
@@ -257,14 +248,18 @@ struct ArcadeBlitzPlayView: View {
                     glyph: .speaker,
                     size: 44,
                     cornerRadius: 22,
-                    faceColor: isMuted ? WordwayColors.surfaceMuted : WordwayColors.actionGreenSoft,
-                    borderColor: isMuted ? WordwayColors.borderCrisp : WordwayColors.actionGreenPrimary,
-                    lipColor: isMuted ? WordwayColors.lipNeutral : WordwayColors.blobSage,
-                    tint: isMuted ? WordwayColors.inkTertiary : WordwayColors.pamGoodInk,
-                    accessibilityLabelText: isMuted ? "Bật âm thanh" : "Tắt âm thanh"
+                    faceColor: isAudioMuted ? WordwayColors.surfaceMuted : WordwayColors.actionGreenSoft,
+                    borderColor: isAudioMuted ? WordwayColors.borderCrisp : WordwayColors.actionGreenPrimary,
+                    lipColor: isAudioMuted ? WordwayColors.lipNeutral : WordwayColors.blobSage,
+                    tint: isAudioMuted ? WordwayColors.inkTertiary : WordwayColors.pamGoodInk,
+                    accessibilityLabelText: isAudioMuted ? "Bật âm thanh" : "Tắt âm thanh"
                 ) {
-                    isMuted.toggle()
-                    store.setBackgroundMusicActive(!isMuted && !isFinished)
+                    let nextEnabled = isAudioMuted
+                    store.setAudioPreferences(
+                        soundEffectsEnabled: nextEnabled,
+                        backgroundMusicEnabled: nextEnabled,
+                        hapticsEnabled: store.learnerState.learner.hapticsEnabled
+                    )
                 }
             }
 
@@ -276,40 +271,7 @@ struct ArcadeBlitzPlayView: View {
                 arcadeStatCell(label: "Chuỗi", value: "\(multiplier)x", accent: multiplier >= 2 ? WordwayColors.actionOrangePrimary : WordwayColors.inkSecondary)
             }
 
-            if isFinished {
-                let elapsed = max(1, Int(ArcadeBlitzState.companion.DEFAULT_DURATION_SECONDS) - remainingSeconds)
-                let summary = LearningSessionSummary.companion.fromMinigame(
-                    gameTitleVi: "Phản xạ 60s",
-                    totalQuestions: max(1, blitzState.totalAnswered),
-                    correctCount: blitzState.correctCount,
-                    elapsedSeconds: Int32(elapsed),
-                    streakDays: Int32(store.learnerState.streakCount)
-                )
-                let beatRecord = score > initialBestScore && score > 0
-                VStack(spacing: 10) {
-                    if beatRecord {
-                        WordwayPillTag(
-                            text: "Kỷ lục mới: \(score) điểm!",
-                            icon: .star,
-                            background: WordwayColors.sunGoldSoft,
-                            foreground: WordwayColors.inkWarmBrown,
-                            borderColor: WordwayColors.sunGold
-                        )
-                    }
-                    WordwayCompletionCelebrationView(
-                        store: store,
-                        summary: summary,
-                        primaryButtonTitle: "Tiếp tục",
-                        secondaryButtonTitle: "Chơi lại 60s",
-                        onSecondaryAction: { restartArcade() },
-                        onContinue: {
-                            advanceTask?.cancel()
-                            onRequestExit(true)
-                        }
-                    )
-                    .frame(minHeight: 520)
-                }
-            } else if let q = currentQuestion {
+            if !isFinished, let q = currentQuestion {
                 // 3. Object Spotlight Card
                 WordwayCard(
                     cornerRadius: 26,
@@ -410,7 +372,7 @@ struct ArcadeBlitzPlayView: View {
                 }
             }
         }
-        .task(id: timerTaskId) {
+        .task(id: isFinished) {
             guard !isFinished else {
                 recordFinalIfNeeded()
                 return

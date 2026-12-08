@@ -72,56 +72,15 @@ internal class AudioFeedbackCoordinator(
         playEffect(cue)
     }
 
-    fun setBackgroundMusicWanted(wanted: Boolean) {
-        val enabled = isBackgroundMusicEnabled()
-        val transition =
-            lock.withLock {
-                bgmWanted = wanted
-                computeTransitionLocked(bgmEnabled = enabled)
-            }
-        applyTransition(transition)
-    }
+    fun setBackgroundMusicWanted(wanted: Boolean) = updateBgmState { bgmWanted = wanted }
 
-    fun setTtsSpeaking(speaking: Boolean) {
-        val enabled = isBackgroundMusicEnabled()
-        val transition =
-            lock.withLock {
-                ttsSpeaking = speaking
-                computeTransitionLocked(bgmEnabled = enabled)
-            }
-        applyTransition(transition)
-    }
+    fun setTtsSpeaking(speaking: Boolean) = updateBgmState { ttsSpeaking = speaking }
 
-    fun setMicrophoneActive(active: Boolean) {
-        val enabled = isBackgroundMusicEnabled()
-        val transition =
-            lock.withLock {
-                manualMicActive = active
-                computeTransitionLocked(bgmEnabled = enabled)
-            }
-        applyTransition(transition)
-    }
+    fun setMicrophoneActive(active: Boolean) = updateBgmState { manualMicActive = active }
 
-    fun setAsrListeningActive(active: Boolean) {
-        val enabled = isBackgroundMusicEnabled()
-        val transition =
-            lock.withLock {
-                asrMicActive = active
-                computeTransitionLocked(bgmEnabled = enabled)
-            }
-        applyTransition(transition)
-    }
+    fun setAsrListeningActive(active: Boolean) = updateBgmState { asrMicActive = active }
 
-    fun onPreferencesChanged(
-        @Suppress("UNUSED_PARAMETER") soundEffectsEnabled: Boolean,
-        backgroundMusicEnabled: Boolean,
-    ) {
-        val transition =
-            lock.withLock {
-                computeTransitionLocked(bgmEnabled = backgroundMusicEnabled)
-            }
-        applyTransition(transition)
-    }
+    fun onPreferencesChanged(backgroundMusicEnabled: Boolean) = updateBgmState(bgmEnabled = backgroundMusicEnabled)
 
     fun stopAll() {
         lock.withLock {
@@ -133,6 +92,18 @@ internal class AudioFeedbackCoordinator(
             portBgmDucked = false
         }
         port.stopAll()
+    }
+
+    private fun updateBgmState(
+        bgmEnabled: Boolean = isBackgroundMusicEnabled(),
+        mutateLocked: () -> Unit = {},
+    ) {
+        val transition =
+            lock.withLock {
+                mutateLocked()
+                computeTransitionLocked(bgmEnabled = bgmEnabled)
+            }
+        applyTransition(transition)
     }
 
     private fun computeTransitionLocked(bgmEnabled: Boolean): BgmTransition {

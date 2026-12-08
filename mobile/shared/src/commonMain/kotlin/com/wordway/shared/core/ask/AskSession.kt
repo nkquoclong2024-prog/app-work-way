@@ -379,16 +379,25 @@ class AskSession internal constructor(
         photoUri: String? = null,
         includePhoto: Boolean = true,
     ) {
-        val hasScenario = lock.withLock { _state.value.activeScenarioSession != null }
+        val current = lock.withLock { _state.value }
+        val hasScenario = current.activeScenarioSession != null
         val normalizedPhoto = photoUri?.trim()?.takeIf { it.isNotEmpty() }
-        if (!hasScenario && includePhoto && normalizedPhoto != null) {
+        val matchesAttachedPhoto =
+            normalizedPhoto != null &&
+                (
+                    normalizedPhoto == current.rawPhotoUri ||
+                        normalizedPhoto == current.croppedPhotoUri ||
+                        normalizedPhoto == current.stickerPhotoUri
+                )
+        if (!hasScenario && includePhoto && normalizedPhoto != null && !matchesAttachedPhoto) {
             attachCapturedPhoto(rawPhotoUri = normalizedPhoto)
         }
+        val enginePhotoOverride = if (includePhoto && !matchesAttachedPhoto) normalizedPhoto else null
         scope.launch {
             submitAsk(
                 questionText = questionText,
                 audioUri = null,
-                photoUri = if (includePhoto) normalizedPhoto else null,
+                photoUri = enginePhotoOverride,
                 keepPreviousPhotoForFollowUp = false,
                 includePhoto = includePhoto,
             )
@@ -405,11 +414,18 @@ class AskSession internal constructor(
         croppedPhotoUri: String? = null,
         includePhoto: Boolean = true,
     ) {
-        val hasScenario = lock.withLock { _state.value.activeScenarioSession != null }
-        if (!hasScenario && includePhoto && !rawPhotoUri.isNullOrBlank()) {
+        val current = lock.withLock { _state.value }
+        val hasScenario = current.activeScenarioSession != null
+        val normalizedRaw = rawPhotoUri?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedCropped = croppedPhotoUri?.trim()?.takeIf { it.isNotEmpty() }
+        val matchesAttachedPhoto =
+            normalizedRaw != null &&
+                normalizedRaw == current.rawPhotoUri &&
+                (normalizedCropped == null || normalizedCropped == current.croppedPhotoUri)
+        if (!hasScenario && includePhoto && normalizedRaw != null && !matchesAttachedPhoto) {
             attachCapturedPhoto(
-                rawPhotoUri = rawPhotoUri,
-                croppedPhotoUri = croppedPhotoUri,
+                rawPhotoUri = normalizedRaw,
+                croppedPhotoUri = normalizedCropped,
             )
         }
         scope.launch {

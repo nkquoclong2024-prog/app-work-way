@@ -436,6 +436,18 @@ struct IosAudioRecordingResult {
     let peakAmplitude: Float
 }
 
+/// Shared `AVAudioSession` restoration helper so microphone recording and speech recognition
+/// cleanly hand the audio session back to `.ambient` playback for SFX and BGM.
+enum IosAudioSessionHelper {
+    static func restoreAmbientPlaybackCategory() {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.ambient, options: [.mixWithOthers])
+        try? session.setActive(true)
+        #endif
+    }
+}
+
 /// Real iOS `AVAudioRecorder` + `AVAudioSession` voice capture into temporary cache directory
 /// with live decibel metering and crash-free fallback on Simulator or denied mic permission.
 @MainActor
@@ -560,9 +572,9 @@ final class IosAudioRecorderAdapter: NSObject {
         normalizedLevel = 0
         peakLevel = 0
 
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        #endif
+        if wasActive {
+            IosAudioSessionHelper.restoreAmbientPlaybackCategory()
+        }
 
         guard wasActive, let finalUrl = url, FileManager.default.fileExists(atPath: finalUrl.path) else {
             return IosAudioRecordingResult(
@@ -581,6 +593,7 @@ final class IosAudioRecorderAdapter: NSObject {
     }
 
     func cancelAndRelease() {
+        let wasActive = isRecording || recorder != nil
         meterTimer?.invalidate()
         meterTimer = nil
         recorder?.stop()
@@ -593,6 +606,9 @@ final class IosAudioRecorderAdapter: NSObject {
         isRecording = false
         normalizedLevel = 0
         peakLevel = 0
+        if wasActive {
+            IosAudioSessionHelper.restoreAmbientPlaybackCategory()
+        }
     }
 
     private func sampleMeterLevel() {
@@ -2379,14 +2395,19 @@ final class IosSpeechRecognizerAdapter: NSObject {
     }
 
     private func stopInternal() {
+        var wasActive = isListening
         silenceTimer?.invalidate()
         silenceTimer = nil
         activePartialCallback = nil
         activeRmsCallback = nil
         #if canImport(Speech) && os(iOS)
         if audioEngine.isRunning {
+            wasActive = true
             audioEngine.stop()
             audioEngine.inputNode.removeTap(onBus: 0)
+        }
+        if recognitionRequest != nil || recognitionTask != nil {
+            wasActive = true
         }
         recognitionRequest?.endAudio()
         recognitionRequest = nil
@@ -2395,6 +2416,9 @@ final class IosSpeechRecognizerAdapter: NSObject {
         #endif
         isListening = false
         normalizedRmsLevel = 0
+        if wasActive {
+            IosAudioSessionHelper.restoreAmbientPlaybackCategory()
+        }
     }
 
     #if canImport(Speech) && os(iOS)

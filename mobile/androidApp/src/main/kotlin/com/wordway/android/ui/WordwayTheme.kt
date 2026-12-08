@@ -1763,6 +1763,7 @@ fun WordwayPillTag(
     contentColor: Color = WordwayColors.ActionOrangeInk,
     borderColor: Color? = WordwayColors.BorderTonal,
     icon: WordwayIconGlyph? = null,
+    tabularNums: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
 ) {
@@ -1784,7 +1785,12 @@ fun WordwayPillTag(
         }
         WordwayText(
             text = text,
-            style = WordwayDesign.typography.labelChip,
+            style =
+                if (tabularNums) {
+                    WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum")
+                } else {
+                    WordwayDesign.typography.labelChip
+                },
             color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

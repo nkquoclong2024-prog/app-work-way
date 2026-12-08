@@ -291,7 +291,7 @@ fun PacksAndSettingsScreen(
                     ) {
                         Persona.entries.forEach { persona ->
                             WordwayTonalChip(
-                                text = personaFriendlyTitleVi(persona),
+                                text = persona.displayNameVi,
                                 selected = learner.persona == persona,
                                 onClick = {
                                     playTapFeedback()
@@ -709,10 +709,7 @@ fun PacksAndSettingsScreen(
                         if (activeCoreDescriptor != null) {
                             val isBenchRunning = modelPacksState.benchmark is BenchmarkUiState.Running
                             val packName =
-                                friendlyOfflinePackDisplayName(
-                                    activeCoreDescriptor.id,
-                                    activeCoreDescriptor.displayName,
-                                )
+                                WordwayDisplayLabels.offlinePackFriendlyTitleVi(activeCoreDescriptor.id)
                             WordwaySecondaryButton(
                                 text =
                                     if (isBenchRunning) {
@@ -797,13 +794,8 @@ private fun OfflineModelPackRowCard(
     val desc = item.descriptor
     val sizeLabel = WordwayDisplayLabels.formatBytesVi(desc.sizeBytes)
     val stage = item.stage
-    val friendlyTitle = friendlyOfflinePackDisplayName(desc.id, desc.displayName)
-    val friendlySubtitle =
-        friendlyOfflinePackSubtitle(
-            packId = desc.id,
-            sizeLabel = sizeLabel,
-            fallbackTierVi = WordwayDisplayLabels.modelPackTierVi(desc.tier),
-        )
+    val friendlyTitle = WordwayDisplayLabels.offlinePackFriendlyTitleVi(desc.id)
+    val friendlySubtitle = "$sizeLabel · ${WordwayDisplayLabels.offlinePackFriendlySubtitleVi(desc.id)}"
 
     Column(
         modifier =
@@ -840,7 +832,7 @@ private fun OfflineModelPackRowCard(
                 )
                 WordwayText(
                     text = friendlySubtitle,
-                    style = WordwayDesign.typography.labelNav,
+                    style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.InkSecondary,
                 )
             }
@@ -1117,9 +1109,10 @@ internal fun ModelPackPromptDialog(
                     style = WordwayDesign.typography.bodyMedium,
                     color = WordwayColors.InkPrimary,
                 )
+                val friendlyPackName = WordwayDisplayLabels.offlinePackFriendlyTitleVi(prompt.packId)
                 WordwayText(
-                    text = "Gói ${prompt.displayName} còn cần tải khoảng $remainingLabel.",
-                    style = WordwayDesign.typography.bodySmall,
+                    text = "$friendlyPackName còn cần tải khoảng $remainingLabel.",
+                    style = WordwayDesign.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.InkSecondary,
                 )
             }
@@ -1142,11 +1135,12 @@ internal fun ModelPackPromptDialog(
                     style = WordwayDesign.typography.bodyMedium,
                     color = WordwayColors.InkPrimary,
                 )
+                val friendlyPackName = WordwayDisplayLabels.offlinePackFriendlyTitleVi(prompt.packId)
                 WordwayText(
                     text =
-                        "Gói ${prompt.displayName} cần $requiredLabel, " +
+                        "$friendlyPackName cần $requiredLabel, " +
                             "hiện thiết bị còn $availableLabel trống.",
-                    style = WordwayDesign.typography.bodySmall,
+                    style = WordwayDesign.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.InkSecondary,
                 )
             }

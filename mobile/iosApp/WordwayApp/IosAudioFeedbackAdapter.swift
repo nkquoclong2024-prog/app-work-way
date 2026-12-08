@@ -5,15 +5,16 @@ import Speech
 #endif
 import WordwayShared
 
-/// Native iOS `AVAudioPlayer` sound-effects & looping background-music bridge for KMP
-/// `SoundEffectsPort` (ADR-0010). Never throws on Simulator or unavailable audio hardware,
-/// and respects `AVAudioSession` transitions around microphone recording and TTS playback.
+/// Thin native iOS `AVAudioPlayer` sound-effects & looping background-music player satisfying
+/// KMP `SoundEffectsPort` (ADR-0010). Ducking policy and preferences are owned exclusively by
+/// KMP `AudioFeedbackCoordinator`; this adapter simply plays/pauses audio and restores `.ambient`
+/// playback safely after microphone capture ends.
 final class IosSoundEffectsBridgeAdapter: NSObject, IosSoundEffectsBridge {
     private let lock = NSLock()
     private var effectPlayers: [IosSoundCueResource: AVAudioPlayer] = [:]
     private var bgmPlayer: AVAudioPlayer?
-    private var duckingState = IosAudioDuckingState(bgmWanted: false, bgmEnabled: true)
-    private var isDuckedByCoordinator: Bool = false
+    private var bgmPlayingRequested: Bool = false
+    private var isDucked: Bool = false
 
     func playEffect(cue: SoundCue) {
         let resource = Self.mapResource(for: cue)
@@ -29,23 +30,22 @@ final class IosSoundEffectsBridgeAdapter: NSObject, IosSoundEffectsBridge {
     func setBackgroundMusicPlaying(playing: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        duckingState = duckingState.withBgmWanted(playing)
+        bgmPlayingRequested = playing
         applyBgmStateLocked()
     }
 
     func duckBackgroundMusic(ducked: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        isDuckedByCoordinator = ducked
-        duckingState = duckingState.withTtsSpeaking(ducked)
+        isDucked = ducked
         applyBgmStateLocked()
     }
 
     func stopAll() {
         lock.lock()
         defer { lock.unlock() }
-        duckingState = duckingState.reset()
-        isDuckedByCoordinator = false
+        bgmPlayingRequested = false
+        isDucked = false
         for player in effectPlayers.values {
             player.stop()
             player.currentTime = 0
@@ -55,16 +55,16 @@ final class IosSoundEffectsBridgeAdapter: NSObject, IosSoundEffectsBridge {
     }
 
     private func applyBgmStateLocked() {
-        let shouldPlay = duckingState.shouldPlayBgm && !isDuckedByCoordinator
+        let shouldPlay = bgmPlayingRequested && !isDucked
         if shouldPlay {
             configureAmbientPlaybackSessionIfSafe()
             guard let player = bgmPlayerLocked() else { return }
-            player.volume = duckingState.effectiveBgmVolume
+            player.volume = IosSoundResourceCatalog.activeBgmVolume
             if !player.isPlaying {
                 player.play()
             }
         } else {
-            bgmPlayer?.volume = IosAudioDuckingState.silencedBgmVolume
+            bgmPlayer?.volume = IosSoundResourceCatalog.silencedBgmVolume
             if bgmPlayer?.isPlaying == true {
                 bgmPlayer?.pause()
             }
@@ -93,7 +93,7 @@ final class IosSoundEffectsBridgeAdapter: NSObject, IosSoundEffectsBridge {
             return nil
         }
         player.numberOfLoops = -1
-        player.volume = IosAudioDuckingState.activeBgmVolume
+        player.volume = IosSoundResourceCatalog.activeBgmVolume
         player.prepareToPlay()
         bgmPlayer = player
         return player
@@ -102,8 +102,12 @@ final class IosSoundEffectsBridgeAdapter: NSObject, IosSoundEffectsBridge {
     private func configureAmbientPlaybackSessionIfSafe() {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        // Never downgrade an active recording session (.playAndRecord) while the mic is live.
-        if session.category != .playAndRecord {
+        if !isDucked {
+            if session.category != .ambient {
+                try? session.setCategory(.ambient, options: [.mixWithOthers])
+            }
+            try? session.setActive(true)
+        } else if session.category != .playAndRecord {
             try? session.setCategory(.ambient, options: [.mixWithOthers])
             try? session.setActive(true)
         }

@@ -52,6 +52,7 @@ enum WordwayColors {
 
     static let accentBlueSoft = Color(hex: 0xEEF4FF)
     static let accentBlueInk = Color(hex: 0x1D5FA8)
+    static let accentBlueLip = Color(hex: 0x15457B)
     static let lavenderSoft = Color(hex: 0xF3EEFF)
     static let lavenderInk = Color(hex: 0x5D3FD3)
 

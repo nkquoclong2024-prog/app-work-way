@@ -3,6 +3,9 @@ package com.wordway.shared.core
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.wordway.shared.core.ask.AskInputStyle
+import com.wordway.shared.core.ask.ObjectCutoutPort
+import com.wordway.shared.core.ask.ObjectStickerResult
+import com.wordway.shared.core.cards.ManualCardInput
 import com.wordway.shared.core.engine.FakeEngine
 import com.wordway.shared.core.moments.InMemorySecureTokenStorage
 import com.wordway.shared.core.moments.MomentsSessionTokens
@@ -777,5 +780,168 @@ class WordwaySpecAGuidedUxAudioTest {
         assertEquals(0, emptyGame.xpEarned)
         assertEquals(0, emptyGame.elapsedSeconds)
         assertEquals(0, emptyGame.streakDays)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `askText with already attached rawPhotoUri preserves croppedPhotoUri and ObjectSticker state`() =
+        runTest {
+            val fakeEngine = FakeEngine()
+            var cutoutCalls = 0
+            val fakeCutoutPort =
+                object : ObjectCutoutPort {
+                    override suspend fun segmentToSticker(
+                        sourcePhotoUri: String,
+                        tapNormalizedX: Float,
+                        tapNormalizedY: Float,
+                        batterySaver: Boolean,
+                    ): ObjectStickerResult {
+                        cutoutCalls += 1
+                        return ObjectStickerResult(stickerUri = "file:///sticker_mug_$cutoutCalls.png")
+                    }
+                }
+
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(
+                    driver = driver,
+                    clock = FakeClock(utcMs = baseUtcMs),
+                    engine = fakeEngine,
+                    objectCutoutPort = fakeCutoutPort,
+                    sessionScope = this,
+                ).use { core ->
+                    assertIs<OnboardingCompletionOutcome.Completed>(
+                        core.learner.completeOnboarding(
+                            targetLanguage = TargetLanguage.EN,
+                            level = Level.A2,
+                            persona = Persona.BUDDY,
+                            dailyGoalMinutes = 10,
+                        ),
+                    )
+
+                    core.ask.attachCapturedPhoto(
+                        rawPhotoUri = "file:///raw_mug.jpg",
+                        croppedPhotoUri = "file:///cropped_mug.jpg",
+                    )
+                    advanceUntilIdle()
+                    assertEquals(1, cutoutCalls)
+                    assertEquals("file:///raw_mug.jpg", core.ask.state.value.rawPhotoUri)
+                    assertEquals("file:///cropped_mug.jpg", core.ask.state.value.croppedPhotoUri)
+                    assertEquals("file:///sticker_mug_1.png", core.ask.state.value.stickerPhotoUri)
+
+                    core.ask.askText(
+                        questionText = "Cái cốc này tiếng Anh đọc sao?",
+                        photoUri = "file:///raw_mug.jpg",
+                        includePhoto = true,
+                    )
+                    advanceUntilIdle()
+                    assertEquals(
+                        1,
+                        cutoutCalls,
+                        "askText must not restart ObjectSticker cutout for already-attached photo",
+                    )
+                    assertEquals("file:///raw_mug.jpg", core.ask.state.value.rawPhotoUri)
+                    assertEquals("file:///cropped_mug.jpg", core.ask.state.value.croppedPhotoUri)
+                    assertEquals("file:///sticker_mug_1.png", core.ask.state.value.stickerPhotoUri)
+                    assertEquals("file:///cropped_mug.jpg", fakeEngine.submittedAsks.last().photoUri)
+
+                    // Manual crop pin is also preserved when askText receives the same rawPhotoUri
+                    core.ask.applyManualCrop("file:///manual_crop_mug.jpg")
+                    assertTrue(core.ask.state.value.isManualCropPinned)
+                    core.ask.askText(
+                        questionText = "Đặt một câu ví dụ với từ này",
+                        photoUri = "file:///raw_mug.jpg",
+                        includePhoto = true,
+                    )
+                    advanceUntilIdle()
+                    assertEquals(1, cutoutCalls)
+                    assertTrue(core.ask.state.value.isManualCropPinned)
+                    assertEquals("file:///manual_crop_mug.jpg", core.ask.state.value.croppedPhotoUri)
+                    assertEquals("file:///manual_crop_mug.jpg", fakeEngine.submittedAsks.last().photoUri)
+                }
+            }
+        }
+
+    @Test
+    fun `completeOnboarding seeds starter cards idempotently for empty tracks across all target languages`() {
+        for (language in TargetLanguage.entries) {
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(driver = driver, clock = FakeClock(utcMs = baseUtcMs)).use { core ->
+                    assertEquals(0, core.cards.state.value.savedCardCount)
+
+                    val first =
+                        assertIs<OnboardingCompletionOutcome.Completed>(
+                            core.learner.completeOnboarding(
+                                targetLanguage = language,
+                                level = Level.A1,
+                                persona = Persona.BUDDY,
+                                dailyGoalMinutes = 10,
+                            ),
+                        )
+                    assertEquals(language, first.track.targetLanguage)
+                    assertEquals(3, core.cards.state.value.savedCardCount)
+                    assertEquals(3, core.cards.state.value.dueReviewCount)
+                    assertEquals(3, core.cards.collection().size)
+                    assertEquals(3, core.cards.reviewQueue().size)
+                    assertEquals(0, core.learner.state.value.streakCount, "Starter seeding must not forge a streak")
+
+                    // Re-running completeOnboarding on the same track MUST NOT duplicate starter cards
+                    assertIs<OnboardingCompletionOutcome.Completed>(
+                        core.learner.completeOnboarding(
+                            targetLanguage = language,
+                            level = Level.B1,
+                            persona = Persona.COACH,
+                            dailyGoalMinutes = 15,
+                        ),
+                    )
+                    assertEquals(3, core.cards.state.value.savedCardCount)
+                    assertEquals(3, core.cards.collection().size)
+                }
+            }
+        }
+
+        // Track that already has a learner-created card must not receive starter cards on onboarding
+        createInMemorySqlDriver().use { driver ->
+            WordwayCore(driver = driver, clock = FakeClock(utcMs = baseUtcMs)).use { core ->
+                assertIs<TrackMutationOutcome.Succeeded>(
+                    core.learner.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2),
+                )
+                assertIs<CardSaveOutcome.Saved>(
+                    core.cards.createManualCard(ManualCardInput(term = "umbrella", sense = "cái ô")),
+                )
+                assertEquals(1, core.cards.state.value.savedCardCount)
+
+                assertIs<OnboardingCompletionOutcome.Completed>(
+                    core.learner.completeOnboarding(
+                        targetLanguage = TargetLanguage.EN,
+                        level = Level.A2,
+                        persona = Persona.BUDDY,
+                        dailyGoalMinutes = 10,
+                    ),
+                )
+                assertEquals(1, core.cards.state.value.savedCardCount)
+                assertEquals(listOf("umbrella"), core.cards.collection().map { it.term })
+            }
+        }
+    }
+
+    @Test
+    fun `WordwayDisplayLabels formats friendly offline pack labels and session duration consistently`() {
+        val e2bTitle = WordwayDisplayLabels.offlinePackFriendlyTitleVi(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
+        val e4bTitle = WordwayDisplayLabels.offlinePackFriendlyTitleVi(ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID)
+        val e2bSub = WordwayDisplayLabels.offlinePackFriendlySubtitleVi(ModelPackCatalog.CORE_OFFLINE_PACK_ID)
+        val e4bSub = WordwayDisplayLabels.offlinePackFriendlySubtitleVi(ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID)
+
+        assertFalse(e2bTitle.contains("Gemma", ignoreCase = true))
+        assertFalse(e4bTitle.contains("Gemma", ignoreCase = true))
+        assertFalse(e2bTitle.contains("E2B", ignoreCase = true))
+        assertFalse(e4bTitle.contains("E4B", ignoreCase = true))
+        assertTrue(e2bTitle.isNotBlank() && e4bTitle.isNotBlank() && e2bTitle != e4bTitle)
+        assertTrue(e2bSub.isNotBlank() && e4bSub.isNotBlank())
+
+        assertEquals("0:00", WordwayDisplayLabels.formatSessionDuration(-5))
+        assertEquals("0:00", WordwayDisplayLabels.formatSessionDuration(0))
+        assertEquals("0:45", WordwayDisplayLabels.formatSessionDuration(45))
+        assertEquals("1:00", WordwayDisplayLabels.formatSessionDuration(60))
+        assertEquals("2:05", WordwayDisplayLabels.formatSessionDuration(125))
     }
 }

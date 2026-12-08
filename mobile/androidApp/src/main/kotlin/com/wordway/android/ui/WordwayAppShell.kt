@@ -96,6 +96,7 @@ fun WordwayAppShell(
     var cardsSubSection by remember { mutableStateOf(CardsSubSection.COLLECTION) }
     var showSettings by remember { mutableStateOf(false) }
     var isPlayImmersive by remember { mutableStateOf(false) }
+    var isReviewCelebrating by remember { mutableStateOf(false) }
     var isCameraDarkStage by remember { mutableStateOf(true) }
     var isCameraSheetOpen by remember { mutableStateOf(false) }
     var isCameraBottomBarHidden by remember { mutableStateOf(false) }
@@ -215,13 +216,22 @@ fun WordwayAppShell(
                                     )
                                 WordwayNavTab.CARDS ->
                                     Column(modifier = Modifier.fillMaxSize()) {
-                                        CardsSegmentedHeader(
-                                            core = core,
-                                            selected = cardsSubSection,
-                                            onSelect = { cardsSubSection = it },
-                                            onCreateCard = { pendingCreateCard = true },
-                                            onManageTrips = { pendingTripSheet = true },
-                                        )
+                                        val hideReviewHeader =
+                                            cardsSubSection == CardsSubSection.REVIEW && isReviewCelebrating
+                                        if (!hideReviewHeader) {
+                                            CardsSegmentedHeader(
+                                                core = core,
+                                                selected = cardsSubSection,
+                                                onSelect = { nextSection ->
+                                                    if (nextSection != CardsSubSection.REVIEW) {
+                                                        isReviewCelebrating = false
+                                                    }
+                                                    cardsSubSection = nextSection
+                                                },
+                                                onCreateCard = { pendingCreateCard = true },
+                                                onManageTrips = { pendingTripSheet = true },
+                                            )
+                                        }
                                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                             when (cardsSubSection) {
                                                 CardsSubSection.COLLECTION ->
@@ -255,6 +265,7 @@ fun WordwayAppShell(
                                                             pendingCreateCard = true
                                                         },
                                                         onOpenPlay = { activeTab = WordwayNavTab.PLAY },
+                                                        onCelebrationChanged = { isReviewCelebrating = it },
                                                     )
                                             }
                                         }
@@ -282,7 +293,6 @@ fun WordwayAppShell(
                                         core = core,
                                         ttsOrchestrator = ttsOrchestrator,
                                         audioRecorder = audioRecorder,
-                                        speechRecognizer = speechRecognizer,
                                         onImmersiveChanged = { isPlayImmersive = it },
                                     )
                                 WordwayNavTab.MOMENTS ->
@@ -324,9 +334,14 @@ fun WordwayAppShell(
                     }
                 }
 
+                val isCardsReviewCelebrating =
+                    activeTab == WordwayNavTab.CARDS &&
+                        cardsSubSection == CardsSubSection.REVIEW &&
+                        isReviewCelebrating
                 val hideBottomBar =
                     showSettings ||
                         (activeTab == WordwayNavTab.PLAY && isPlayImmersive) ||
+                        isCardsReviewCelebrating ||
                         (activeTab == WordwayNavTab.CAMERA && isCameraBottomBarHidden)
                 if (!hideBottomBar) {
                     val useDarkNavScrim = isDarkTop && !isCameraSheetOpen

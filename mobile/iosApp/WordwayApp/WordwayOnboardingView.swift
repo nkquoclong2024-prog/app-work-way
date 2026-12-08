@@ -15,30 +15,38 @@ struct WordwayOnboardingView: View {
     }
 
     private var selectedTargetLanguage: TargetLanguageCode {
-        switch draft.targetLanguageCode {
-        case "ja": return .ja
-        case "ko": return .ko
-        case "zh": return .zh
-        case "fr": return .fr
-        default: return .en
+        switch draft.targetLanguage {
+        case .en: return .en
+        case .ja: return .ja
+        case .ko: return .ko
+        case .zh: return .zh
+        case .fr: return .fr
         }
     }
 
     private var selectedLevel: Level {
-        switch draft.levelCode {
-        case "A2": return .a2
-        case "B1": return .b1
-        case "B2": return .b2
-        case "C1": return .c1
-        default: return .a1
+        switch draft.level {
+        case .a1: return .a1
+        case .a2: return .a2
+        case .b1: return .b1
+        case .b2: return .b2
+        case .c1: return .c1
         }
     }
 
     private var selectedPersona: Persona {
-        switch draft.personaCode {
-        case "COACH": return .coach
-        case "TRAVELER": return .traveler
-        default: return .buddy
+        switch draft.persona {
+        case .buddy: return .buddy
+        case .coach: return .coach
+        case .traveler: return .traveler
+        }
+    }
+
+    private func domainPersona(for option: IosOnboardingPersona) -> Persona {
+        switch option {
+        case .buddy: return .buddy
+        case .coach: return .coach
+        case .traveler: return .traveler
         }
     }
 
@@ -80,16 +88,6 @@ struct WordwayOnboardingView: View {
         store.playSoundEffect(.lessonFanfare)
         WordwayHaptics.success(enabled: hapticsEnabled)
         onFinished()
-    }
-
-    private func friendlyPackTitle(packId: String, fallback: String) -> String {
-        if packId == ModelPackCatalog.shared.CORE_OFFLINE_E4B_PACK_ID {
-            return "Gói AI Cao cấp"
-        }
-        if packId == ModelPackCatalog.shared.CORE_OFFLINE_PACK_ID {
-            return "Gói AI Tiêu chuẩn"
-        }
-        return fallback
     }
 
     var body: some View {
@@ -253,14 +251,6 @@ struct WordwayOnboardingView: View {
 
     @ViewBuilder
     private func languageStepContent() -> some View {
-        let items: [(code: String, badge: String, title: String, subtitle: String)] = [
-            ("en", "EN", "Tiếng Anh", "Giao tiếp hằng ngày, công việc và du lịch"),
-            ("ja", "JA", "Tiếng Nhật", "Từ vựng đời sống kèm phiên âm dễ đọc"),
-            ("ko", "KO", "Tiếng Hàn", "Giao tiếp tự nhiên, ẩm thực và văn hóa"),
-            ("zh", "ZH", "Tiếng Trung", "Học qua đồ vật thực tế kèm Pinyin"),
-            ("fr", "FR", "Tiếng Pháp", "Giao tiếp thanh lịch và du lịch"),
-        ]
-
         mascotSpeechHeader(
             pose: .explore,
             message: "Bạn muốn học ngôn ngữ nào trước? Bạn có thể thêm ngôn ngữ khác bất cứ lúc nào."
@@ -275,25 +265,25 @@ struct WordwayOnboardingView: View {
         )
 
         VStack(spacing: 10) {
-            ForEach(items, id: \.code) { item in
-                let selected = draft.targetLanguageCode == item.code
+            ForEach(IosOnboardingLanguage.allCases) { item in
+                let selected = draft.targetLanguage == item
                 OnboardingSelectionCard(selected: selected) {
                     store.playSoundEffect(.tap)
                     WordwayHaptics.selection(enabled: hapticsEnabled)
-                    draft = draft.selectingLanguage(item.code)
+                    draft = draft.selectingLanguage(item)
                 } content: {
                     HStack(spacing: 12) {
-                        Text(item.badge)
+                        Text(item.badgeText)
                             .font(WordwayFonts.labelButton)
                             .foregroundColor(selected ? WordwayColors.actionOrangeInk : WordwayColors.inkSecondary)
                             .frame(width: 44, height: 44)
                             .background(selected ? WordwayColors.surfaceWarmActive : WordwayColors.surfaceTonal)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title)
+                            Text(item.titleVi)
                                 .font(WordwayFonts.titleMedium)
                                 .foregroundColor(WordwayColors.inkPrimary)
-                            Text(item.subtitle)
+                            Text(item.subtitleVi)
                                 .font(WordwayFonts.bodySmall)
                                 .foregroundColor(WordwayColors.inkSecondary)
                         }
@@ -308,19 +298,6 @@ struct WordwayOnboardingView: View {
 
     @ViewBuilder
     private func levelAndPersonaStepContent() -> some View {
-        let levels: [(code: String, bars: Int, title: String, subtitle: String)] = [
-            ("A1", 1, "A1 · Mới bắt đầu", "Từ vựng quen thuộc và câu ngắn dễ nhớ"),
-            ("A2", 2, "A2 · Cơ bản", "Giao tiếp tình huống đời sống hằng ngày"),
-            ("B1", 3, "B1 · Trung cấp", "Mở rộng diễn đạt tự nhiên và ví dụ thực tế"),
-            ("B2", 4, "B2 · Khá vững", "Phân biệt sắc thái từ và cách nói bản xứ"),
-            ("C1", 5, "C1 · Thành thạo", "Ngữ cảnh chuyên sâu và cụm từ tinh tế"),
-        ]
-        let personas: [(code: String, persona: Persona)] = [
-            ("BUDDY", .buddy),
-            ("COACH", .coach),
-            ("TRAVELER", .traveler),
-        ]
-
         mascotSpeechHeader(
             pose: .book,
             message: "Trình độ hiện tại của bạn đang ở mức nào và bạn thích phong cách gia sư ra sao?"
@@ -331,20 +308,20 @@ struct WordwayOnboardingView: View {
             .foregroundColor(WordwayColors.inkPrimary)
 
         VStack(spacing: 8) {
-            ForEach(levels, id: \.code) { item in
-                let selected = draft.levelCode == item.code
+            ForEach(IosOnboardingLevel.allCases) { item in
+                let selected = draft.level == item
                 OnboardingSelectionCard(selected: selected) {
                     store.playSoundEffect(.tap)
                     WordwayHaptics.selection(enabled: hapticsEnabled)
-                    draft = draft.selectingLevel(item.code)
+                    draft = draft.selectingLevel(item)
                 } content: {
                     HStack(spacing: 12) {
-                        OnboardingSignalBars(filledBars: item.bars, active: selected)
+                        OnboardingSignalBars(filledBars: item.signalBars, active: selected)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title)
+                            Text(item.titleVi)
                                 .font(WordwayFonts.titleSmall)
                                 .foregroundColor(WordwayColors.inkPrimary)
-                            Text(item.subtitle)
+                            Text(item.subtitleVi)
                                 .font(WordwayFonts.bodySmall)
                                 .foregroundColor(WordwayColors.inkSecondary)
                         }
@@ -360,18 +337,19 @@ struct WordwayOnboardingView: View {
             .padding(.top, 6)
 
         VStack(spacing: 8) {
-            ForEach(personas, id: \.code) { item in
-                let selected = draft.personaCode == item.code
+            ForEach(IosOnboardingPersona.allCases) { item in
+                let persona = domainPersona(for: item)
+                let selected = draft.persona == item
                 OnboardingSelectionCard(selected: selected) {
                     store.playSoundEffect(.tap)
                     WordwayHaptics.selection(enabled: hapticsEnabled)
-                    draft = draft.selectingPersona(item.code)
+                    draft = draft.selectingPersona(item)
                 } content: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(item.persona.displayNameVi)
+                        Text(persona.displayNameVi)
                             .font(WordwayFonts.titleSmall)
                             .foregroundColor(WordwayColors.inkPrimary)
-                        Text(item.persona.descriptionVi)
+                        Text(persona.descriptionVi)
                             .font(WordwayFonts.bodySmall)
                             .foregroundColor(WordwayColors.inkSecondary)
                     }
@@ -536,10 +514,8 @@ struct WordwayOnboardingView: View {
         let matchedPack = store.modelPacksState.visibleV1Items.first { $0.descriptor.id == recommendedId }
             ?? store.modelPacksState.visibleV1Items.first
         let packId = matchedPack?.descriptor.id ?? recommendedId
-        let packTitle = friendlyPackTitle(
-            packId: packId,
-            fallback: matchedPack?.descriptor.displayName ?? "Gói AI Tiêu chuẩn"
-        )
+        let packTitle = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: packId)
+        let packSubtitle = WordwayDisplayLabels.shared.offlinePackFriendlySubtitleVi(packId: packId)
         let packSize = matchedPack.map {
             WordwayDisplayLabels.shared.formatBytesVi(bytes: $0.descriptor.sizeBytes)
         } ?? "2.4 GB"
@@ -569,7 +545,7 @@ struct WordwayOnboardingView: View {
                     Text(packTitle)
                         .font(WordwayFonts.titleLarge)
                         .foregroundColor(WordwayColors.inkPrimary)
-                    Text("Dung lượng ~\(packSize) · Tải một lần qua Wi-Fi để hỏi từ mọi lúc không cần mạng.")
+                    Text("~\(packSize) · \(packSubtitle)")
                         .font(WordwayFonts.bodySmall)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.inkSecondary)

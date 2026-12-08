@@ -9,7 +9,9 @@ import com.wordway.shared.core.Clock
 import com.wordway.shared.core.CoreError
 import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.IdGenerator
+import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.Track
+import com.wordway.shared.core.demo.StarterCardCatalog
 import com.wordway.shared.core.streak.LearningActivityType
 import com.wordway.shared.core.streak.StreakEngine
 import com.wordway.shared.core.streak.StreakTracker
@@ -32,6 +34,70 @@ internal class CardManager(
             ignoreUnknownKeys = false
             encodeDefaults = false
         }
+
+    fun seedStarterCardsIfTrackEmpty(
+        trackId: String,
+        targetLanguage: TargetLanguage,
+    ): Int {
+        val todayLocalDay = LocalDateCodec.localDateString(clock)
+        val existingCount =
+            database.cardsQueries
+                .selectTrackCardSummary(
+                    trackId = trackId,
+                    todayLocalDay = todayLocalDay,
+                ).executeAsOne()
+                .total_count
+        if (existingCount > 0L) return 0
+
+        val starterCards = StarterCardCatalog.cardsFor(targetLanguage)
+        if (starterCards.isEmpty()) return 0
+
+        val now = clock.utcMs
+        val initialSchedule = CardSchedule.initial(todayLocalDay)
+        var seededCount = 0
+        database.transaction {
+            for (candidate in starterCards) {
+                val canonicalTerm =
+                    TermNormalizer.normalizeCanonicalTerm(candidate.canonicalTerm, targetLanguage)
+                if (canonicalTerm.isEmpty()) continue
+                val resolvedTopicId =
+                    candidate.topic
+                        .trim()
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { ensureTopicId(it) }
+                database.cardsQueries.insertCard(
+                    id = idGenerator.nextId(),
+                    track_id = trackId,
+                    term = candidate.term.trim(),
+                    canonical_term = canonicalTerm,
+                    part_of_speech = candidate.partOfSpeech.name,
+                    sense = candidate.sense.trim(),
+                    phonetic = candidate.phonetic.trim().takeIf { it.isNotEmpty() },
+                    example = encodeExample(candidate.example),
+                    topic_id = resolvedTopicId,
+                    trip_id = null,
+                    difficulty = candidate.difficulty.name,
+                    completeness = CardCompleteness.COMPLETE.name,
+                    origin = CardOrigin.AI.name,
+                    is_learner_edited = 0L,
+                    source_sender = null,
+                    stability = initialSchedule.stability,
+                    difficulty_fsrs = initialSchedule.difficultyFsrs,
+                    interval_days = initialSchedule.intervalDays.toLong(),
+                    due_local_day = initialSchedule.dueLocalDay,
+                    last_review_local_day = initialSchedule.lastReviewLocalDay,
+                    last_interval_advanced_local_day = initialSchedule.lastIntervalAdvancedLocalDay,
+                    total_recalls = initialSchedule.totalRecalls.toLong(),
+                    has_non_pronunciation_pass = 0L,
+                    mastery = initialSchedule.mastery.name,
+                    created_at_utc_ms = now,
+                    updated_at_utc_ms = now,
+                )
+                seededCount += 1
+            }
+        }
+        return seededCount
+    }
 
     fun saveCardCandidate(
         activeTrack: Track?,

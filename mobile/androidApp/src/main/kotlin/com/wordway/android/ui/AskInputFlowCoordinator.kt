@@ -6,6 +6,7 @@ import com.wordway.shared.core.ask.AskSession
 import com.wordway.shared.core.ask.AskSessionState
 import com.wordway.shared.core.speech.SpeechRecognitionResult
 import com.wordway.shared.core.speech.SpeechRecognizerPort
+import kotlinx.coroutines.CancellationException
 
 data class CapturedCameraPhoto(
     val rawPhotoUri: String,
@@ -52,6 +53,8 @@ class AskInputFlowCoordinator(
     private val prepareGalleryPhoto: suspend (String) -> CapturedCameraPhoto,
     private val isLiveViewfinderReady: () -> Boolean,
 ) {
+    private var hasEphemeralLiveAnchor: Boolean = false
+
     fun selectStyle(style: AskInputStyle) {
         askSession.setInputStyle(style)
     }
@@ -59,9 +62,17 @@ class AskInputFlowCoordinator(
     fun hasAnchoredPhoto(state: AskSessionState = askSession.state.value): Boolean =
         !state.rawPhotoUri.isNullOrBlank() || !state.activeDisplayPhotoUri.isNullOrBlank()
 
+    fun clearEphemeralLiveAnchor(): Boolean {
+        if (!hasEphemeralLiveAnchor) return false
+        hasEphemeralLiveAnchor = false
+        askSession.clearAttachedPhoto()
+        return true
+    }
+
     suspend fun handleGalleryPhotoSelected(rawUri: String) {
         val trimmed = rawUri.trim()
         if (trimmed.isEmpty() || trimmed.startsWith("demo://", ignoreCase = true)) return
+        hasEphemeralLiveAnchor = false
         val prepared = prepareGalleryPhoto(trimmed)
         askSession.attachCapturedPhoto(
             rawPhotoUri = prepared.rawPhotoUri,
@@ -74,6 +85,7 @@ class AskInputFlowCoordinator(
 
     suspend fun triggerPhotoShutter() {
         val current = askSession.state.value
+        hasEphemeralLiveAnchor = false
         if (current.activeScenarioSession == null && !hasAnchoredPhoto(current) && isLiveViewfinderReady()) {
             captureLiveFrame()?.let { captured ->
                 askSession.attachCapturedPhoto(
@@ -94,6 +106,7 @@ class AskInputFlowCoordinator(
         onNotice: (String) -> Unit = {},
     ) {
         val current = askSession.state.value
+        var capturedEphemeralFrame = false
         // Regression guard (ADR-0010): anchor camera frame strictly BEFORE speech recognition begins
         // so movement while speaking never captures a blurry/shifted frame. Reuse existing gallery photo if anchored.
         if (!isFollowUp &&
@@ -106,26 +119,39 @@ class AskInputFlowCoordinator(
                     rawPhotoUri = captured.rawPhotoUri,
                     croppedPhotoUri = captured.croppedPhotoUri,
                 )
+                capturedEphemeralFrame = true
+                hasEphemeralLiveAnchor = true
             }
         }
 
-        when (
-            val result =
+        val result =
+            try {
                 speechRecognizer.listenOnce(
                     languageTag = languageTag,
                     onPartial = onPartial,
                     onRmsChanged = onRmsChanged,
                 )
-        ) {
+            } catch (cancelled: CancellationException) {
+                if (capturedEphemeralFrame) {
+                    clearEphemeralLiveAnchor()
+                }
+                throw cancelled
+            }
+
+        when (result) {
             is SpeechRecognitionResult.Transcript -> {
                 val spoken = result.text.trim()
                 if (spoken.isNotEmpty()) {
+                    hasEphemeralLiveAnchor = false
                     if (isFollowUp) {
                         askSession.askFollowUp(questionText = spoken)
                     } else {
                         askSession.askPhoto(questionText = spoken)
                     }
                 } else {
+                    if (capturedEphemeralFrame) {
+                        clearEphemeralLiveAnchor()
+                    }
                     val notice = "Chưa nghe rõ câu hỏi. Hãy thử nói lại hoặc chuyển sang Nhập."
                     askSession.setStatusNotice(notice)
                     onNotice(notice)
@@ -135,6 +161,9 @@ class AskInputFlowCoordinator(
                 if (result.shouldFallbackToAudio) {
                     onFallbackToRawAudio(isFollowUp)
                 } else {
+                    if (capturedEphemeralFrame) {
+                        clearEphemeralLiveAnchor()
+                    }
                     val notice = result.reason.ifBlank { "Chưa nghe rõ câu hỏi. Hãy thử nói lại nhé." }
                     askSession.setStatusNotice(notice)
                     onNotice(notice)
@@ -143,18 +172,24 @@ class AskInputFlowCoordinator(
             is SpeechRecognitionResult.Unavailable -> {
                 onFallbackToRawAudio(isFollowUp)
             }
-            SpeechRecognitionResult.Cancelled -> Unit
+            SpeechRecognitionResult.Cancelled -> {
+                if (capturedEphemeralFrame) {
+                    clearEphemeralLiveAnchor()
+                }
+            }
         }
     }
 
     fun resubmitEditedVoiceQuestion(editedText: String): Boolean {
         val trimmed = editedText.trim()
         if (trimmed.isEmpty()) return false
+        hasEphemeralLiveAnchor = false
         askSession.askPhoto(questionText = trimmed)
         return true
     }
 
     fun detachTextPhoto() {
+        hasEphemeralLiveAnchor = false
         askSession.clearAttachedPhoto()
     }
 
@@ -165,6 +200,7 @@ class AskInputFlowCoordinator(
     ): Boolean {
         val trimmed = questionText.trim()
         if (trimmed.isEmpty()) return false
+        hasEphemeralLiveAnchor = false
         val current = askSession.state.value
         val effectiveIncludePhoto = includePhoto && current.activeScenarioSession == null
 
@@ -190,6 +226,7 @@ class AskInputFlowCoordinator(
     }
 
     fun returnToLiveCamera() {
+        hasEphemeralLiveAnchor = false
         speechRecognizer.cancel()
         askSession.resetToViewfinder()
     }

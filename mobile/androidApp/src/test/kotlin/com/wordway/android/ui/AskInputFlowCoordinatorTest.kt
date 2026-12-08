@@ -373,4 +373,83 @@ class AskInputFlowCoordinatorTest {
             ),
         )
     }
+
+    @Test
+    fun voiceCancelAndNonFallbackFailureClearTemporaryLiveAnchorWithoutLeakingStaleFrame() {
+        var nextResult: SpeechRecognitionResult = SpeechRecognitionResult.Cancelled
+        val scriptedSpeech =
+            object : SpeechRecognizerPort {
+                override fun isAvailable(language: LanguageCode): Boolean = true
+
+                override suspend fun listenOnce(
+                    languageTag: String,
+                    onPartial: (String) -> Unit,
+                    onRmsChanged: (Float) -> Unit,
+                ): SpeechRecognitionResult = nextResult
+
+                override fun stopListening() = Unit
+
+                override fun cancel() = Unit
+            }
+
+        withCore(speechPort = scriptedSpeech) { core, engine ->
+            var liveCaptureCount = 0
+            val coordinator =
+                AskInputFlowCoordinator(
+                    askSession = core.ask,
+                    speechRecognizer = core.speechRecognizer,
+                    captureLiveFrame = {
+                        liveCaptureCount += 1
+                        CapturedCameraPhoto(
+                            rawPhotoUri = "file:///live_frame_$liveCaptureCount.jpg",
+                            croppedPhotoUri = "file:///live_frame_${liveCaptureCount}_crop.jpg",
+                        )
+                    },
+                    prepareGalleryPhoto = { uri -> CapturedCameraPhoto(uri, "$uri#crop") },
+                    isLiveViewfinderReady = { true },
+                )
+
+            coordinator.selectStyle(AskInputStyle.VOICE)
+
+            // 1. Cancelling live VOICE clears the temporary live anchor immediately
+            nextResult = SpeechRecognitionResult.Cancelled
+            coordinator.triggerVoiceCapture(isFollowUp = false)
+            assertEquals(1, liveCaptureCount)
+            assertFalse(coordinator.hasAnchoredPhoto(), "Cancelled live voice capture must clear temporary anchor")
+            assertNull(core.ask.state.value.rawPhotoUri)
+            assertEquals(0, engine.requests.size)
+
+            // 2. Non-fallback ASR failure clears the temporary live anchor and surfaces notice
+            val notices = mutableListOf<String>()
+            nextResult =
+                SpeechRecognitionResult.Failed(
+                    reason = "Không nghe rõ giọng nói.",
+                    shouldFallbackToAudio = false,
+                )
+            coordinator.triggerVoiceCapture(isFollowUp = false, onNotice = { notices += it })
+            assertEquals(2, liveCaptureCount)
+            assertFalse(coordinator.hasAnchoredPhoto(), "Non-fallback ASR error must clear temporary anchor")
+            assertNull(core.ask.state.value.rawPhotoUri)
+            assertEquals(listOf("Không nghe rõ giọng nói."), notices)
+            assertEquals(0, engine.requests.size)
+
+            // 3. Subsequent live VOICE turn captures a fresh frame (frame 3), NEVER leaking frame 1 or 2
+            nextResult = SpeechRecognitionResult.Transcript("Cái đèn này gọi là gì?")
+            coordinator.triggerVoiceCapture(isFollowUp = false)
+            awaitAnsweredPhase(core, expectedRequestCount = 1, engine = engine)
+            assertEquals(3, liveCaptureCount)
+            assertEquals("file:///live_frame_3_crop.jpg", engine.requests.single().photoUri)
+            assertEquals("Cái đèn này gọi là gì?", engine.requests.single().questionText)
+
+            // 4. Explicitly picked gallery photo IS preserved if VOICE capture is cancelled
+            coordinator.returnToLiveCamera()
+            coordinator.handleGalleryPhotoSelected("file:///gallery/lamp.jpg")
+            assertTrue(coordinator.hasAnchoredPhoto())
+            nextResult = SpeechRecognitionResult.Cancelled
+            coordinator.triggerVoiceCapture(isFollowUp = false)
+            assertEquals(3, liveCaptureCount, "Gallery photo must not trigger live capture")
+            assertTrue(coordinator.hasAnchoredPhoto(), "Explicit gallery photo must stay anchored after voice cancel")
+            assertEquals("file:///gallery/lamp.jpg", core.ask.state.value.rawPhotoUri)
+        }
+    }
 }

@@ -47,7 +47,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.AndroidAudioRecorder
-import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.platform.WordwayAndroidHaptics
 import com.wordway.shared.contracts.Band
 import com.wordway.shared.core.ArcadeScoreOutcome
@@ -65,6 +64,8 @@ import com.wordway.shared.core.minigame.MinigameRules
 import com.wordway.shared.core.speech.PronunciationCapability
 import com.wordway.shared.core.speech.PronunciationFeedback
 import com.wordway.shared.core.speech.SoundCue
+import com.wordway.shared.core.speech.SpeechRecognitionResult
+import com.wordway.shared.core.speech.SpeechRecognizerPort
 import com.wordway.shared.core.speech.TtsOrchestrator
 import com.wordway.shared.core.speech.WordCheckEvaluator
 import kotlinx.coroutines.Dispatchers
@@ -100,7 +101,6 @@ fun ProgressAndPlayScreen(
     core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
     audioRecorder: AndroidAudioRecorder,
-    speechRecognizer: AndroidSpeechRecognizerAdapter,
     onImmersiveChanged: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -158,6 +158,29 @@ fun ProgressAndPlayScreen(
         completedWasDemo = useDemoCards
     }
 
+    fun completeMinigameRound(
+        kind: MinigameKind,
+        totalQuestions: Int,
+        correctCount: Int,
+        elapsedSeconds: Int? = null,
+    ) {
+        val resolvedElapsed =
+            elapsedSeconds
+                ?: if (roundStartUtcMs > 0L) {
+                    ((core.currentUtcMs() - roundStartUtcMs) / 1000L).toInt().coerceAtLeast(1)
+                } else {
+                    1
+                }
+        completedSummary =
+            LearningSessionSummary.fromMinigame(
+                gameTitleVi = cleanMinigameTitle(kind),
+                totalQuestions = totalQuestions,
+                correctCount = correctCount,
+                elapsedSeconds = resolvedElapsed,
+                streakDays = learnerState.streakCount,
+            )
+    }
+
     val availability =
         remember(cardsState.activeTrackId, cardsState.revision, learnerState.processingMode) {
             core.cards.minigameAvailability(includeObjectHunt = false)
@@ -205,10 +228,21 @@ fun ProgressAndPlayScreen(
         ) {
             if (currentRound != null) {
                 if (currentRound.kind == MinigameKind.ARCADE_BLITZ) {
+                    val learner = learnerState.learner
+                    val isAudioMuted = !learner.soundEffectsEnabled && !learner.backgroundMusicEnabled
                     item {
                         ArcadeBlitzPlayStage(
                             initialRound = currentRound,
                             initialBestScore = learnerState.activeTrack?.arcadeBestScore ?: 0,
+                            isAudioMuted = isAudioMuted,
+                            onToggleAudioMute = {
+                                val nextEnabled = isAudioMuted
+                                core.learner.setAudioPreferences(
+                                    soundEffectsEnabled = nextEnabled,
+                                    backgroundMusicEnabled = nextEnabled,
+                                    hapticsEnabled = learner.hapticsEnabled,
+                                )
+                            },
                             onLoadNextBatch = { core.cards.startArcadeBlitzRound(maxQuestions = 16) },
                             onStepArcadeBlitz = core.cards::stepArcadeBlitz,
                             onSpeakTerm = { term ->
@@ -240,14 +274,12 @@ fun ProgressAndPlayScreen(
                                 }
                             },
                             onArcadeFinished = { totalAnswered, correctCount, elapsedSeconds ->
-                                completedSummary =
-                                    LearningSessionSummary.fromMinigame(
-                                        gameTitleVi = cleanMinigameTitle(MinigameKind.ARCADE_BLITZ),
-                                        totalQuestions = totalAnswered,
-                                        correctCount = correctCount,
-                                        elapsedSeconds = elapsedSeconds,
-                                        streakDays = learnerState.streakCount,
-                                    )
+                                completeMinigameRound(
+                                    kind = MinigameKind.ARCADE_BLITZ,
+                                    totalQuestions = totalAnswered,
+                                    correctCount = correctCount,
+                                    elapsedSeconds = elapsedSeconds,
+                                )
                             },
                             onRequestExit = { isFinished ->
                                 if (isFinished) {
@@ -279,7 +311,7 @@ fun ProgressAndPlayScreen(
                             targetLanguage = targetLanguage,
                             pamAvailable = pamAvailable,
                             audioRecorder = audioRecorder,
-                            speechRecognizer = speechRecognizer,
+                            speechRecognizer = core.speechRecognizer,
                             onMicrophoneActiveChanged = { active -> core.setMicrophoneDucking(active) },
                             onEvaluatePronunciation = { q, audioUri ->
                                 when (
@@ -346,16 +378,11 @@ fun ProgressAndPlayScreen(
                                 questionIndex = nextIndex
                                 answerNonce += 1
                                 if (nextIndex >= currentRound.questions.size) {
-                                    val elapsedSec =
-                                        ((core.currentUtcMs() - roundStartUtcMs) / 1000L).toInt().coerceAtLeast(1)
-                                    completedSummary =
-                                        LearningSessionSummary.fromMinigame(
-                                            gameTitleVi = cleanMinigameTitle(currentRound.kind),
-                                            totalQuestions = currentRound.questions.size,
-                                            correctCount = roundCorrectCount,
-                                            elapsedSeconds = elapsedSec,
-                                            streakDays = learnerState.streakCount,
-                                        )
+                                    completeMinigameRound(
+                                        kind = currentRound.kind,
+                                        totalQuestions = currentRound.questions.size,
+                                        correctCount = roundCorrectCount,
+                                    )
                                 }
                             },
                             onSkip = {
@@ -365,16 +392,11 @@ fun ProgressAndPlayScreen(
                                 questionIndex = nextIndex
                                 roundNotice = "Đã chuyển sang câu tiếp theo."
                                 if (nextIndex >= currentRound.questions.size) {
-                                    val elapsedSec =
-                                        ((core.currentUtcMs() - roundStartUtcMs) / 1000L).toInt().coerceAtLeast(1)
-                                    completedSummary =
-                                        LearningSessionSummary.fromMinigame(
-                                            gameTitleVi = cleanMinigameTitle(currentRound.kind),
-                                            totalQuestions = currentRound.questions.size,
-                                            correctCount = roundCorrectCount,
-                                            elapsedSeconds = elapsedSec,
-                                            streakDays = learnerState.streakCount,
-                                        )
+                                    completeMinigameRound(
+                                        kind = currentRound.kind,
+                                        totalQuestions = currentRound.questions.size,
+                                        correctCount = roundCorrectCount,
+                                    )
                                 }
                             },
                             onRequestExit = {
@@ -564,7 +586,7 @@ private fun MinigameArenaStage(
     targetLanguage: TargetLanguage,
     pamAvailable: Boolean,
     audioRecorder: AndroidAudioRecorder,
-    speechRecognizer: AndroidSpeechRecognizerAdapter,
+    speechRecognizer: SpeechRecognizerPort,
     onMicrophoneActiveChanged: (Boolean) -> Unit,
     onEvaluatePronunciation: suspend (MinigameQuestion, String) -> SayWordEvalOutcome,
     onToggleHint: () -> Unit,
@@ -965,7 +987,7 @@ private fun SayTheWordArena(
     targetLanguage: TargetLanguage,
     pamAvailable: Boolean,
     audioRecorder: AndroidAudioRecorder,
-    speechRecognizer: AndroidSpeechRecognizerAdapter,
+    speechRecognizer: SpeechRecognizerPort,
     onMicrophoneActiveChanged: (Boolean) -> Unit,
     onEvaluatePronunciation: suspend (MinigameQuestion, String) -> SayWordEvalOutcome,
     onSpeakSlow: () -> Unit,
@@ -973,62 +995,96 @@ private fun SayTheWordArena(
     onSkip: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val speechState by speechRecognizer.state.collectAsState()
     var isRecordingAudio by remember(question.targetCardId) { mutableStateOf(false) }
+    var isAsrListening by remember(question.targetCardId) { mutableStateOf(false) }
+    var asrPartialTranscript by remember(question.targetCardId) { mutableStateOf("") }
+    var asrRmsLevel by remember(question.targetCardId) { mutableFloatStateOf(0f) }
     var micLevel by remember(question.targetCardId) { mutableFloatStateOf(0f) }
     var feedbackNotice by remember(question.targetCardId) { mutableStateOf<String?>(null) }
     var feedbackIsError by remember(question.targetCardId) { mutableStateOf(false) }
     var recordingTimerJob by remember(question.targetCardId) { mutableStateOf<Job?>(null) }
-    val isListeningAny = isRecordingAudio || speechState.isListening
-    val liveLevel = if (speechState.isListening) speechState.normalizedRmsLevel else micLevel
+    var asrListenJob by remember(question.targetCardId) { mutableStateOf<Job?>(null) }
+    val isListeningAny = isRecordingAudio || isAsrListening
+    val liveLevel = if (isAsrListening) asrRmsLevel else micLevel
 
     DisposableEffect(audioRecorder, speechRecognizer, question.targetCardId) {
         onDispose {
             recordingTimerJob?.cancel()
             recordingTimerJob = null
+            asrListenJob?.cancel()
+            asrListenJob = null
             onMicrophoneActiveChanged(false)
             audioRecorder.cancelAndRelease()
             speechRecognizer.cancel()
         }
     }
 
-    LaunchedEffect(isListeningAny) {
-        onMicrophoneActiveChanged(isListeningAny)
+    LaunchedEffect(isRecordingAudio) {
+        onMicrophoneActiveChanged(isRecordingAudio)
     }
 
     fun startAsrCheck() {
         val localeTag = WordwayDisplayLabels.speechLocaleTag(targetLanguage)
-        val started =
-            speechRecognizer.startListening(localeTag = localeTag) { result ->
-                val transcript = result.transcript?.trim().orEmpty()
-                if (transcript.isEmpty()) {
-                    feedbackIsError = true
-                    feedbackNotice = "Chưa nghe rõ từ bạn đọc. Hãy chạm micro và đọc rõ '${question.targetTerm}'."
-                } else if (
-                    WordCheckEvaluator.evaluate(question.targetTerm, transcript, targetLanguage).matched
-                ) {
-                    feedbackIsError = false
-                    feedbackNotice = "Chuẩn rồi! Bạn vừa đọc: \"$transcript\""
-                    onAnswer(question, true)
-                } else {
-                    feedbackIsError = true
-                    feedbackNotice =
-                        "Bạn vừa đọc: \"$transcript\", chưa khớp '${question.targetTerm}'. Hãy thử đọc lại!"
+        asrListenJob?.cancel()
+        asrPartialTranscript = ""
+        asrRmsLevel = 0f
+        isAsrListening = true
+        feedbackIsError = false
+        feedbackNotice = "Đang nghe... hãy đọc to '${question.targetTerm}'."
+        asrListenJob =
+            scope.launch {
+                try {
+                    when (
+                        val result =
+                            speechRecognizer.listenOnce(
+                                languageTag = localeTag,
+                                onPartial = { partial -> asrPartialTranscript = partial },
+                                onRmsChanged = { rms -> asrRmsLevel = rms },
+                            )
+                    ) {
+                        is SpeechRecognitionResult.Transcript -> {
+                            val transcript = result.text.trim()
+                            if (transcript.isEmpty()) {
+                                feedbackIsError = true
+                                feedbackNotice =
+                                    "Chưa nghe rõ từ bạn đọc. Hãy chạm micro và đọc rõ '${question.targetTerm}'."
+                            } else if (
+                                WordCheckEvaluator.evaluate(question.targetTerm, transcript, targetLanguage).matched
+                            ) {
+                                feedbackIsError = false
+                                feedbackNotice = "Chuẩn rồi! Bạn vừa đọc: \"$transcript\""
+                                onAnswer(question, true)
+                            } else {
+                                feedbackIsError = true
+                                feedbackNotice =
+                                    "Bạn vừa đọc: \"$transcript\", chưa khớp '${question.targetTerm}'. Hãy thử đọc lại!"
+                            }
+                        }
+                        is SpeechRecognitionResult.Unavailable -> {
+                            feedbackIsError = true
+                            feedbackNotice =
+                                "Thiết bị chưa có nhận diện giọng nói ngoại tuyến cho ngôn ngữ này. " +
+                                "Hãy bật AI đám mây trong Cài đặt hoặc bỏ qua câu này."
+                        }
+                        is SpeechRecognitionResult.Failed -> {
+                            feedbackIsError = true
+                            feedbackNotice =
+                                result.reason.ifBlank {
+                                    "Chưa nghe rõ từ bạn đọc. Hãy chạm micro và đọc rõ '${question.targetTerm}'."
+                                }
+                        }
+                        SpeechRecognitionResult.Cancelled -> Unit
+                    }
+                } finally {
+                    isAsrListening = false
+                    asrPartialTranscript = ""
+                    asrRmsLevel = 0f
                 }
             }
-        if (!started) {
-            feedbackIsError = true
-            feedbackNotice =
-                "Thiết bị chưa có nhận diện giọng nói ngoại tuyến cho ngôn ngữ này. " +
-                "Hãy bật AI đám mây trong Cài đặt hoặc bỏ qua câu này."
-        } else {
-            feedbackIsError = false
-            feedbackNotice = "Đang nghe... hãy đọc to '${question.targetTerm}'."
-        }
     }
 
     fun startOrFinishSpeech() {
-        if (speechState.isListening) {
+        if (isAsrListening) {
             speechRecognizer.stopListening()
             return
         }
@@ -1180,7 +1236,7 @@ private fun SayTheWordArena(
 
         if (isListeningAny) {
             val liveText =
-                speechState.partialTranscript.takeIf { it.isNotBlank() }
+                asrPartialTranscript.takeIf { it.isNotBlank() }
                     ?: "Đang lắng nghe giọng đọc của bạn..."
             WordwayPillTag(
                 text = liveText,
@@ -1231,9 +1287,12 @@ private fun SayTheWordArena(
                 onClick = {
                     recordingTimerJob?.cancel()
                     recordingTimerJob = null
+                    asrListenJob?.cancel()
+                    asrListenJob = null
                     audioRecorder.cancelAndRelease()
                     speechRecognizer.cancel()
                     isRecordingAudio = false
+                    isAsrListening = false
                     onSkip()
                 },
             )

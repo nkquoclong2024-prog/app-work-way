@@ -317,9 +317,14 @@ class WordwayCore(
                 invalidator = invalidator,
                 onActiveTrackSwitched = { askSessionRef.onActiveTrackSwitched() },
                 onCloudConsentWithdrawn = { askSessionRef.onCloudConsentWithdrawn() },
-                onAudioPreferencesChanged = { soundEffectsEnabled, backgroundMusicEnabled ->
+                onOnboardingTrackReady = { trackId, targetLanguage ->
+                    cardManager.seedStarterCardsIfTrackEmpty(
+                        trackId = trackId,
+                        targetLanguage = targetLanguage,
+                    ) > 0
+                },
+                onAudioPreferencesChanged = { backgroundMusicEnabled ->
                     audioCoordinator.onPreferencesChanged(
-                        soundEffectsEnabled = soundEffectsEnabled,
                         backgroundMusicEnabled = backgroundMusicEnabled,
                     )
                 },

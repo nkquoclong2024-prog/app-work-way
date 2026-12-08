@@ -37,11 +37,10 @@ class LearnerModule internal constructor(
     private val invalidator: SliceInvalidator,
     private val onActiveTrackSwitched: () -> Unit,
     private val onCloudConsentWithdrawn: () -> Unit,
-    private val onAudioPreferencesChanged: (soundEffectsEnabled: Boolean, backgroundMusicEnabled: Boolean) -> Unit = {
-        _,
-        _,
-        ->
+    private val onOnboardingTrackReady: (trackId: String, targetLanguage: TargetLanguage) -> Boolean = { _, _ ->
+        false
     },
+    private val onAudioPreferencesChanged: (backgroundMusicEnabled: Boolean) -> Unit = {},
     private val onTtsPreferencesChanged: (speechRate: Float, autoPlay: Boolean) -> Unit = { _, _ -> },
 ) {
     private var latestDeviceAssessment: DeviceAssessment? = null
@@ -309,11 +308,21 @@ class LearnerModule internal constructor(
             )
         }
 
-        invalidator.invalidate(
-            DomainChange.LEARNER_PROFILE,
-            DomainChange.TRACKS,
-            DomainChange.ACTIVE_TRACK,
-        )
+        val seededStarterCards = onOnboardingTrackReady(resolvedTrackId, targetLanguage)
+        if (seededStarterCards) {
+            invalidator.invalidate(
+                DomainChange.LEARNER_PROFILE,
+                DomainChange.TRACKS,
+                DomainChange.ACTIVE_TRACK,
+                DomainChange.CARDS,
+            )
+        } else {
+            invalidator.invalidate(
+                DomainChange.LEARNER_PROFILE,
+                DomainChange.TRACKS,
+                DomainChange.ACTIVE_TRACK,
+            )
+        }
         if (previousActiveTrackId != resolvedTrackId) {
             onActiveTrackSwitched()
         }
@@ -350,7 +359,7 @@ class LearnerModule internal constructor(
             id = learnerId,
         )
         invalidator.invalidate(DomainChange.LEARNER_PROFILE)
-        onAudioPreferencesChanged(soundEffectsEnabled, backgroundMusicEnabled)
+        onAudioPreferencesChanged(backgroundMusicEnabled)
         return _state.value.learner
     }
 

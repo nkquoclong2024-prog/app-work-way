@@ -74,6 +74,7 @@ fun ReviewScreen(
     onOpenCamera: () -> Unit = {},
     onOpenCreateCard: () -> Unit = {},
     onOpenPlay: () -> Unit = {},
+    onCelebrationChanged: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val view = LocalView.current
@@ -85,7 +86,6 @@ fun ReviewScreen(
     var passedInSession by remember { mutableIntStateOf(0) }
     var consecutiveCorrectStreak by remember { mutableIntStateOf(0) }
     var completedSummary by remember { mutableStateOf<LearningSessionSummary?>(null) }
-    var showCompletionCelebration by remember { mutableStateOf(false) }
     var revealed by remember { mutableStateOf(false) }
     var showOfflineWordCheck by remember { mutableStateOf(false) }
     var activePhotoCue by remember { mutableStateOf<CardPhoto?>(null) }
@@ -103,6 +103,7 @@ fun ReviewScreen(
             recordingTimerJob = null
             core.setMicrophoneDucking(false)
             audioRecorder.cancelAndRelease()
+            onCelebrationChanged(false)
         }
     }
 
@@ -227,6 +228,11 @@ fun ReviewScreen(
         }
     val currentCard = queue.firstOrNull()
     val totalInSession = (reviewedInSession + queue.size).coerceAtLeast(1)
+    val isCelebrating = currentCard == null && completedSummary != null
+
+    LaunchedEffect(isCelebrating) {
+        onCelebrationChanged(isCelebrating)
+    }
 
     LaunchedEffect(currentCard?.id) {
         if (currentCard != null && sessionStartUtcMs == 0L) {
@@ -246,7 +252,6 @@ fun ReviewScreen(
                     elapsedSeconds = elapsedSec,
                     streakDays = learnerState.streakCount,
                 )
-            showCompletionCelebration = true
         }
         recordingTimerJob?.cancel()
         recordingTimerJob = null
@@ -285,13 +290,19 @@ fun ReviewScreen(
 
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
         val activeSummary = completedSummary
-        if (currentCard == null && showCompletionCelebration && activeSummary != null) {
+        if (currentCard == null && activeSummary != null) {
             CompletionCelebrationScreen(
                 summary = activeSummary,
                 hapticsEnabled = hapticsEnabled,
                 onPlayFanfare = { core.playSoundEffect(SoundCue.LESSON_FANFARE) },
-                onContinue = { showCompletionCelebration = false },
-                modifier = Modifier.fillMaxSize().padding(bottom = 96.dp),
+                onContinue = {
+                    completedSummary = null
+                    reviewedInSession = 0
+                    passedInSession = 0
+                    consecutiveCorrectStreak = 0
+                    sessionStartUtcMs = 0L
+                },
+                modifier = Modifier.fillMaxSize(),
             )
         } else if (currentCard == null) {
             LazyColumn(

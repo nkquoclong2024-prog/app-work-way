@@ -67,9 +67,11 @@ struct WordwayCompletionCelebrationView: View {
                             )
                             CelebrationStatCard(
                                 title: "Thời gian",
-                                value: IosSessionTimeFormatter.formatElapsedSeconds(Int(summary.elapsedSeconds)),
+                                value: WordwayDisplayLabels.shared.formatSessionDuration(
+                                    elapsedSeconds: summary.elapsedSeconds
+                                ),
                                 capColor: WordwayColors.accentBlueInk,
-                                lipColor: Color(hex: 0x15457B),
+                                lipColor: WordwayColors.accentBlueLip,
                                 valueColor: WordwayColors.accentBlueInk,
                                 capInkColor: WordwayColors.inkOnDark
                             )

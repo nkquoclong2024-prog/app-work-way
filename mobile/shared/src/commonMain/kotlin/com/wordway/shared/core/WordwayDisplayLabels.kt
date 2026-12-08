@@ -3,6 +3,7 @@ package com.wordway.shared.core
 import com.wordway.shared.contracts.PartOfSpeech
 import com.wordway.shared.core.moments.DirectMomentTtl
 import com.wordway.shared.core.packs.DeviceLimitation
+import com.wordway.shared.core.packs.ModelPackCatalog
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -74,6 +75,29 @@ object WordwayDisplayLabels {
             ModelPackTier.TARGET_LANGUAGE -> "Gói ngôn ngữ"
             ModelPackTier.PRONUNCIATION_PAM -> "Gói chấm phát âm"
         }
+
+    fun offlinePackFriendlyTitleVi(packId: String): String =
+        when (packId) {
+            ModelPackCatalog.CORE_OFFLINE_PACK_ID -> "Gói AI Tiêu chuẩn · Nhanh & Gọn"
+            ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID -> "Gói AI Cao cấp · Chi tiết cao"
+            else -> "Gói AI ngoại tuyến"
+        }
+
+    fun offlinePackFriendlySubtitleVi(packId: String): String =
+        when (packId) {
+            ModelPackCatalog.CORE_OFFLINE_PACK_ID ->
+                "Phản hồi nhanh, hỗ trợ ảnh, giọng nói và chữ ngay trên máy"
+            ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID ->
+                "Giải thích sâu sắc hơn, phù hợp thiết bị từ 8 GB RAM"
+            else -> "Hỗ trợ học ngoại tuyến riêng tư ngay trên thiết bị"
+        }
+
+    fun formatSessionDuration(elapsedSeconds: Int): String {
+        val safe = elapsedSeconds.coerceAtLeast(0)
+        val minutes = safe / 60
+        val seconds = safe % 60
+        return "$minutes:${seconds.toString().padStart(2, '0')}"
+    }
 
     fun deviceLimitationVi(limitation: DeviceLimitation): String =
         when (limitation) {

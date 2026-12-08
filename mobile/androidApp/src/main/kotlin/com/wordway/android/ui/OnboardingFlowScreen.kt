@@ -58,7 +58,6 @@ import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
-import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPacksUiState
 import com.wordway.shared.core.packs.PackDownloadOutcome
 import com.wordway.shared.core.packs.PackStage
@@ -170,36 +169,6 @@ object OnboardingFlowReducer {
         return outcome
     }
 }
-
-internal fun friendlyOfflinePackDisplayName(
-    packId: String,
-    fallbackName: String,
-): String =
-    when (packId) {
-        ModelPackCatalog.CORE_OFFLINE_PACK_ID -> "Gói Chuẩn · Nhanh & Gọn"
-        ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID -> "Gói Chuyên sâu · Chi tiết cao"
-        else -> fallbackName
-    }
-
-internal fun friendlyOfflinePackSubtitle(
-    packId: String,
-    sizeLabel: String,
-    fallbackTierVi: String,
-): String =
-    when (packId) {
-        ModelPackCatalog.CORE_OFFLINE_PACK_ID ->
-            "$sizeLabel · Phản hồi nhanh, hỗ trợ ảnh, giọng nói và chữ"
-        ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID ->
-            "$sizeLabel · Giải thích sâu sắc hơn, phù hợp máy từ 8 GB RAM"
-        else -> "$sizeLabel · $fallbackTierVi"
-    }
-
-internal fun personaFriendlyTitleVi(persona: Persona): String =
-    when (persona) {
-        Persona.BUDDY -> "Bạn học"
-        Persona.COACH -> "Huấn luyện viên"
-        Persona.TRAVELER -> "Du lịch"
-    }
 
 @Composable
 fun OnboardingFlowScreen(
@@ -690,7 +659,7 @@ private fun OnboardingLevelAndPersonaStep(
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 WordwayText(
-                    text = personaFriendlyTitleVi(persona),
+                    text = persona.displayNameVi,
                     style = WordwayDesign.typography.titleSmall,
                     color = WordwayColors.InkPrimary,
                 )
@@ -959,13 +928,8 @@ private fun OnboardingAiSetupStep(
         if (recommendedItem != null) {
             val desc = recommendedItem.descriptor
             val sizeLabel = WordwayDisplayLabels.formatBytesVi(desc.sizeBytes)
-            val title = friendlyOfflinePackDisplayName(desc.id, desc.displayName)
-            val subtitle =
-                friendlyOfflinePackSubtitle(
-                    packId = desc.id,
-                    sizeLabel = sizeLabel,
-                    fallbackTierVi = WordwayDisplayLabels.modelPackTierVi(desc.tier),
-                )
+            val title = WordwayDisplayLabels.offlinePackFriendlyTitleVi(desc.id)
+            val subtitle = "$sizeLabel · ${WordwayDisplayLabels.offlinePackFriendlySubtitleVi(desc.id)}"
 
             Column(
                 modifier =
@@ -983,7 +947,7 @@ private fun OnboardingAiSetupStep(
                 )
                 WordwayText(
                     text = subtitle,
-                    style = WordwayDesign.typography.bodySmall,
+                    style = WordwayDesign.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.InkSecondary,
                 )
                 when (val stage = recommendedItem.stage) {

@@ -35,16 +35,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.WordwayAndroidHaptics
 import com.wordway.shared.core.LearningSessionSummary
+import com.wordway.shared.core.WordwayDisplayLabels
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
-
-internal fun formatCelebrationDurationMmSs(elapsedSeconds: Int): String {
-    val safe = elapsedSeconds.coerceAtLeast(0)
-    val minutes = safe / 60
-    val seconds = safe % 60
-    return "$minutes:${seconds.toString().padStart(2, '0')}"
-}
 
 /**
  * Duolingo-inspired completion celebration stage (docs/design/references/duolingo/language-lesson/16.png):
@@ -122,7 +116,7 @@ fun CompletionCelebrationScreen(
 
                 WordwayText(
                     text = summary.subtitleVi,
-                    style = WordwayDesign.typography.bodyMedium,
+                    style = WordwayDesign.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.InkSecondary,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 8.dp),
@@ -135,6 +129,7 @@ fun CompletionCelebrationScreen(
                         background = WordwayColors.SunGoldSoft,
                         contentColor = WordwayColors.InkWarmBrown,
                         borderColor = WordwayColors.SunGold,
+                        tabularNums = true,
                     )
                 }
 
@@ -156,7 +151,7 @@ fun CompletionCelebrationScreen(
                     )
                     CelebrationStatCard(
                         capLabel = "Thời gian",
-                        valueText = formatCelebrationDurationMmSs(summary.elapsedSeconds),
+                        valueText = WordwayDisplayLabels.formatSessionDuration(summary.elapsedSeconds),
                         capColor = WordwayColors.AccentBlueInk,
                         capInk = WordwayColors.InkOnDark,
                         valueInk = WordwayColors.AccentBlueInk,

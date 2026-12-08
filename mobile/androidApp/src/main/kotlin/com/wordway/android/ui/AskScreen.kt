@@ -377,6 +377,7 @@ fun AskScreen(
         core.speechRecognizer.cancel()
         core.setMicrophoneDucking(false)
         audioRecorder.cancelAndRelease()
+        flowCoordinator.clearEphemeralLiveAnchor()
         isAsrListening = false
         liveAsrPartial = ""
         liveAsrRms = 0f
@@ -801,7 +802,7 @@ fun AskScreen(
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         WordwayText(
-                            text = personaFriendlyTitleVi(option),
+                            text = option.displayNameVi,
                             style = WordwayDesign.typography.titleSmall,
                             color = WordwayColors.InkPrimary,
                         )
@@ -1008,7 +1009,7 @@ private fun PointAndSpeakTopBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 WordwayText(
-                    text = personaFriendlyTitleVi(learnerState.learner.persona),
+                    text = learnerState.learner.persona.displayNameVi,
                     style = WordwayDesign.typography.labelChip,
                     color = WordwayColors.InkOnDark,
                 )
@@ -1716,7 +1717,7 @@ private fun PointAndSpeakResultOverlay(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             WordwayPillTag(
-                                text = personaFriendlyTitleVi(persona),
+                                text = persona.displayNameVi,
                                 background = WordwayColors.HeroPeachBg,
                                 contentColor = WordwayColors.ActionOrangeInk,
                             )

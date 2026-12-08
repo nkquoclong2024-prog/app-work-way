@@ -40,6 +40,7 @@ struct AskTabView: View {
     @State private var isEditingFollowUpText: Bool = false
     @State private var followUpDraft: String = ""
     @State private var saveCelebrationNonce: Int = 0
+    @State private var hasEphemeralLiveVoiceAnchor: Bool = false
 
     private var askState: AskSessionState { store.askState }
     private var showResultOverlay: Bool { askState.showResultOverlay }
@@ -120,20 +121,31 @@ struct AskTabView: View {
             return
         }
         let rawUri = capturedPhotoUri ?? anchoredPhotoUri
+        hasEphemeralLiveVoiceAnchor = false
         if let rawUri {
             store.selectedPhotoUri = rawUri
             useLiveViewfinder = false
-            let batterySaver = store.learnerState.learner.batterySaver
-            Task {
-                let cropped = await Self.cropObjectPhotoOffMain(from: rawUri, batterySaver: batterySaver)
-                await MainActor.run {
-                    store.core.ask.askPhoto(
-                        questionText: effectiveQuestion,
-                        audioUri: audioUri,
-                        rawPhotoUri: rawUri,
-                        croppedPhotoUri: cropped,
-                        includePhoto: includePhoto
-                    )
+            if rawUri == askState.rawPhotoUri {
+                store.core.ask.askPhoto(
+                    questionText: effectiveQuestion,
+                    audioUri: audioUri,
+                    rawPhotoUri: nil,
+                    croppedPhotoUri: nil,
+                    includePhoto: includePhoto
+                )
+            } else {
+                let batterySaver = store.learnerState.learner.batterySaver
+                Task {
+                    let cropped = await Self.cropObjectPhotoOffMain(from: rawUri, batterySaver: batterySaver)
+                    await MainActor.run {
+                        store.core.ask.askPhoto(
+                            questionText: effectiveQuestion,
+                            audioUri: audioUri,
+                            rawPhotoUri: rawUri,
+                            croppedPhotoUri: cropped,
+                            includePhoto: includePhoto
+                        )
+                    }
                 }
             }
         } else {
@@ -236,26 +248,34 @@ struct AskTabView: View {
                         liveRmsLevel = 0
                         switch onEnum(of: result) {
                         case .transcript(let transcript):
-                            submitPointAndSpeakAsk(
-                                question: transcript.text,
-                                capturedPhotoUri: frameUri,
-                                audioUri: nil,
-                                keepCurrentFrame: isFollowUp
-                            )
+                            let spoken = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !spoken.isEmpty {
+                                submitPointAndSpeakAsk(
+                                    question: spoken,
+                                    capturedPhotoUri: frameUri,
+                                    audioUri: nil,
+                                    keepCurrentFrame: isFollowUp
+                                )
+                            } else {
+                                clearEphemeralLiveVoiceAnchorIfNeeded()
+                                store.core.ask.setStatusNotice(
+                                    messageVi: "Chưa nghe rõ câu hỏi. Hãy thử nói lại hoặc chuyển sang Nhập."
+                                )
+                            }
                         case .cancelled:
-                            break
+                            clearEphemeralLiveVoiceAnchorIfNeeded()
                         case .unavailable:
                             startAudioFallbackCapture(frameUri: frameUri, isFollowUp: isFollowUp)
                         case .failed(let failed):
                             if failed.shouldFallbackToAudio {
                                 startAudioFallbackCapture(frameUri: frameUri, isFollowUp: isFollowUp)
                             } else {
-                                submitPointAndSpeakAsk(
-                                    question: nil,
-                                    capturedPhotoUri: frameUri,
-                                    audioUri: nil,
-                                    keepCurrentFrame: isFollowUp
-                                )
+                                clearEphemeralLiveVoiceAnchorIfNeeded()
+                                let trimmedReason = failed.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let notice = trimmedReason.isEmpty
+                                    ? "Chưa nghe rõ câu hỏi. Hãy thử nói lại nhé."
+                                    : trimmedReason
+                                store.core.ask.setStatusNotice(messageVi: notice)
                             }
                         }
                     }
@@ -284,17 +304,27 @@ struct AskTabView: View {
             // Capture and anchor live camera frame BEFORE opening ASR so moving phone won't blur.
             captureFrameIfLive { capturedUri in
                 if let capturedUri {
-                    store.core.ask.attachCapturedPhoto(
-                        rawPhotoUri: capturedUri,
-                        croppedPhotoUri: nil,
-                        tapNormalizedX: 0.5,
-                        tapNormalizedY: 0.5,
-                        triggerCutout: true
-                    )
+                    hasEphemeralLiveVoiceAnchor = true
+                    let batterySaver = store.learnerState.learner.batterySaver
+                    Task {
+                        let cropped = await Self.cropObjectPhotoOffMain(from: capturedUri, batterySaver: batterySaver)
+                        await MainActor.run {
+                            store.core.ask.attachCapturedPhoto(
+                                rawPhotoUri: capturedUri,
+                                croppedPhotoUri: cropped,
+                                tapNormalizedX: 0.5,
+                                tapNormalizedY: 0.5,
+                                triggerCutout: true
+                            )
+                            startKmpSpeechCapture(capturedUri)
+                        }
+                    }
+                } else {
+                    startKmpSpeechCapture(nil)
                 }
-                startKmpSpeechCapture(capturedUri)
             }
         } else {
+            hasEphemeralLiveVoiceAnchor = false
             startKmpSpeechCapture(anchoredPhotoUri)
         }
     }
@@ -399,6 +429,16 @@ struct AskTabView: View {
         )
     }
 
+    private func clearEphemeralLiveVoiceAnchorIfNeeded() {
+        guard hasEphemeralLiveVoiceAnchor else { return }
+        hasEphemeralLiveVoiceAnchor = false
+        store.clearAttachedPhoto()
+        useLiveViewfinder = true
+        if cameraController.availability == .liveReady {
+            cameraController.startSession()
+        }
+    }
+
     private func stopAllVoiceActivity() {
         voiceListenTask?.cancel()
         voiceListenTask = nil
@@ -412,6 +452,7 @@ struct AskTabView: View {
         store.core.speechRecognizer.cancel()
         speechRecognizer.cancel()
         audioRecorder.cancelAndRelease()
+        clearEphemeralLiveVoiceAnchorIfNeeded()
     }
 
     private func resetToLiveCamera() {
@@ -419,6 +460,7 @@ struct AskTabView: View {
         WordwayHaptics.selection(enabled: hapticsEnabled)
         flashTask?.cancel()
         flashTask = nil
+        hasEphemeralLiveVoiceAnchor = false
         stopAllVoiceActivity()
         isEditingFollowUpText = false
         followUpDraft = ""
@@ -611,6 +653,7 @@ struct AskTabView: View {
                 await MainActor.run {
                     if let saved = savedResult {
                         let plan = IosCameraCapturePlanner.planGallerySelection()
+                        hasEphemeralLiveVoiceAnchor = false
                         _ = store.core.ask.endScenario()
                         useLiveViewfinder = !plan.shouldSwitchToStaticBackdrop
                         includePhotoInText = true
@@ -628,8 +671,8 @@ struct AskTabView: View {
                             store.core.ask.askPhoto(
                                 questionText: nil,
                                 audioUri: nil,
-                                rawPhotoUri: saved.rawUri,
-                                croppedPhotoUri: saved.croppedUri,
+                                rawPhotoUri: nil,
+                                croppedPhotoUri: nil,
                                 includePhoto: true
                             )
                         }
@@ -1723,19 +1766,11 @@ struct AskTabView: View {
                 compact: true,
                 enabled: !isSaved
             ) {
-                let outcome = store.core.ask.saveCandidate(
+                _ = store.core.ask.saveCandidate(
                     candidate: candidate,
                     resolution: DuplicateResolutionPromptOnSenseMismatch.shared,
                     photoUriOverride: displayPhotoUri
                 )
-                switch onEnum(of: outcome) {
-                case .created, .merged:
-                    saveCelebrationNonce += 1
-                    store.playSoundEffect(.cardSaved)
-                    WordwayHaptics.success(enabled: hapticsEnabled)
-                case .duplicateNeedsResolution, .failed:
-                    break
-                }
             }
         }
     }
@@ -1928,14 +1963,16 @@ struct AskTabView: View {
                     return "Tải gói AI ngoại tuyến (~\(sizeLabel))"
                 }()
 
+                let friendlyPackTitle = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: banner.packId)
                 onboardingCardContainer {
                     WordwayMascotView(pose: .camera, height: 78, animated: false, showShadow: false)
                     Text("Tải gói AI để học ngoại tuyến")
                         .font(WordwayFonts.titleMedium)
                         .foregroundColor(WordwayColors.inkPrimary)
                         .multilineTextAlignment(.center)
-                    Text("Tải \(banner.displayName) (~\(sizeLabel) qua Wi-Fi) một lần để chỉ camera hỏi từ mọi lúc không cần mạng.")
+                    Text("Tải \(friendlyPackTitle) (~\(sizeLabel) qua Wi-Fi) một lần để chỉ camera hỏi từ mọi lúc không cần mạng.")
                         .font(WordwayFonts.bodySmall)
+                        .monospacedDigit()
                         .foregroundColor(WordwayColors.inkSecondary)
                         .multilineTextAlignment(.center)
 
@@ -1978,13 +2015,14 @@ struct AskTabView: View {
                 let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: banner.totalBytes)
                 let speedLabel = WordwayDisplayLabels.shared.formatTransferSpeedVi(bytesPerSecond: banner.speedBytesPerSec)
 
+                let friendlyPackTitle = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: banner.packId)
                 onboardingCardContainer {
                     WordwayMascotView(pose: .camera, height: 78, animated: false, showShadow: false)
                     Text("Đang tải gói AI ngoại tuyến")
                         .font(WordwayFonts.titleMedium)
                         .foregroundColor(WordwayColors.inkPrimary)
                         .multilineTextAlignment(.center)
-                    Text(banner.displayName)
+                    Text(friendlyPackTitle)
                         .font(WordwayFonts.bodySmall)
                         .foregroundColor(WordwayColors.inkSecondary)
                         .multilineTextAlignment(.center)
@@ -2011,13 +2049,14 @@ struct AskTabView: View {
                 }
             case .verifying(let banner):
                 let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: banner.totalBytes)
+                let friendlyPackTitle = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: banner.packId)
                 onboardingCardContainer {
                     WordwayMascotView(pose: .camera, height: 78, animated: false, showShadow: false)
                     Text("Đang xác minh gói AI")
                         .font(WordwayFonts.titleMedium)
                         .foregroundColor(WordwayColors.inkPrimary)
                         .multilineTextAlignment(.center)
-                    Text(banner.displayName)
+                    Text(friendlyPackTitle)
                         .font(WordwayFonts.bodySmall)
                         .foregroundColor(WordwayColors.inkSecondary)
                         .multilineTextAlignment(.center)

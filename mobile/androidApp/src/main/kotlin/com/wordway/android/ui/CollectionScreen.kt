@@ -30,10 +30,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.wordway.android.platform.WordwayAndroidHaptics
 import com.wordway.shared.contracts.Mastery
 import com.wordway.shared.core.CardDeleteOutcome
 import com.wordway.shared.core.CardSaveOutcome
@@ -45,6 +47,7 @@ import com.wordway.shared.core.cards.CardCompleteness
 import com.wordway.shared.core.cards.CollectionFilter
 import com.wordway.shared.core.cards.ManualCardInput
 import com.wordway.shared.core.cards.SaveCardOutcome
+import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -62,8 +65,10 @@ fun CollectionScreen(
     onOpenCamera: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
+    val hapticsEnabled = learnerState.learner.hapticsEnabled
     var searchQuery by remember { mutableStateOf("") }
     var selectedMastery by remember { mutableStateOf<Mastery?>(null) }
     var onlyIncomplete by remember { mutableStateOf(false) }
@@ -417,15 +422,24 @@ fun CollectionScreen(
                                     )
                             ) {
                                 is CardSaveOutcome.Saved -> {
-                                    statusNotice =
-                                        when (res.outcome) {
-                                            is SaveCardOutcome.DuplicateMatch ->
+                                    when (res.outcome) {
+                                        is SaveCardOutcome.DuplicateMatch -> {
+                                            statusNotice =
                                                 "Từ '$cleanTerm' đã có trong Bộ thẻ với nghĩa khác."
-                                            is SaveCardOutcome.AutoMerged,
-                                            is SaveCardOutcome.MergedIntoExisting,
-                                            -> "Đã cập nhật thẻ '$cleanTerm'."
-                                            is SaveCardOutcome.Created -> "Đã thêm thẻ '$cleanTerm'."
                                         }
+                                        is SaveCardOutcome.AutoMerged,
+                                        is SaveCardOutcome.MergedIntoExisting,
+                                        -> {
+                                            statusNotice = "Đã cập nhật thẻ '$cleanTerm'."
+                                            core.playSoundEffect(SoundCue.CARD_SAVED)
+                                            WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
+                                        }
+                                        is SaveCardOutcome.Created -> {
+                                            statusNotice = "Đã thêm thẻ '$cleanTerm'."
+                                            core.playSoundEffect(SoundCue.CARD_SAVED)
+                                            WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
+                                        }
+                                    }
                                     showManualDialog = false
                                 }
                                 is CardSaveOutcome.Failed -> {

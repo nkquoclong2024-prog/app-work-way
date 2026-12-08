@@ -7,7 +7,6 @@ import android.media.SoundPool
 import com.wordway.android.R
 import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.SoundEffectsPort
-import java.util.concurrent.ConcurrentHashMap
 
 internal object AndroidSoundCueResources {
     val BGM_LOOP_RAW_RES_ID: Int = R.raw.ww_upbeat_bgm_loop
@@ -26,9 +25,11 @@ internal object AndroidSoundCueResources {
 }
 
 internal interface AndroidAudioBackend {
+    fun setOnSoundLoadCompleteListener(listener: (soundId: Int, status: Int) -> Unit)
+
     fun loadSound(rawResId: Int): Int
 
-    fun playSound(
+    fun playLoadedSound(
         soundId: Int,
         volume: Float,
     )
@@ -53,11 +54,16 @@ private class AndroidPlatformAudioBackend(
     private val context: Context,
 ) : AndroidAudioBackend {
     private val lock = Any()
-    private val loadedSoundIds = ConcurrentHashMap.newKeySet<Int>()
-    private val pendingPlayVolumes = ConcurrentHashMap<Int, Float>()
     private var soundPool: SoundPool? = null
     private var bgmPlayer: MediaPlayer? = null
     private var released: Boolean = false
+
+    @Volatile
+    private var onSoundLoadComplete: ((soundId: Int, status: Int) -> Unit)? = null
+
+    override fun setOnSoundLoadCompleteListener(listener: (soundId: Int, status: Int) -> Unit) {
+        onSoundLoadComplete = listener
+    }
 
     private fun ensureSoundPoolLocked(): SoundPool? {
         if (released) return null
@@ -76,18 +82,8 @@ private class AndroidPlatformAudioBackend(
                     .setAudioAttributes(attrs)
                     .build()
                     .also { pool ->
-                        pool.setOnLoadCompleteListener { sp, sampleId, status ->
-                            if (status == 0) {
-                                loadedSoundIds.add(sampleId)
-                                val queuedVolume = pendingPlayVolumes.remove(sampleId)
-                                if (queuedVolume != null) {
-                                    runCatching {
-                                        sp.play(sampleId, queuedVolume, queuedVolume, 1, 0, 1f)
-                                    }
-                                }
-                            } else {
-                                pendingPlayVolumes.remove(sampleId)
-                            }
+                        pool.setOnLoadCompleteListener { _, sampleId, status ->
+                            onSoundLoadComplete?.invoke(sampleId, status)
                         }
                     }
             }.getOrNull()
@@ -101,7 +97,7 @@ private class AndroidPlatformAudioBackend(
             runCatching { pool.load(context, rawResId, 1) }.getOrDefault(INVALID_SOUND_ID)
         }
 
-    override fun playSound(
+    override fun playLoadedSound(
         soundId: Int,
         volume: Float,
     ) {
@@ -109,11 +105,7 @@ private class AndroidPlatformAudioBackend(
         val clamped = volume.coerceIn(0f, 1f)
         synchronized(lock) {
             val pool = soundPool ?: return
-            if (soundId in loadedSoundIds) {
-                runCatching { pool.play(soundId, clamped, clamped, 1, 0, 1f) }
-            } else {
-                pendingPlayVolumes[soundId] = clamped
-            }
+            runCatching { pool.play(soundId, clamped, clamped, 1, 0, 1f) }
         }
     }
 
@@ -197,8 +189,6 @@ private class AndroidPlatformAudioBackend(
             stopBgm()
             val pool = soundPool
             soundPool = null
-            loadedSoundIds.clear()
-            pendingPlayVolumes.clear()
             if (pool != null) {
                 runCatching { pool.release() }
             }
@@ -214,34 +204,96 @@ private class AndroidPlatformAudioBackend(
 /**
  * Native Android [SoundEffectsPort] backed by low-latency `SoundPool` for 8 musical SFX cues
  * and looping `MediaPlayer` for soft optional background music with automatic ducking (ADR-0010).
+ *
+ * Guards `soundIdByCue`, `loadedSoundIds`, and `pendingPlayVolumes` under a single [stateLock]
+ * shared between [playEffect] and the `SoundPool.OnLoadCompleteListener` callback so fast cold
+ * loads never drop the first cue and failed loads are never permanently cached.
  */
 class AndroidSoundEffectsAdapter internal constructor(
     private val backend: AndroidAudioBackend,
 ) : SoundEffectsPort {
     constructor(context: Context) : this(AndroidPlatformAudioBackend(context.applicationContext))
 
-    private val lock = Any()
+    private val stateLock = Any()
     private val soundIdByCue = HashMap<SoundCue, Int>(SoundCue.entries.size)
+    private val loadedSoundIds = HashSet<Int>(SoundCue.entries.size)
+    private val pendingPlayVolumes = HashMap<Int, Float>(SoundCue.entries.size)
+    private val syncFailedSoundIds = HashSet<Int>()
     private var bgmRequested: Boolean = false
     private var bgmDucked: Boolean = false
     private var bgmStarted: Boolean = false
     private var stopped: Boolean = false
 
+    init {
+        backend.setOnSoundLoadCompleteListener(::handleSoundLoadComplete)
+    }
+
     override fun playEffect(cue: SoundCue) {
-        val soundId =
-            synchronized(lock) {
+        val immediateSoundId: Int? =
+            synchronized(stateLock) {
                 if (stopped) return
-                soundIdByCue.getOrPut(cue) {
-                    backend.loadSound(AndroidSoundCueResources.rawResId(cue))
+                val cachedId = soundIdByCue[cue]
+                if (cachedId != null && cachedId > 0) {
+                    if (cachedId in loadedSoundIds) {
+                        cachedId
+                    } else {
+                        pendingPlayVolumes[cachedId] = DEFAULT_SFX_VOLUME
+                        null
+                    }
+                } else {
+                    val loadedId = backend.loadSound(AndroidSoundCueResources.rawResId(cue))
+                    if (loadedId <= 0) {
+                        // Do not cache soundId == 0 so subsequent calls can retry loading.
+                        return
+                    }
+                    if (syncFailedSoundIds.remove(loadedId)) {
+                        // Load failed synchronously during loadSound(); allow future retries.
+                        return
+                    }
+                    soundIdByCue[cue] = loadedId
+                    if (loadedId in loadedSoundIds) {
+                        // Handles synchronous onLoadComplete firing during loadSound().
+                        pendingPlayVolumes.remove(loadedId)
+                        loadedId
+                    } else {
+                        pendingPlayVolumes[loadedId] = DEFAULT_SFX_VOLUME
+                        null
+                    }
                 }
             }
-        if (soundId > 0) {
-            backend.playSound(soundId = soundId, volume = DEFAULT_SFX_VOLUME)
+        if (immediateSoundId != null) {
+            backend.playLoadedSound(soundId = immediateSoundId, volume = DEFAULT_SFX_VOLUME)
+        }
+    }
+
+    private fun handleSoundLoadComplete(
+        soundId: Int,
+        status: Int,
+    ) {
+        val queuedVolume: Float? =
+            synchronized(stateLock) {
+                if (stopped || soundId <= 0) return
+                if (status == 0) {
+                    syncFailedSoundIds.remove(soundId)
+                    loadedSoundIds.add(soundId)
+                    pendingPlayVolumes.remove(soundId)
+                } else {
+                    loadedSoundIds.remove(soundId)
+                    pendingPlayVolumes.remove(soundId)
+                    val removed = soundIdByCue.entries.removeAll { it.value == soundId }
+                    if (!removed) {
+                        syncFailedSoundIds.add(soundId)
+                    }
+                    null
+                }
+            }
+        if (queuedVolume != null) {
+            backend.playLoadedSound(soundId = soundId, volume = queuedVolume)
         }
     }
 
     override fun setBackgroundMusicPlaying(playing: Boolean) {
-        synchronized(lock) {
+        synchronized(stateLock) {
             if (stopped) return
             bgmRequested = playing
             if (playing) {
@@ -267,7 +319,7 @@ class AndroidSoundEffectsAdapter internal constructor(
     }
 
     override fun duckBackgroundMusic(ducked: Boolean) {
-        synchronized(lock) {
+        synchronized(stateLock) {
             if (stopped) return
             bgmDucked = ducked
             if (ducked) {
@@ -293,13 +345,16 @@ class AndroidSoundEffectsAdapter internal constructor(
     }
 
     override fun stopAll() {
-        synchronized(lock) {
+        synchronized(stateLock) {
             if (stopped) return
             stopped = true
             bgmRequested = false
             bgmDucked = false
             bgmStarted = false
             soundIdByCue.clear()
+            loadedSoundIds.clear()
+            pendingPlayVolumes.clear()
+            syncFailedSoundIds.clear()
             backend.release()
         }
     }

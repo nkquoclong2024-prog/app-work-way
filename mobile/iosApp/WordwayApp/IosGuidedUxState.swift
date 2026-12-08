@@ -1,11 +1,10 @@
 import Foundation
 
 /// Pure Foundation state and sequencing core for iOS guided onboarding,
-/// 3-style camera capture planning (`AskInputStyle`), audio/BGM ducking,
-/// and bundled sound resource mapping (ADR-0010).
+/// 3-style camera capture planning (`AskInputStyle`), and bundled sound resource mapping (ADR-0010).
 ///
 /// Kept strictly free of UIKit, SwiftUI, and WordwayShared imports so macOS CI
-/// can run `swiftc -typecheck` (Swift 5.9 and Swift 6) plus standalone runtime assertions.
+/// can run `swiftc -typecheck` plus standalone runtime assertions in `scripts/verify-ios-guided-ux.swift`.
 
 enum IosOnboardingStep: Int, CaseIterable, Equatable, Sendable {
     case welcome = 0
@@ -32,47 +31,112 @@ enum IosOnboardingStep: Int, CaseIterable, Equatable, Sendable {
     }
 }
 
+enum IosOnboardingLanguage: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case en
+    case ja
+    case ko
+    case zh
+    case fr
+
+    var id: String { rawValue }
+
+    var badgeText: String { rawValue.uppercased() }
+
+    var titleVi: String {
+        switch self {
+        case .en: return "Tiếng Anh"
+        case .ja: return "Tiếng Nhật"
+        case .ko: return "Tiếng Hàn"
+        case .zh: return "Tiếng Trung"
+        case .fr: return "Tiếng Pháp"
+        }
+    }
+
+    var subtitleVi: String {
+        switch self {
+        case .en: return "Giao tiếp hằng ngày, công việc và du lịch"
+        case .ja: return "Từ vựng đời sống kèm phiên âm dễ đọc"
+        case .ko: return "Giao tiếp tự nhiên, ẩm thực và văn hóa"
+        case .zh: return "Học qua đồ vật thực tế kèm Pinyin"
+        case .fr: return "Giao tiếp thanh lịch và du lịch"
+        }
+    }
+}
+
+enum IosOnboardingLevel: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case a1 = "A1"
+    case a2 = "A2"
+    case b1 = "B1"
+    case b2 = "B2"
+    case c1 = "C1"
+
+    var id: String { rawValue }
+
+    var signalBars: Int {
+        switch self {
+        case .a1: return 1
+        case .a2: return 2
+        case .b1: return 3
+        case .b2: return 4
+        case .c1: return 5
+        }
+    }
+
+    var titleVi: String {
+        switch self {
+        case .a1: return "A1 · Mới bắt đầu"
+        case .a2: return "A2 · Cơ bản"
+        case .b1: return "B1 · Trung cấp"
+        case .b2: return "B2 · Khá vững"
+        case .c1: return "C1 · Thành thạo"
+        }
+    }
+
+    var subtitleVi: String {
+        switch self {
+        case .a1: return "Từ vựng quen thuộc và câu ngắn dễ nhớ"
+        case .a2: return "Giao tiếp tình huống đời sống hằng ngày"
+        case .b1: return "Mở rộng diễn đạt tự nhiên và ví dụ thực tế"
+        case .b2: return "Phân biệt sắc thái từ và cách nói bản xứ"
+        case .c1: return "Ngữ cảnh chuyên sâu và cụm từ tinh tế"
+        }
+    }
+}
+
+enum IosOnboardingPersona: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case buddy = "BUDDY"
+    case coach = "COACH"
+    case traveler = "TRAVELER"
+
+    var id: String { rawValue }
+}
+
 struct IosOnboardingDraft: Equatable, Sendable {
     static let validDailyGoalMinutes: [Int] = [5, 10, 15, 20]
-    static let supportedTargetLanguages: [String] = ["en", "ja", "ko", "zh", "fr"]
-    static let supportedLevels: [String] = ["A1", "A2", "B1", "B2", "C1"]
-    static let supportedPersonas: [String] = ["BUDDY", "COACH", "TRAVELER"]
 
     var step: IosOnboardingStep
-    var targetLanguageCode: String
-    var levelCode: String
-    var personaCode: String
+    var targetLanguage: IosOnboardingLanguage
+    var level: IosOnboardingLevel
+    var persona: IosOnboardingPersona
     var dailyGoalMinutes: Int
 
     init(
         step: IosOnboardingStep = .welcome,
-        targetLanguageCode: String = "en",
-        levelCode: String = "A1",
-        personaCode: String = "BUDDY",
+        targetLanguage: IosOnboardingLanguage = .en,
+        level: IosOnboardingLevel = .a1,
+        persona: IosOnboardingPersona = .buddy,
         dailyGoalMinutes: Int = 10
     ) {
         self.step = step
-        self.targetLanguageCode = targetLanguageCode
-        self.levelCode = levelCode
-        self.personaCode = personaCode
+        self.targetLanguage = targetLanguage
+        self.level = level
+        self.persona = persona
         self.dailyGoalMinutes = dailyGoalMinutes
     }
 
     var stepIndex: Int { step.rawValue }
 
     var progressFraction: Double { step.progressFraction }
-
-    var isValidLanguage: Bool {
-        Self.supportedTargetLanguages.contains(targetLanguageCode.lowercased())
-    }
-
-    var isValidLevel: Bool {
-        Self.supportedLevels.contains(levelCode.uppercased())
-    }
-
-    var isValidPersona: Bool {
-        Self.supportedPersonas.contains(personaCode.uppercased())
-    }
 
     var isValidDailyGoal: Bool {
         Self.validDailyGoalMinutes.contains(dailyGoalMinutes)
@@ -88,18 +152,10 @@ struct IosOnboardingDraft: Equatable, Sendable {
 
     var canAdvance: Bool {
         switch step {
-        case .welcome:
+        case .welcome, .language, .levelAndPersona, .permissions:
             return true
-        case .language:
-            return isValidLanguage
-        case .levelAndPersona:
-            return isValidLevel && isValidPersona
-        case .dailyGoal:
+        case .dailyGoal, .aiSetup:
             return isValidDailyGoal
-        case .permissions:
-            return true
-        case .aiSetup:
-            return isValidLanguage && isValidLevel && isValidPersona && isValidDailyGoal
         }
     }
 
@@ -117,27 +173,21 @@ struct IosOnboardingDraft: Equatable, Sendable {
         return copy
     }
 
-    func selectingLanguage(_ code: String) -> IosOnboardingDraft {
-        let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard Self.supportedTargetLanguages.contains(normalized) else { return self }
+    func selectingLanguage(_ language: IosOnboardingLanguage) -> IosOnboardingDraft {
         var copy = self
-        copy.targetLanguageCode = normalized
+        copy.targetLanguage = language
         return copy
     }
 
-    func selectingLevel(_ code: String) -> IosOnboardingDraft {
-        let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard Self.supportedLevels.contains(normalized) else { return self }
+    func selectingLevel(_ level: IosOnboardingLevel) -> IosOnboardingDraft {
         var copy = self
-        copy.levelCode = normalized
+        copy.level = level
         return copy
     }
 
-    func selectingPersona(_ code: String) -> IosOnboardingDraft {
-        let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard Self.supportedPersonas.contains(normalized) else { return self }
+    func selectingPersona(_ persona: IosOnboardingPersona) -> IosOnboardingDraft {
         var copy = self
-        copy.personaCode = normalized
+        copy.persona = persona
         return copy
     }
 
@@ -146,21 +196,6 @@ struct IosOnboardingDraft: Equatable, Sendable {
         var copy = self
         copy.dailyGoalMinutes = minutes
         return copy
-    }
-}
-
-/// Canonical 3-style camera input selection mirroring KMP `AskInputStyle` (`Kiểu hỏi`).
-enum IosCameraInputStyle: String, CaseIterable, Equatable, Sendable {
-    case photo = "PHOTO"
-    case voice = "VOICE"
-    case text = "TEXT"
-
-    var labelVi: String {
-        switch self {
-        case .photo: return "Chụp"
-        case .voice: return "Nói"
-        case .text: return "Nhập"
-        }
     }
 }
 
@@ -247,73 +282,6 @@ enum IosCameraCapturePlanner {
     }
 }
 
-struct IosAudioDuckingState: Equatable, Sendable {
-    static let activeBgmVolume: Float = 0.24
-    static let silencedBgmVolume: Float = 0.0
-
-    var bgmWanted: Bool
-    var bgmEnabled: Bool
-    var ttsSpeaking: Bool
-    var micActive: Bool
-
-    init(
-        bgmWanted: Bool = false,
-        bgmEnabled: Bool = true,
-        ttsSpeaking: Bool = false,
-        micActive: Bool = false
-    ) {
-        self.bgmWanted = bgmWanted
-        self.bgmEnabled = bgmEnabled
-        self.ttsSpeaking = ttsSpeaking
-        self.micActive = micActive
-    }
-
-    var isDuckedOrPaused: Bool {
-        ttsSpeaking || micActive
-    }
-
-    var shouldPlayBgm: Bool {
-        bgmWanted && bgmEnabled && !isDuckedOrPaused
-    }
-
-    var effectiveBgmVolume: Float {
-        shouldPlayBgm ? Self.activeBgmVolume : Self.silencedBgmVolume
-    }
-
-    func withBgmWanted(_ wanted: Bool) -> IosAudioDuckingState {
-        var copy = self
-        copy.bgmWanted = wanted
-        return copy
-    }
-
-    func withBgmEnabled(_ enabled: Bool) -> IosAudioDuckingState {
-        var copy = self
-        copy.bgmEnabled = enabled
-        return copy
-    }
-
-    func withTtsSpeaking(_ speaking: Bool) -> IosAudioDuckingState {
-        var copy = self
-        copy.ttsSpeaking = speaking
-        return copy
-    }
-
-    func withMicActive(_ active: Bool) -> IosAudioDuckingState {
-        var copy = self
-        copy.micActive = active
-        return copy
-    }
-
-    func reset() -> IosAudioDuckingState {
-        IosAudioDuckingState(
-            bgmWanted: false,
-            bgmEnabled: bgmEnabled,
-            ttsSpeaking: false,
-            micActive: false
-        )
-    }
-}
-
 enum IosSoundCueResource: String, CaseIterable, Equatable, Sendable {
     case tap = "ww_tap"
     case correctStep1 = "ww_correct_1"
@@ -329,20 +297,8 @@ enum IosSoundResourceCatalog {
     static let bgmResourceName: String = "ww_upbeat_bgm_loop"
     static let audioFileExtension: String = "wav"
     static let resourceSubdirectory: String = "Sounds"
-
-    static func resourceName(for cue: IosSoundCueResource) -> String {
-        cue.rawValue
-    }
-
-    static func resourceName(forCorrectStreak consecutiveCorrect: Int) -> String {
-        if consecutiveCorrect <= 1 {
-            return IosSoundCueResource.correctStep1.rawValue
-        } else if consecutiveCorrect == 2 {
-            return IosSoundCueResource.correctStep2.rawValue
-        } else {
-            return IosSoundCueResource.correctStep3.rawValue
-        }
-    }
+    static let activeBgmVolume: Float = 0.24
+    static let silencedBgmVolume: Float = 0.0
 
     static let expectedFilenames: [String] = [
         "ww_tap.wav",
@@ -355,16 +311,4 @@ enum IosSoundResourceCatalog {
         "ww_lesson_fanfare.wav",
         "ww_upbeat_bgm_loop.wav",
     ]
-}
-
-enum IosSessionTimeFormatter {
-    static func formatElapsedSeconds(_ seconds: Int) -> String {
-        let clamped = max(0, seconds)
-        let mins = clamped / 60
-        let secs = clamped % 60
-        if mins == 0 {
-            return "\(secs)s"
-        }
-        return String(format: "%d:%02d", mins, secs)
-    }
 }

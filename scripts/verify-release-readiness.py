@@ -1573,7 +1573,7 @@ def _verify_camera_ask_input_style_parity(repo_root: Path, errors: list[str]) ->
         )
     else:
         android_ask = ask_kt.read_text(encoding="utf-8")
-        if "AskInputStyle" not in android_ask and "IosCameraInputStyle" not in android_ask:
+        if "AskInputStyle" not in android_ask:
             errors.append("AskScreen.kt must reference canonical AskInputStyle 3-style selector")
         for label in ("Quay lại camera", "Sửa câu hỏi"):
             if label not in android_ask:
@@ -1586,10 +1586,9 @@ def _verify_camera_ask_input_style_parity(repo_root: Path, errors: list[str]) ->
         )
     else:
         ios_ask = ask_swift.read_text(encoding="utf-8")
-        if "AskInputStyle" not in ios_ask and "IosCameraInputStyle" not in ios_ask:
+        if "AskInputStyle" not in ios_ask:
             errors.append(
-                "WordwayAskTabView.swift must reference canonical AskInputStyle "
-                "(or IosCameraInputStyle) 3-style selector"
+                "WordwayAskTabView.swift must reference canonical AskInputStyle 3-style selector"
             )
         for label in ("Quay lại camera", "Sửa câu hỏi"):
             if label not in ios_ask:

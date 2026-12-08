@@ -40,9 +40,8 @@ struct VerifyIosGuidedUx {
     static func main() {
         verifyOnboardingStepsAndDraft()
         verifyCameraCapturePlanner()
-        verifyAudioDuckingState()
-        verifySoundResourceCatalogAndFormatter()
-        print("iOS Guided UX onboarding, 3-style camera planner, audio ducking & sound catalog checks passed.")
+        verifySoundResourceCatalog()
+        print("iOS Guided UX onboarding, 3-style camera planner & sound catalog checks passed.")
     }
 
     private static func verifyOnboardingStepsAndDraft() {
@@ -56,6 +55,21 @@ struct VerifyIosGuidedUx {
         ]
         assertEqual(IosOnboardingStep.totalSteps, 6, "Onboarding totalSteps must be 6")
         assertEqual(IosOnboardingStep.allCases, expectedSteps, "Onboarding steps exact sequence")
+        assertEqual(
+            IosOnboardingLanguage.allCases,
+            [.en, .ja, .ko, .zh, .fr],
+            "All 5 target languages present in typed enum"
+        )
+        assertEqual(
+            IosOnboardingLevel.allCases,
+            [.a1, .a2, .b1, .b2, .c1],
+            "All 5 CEFR levels present in typed enum"
+        )
+        assertEqual(
+            IosOnboardingPersona.allCases,
+            [.buddy, .coach, .traveler],
+            "All 3 tutor personas present in typed enum"
+        )
 
         for (idx, step) in expectedSteps.enumerated() {
             assertEqual(step.stepNumber, idx + 1, "stepNumber for \(step)")
@@ -70,6 +84,9 @@ struct VerifyIosGuidedUx {
 
         var draft = IosOnboardingDraft()
         assertEqual(draft.step, .welcome, "Initial step is welcome")
+        assertEqual(draft.targetLanguage, .en, "Default target language is EN")
+        assertEqual(draft.level, .a1, "Default level is A1")
+        assertEqual(draft.persona, .buddy, "Default persona is BUDDY")
         assertEqual(draft.dailyGoalMinutes, 10, "Default daily goal is 10 minutes")
         assertFalse(draft.canGoBack, "Cannot go back from welcome")
         assertFalse(draft.isFinalStep, "Welcome is not final step")
@@ -98,22 +115,19 @@ struct VerifyIosGuidedUx {
             )
         }
 
-        // Validation guards on language, level, persona, and final step.
-        assertEqual(draft.selectingLanguage(" JA ").targetLanguageCode, "ja", "Normalize valid language")
-        assertEqual(draft.selectingLanguage("es").targetLanguageCode, "en", "Reject unsupported language")
-        assertEqual(draft.selectingLevel(" b2 ").levelCode, "B2", "Normalize valid level")
-        assertEqual(draft.selectingLevel("C2").levelCode, "A1", "Reject unsupported level")
-        assertEqual(draft.selectingPersona(" traveler ").personaCode, "TRAVELER", "Normalize valid persona")
-        assertEqual(draft.selectingPersona("ROBOT").personaCode, "BUDDY", "Reject unsupported persona")
+        // Typed selections update draft cleanly.
+        assertEqual(draft.selectingLanguage(.ja).targetLanguage, .ja, "Select typed language JA")
+        assertEqual(draft.selectingLevel(.b2).level, .b2, "Select typed level B2")
+        assertEqual(draft.selectingPersona(.traveler).persona, .traveler, "Select typed persona TRAVELER")
 
         let invalidFinal = IosOnboardingDraft(step: .aiSetup, dailyGoalMinutes: 7)
         assertFalse(invalidFinal.canAdvance, "Final step rejects invalid dailyGoalMinutes=7")
 
         // Walk forward via advance() across all 6 steps and clamp at aiSetup.
         draft = draft
-            .selectingLanguage("ja")
-            .selectingLevel("B1")
-            .selectingPersona("COACH")
+            .selectingLanguage(.ja)
+            .selectingLevel(.b1)
+            .selectingPersona(.coach)
             .selectingDailyGoal(15)
         for expected in expectedSteps.dropFirst() {
             draft = draft.advance()
@@ -133,11 +147,6 @@ struct VerifyIosGuidedUx {
     }
 
     private static func verifyCameraCapturePlanner() {
-        assertEqual(IosCameraInputStyle.allCases, [.photo, .voice, .text], "3-style camera input order")
-        assertEqual(IosCameraInputStyle.photo.labelVi, "Chụp", "PHOTO label")
-        assertEqual(IosCameraInputStyle.voice.labelVi, "Nói", "VOICE label")
-        assertEqual(IosCameraInputStyle.text.labelVi, "Nhập", "TEXT label")
-
         // PHOTO gallery selection auto-infers immediately and exposes return-to-live-camera.
         let galleryPlan = IosCameraCapturePlanner.planGallerySelection()
         assertTrue(galleryPlan.shouldAutoInferImmediately, "Gallery selection auto-infers immediately")
@@ -301,53 +310,7 @@ struct VerifyIosGuidedUx {
         )
     }
 
-    private static func verifyAudioDuckingState() {
-        let initial = IosAudioDuckingState()
-        assertFalse(initial.shouldPlayBgm, "BGM does not play before bgmWanted is true")
-        assertEqual(initial.effectiveBgmVolume, 0.0, "Idle BGM volume is 0.0")
-
-        let playing = initial.withBgmWanted(true)
-        assertTrue(playing.shouldPlayBgm, "BGM plays when bgmWanted && bgmEnabled && !tts && !mic")
-        assertFalse(playing.isDuckedOrPaused, "Uninterrupted BGM is not ducked")
-        assertEqual(playing.effectiveBgmVolume, IosAudioDuckingState.activeBgmVolume, "Active BGM volume")
-
-        let disabled = playing.withBgmEnabled(false)
-        assertFalse(disabled.shouldPlayBgm, "BGM stops when bgmEnabled is false")
-        assertEqual(disabled.effectiveBgmVolume, 0.0, "Disabled BGM volume is 0.0")
-
-        // TTS ducking and clean resume.
-        let ttsDucked = playing.withTtsSpeaking(true)
-        assertTrue(ttsDucked.isDuckedOrPaused, "TTS marks state ducked")
-        assertFalse(ttsDucked.shouldPlayBgm, "TTS pauses/ducks BGM")
-        assertEqual(ttsDucked.effectiveBgmVolume, 0.0, "TTS silenced BGM volume")
-        let ttsResumed = ttsDucked.withTtsSpeaking(false)
-        assertTrue(ttsResumed.shouldPlayBgm, "BGM resumes cleanly after TTS finishes")
-        assertEqual(ttsResumed.effectiveBgmVolume, IosAudioDuckingState.activeBgmVolume, "Resumed BGM volume")
-
-        // Mic ducking and clean resume.
-        let micDucked = playing.withMicActive(true)
-        assertTrue(micDucked.isDuckedOrPaused, "Mic marks state ducked")
-        assertFalse(micDucked.shouldPlayBgm, "Mic pauses/ducks BGM")
-        assertEqual(micDucked.effectiveBgmVolume, 0.0, "Mic silenced BGM volume")
-        let micResumed = micDucked.withMicActive(false)
-        assertTrue(micResumed.shouldPlayBgm, "BGM resumes cleanly after Mic stops")
-
-        // Overlapping TTS + Mic requires BOTH to clear before resuming.
-        let bothActive = playing.withTtsSpeaking(true).withMicActive(true)
-        assertFalse(bothActive.shouldPlayBgm, "Overlapping TTS+Mic suppresses BGM")
-        let onlyMicRemaining = bothActive.withTtsSpeaking(false)
-        assertFalse(onlyMicRemaining.shouldPlayBgm, "BGM stays paused while Mic is still active")
-        let bothCleared = onlyMicRemaining.withMicActive(false)
-        assertTrue(bothCleared.shouldPlayBgm, "BGM resumes once both TTS and Mic clear")
-
-        let afterReset = bothActive.withBgmEnabled(false).reset()
-        assertFalse(afterReset.bgmWanted, "reset clears bgmWanted")
-        assertFalse(afterReset.ttsSpeaking, "reset clears ttsSpeaking")
-        assertFalse(afterReset.micActive, "reset clears micActive")
-        assertFalse(afterReset.bgmEnabled, "reset preserves user bgmEnabled preference")
-    }
-
-    private static func verifySoundResourceCatalogAndFormatter() {
+    private static func verifySoundResourceCatalog() {
         let expectedFilenames = [
             "ww_tap.wav",
             "ww_correct_1.wav",
@@ -374,17 +337,7 @@ struct VerifyIosGuidedUx {
             Set(expectedFilenames),
             "Sound cue enum + BGM resource cover all 9 expected WAV files"
         )
-
-        assertEqual(IosSoundResourceCatalog.resourceName(forCorrectStreak: 0), "ww_correct_1", "Streak 0 cue")
-        assertEqual(IosSoundResourceCatalog.resourceName(forCorrectStreak: 1), "ww_correct_1", "Streak 1 cue")
-        assertEqual(IosSoundResourceCatalog.resourceName(forCorrectStreak: 2), "ww_correct_2", "Streak 2 cue")
-        assertEqual(IosSoundResourceCatalog.resourceName(forCorrectStreak: 3), "ww_correct_3", "Streak 3 cue")
-        assertEqual(IosSoundResourceCatalog.resourceName(forCorrectStreak: 7), "ww_correct_3", "Streak 7 clamps to step 3")
-
-        assertEqual(IosSessionTimeFormatter.formatElapsedSeconds(-3), "0s", "Negative seconds clamp to 0s")
-        assertEqual(IosSessionTimeFormatter.formatElapsedSeconds(0), "0s", "0s format")
-        assertEqual(IosSessionTimeFormatter.formatElapsedSeconds(45), "45s", "45s format")
-        assertEqual(IosSessionTimeFormatter.formatElapsedSeconds(60), "1:00", "60s format")
-        assertEqual(IosSessionTimeFormatter.formatElapsedSeconds(125), "2:05", "125s format")
+        assertTrue(IosSoundResourceCatalog.activeBgmVolume > 0.0, "Active BGM volume is positive")
+        assertEqual(IosSoundResourceCatalog.silencedBgmVolume, 0.0, "Silenced BGM volume is 0.0")
     }
 }

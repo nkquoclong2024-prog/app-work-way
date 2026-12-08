@@ -131,6 +131,8 @@ fun ArcadeBlitzHeroCard(
 fun ArcadeBlitzPlayStage(
     initialRound: MinigameRound,
     initialBestScore: Int,
+    isAudioMuted: Boolean,
+    onToggleAudioMute: () -> Unit,
     onLoadNextBatch: () -> MinigameRound,
     onStepArcadeBlitz: (ArcadeBlitzState, String, Boolean) -> ArcadeBlitzStepResult,
     onSpeakTerm: (String) -> Unit,
@@ -146,7 +148,6 @@ fun ArcadeBlitzPlayStage(
     var questionIndex by remember(initialRound) { mutableIntStateOf(0) }
     var remainingSeconds by remember(initialRound) { mutableIntStateOf(ArcadeBlitzState.DEFAULT_DURATION_SECONDS) }
     var blitzState by remember(initialRound) { mutableStateOf(ArcadeBlitzState()) }
-    var isMuted by remember { mutableStateOf(false) }
     var selectedChoiceId by remember { mutableStateOf<String?>(null) }
     var isLocked by remember { mutableStateOf(false) }
     var hasRecordedFinal by remember(initialRound) { mutableStateOf(false) }
@@ -214,12 +215,10 @@ fun ArcadeBlitzPlayStage(
 
         val stepResult = onStepArcadeBlitz(blitzState, question.targetCardId, isCorrect)
         blitzState = stepResult.state
-        if (!isMuted) {
-            onAnswerFeedback(isCorrect, blitzState.streak)
-        }
+        onAnswerFeedback(isCorrect, blitzState.streak)
         if (isCorrect) {
             onCelebration()
-            if (!isMuted) {
+            if (!isAudioMuted) {
                 onSpeakTerm(question.targetTerm)
             }
         }
@@ -305,17 +304,17 @@ fun ArcadeBlitzPlayStage(
                 }
             }
 
-            // Mute / Unmute Audio Toggle
+            // Mute / Unmute Audio Toggle (persists SFX + BGM via WordwayCore)
             WordwayIconButton(
                 glyph = WordwayIconGlyph.SPEAKER,
-                onClick = { isMuted = !isMuted },
+                onClick = onToggleAudioMute,
                 size = 44.dp,
                 cornerRadius = 22.dp,
-                faceColor = if (isMuted) WordwayColors.SurfaceMuted else WordwayColors.ActionGreenSoft,
-                borderColor = if (isMuted) WordwayColors.BorderCrisp else WordwayColors.ActionGreenPrimary,
-                lipColor = if (isMuted) WordwayColors.LipNeutral else WordwayColors.BlobSage,
-                tint = if (isMuted) WordwayColors.InkTertiary else WordwayColors.PamGoodInk,
-                contentDescription = if (isMuted) "Bật âm thanh" else "Tắt âm thanh",
+                faceColor = if (isAudioMuted) WordwayColors.SurfaceMuted else WordwayColors.ActionGreenSoft,
+                borderColor = if (isAudioMuted) WordwayColors.BorderCrisp else WordwayColors.ActionGreenPrimary,
+                lipColor = if (isAudioMuted) WordwayColors.LipNeutral else WordwayColors.BlobSage,
+                tint = if (isAudioMuted) WordwayColors.InkTertiary else WordwayColors.PamGoodInk,
+                contentDescription = if (isAudioMuted) "Bật âm thanh" else "Tắt âm thanh",
             )
         }
 

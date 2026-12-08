@@ -8,6 +8,9 @@ import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.SpeechRecognitionResult
 import kotlinx.coroutines.runBlocking
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -15,23 +18,46 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class AndroidSoundEffectsAdapterTest {
-    private class FakeAudioBackend : AndroidAudioBackend {
-        val loadedRawIds = mutableListOf<Int>()
-        val playedEvents = mutableListOf<Pair<Int, Float>>()
+    private class FakeAudioBackend(
+        private val autoCompleteSynchronously: Boolean = true,
+    ) : AndroidAudioBackend {
+        val loadedRawIds = CopyOnWriteArrayList<Int>()
+        val playedEvents = CopyOnWriteArrayList<Pair<Int, Float>>()
         var bgmStartedRawId: Int? = null
         var bgmPlaying: Boolean = false
         var bgmPaused: Boolean = false
         var currentBgmVolume: Float = -1f
         var bgmStopCount: Int = 0
         var releaseCount: Int = 0
+        var onLoadHandler: ((rawResId: Int, assignedId: Int, listener: ((Int, Int) -> Unit)?) -> Int)? = null
+        private var loadCompleteListener: ((Int, Int) -> Unit)? = null
         private var nextSoundId = 100
+
+        override fun setOnSoundLoadCompleteListener(listener: (soundId: Int, status: Int) -> Unit) {
+            loadCompleteListener = listener
+        }
+
+        fun emitLoadComplete(
+            soundId: Int,
+            status: Int = 0,
+        ) {
+            loadCompleteListener?.invoke(soundId, status)
+        }
 
         override fun loadSound(rawResId: Int): Int {
             loadedRawIds += rawResId
-            return nextSoundId++
+            val candidateId = nextSoundId++
+            val custom = onLoadHandler
+            if (custom != null) {
+                return custom(rawResId, candidateId, loadCompleteListener)
+            }
+            if (autoCompleteSynchronously) {
+                loadCompleteListener?.invoke(candidateId, 0)
+            }
+            return candidateId
         }
 
-        override fun playSound(
+        override fun playLoadedSound(
             soundId: Int,
             volume: Float,
         ) {
@@ -140,6 +166,68 @@ class AndroidSoundEffectsAdapterTest {
         adapter.playEffect(SoundCue.CARD_SAVED)
         assertEquals(SoundCue.entries.size, backend.loadedRawIds.size)
         assertEquals(SoundCue.entries.size + 1, backend.playedEvents.size)
+    }
+
+    @Test
+    fun retriesFailedLoadsAndNeverDropsColdLoadWelcomeCueOnFastOrSyncCallback() {
+        // 1. Failed load returning 0 is never cached, then status != 0 evicts cache so retry succeeds
+        val retryBackend = FakeAudioBackend(autoCompleteSynchronously = false)
+        var attempt = 0
+        retryBackend.onLoadHandler = { _, assignedId, _ ->
+            attempt += 1
+            if (attempt == 1) 0 else assignedId
+        }
+        val retryAdapter = AndroidSoundEffectsAdapter(retryBackend)
+
+        // Attempt 1: loadSound returns 0 -> must not cache or play
+        retryAdapter.playEffect(SoundCue.ONBOARDING_WELCOME)
+        assertEquals(1, retryBackend.loadedRawIds.size)
+        assertTrue(retryBackend.playedEvents.isEmpty())
+
+        // Attempt 2: loadSound returns soundId 101, then onLoadComplete fails with status != 0 -> evicted
+        retryAdapter.playEffect(SoundCue.ONBOARDING_WELCOME)
+        assertEquals(2, retryBackend.loadedRawIds.size)
+        retryBackend.emitLoadComplete(soundId = 101, status = -1)
+        assertTrue(retryBackend.playedEvents.isEmpty())
+
+        // Attempt 3: retries loadSound -> returns 102, completes with status = 0 -> plays queued cue once!
+        retryAdapter.playEffect(SoundCue.ONBOARDING_WELCOME)
+        assertEquals(3, retryBackend.loadedRawIds.size)
+        retryBackend.emitLoadComplete(soundId = 102, status = 0)
+        assertEquals(
+            listOf(102 to AndroidSoundEffectsAdapter.DEFAULT_SFX_VOLUME),
+            retryBackend.playedEvents.toList(),
+        )
+
+        // 2. Synchronous onLoadComplete firing inside loadSound() still plays the cue immediately once
+        val syncBackend = FakeAudioBackend(autoCompleteSynchronously = true)
+        val syncAdapter = AndroidSoundEffectsAdapter(syncBackend)
+        syncAdapter.playEffect(SoundCue.ONBOARDING_WELCOME)
+        assertEquals(
+            listOf(100 to AndroidSoundEffectsAdapter.DEFAULT_SFX_VOLUME),
+            syncBackend.playedEvents.toList(),
+        )
+
+        // 3. Concurrent binder thread firing onLoadComplete during cold load never races past pendingPlayVolumes
+        val raceBackend = FakeAudioBackend(autoCompleteSynchronously = false)
+        val callbackDispatched = CountDownLatch(1)
+        var callbackThread: Thread? = null
+        raceBackend.onLoadHandler = { _, assignedId, listener ->
+            callbackThread =
+                Thread {
+                    callbackDispatched.countDown()
+                    listener?.invoke(assignedId, 0)
+                }.apply { start() }
+            assertTrue(callbackDispatched.await(2, TimeUnit.SECONDS))
+            assignedId
+        }
+        val raceAdapter = AndroidSoundEffectsAdapter(raceBackend)
+        raceAdapter.playEffect(SoundCue.ONBOARDING_WELCOME)
+        callbackThread?.join(2_000L)
+        assertEquals(
+            listOf(100 to AndroidSoundEffectsAdapter.DEFAULT_SFX_VOLUME),
+            raceBackend.playedEvents.toList(),
+        )
     }
 
     @Test
