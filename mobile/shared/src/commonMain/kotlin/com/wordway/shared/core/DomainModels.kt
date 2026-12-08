@@ -4,6 +4,7 @@ import com.wordway.shared.core.engine.EngineFailure
 import com.wordway.shared.core.moments.MomentsAccountState
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
+import com.wordway.shared.core.speech.TtsPreferences
 import kotlinx.serialization.Serializable
 
 typealias LanguageCode = com.wordway.shared.contracts.LanguageCode
@@ -75,11 +76,24 @@ data class Learner(
     val lastBenchmark: OfflineBenchmarkMetrics? = null,
     val createdAtUtcMs: Long,
     val updatedAtUtcMs: Long,
+    val onboardingCompleted: Boolean = false,
+    val dailyGoalMinutes: Int = DEFAULT_DAILY_GOAL_MINUTES,
+    val soundEffectsEnabled: Boolean = true,
+    val backgroundMusicEnabled: Boolean = true,
+    val hapticsEnabled: Boolean = true,
+    val ttsSpeechRate: Float = TtsPreferences.DEFAULT_SPEECH_RATE,
+    val ttsAutoPlay: Boolean = true,
 ) {
     val recommendedProcessingMode: ProcessingMode
         get() = recommendProcessingMode(deviceTier, offlineBenchmarkPassed)
 
+    val recommendedOfflinePackId: String
+        get() = recommendOfflinePackId(deviceTier, offlineBenchmarkPassed)
+
     companion object {
+        const val DEFAULT_DAILY_GOAL_MINUTES: Int = 10
+        val VALID_DAILY_GOAL_MINUTES: Set<Int> = setOf(5, 10, 15, 20)
+
         fun recommendProcessingMode(
             deviceTier: DeviceTier?,
             offlineBenchmarkPassed: Boolean? = null,
@@ -93,6 +107,17 @@ data class Learner(
                     }
                 DeviceTier.C -> ProcessingMode.CLOUD
                 null -> ProcessingMode.OFFLINE
+            }
+
+        fun recommendOfflinePackId(
+            deviceTier: DeviceTier?,
+            offlineBenchmarkPassed: Boolean? = null,
+        ): String =
+            when {
+                deviceTier == DeviceTier.A && offlineBenchmarkPassed != false ->
+                    ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID
+                else ->
+                    ModelPackCatalog.CORE_OFFLINE_PACK_ID
             }
     }
 }
@@ -146,6 +171,10 @@ sealed interface CoreError {
 
     data class InvalidDailyReviewCap(
         val dailyReviewCap: Int,
+    ) : CoreError
+
+    data class InvalidDailyGoalMinutes(
+        val minutes: Int,
     ) : CoreError
 
     data class InvalidModelPack(

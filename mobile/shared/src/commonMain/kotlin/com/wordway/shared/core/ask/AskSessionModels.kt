@@ -11,6 +11,19 @@ import com.wordway.shared.core.engine.ScenarioSession
 import com.wordway.shared.core.scenarios.CuratedScenario
 import com.wordway.shared.core.speech.TtsPlaybackState
 import com.wordway.shared.core.speech.TtsPreferences
+import kotlinx.serialization.Serializable
+
+/**
+ * Canonical camera Ask interaction style per GLOSSARY.md (`Kiểu hỏi`, never a "mode").
+ */
+@Serializable
+enum class AskInputStyle(
+    val labelVi: String,
+) {
+    PHOTO(labelVi = "Chụp"),
+    VOICE(labelVi = "Nói"),
+    TEXT(labelVi = "Nhập"),
+}
 
 data class DetectedObjectPreview(
     val term: String,
@@ -65,6 +78,7 @@ sealed interface AskPhase {
 
 data class AskSessionState(
     val phase: AskPhase = AskPhase.Viewfinder,
+    val inputStyle: AskInputStyle = AskInputStyle.PHOTO,
     val rawPhotoUri: String? = null,
     val croppedPhotoUri: String? = null,
     val stickerPhotoUri: String? = null,

@@ -17,6 +17,8 @@ object CoreErrorFormatter {
                 "Không tìm thấy lộ trình học này."
             is CoreError.InvalidDailyReviewCap ->
                 "Giới hạn ôn tập mỗi ngày chưa hợp lệ (${error.dailyReviewCap})."
+            is CoreError.InvalidDailyGoalMinutes ->
+                "Mục tiêu học mỗi ngày chưa hợp lệ (${error.minutes} phút). Hãy chọn 5, 10, 15 hoặc 20 phút."
             is CoreError.InvalidModelPack ->
                 "Gói AI ngoại tuyến chưa hợp lệ. Hãy thử tải lại trong Cài đặt."
             is CoreError.ModelPackNotFound ->

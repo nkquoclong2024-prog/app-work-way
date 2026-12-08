@@ -94,17 +94,22 @@ class AskSession internal constructor(
         )
     val state: StateFlow<AskSessionState> = _state.asStateFlow()
 
+    private var removeTtsStateListener: (() -> Unit)? = null
+    private var removeTtsPreferencesListener: (() -> Unit)? = null
+
     init {
-        ttsOrchestrator?.onStateListener = { nextTts ->
-            lock.withLock {
-                _state.value = _state.value.copy(ttsState = nextTts)
+        removeTtsStateListener =
+            ttsOrchestrator?.addStateListener { nextTts ->
+                lock.withLock {
+                    _state.value = _state.value.copy(ttsState = nextTts)
+                }
             }
-        }
-        ttsOrchestrator?.onPreferencesListener = { nextPrefs ->
-            lock.withLock {
-                _state.value = _state.value.copy(ttsPreferences = nextPrefs)
+        removeTtsPreferencesListener =
+            ttsOrchestrator?.addPreferencesListener { nextPrefs ->
+                lock.withLock {
+                    _state.value = _state.value.copy(ttsPreferences = nextPrefs)
+                }
             }
-        }
     }
 
     /**
@@ -332,7 +337,15 @@ class AskSession internal constructor(
         }
     }
 
-    fun clearPhoto() {
+    fun setInputStyle(style: AskInputStyle) {
+        lock.withLock {
+            if (_state.value.inputStyle != style) {
+                _state.value = _state.value.copy(inputStyle = style)
+            }
+        }
+    }
+
+    fun clearAttachedPhoto() {
         val prevStickerJob =
             lock.withLock {
                 photoEpoch += 1L
@@ -353,6 +366,33 @@ class AskSession internal constructor(
                 oldJob
             }
         prevStickerJob?.cancel()
+    }
+
+    /**
+     * Fire-and-forget UI entry point for a typed question ([AskInputStyle.TEXT]) with optional
+     * attached photo. Preserves any already-attached photo unless cleared via [clearAttachedPhoto]
+     * or disabled via [includePhoto] = `false`. Passing [photoUri] explicitly anchors and submits
+     * that frame reliably across Android and iOS.
+     */
+    fun askText(
+        questionText: String,
+        photoUri: String? = null,
+        includePhoto: Boolean = true,
+    ) {
+        val hasScenario = lock.withLock { _state.value.activeScenarioSession != null }
+        val normalizedPhoto = photoUri?.trim()?.takeIf { it.isNotEmpty() }
+        if (!hasScenario && includePhoto && normalizedPhoto != null) {
+            attachCapturedPhoto(rawPhotoUri = normalizedPhoto)
+        }
+        scope.launch {
+            submitAsk(
+                questionText = questionText,
+                audioUri = null,
+                photoUri = if (includePhoto) normalizedPhoto else null,
+                keepPreviousPhotoForFollowUp = false,
+                includePhoto = includePhoto,
+            )
+        }
     }
 
     /**
@@ -1523,8 +1563,10 @@ class AskSession internal constructor(
         stickerJob?.cancel()
         ttsJob?.cancel()
         ttsOrchestrator?.stop()
-        ttsOrchestrator?.onStateListener = null
-        ttsOrchestrator?.onPreferencesListener = null
+        removeTtsStateListener?.invoke()
+        removeTtsStateListener = null
+        removeTtsPreferencesListener?.invoke()
+        removeTtsPreferencesListener = null
         if (ownsScope) {
             scope.cancel()
         }

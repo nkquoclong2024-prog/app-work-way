@@ -14,6 +14,10 @@ import com.wordway.shared.core.packs.ModelPackStoragePort
 import com.wordway.shared.core.packs.ModelPackTransferPort
 import com.wordway.shared.core.packs.NoOpModelPackStoragePort
 import com.wordway.shared.core.packs.NoOpModelPackTransferPort
+import com.wordway.shared.core.speech.NoOpSoundEffectsPort
+import com.wordway.shared.core.speech.NoOpSpeechRecognizerPort
+import com.wordway.shared.core.speech.SoundEffectsPort
+import com.wordway.shared.core.speech.SpeechRecognizerPort
 import com.wordway.shared.core.speech.TextToSpeechPort
 import com.wordway.shared.db.createAndroidSqlDriver
 
@@ -31,6 +35,8 @@ fun createAndroidWordwayCore(
     modelPackBenchmarkPort: ModelPackBenchmarkPort? = null,
     modelPackMirrorBaseUrl: String = "",
     onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
+    soundEffectsPort: SoundEffectsPort = NoOpSoundEffectsPort,
+    speechRecognizerPort: SpeechRecognizerPort = NoOpSpeechRecognizerPort,
 ): WordwayCore =
     WordwayCore(
         driver =
@@ -50,4 +56,6 @@ fun createAndroidWordwayCore(
         modelPackBenchmarkPort = modelPackBenchmarkPort,
         modelPackMirrorBaseUrl = modelPackMirrorBaseUrl,
         onOfflineCoreInstalled = onOfflineCoreInstalled,
+        soundEffectsPort = soundEffectsPort,
+        speechRecognizerPort = speechRecognizerPort,
     )

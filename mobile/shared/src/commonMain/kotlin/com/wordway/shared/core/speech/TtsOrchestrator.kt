@@ -82,29 +82,31 @@ class TtsOrchestrator(
 
     private var activeQueueJob: Job? = null
     private var activeSegmentChannel: Channel<ResponseSegmentContract>? = null
-    private var stateListenerRef: ((TtsPlaybackState) -> Unit)? = null
-    private var preferencesListenerRef: ((TtsPreferences) -> Unit)? = null
+    private val stateListeners = mutableListOf<(TtsPlaybackState) -> Unit>()
+    private val preferencesListeners = mutableListOf<(TtsPreferences) -> Unit>()
 
-    internal var onStateListener: ((TtsPlaybackState) -> Unit)?
-        get() = lock.withLock { stateListenerRef }
-        set(value) {
-            lock.withLock { stateListenerRef = value }
+    internal fun addStateListener(listener: (TtsPlaybackState) -> Unit): () -> Unit {
+        lock.withLock { stateListeners.add(listener) }
+        return {
+            lock.withLock { stateListeners.remove(listener) }
         }
+    }
 
-    internal var onPreferencesListener: ((TtsPreferences) -> Unit)?
-        get() = lock.withLock { preferencesListenerRef }
-        set(value) {
-            lock.withLock { preferencesListenerRef = value }
+    internal fun addPreferencesListener(listener: (TtsPreferences) -> Unit): () -> Unit {
+        lock.withLock { preferencesListeners.add(listener) }
+        return {
+            lock.withLock { preferencesListeners.remove(listener) }
         }
+    }
 
     private fun updateState(transform: (TtsPlaybackState) -> TtsPlaybackState) {
-        val (next, listener) =
+        val (next, listeners) =
             lock.withLock {
                 val updated = transform(_state.value)
                 _state.value = updated
-                updated to stateListenerRef
+                updated to stateListeners.toList()
             }
-        listener?.invoke(next)
+        listeners.forEach { it(next) }
     }
 
     fun updatePreferences(
@@ -112,7 +114,7 @@ class TtsOrchestrator(
         autoPlay: Boolean? = null,
         voiceForLanguage: Pair<LanguageCode, String?>? = null,
     ): TtsPreferences {
-        val (updated, nextState, prefsListener, stateListener) =
+        val (updated, nextState, prefsListeners, stateListenersSnapshot) =
             lock.withLock {
                 val current = _preferences.value
                 val clampedRate =
@@ -136,10 +138,10 @@ class TtsOrchestrator(
                 _preferences.value = nextPrefs
                 val stateAfter = _state.value.copy(speechRate = clampedRate)
                 _state.value = stateAfter
-                PrefsUpdate(nextPrefs, stateAfter, preferencesListenerRef, stateListenerRef)
+                PrefsUpdate(nextPrefs, stateAfter, preferencesListeners.toList(), stateListeners.toList())
             }
-        prefsListener?.invoke(updated)
-        stateListener?.invoke(nextState)
+        prefsListeners.forEach { it(updated) }
+        stateListenersSnapshot.forEach { it(nextState) }
         return updated
     }
 
@@ -155,7 +157,7 @@ class TtsOrchestrator(
         if (text.isEmpty()) return
 
         val hasVoice = port.hasVoiceFor(segment.lang)
-        val (rate, preferredVoice, nextState, listener) =
+        val (rate, preferredVoice, nextState, listeners) =
             lock.withLock {
                 val prefs = _preferences.value
                 val effectiveRate =
@@ -188,10 +190,10 @@ class TtsOrchestrator(
                     rate = effectiveRate,
                     voiceId = prefs.preferredVoices[segment.lang],
                     state = updatedState,
-                    listener = stateListenerRef,
+                    listeners = stateListeners.toList(),
                 )
             }
-        listener?.invoke(nextState)
+        listeners.forEach { it(nextState) }
         try {
             port.speak(
                 text = text,
@@ -322,15 +324,15 @@ class TtsOrchestrator(
     private data class PrefsUpdate(
         val preferences: TtsPreferences,
         val state: TtsPlaybackState,
-        val prefsListener: ((TtsPreferences) -> Unit)?,
-        val stateListener: ((TtsPlaybackState) -> Unit)?,
+        val prefsListeners: List<(TtsPreferences) -> Unit>,
+        val stateListeners: List<(TtsPlaybackState) -> Unit>,
     )
 
     private data class SpeakDispatch(
         val rate: Float,
         val voiceId: String?,
         val state: TtsPlaybackState,
-        val listener: ((TtsPlaybackState) -> Unit)?,
+        val listeners: List<(TtsPlaybackState) -> Unit>,
     )
 
     companion object {

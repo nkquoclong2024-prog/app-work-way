@@ -37,6 +37,7 @@ data class LearnerSlice(
     val recommendedProcessingMode: ProcessingMode,
     val deviceAssessment: DeviceAssessment? = null,
     val streak: StreakState = StreakState(),
+    val recommendedOfflinePackId: String = learner.recommendedOfflinePackId,
 ) {
     val isCloudConsentActive: Boolean
         get() = ConsentType.CLOUD_PROCESSING in activeConsents
@@ -112,6 +113,18 @@ sealed interface LearnerMutationOutcome {
         val error: CoreError,
         val messageVi: String = CoreErrorFormatter.formatVi(error),
     ) : LearnerMutationOutcome
+}
+
+sealed interface OnboardingCompletionOutcome {
+    data class Completed(
+        val learner: Learner,
+        val track: Track,
+    ) : OnboardingCompletionOutcome
+
+    data class Failed(
+        val error: CoreError,
+        val messageVi: String = CoreErrorFormatter.formatVi(error),
+    ) : OnboardingCompletionOutcome
 }
 
 // ---------------------------------------------------------------------------

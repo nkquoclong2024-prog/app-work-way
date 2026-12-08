@@ -1,0 +1,9 @@
+ALTER TABLE learner_profile ADD COLUMN onboarding_completed INTEGER NOT NULL DEFAULT 0 CHECK (onboarding_completed IN (0, 1));
+ALTER TABLE learner_profile ADD COLUMN daily_goal_minutes INTEGER NOT NULL DEFAULT 10 CHECK (daily_goal_minutes IN (5, 10, 15, 20));
+ALTER TABLE learner_profile ADD COLUMN sound_effects_enabled INTEGER NOT NULL DEFAULT 1 CHECK (sound_effects_enabled IN (0, 1));
+ALTER TABLE learner_profile ADD COLUMN background_music_enabled INTEGER NOT NULL DEFAULT 1 CHECK (background_music_enabled IN (0, 1));
+ALTER TABLE learner_profile ADD COLUMN haptics_enabled INTEGER NOT NULL DEFAULT 1 CHECK (haptics_enabled IN (0, 1));
+ALTER TABLE learner_profile ADD COLUMN tts_speech_rate REAL NOT NULL DEFAULT 1.0 CHECK (tts_speech_rate >= 0.5 AND tts_speech_rate <= 1.5);
+ALTER TABLE learner_profile ADD COLUMN tts_auto_play INTEGER NOT NULL DEFAULT 1 CHECK (tts_auto_play IN (0, 1));
+
+UPDATE learner_profile SET onboarding_completed = 1 WHERE active_track_id IS NOT NULL;
