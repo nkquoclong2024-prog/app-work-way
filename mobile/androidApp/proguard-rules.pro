@@ -70,6 +70,14 @@
 -dontwarn com.google.android.play.core.integrity.**
 
 # ------------------------------------------------------------------------------
+# AndroidX Credentials & Google Identity Services (Google Sign-In for Moments)
+# ------------------------------------------------------------------------------
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-dontwarn androidx.credentials.**
+-dontwarn com.google.android.libraries.identity.googleid.**
+
+# ------------------------------------------------------------------------------
 # Google AI Edge LiteRT-LM & LiteRT Runtime (JNI + Kotlin API)
 # ------------------------------------------------------------------------------
 -keep class com.google.ai.edge.litertlm.** { *; }

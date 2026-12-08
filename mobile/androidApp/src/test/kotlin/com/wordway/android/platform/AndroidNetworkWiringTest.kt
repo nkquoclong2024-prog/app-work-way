@@ -22,6 +22,7 @@ import com.wordway.shared.core.moments.InMemoryDemoMomentsTransport
 import com.wordway.shared.core.moments.MomentVisibility
 import com.wordway.shared.core.moments.MomentsRawHttpRequest
 import com.wordway.shared.core.moments.MomentsRawHttpResponse
+import com.wordway.shared.core.moments.MomentsTransportFailure
 import com.wordway.shared.core.moments.MomentsTransportResult
 import com.wordway.shared.core.moments.SquarePhotoPayload
 import kotlinx.coroutines.CancellationException
@@ -662,6 +663,66 @@ class AndroidNetworkWiringTest {
                 assertEquals("POST", recorded[2].method)
                 assertEquals("/api/moments/v1/moments", recorded[2].path)
                 assertTrue(recorded[2].body.contains("moments/acc-1/blurred.webp"))
+            }
+        }
+
+    @Test
+    fun `AndroidHttpTransport forwards Retry-After headers on 429 and executes DELETE sessions me cleanly`(): Unit =
+        runBlocking {
+            val recorded = mutableListOf<RecordedLoopbackRequest>()
+            val server =
+                LoopbackHttpServer { req ->
+                    recorded.add(req)
+                    when {
+                        req.method == "POST" && req.path == "/api/moments/v1/auth/email-otp" ->
+                            StubLoopbackResponse(
+                                statusCode = 429,
+                                body = """{"code":"RATE_LIMITED","message":"Too many OTP requests"}""",
+                                extraHeaders = mapOf("Retry-After" to "45", "X-Request-Id" to "req-otp-429"),
+                            )
+                        req.method == "DELETE" && req.path == "/api/moments/v1/sessions/me" ->
+                            StubLoopbackResponse(
+                                statusCode = 200,
+                                body = """{"signed_out":true}""",
+                            )
+                        else -> StubLoopbackResponse(statusCode = 404, body = """{"code":"NOT_FOUND"}""")
+                    }
+                }
+
+            server.use { srv ->
+                val rawClient = AndroidHttpTransport()
+                val raw429 =
+                    assertIs<MomentsRawHttpResponse.Http>(
+                        rawClient.execute(
+                            MomentsRawHttpRequest(
+                                method = "POST",
+                                url = "${srv.baseUrl}/api/moments/v1/auth/email-otp",
+                                headers = mapOf("Content-Type" to "application/json"),
+                                jsonBody = """{"email":"minh@example.com"}""",
+                            ),
+                        ),
+                    )
+                assertEquals(429, raw429.statusCode)
+                assertEquals("45", raw429.headers["retry-after"])
+                assertEquals("req-otp-429", raw429.headers["x-request-id"])
+
+                val transport =
+                    HttpMomentsTransport(
+                        baseUrl = "${srv.baseUrl}/api/moments/v1",
+                        httpClient = rawClient,
+                        nowProvider = { 1_796_600_000_000L },
+                    )
+                val otpResult = assertIs<MomentsTransportResult.Failure>(transport.requestEmailOtp("minh@example.com"))
+                val rateLimited = assertIs<MomentsTransportFailure.RateLimited>(otpResult.failure)
+                assertEquals(45, rateLimited.retryAfterSeconds)
+
+                val signOutResult = transport.signOutSession(accessToken = "tok-signout-1")
+                assertIs<MomentsTransportResult.Success<Unit>>(signOutResult)
+
+                val deleteReq = recorded.last()
+                assertEquals("DELETE", deleteReq.method)
+                assertEquals("/api/moments/v1/sessions/me", deleteReq.path)
+                assertEquals("Bearer tok-signout-1", deleteReq.headers["authorization"])
             }
         }
 }

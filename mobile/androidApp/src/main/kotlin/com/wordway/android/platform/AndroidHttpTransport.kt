@@ -37,6 +37,7 @@ import java.net.ProtocolException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -234,8 +235,9 @@ class AndroidHttpTransport(
                         jsonBody != null -> writeJsonBody(conn, jsonBody)
                     }
                     val statusCode = conn.responseCode
+                    val headers = readResponseHeaders(conn)
                     val body = if (statusCode == 204) "" else readResponseBody(conn, statusCode)
-                    MomentsRawHttpResponse.Http(statusCode = statusCode, body = body)
+                    MomentsRawHttpResponse.Http(statusCode = statusCode, body = body, headers = headers)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -451,6 +453,17 @@ class AndroidHttpTransport(
         writeUtf8("--$boundary--\r\n")
         return buffer.toByteArray()
     }
+
+    private fun readResponseHeaders(connection: HttpURLConnection): Map<String, String> =
+        buildMap {
+            connection.headerFields.forEach { (rawKey, values) ->
+                val key = rawKey?.trim()?.lowercase(Locale.US).orEmpty()
+                val value = values?.firstOrNull { !it.isNullOrBlank() }?.trim()
+                if (key.isNotEmpty() && !value.isNullOrEmpty()) {
+                    put(key, value)
+                }
+            }
+        }
 
     private fun readResponseBody(
         connection: HttpURLConnection,

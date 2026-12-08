@@ -18,8 +18,10 @@ import com.wordway.android.platform.AndroidBackendFactory
 import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidDeviceCapabilityProbe
 import com.wordway.android.platform.AndroidDeviceIdStore
+import com.wordway.android.platform.AndroidGoogleAuthAdapter
 import com.wordway.android.platform.AndroidHttpTransport
 import com.wordway.android.platform.AndroidImageResizerAdapter
+import com.wordway.android.platform.AndroidKeystoreTokenStorage
 import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
 import com.wordway.android.platform.AndroidModelPackBenchmarkAdapter
 import com.wordway.android.platform.AndroidModelPackStorageAdapter
@@ -31,6 +33,7 @@ import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.platform.AndroidTextToSpeechAdapter
 import com.wordway.android.platform.GoogleAiEdgeLiteRtAdapter
 import com.wordway.android.platform.GooglePlayIntegritySdkBridge
+import com.wordway.android.platform.MomentsReleaseGate
 import com.wordway.android.ui.WordwayAppShell
 import com.wordway.android.ui.WordwayNavTab
 import com.wordway.shared.core.Level
@@ -66,6 +69,13 @@ class MainActivity : ComponentActivity() {
     private var prewarmJob: Job? = null
     private val selectedPhotoUriState = mutableStateOf<String?>(null)
     private val requestedTabState = mutableStateOf<WordwayNavTab?>(null)
+    private val momentsFeatureEnabled: Boolean =
+        MomentsReleaseGate.isMomentsFeatureEnabled(
+            flagEnabled = BuildConfig.WORDWAY_ENABLE_MOMENTS,
+            isDebugBuild = BuildConfig.DEBUG,
+            momentsBaseUrl = BuildConfig.WORDWAY_MOMENTS_BASE_URL,
+            googleWebClientId = BuildConfig.WORDWAY_GOOGLE_WEB_CLIENT_ID,
+        )
 
     private lateinit var photoCompressor: AndroidPhotoCompressor
 
@@ -202,11 +212,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+        val secureTokenStorage = AndroidKeystoreTokenStorage(applicationContext)
+        val googleAuthAdapter =
+            AndroidGoogleAuthAdapter(
+                activityContext = this,
+                webClientId = BuildConfig.WORDWAY_GOOGLE_WEB_CLIENT_ID,
+            )
+
         val wordwayCore =
             createAndroidWordwayCore(
                 context = applicationContext,
                 engine = backendWiring.engine,
                 momentsTransport = backendWiring.momentsTransport,
+                secureTokenStorage = secureTokenStorage,
                 textToSpeechPort = adapter,
                 objectCutoutPort = magicTouchProcessor.asObjectCutoutPort(),
                 connectivityPort = connectivityPort,
@@ -262,7 +280,7 @@ class MainActivity : ComponentActivity() {
                 privacyBlurProcessor = privacyBlurProcessor,
                 requestedTab = requestedTabState.value,
                 onConsumedRequestedTab = { requestedTabState.value = null },
-                enableMoments = BuildConfig.WORDWAY_ENABLE_MOMENTS,
+                enableMoments = momentsFeatureEnabled,
                 isCloudConfigured = endpointConfig.isCloudEnabled,
                 selectedPhotoUri = selectedPhotoUriState.value,
                 onSelectPhotoUri = { selectedPhotoUriState.value = it },
@@ -271,6 +289,7 @@ class MainActivity : ComponentActivity() {
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                     )
                 },
+                onRequestGoogleSignIn = { googleAuthAdapter.signIn() },
             )
         }
     }
@@ -328,7 +347,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         val data = intent?.data ?: return
         if (data.scheme.equals("wordway", ignoreCase = true) && data.host.equals("moments", ignoreCase = true)) {
-            if (BuildConfig.WORDWAY_ENABLE_MOMENTS) {
+            if (momentsFeatureEnabled) {
                 requestedTabState.value = WordwayNavTab.MOMENTS
             }
         }

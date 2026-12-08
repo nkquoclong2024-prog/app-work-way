@@ -47,6 +47,11 @@ The following components are licensed under the Apache License, Version 2.0:
   Copyright (c) JetBrains s.r.o. and Kotlin Programming Language contributors
 - Jetpack Compose & AndroidX Libraries (Activity, Lifecycle, CameraX)
   Copyright (c) The Android Open Source Project
+- AndroidX Credentials (androidx.credentials:credentials,
+  androidx.credentials:credentials-play-services-auth)
+  Copyright (c) The Android Open Source Project
+- Google Identity Services (com.google.android.libraries.identity.googleid:googleid)
+  Copyright (c) Google LLC
 - SQLDelight (app.cash.sqldelight)
   Copyright (c) Square, Inc. / Cash App
 
