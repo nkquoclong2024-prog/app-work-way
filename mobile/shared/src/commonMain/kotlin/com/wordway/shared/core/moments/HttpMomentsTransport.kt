@@ -45,6 +45,7 @@ sealed interface MomentsRawHttpResponse {
     data class Http(
         val statusCode: Int,
         val body: String,
+        val headers: Map<String, String> = emptyMap(),
     ) : MomentsRawHttpResponse
 
     data class NetworkError(
@@ -103,13 +104,31 @@ private data class WireAccountSummaryDto(
     @SerialName("display_name") val displayName: String,
     @SerialName("discover_enabled") val discoverEnabled: Boolean,
     @SerialName("circle_count") val circleCount: Int,
+    @SerialName("auth_provider") val authProvider: MomentAuthProvider? = null,
 )
 
 @Serializable
 private data class WireAuthSessionDto(
     @SerialName("access_token") val accessToken: String,
+    @SerialName("refresh_token") val refreshToken: String? = null,
     @SerialName("expires_at_utc") val expiresAtUtc: String,
     val account: WireAccountSummaryDto,
+)
+
+@Serializable
+private data class WireEmailOtpRequestBody(
+    val email: String,
+)
+
+@Serializable
+private data class WireEmailOtpChallengeDto(
+    @SerialName("challenge_id") val challengeId: String,
+    @SerialName("expires_at_utc") val expiresAtUtc: String,
+)
+
+@Serializable
+private data class WireRefreshSessionBody(
+    @SerialName("refresh_token") val refreshToken: String,
 )
 
 @Serializable
@@ -240,6 +259,7 @@ private data class WireBlockAccountDto(
 private data class WireCreateAccountBody(
     @SerialName("auth_provider") val authProvider: String,
     @SerialName("provider_token") val providerToken: String,
+    @SerialName("provider_nonce") val providerNonce: String? = null,
     @SerialName("display_name") val displayName: String,
     @SerialName("date_of_birth") val dateOfBirth: String,
     @SerialName("age_attested_16_plus") val ageAttested16Plus: Boolean,
@@ -249,6 +269,7 @@ private data class WireCreateAccountBody(
 private data class WireCreateSessionBody(
     @SerialName("auth_provider") val authProvider: String,
     @SerialName("provider_token") val providerToken: String,
+    @SerialName("provider_nonce") val providerNonce: String? = null,
 )
 
 @Serializable
@@ -332,21 +353,38 @@ class HttpMomentsTransport(
     private fun mapError(
         statusCode: Int,
         rawBody: String,
+        headers: Map<String, String> = emptyMap(),
     ): MomentsTransportFailure {
         val dto =
             runCatching { json.decodeFromString<WireErrorDto>(rawBody) }
                 .getOrElse { WireErrorDto("BAD_REQUEST", rawBody.ifBlank { "HTTP $statusCode" }) }
-        return when (dto.code) {
-            "AGE_GATE_UNDER_16" -> MomentsTransportFailure.AgeGateUnder16(dto.message)
-            "ACCOUNT_SUSPENDED" -> MomentsTransportFailure.AccountSuspended(dto.message)
-            "CIRCLE_LIMIT_REACHED" -> MomentsTransportFailure.CircleLimitReached(dto.message)
-            "MANUAL_CARD_NOT_ELIGIBLE_FOR_DISCOVER" -> MomentsTransportFailure.ManualCardNotEligible(dto.message)
-            "PUBLIC_POSTING_SUSPENDED" -> MomentsTransportFailure.PublicPostingSuspended(dto.message)
-            "DISCOVER_NOT_ENABLED" -> MomentsTransportFailure.DiscoverNotEnabled(dto.message)
-            "MOMENT_GONE" -> MomentsTransportFailure.MomentGone(dto.message)
-            "INVALID_MEDIA_DIMENSIONS",
-            "UNSUPPORTED_MEDIA_TYPE",
-            -> MomentsTransportFailure.InvalidMedia(dto.code, dto.message)
+        val retryAfterSeconds =
+            headers.entries
+                .firstOrNull { (k, _) -> k.equals("Retry-After", ignoreCase = true) }
+                ?.value
+                ?.trim()
+                ?.toIntOrNull()
+                ?.takeIf { it >= 0 }
+        return when {
+            dto.code == "AGE_GATE_UNDER_16" -> MomentsTransportFailure.AgeGateUnder16(dto.message)
+            dto.code == "ACCOUNT_SUSPENDED" -> MomentsTransportFailure.AccountSuspended(dto.message)
+            dto.code == "ACCOUNT_NOT_FOUND" -> MomentsTransportFailure.AccountNotFound(dto.message)
+            dto.code == "ACCOUNT_ALREADY_EXISTS" -> MomentsTransportFailure.AccountAlreadyExists(dto.message)
+            dto.code == "RATE_LIMITED" || statusCode == 429 ->
+                MomentsTransportFailure.RateLimited(
+                    retryAfterSeconds = retryAfterSeconds,
+                    message = dto.message,
+                )
+            dto.code == "UNAUTHORIZED" || statusCode == 401 ->
+                MomentsTransportFailure.Unauthorized(dto.message)
+            dto.code == "CIRCLE_LIMIT_REACHED" -> MomentsTransportFailure.CircleLimitReached(dto.message)
+            dto.code == "MANUAL_CARD_NOT_ELIGIBLE_FOR_DISCOVER" ->
+                MomentsTransportFailure.ManualCardNotEligible(dto.message)
+            dto.code == "PUBLIC_POSTING_SUSPENDED" -> MomentsTransportFailure.PublicPostingSuspended(dto.message)
+            dto.code == "DISCOVER_NOT_ENABLED" -> MomentsTransportFailure.DiscoverNotEnabled(dto.message)
+            dto.code == "MOMENT_GONE" -> MomentsTransportFailure.MomentGone(dto.message)
+            dto.code == "INVALID_MEDIA_DIMENSIONS" || dto.code == "UNSUPPORTED_MEDIA_TYPE" ->
+                MomentsTransportFailure.InvalidMedia(dto.code, dto.message)
             else -> MomentsTransportFailure.ApiError(statusCode, dto.code, dto.message)
         }
     }
@@ -377,7 +415,7 @@ class HttpMomentsTransport(
                 MomentsTransportResult.Failure(MomentsTransportFailure.NetworkUnavailable)
             is MomentsRawHttpResponse.Http -> {
                 if (response.statusCode !in 200..299) {
-                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body))
+                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body, response.headers))
                 } else {
                     val decoded =
                         runCatching { json.decodeFromString<T>(response.body) }
@@ -417,7 +455,7 @@ class HttpMomentsTransport(
                 if (response.statusCode in 200..299) {
                     MomentsTransportResult.Success(Unit)
                 } else {
-                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body))
+                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body, response.headers))
                 }
         }
 
@@ -475,18 +513,34 @@ class HttpMomentsTransport(
             expiresAtUtcMs = parseOptionalTimestamp(expiresAtUtc, "expires_at_utc"),
         )
 
+    override suspend fun requestEmailOtp(email: String): MomentsTransportResult<EmailOtpChallengePayload> {
+        val body = json.encodeToString(WireEmailOtpRequestBody(email = email.trim()))
+        return when (val res = callJson<WireEmailOtpChallengeDto>("POST", "/auth/email-otp", body = body)) {
+            is MomentsTransportResult.Failure -> res
+            is MomentsTransportResult.Success ->
+                mapDecoded {
+                    EmailOtpChallengePayload(
+                        challengeId = res.value.challengeId,
+                        expiresAtUtcMs = parseRequiredTimestamp(res.value.expiresAtUtc, "expires_at_utc"),
+                    )
+                }
+        }
+    }
+
     override suspend fun createAccount(
         provider: MomentAuthProvider,
         providerToken: String,
         displayName: String,
         dateOfBirth: String,
         ageAttested16Plus: Boolean,
+        providerNonce: String?,
     ): MomentsTransportResult<MomentsSessionPayload> {
         val body =
             json.encodeToString(
                 WireCreateAccountBody(
                     authProvider = provider.name,
                     providerToken = providerToken,
+                    providerNonce = providerNonce?.trim()?.takeIf { it.isNotEmpty() },
                     displayName = displayName,
                     dateOfBirth = dateOfBirth,
                     ageAttested16Plus = ageAttested16Plus,
@@ -499,11 +553,12 @@ class HttpMomentsTransport(
                     MomentsSessionPayload(
                         accountId = res.value.account.accountId,
                         displayName = res.value.account.displayName,
-                        authProvider = provider,
+                        authProvider = res.value.account.authProvider ?: provider,
                         accessToken = res.value.accessToken,
                         expiresAtUtcMs = parseRequiredTimestamp(res.value.expiresAtUtc, "expires_at_utc"),
                         discoverEnabled = res.value.account.discoverEnabled,
                         circleCount = res.value.account.circleCount,
+                        refreshToken = res.value.refreshToken,
                     )
                 }
         }
@@ -512,8 +567,16 @@ class HttpMomentsTransport(
     override suspend fun createSession(
         provider: MomentAuthProvider,
         providerToken: String,
+        providerNonce: String?,
     ): MomentsTransportResult<MomentsSessionPayload> {
-        val body = json.encodeToString(WireCreateSessionBody(provider.name, providerToken))
+        val body =
+            json.encodeToString(
+                WireCreateSessionBody(
+                    authProvider = provider.name,
+                    providerToken = providerToken,
+                    providerNonce = providerNonce?.trim()?.takeIf { it.isNotEmpty() },
+                ),
+            )
         return when (val res = callJson<WireAuthSessionDto>("POST", "/sessions", body = body)) {
             is MomentsTransportResult.Failure -> res
             is MomentsTransportResult.Success ->
@@ -521,15 +584,39 @@ class HttpMomentsTransport(
                     MomentsSessionPayload(
                         accountId = res.value.account.accountId,
                         displayName = res.value.account.displayName,
-                        authProvider = provider,
+                        authProvider = res.value.account.authProvider ?: provider,
                         accessToken = res.value.accessToken,
                         expiresAtUtcMs = parseRequiredTimestamp(res.value.expiresAtUtc, "expires_at_utc"),
                         discoverEnabled = res.value.account.discoverEnabled,
                         circleCount = res.value.account.circleCount,
+                        refreshToken = res.value.refreshToken,
                     )
                 }
         }
     }
+
+    override suspend fun refreshSession(refreshToken: String): MomentsTransportResult<MomentsSessionPayload> {
+        val body = json.encodeToString(WireRefreshSessionBody(refreshToken = refreshToken))
+        return when (val res = callJson<WireAuthSessionDto>("POST", "/sessions/refresh", body = body)) {
+            is MomentsTransportResult.Failure -> res
+            is MomentsTransportResult.Success ->
+                mapDecoded {
+                    MomentsSessionPayload(
+                        accountId = res.value.account.accountId,
+                        displayName = res.value.account.displayName,
+                        authProvider = res.value.account.authProvider ?: MomentAuthProvider.EMAIL_OTP,
+                        accessToken = res.value.accessToken,
+                        expiresAtUtcMs = parseRequiredTimestamp(res.value.expiresAtUtc, "expires_at_utc"),
+                        discoverEnabled = res.value.account.discoverEnabled,
+                        circleCount = res.value.account.circleCount,
+                        refreshToken = res.value.refreshToken,
+                    )
+                }
+        }
+    }
+
+    override suspend fun signOutSession(accessToken: String): MomentsTransportResult<Unit> =
+        callNoContent("DELETE", "/sessions/me", accessToken)
 
     override suspend fun deleteAccount(accessToken: String): MomentsTransportResult<Int> =
         when (val res = callJson<WireDeleteAccountDto>("DELETE", "/accounts/me", accessToken = accessToken)) {
@@ -707,7 +794,7 @@ class HttpMomentsTransport(
                 if (response.statusCode in 200..299) {
                     MomentsTransportResult.Success(Unit)
                 } else {
-                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body))
+                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body, response.headers))
                 }
         }
     }
@@ -815,7 +902,7 @@ class HttpMomentsTransport(
                 MomentsTransportResult.Failure(MomentsTransportFailure.NetworkUnavailable)
             is MomentsRawHttpResponse.Http ->
                 if (response.statusCode !in 200..299) {
-                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body))
+                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body, response.headers))
                 } else if (response.body.isBlank()) {
                     MomentsTransportResult.Success(nowProvider())
                 } else {
@@ -885,7 +972,7 @@ class HttpMomentsTransport(
                 if (response.statusCode in 200..299) {
                     MomentsTransportResult.Success(Unit)
                 } else {
-                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body))
+                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body, response.headers))
                 }
         }
     }

@@ -253,6 +253,20 @@ sealed interface CoreError {
 
     data object MomentsAccountRequired : CoreError
 
+    data object MomentsSessionExpired : CoreError
+
+    data object MomentsAccountNotFound : CoreError
+
+    data object MomentsAccountAlreadyExists : CoreError
+
+    data class MomentsRateLimited(
+        val retryAfterSeconds: Int? = null,
+    ) : CoreError
+
+    data class MomentsUnauthorized(
+        val reason: String? = null,
+    ) : CoreError
+
     data object MomentsTransportNotConfigured : CoreError
 
     data class MomentsAccountSuspended(

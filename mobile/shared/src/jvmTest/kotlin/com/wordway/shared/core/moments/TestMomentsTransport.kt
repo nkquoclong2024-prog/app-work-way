@@ -116,9 +116,18 @@ internal class TestMomentsTransport(
         accessToken: String,
         discoverEnabled: Boolean,
         friends: List<CircleFriend>,
+        refreshToken: String?,
     ) {
         tokenToAccountId[accessToken] = accountId
-        delegate.restoreLocalSession(accountId, displayName, authProvider, accessToken, discoverEnabled, friends)
+        delegate.restoreLocalSession(
+            accountId = accountId,
+            displayName = displayName,
+            authProvider = authProvider,
+            accessToken = accessToken,
+            discoverEnabled = discoverEnabled,
+            friends = friends,
+            refreshToken = refreshToken,
+        )
     }
 
     override suspend fun createAccount(
@@ -127,18 +136,29 @@ internal class TestMomentsTransport(
         displayName: String,
         dateOfBirth: String,
         ageAttested16Plus: Boolean,
+        providerNonce: String?,
     ): MomentsTransportResult<MomentsSessionPayload> =
-        delegate.createAccount(provider, providerToken, displayName, dateOfBirth, ageAttested16Plus).also { res ->
+        delegate
+            .createAccount(provider, providerToken, displayName, dateOfBirth, ageAttested16Plus, providerNonce)
+            .also { res ->
+                if (res is MomentsTransportResult.Success) {
+                    tokenToAccountId[res.value.accessToken] = res.value.accountId
+                }
+            }
+
+    override suspend fun createSession(
+        provider: MomentAuthProvider,
+        providerToken: String,
+        providerNonce: String?,
+    ): MomentsTransportResult<MomentsSessionPayload> =
+        delegate.createSession(provider, providerToken, providerNonce).also { res ->
             if (res is MomentsTransportResult.Success) {
                 tokenToAccountId[res.value.accessToken] = res.value.accountId
             }
         }
 
-    override suspend fun createSession(
-        provider: MomentAuthProvider,
-        providerToken: String,
-    ): MomentsTransportResult<MomentsSessionPayload> =
-        delegate.createSession(provider, providerToken).also { res ->
+    override suspend fun refreshSession(refreshToken: String): MomentsTransportResult<MomentsSessionPayload> =
+        delegate.refreshSession(refreshToken).also { res ->
             if (res is MomentsTransportResult.Success) {
                 tokenToAccountId[res.value.accessToken] = res.value.accountId
             }

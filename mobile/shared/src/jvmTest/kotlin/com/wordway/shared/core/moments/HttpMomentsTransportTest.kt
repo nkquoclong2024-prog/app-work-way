@@ -244,6 +244,7 @@ class HttpMomentsTransportTest {
                     ),
                 ).value
             assertEquals(expectedSessionExpiresMs, session.expiresAtUtcMs)
+            assertEquals("ref_1", session.refreshToken)
 
             val invite =
                 assertIs<MomentsTransportResult.Success<FriendInvite>>(

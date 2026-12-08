@@ -324,15 +324,71 @@ sealed interface CorePackActivationOutcome {
 // Concrete SKIE-Exhaustive Outcomes — Moments
 // ---------------------------------------------------------------------------
 
+sealed interface EmailOtpChallengeOutcome {
+    data class Sent(
+        val challengeId: String,
+        val expiresAtUtcMs: Long,
+    ) : EmailOtpChallengeOutcome
+
+    data class RateLimited(
+        val retryAfterSeconds: Int? = null,
+        val messageVi: String = CoreErrorFormatter.formatVi(CoreError.MomentsRateLimited(retryAfterSeconds)),
+    ) : EmailOtpChallengeOutcome
+
+    data class Failed(
+        val error: CoreError,
+        val messageVi: String = CoreErrorFormatter.formatVi(error),
+    ) : EmailOtpChallengeOutcome
+}
+
+sealed interface MomentsSignUpEligibilityOutcome {
+    data object Eligible : MomentsSignUpEligibilityOutcome
+
+    data class LockedUnder16(
+        val messageVi: String = CoreErrorFormatter.formatVi(CoreError.MomentsAgeGateLocked),
+    ) : MomentsSignUpEligibilityOutcome
+
+    data class InvalidInput(
+        val messageVi: String,
+    ) : MomentsSignUpEligibilityOutcome
+}
+
 sealed interface MomentsAccountOutcome {
     data class Connected(
         val account: MomentsAccountState,
+    ) : MomentsAccountOutcome
+
+    data class AccountNotFound(
+        val messageVi: String = CoreErrorFormatter.formatVi(CoreError.MomentsAccountNotFound),
+    ) : MomentsAccountOutcome
+
+    data class AccountAlreadyExists(
+        val messageVi: String = CoreErrorFormatter.formatVi(CoreError.MomentsAccountAlreadyExists),
+    ) : MomentsAccountOutcome
+
+    data class AgeGateUnder16(
+        val messageVi: String = CoreErrorFormatter.formatVi(CoreError.MomentsAgeGateLocked),
+    ) : MomentsAccountOutcome
+
+    data class RateLimited(
+        val retryAfterSeconds: Int? = null,
+        val messageVi: String = CoreErrorFormatter.formatVi(CoreError.MomentsRateLimited(retryAfterSeconds)),
+    ) : MomentsAccountOutcome
+
+    data class Unauthorized(
+        val messageVi: String = CoreErrorFormatter.formatVi(CoreError.MomentsUnauthorized()),
     ) : MomentsAccountOutcome
 
     data class Failed(
         val error: CoreError,
         val messageVi: String = CoreErrorFormatter.formatVi(error),
     ) : MomentsAccountOutcome
+}
+
+sealed interface SignOutMomentsOutcome {
+    data class SignedOut(
+        val serverRevoked: Boolean,
+    ) : SignOutMomentsOutcome
 }
 
 sealed interface FriendInviteOutcome {

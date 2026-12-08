@@ -18,6 +18,7 @@ data class MomentsSessionPayload(
     val expiresAtUtcMs: Long,
     val discoverEnabled: Boolean,
     val circleCount: Int,
+    val refreshToken: String? = null,
 )
 
 data class MediaUploadTicket(
@@ -52,6 +53,23 @@ sealed interface MomentsTransportFailure {
 
     data class AccountSuspended(
         val message: String,
+    ) : MomentsTransportFailure
+
+    data class AccountNotFound(
+        val message: String = "Account not found",
+    ) : MomentsTransportFailure
+
+    data class AccountAlreadyExists(
+        val message: String = "Account already exists",
+    ) : MomentsTransportFailure
+
+    data class RateLimited(
+        val retryAfterSeconds: Int? = null,
+        val message: String = "Rate limited",
+    ) : MomentsTransportFailure
+
+    data class Unauthorized(
+        val message: String? = null,
     ) : MomentsTransportFailure
 
     data class CircleLimitReached(
@@ -100,18 +118,26 @@ sealed interface MomentsTransportResult<out T> {
  * Network transport seam between KMP `MomentsManager` and `/api/moments/v1` (ADR-0004).
  */
 interface MomentsTransport {
+    suspend fun requestEmailOtp(email: String): MomentsTransportResult<EmailOtpChallengePayload>
+
     suspend fun createAccount(
         provider: MomentAuthProvider,
         providerToken: String,
         displayName: String,
         dateOfBirth: String,
         ageAttested16Plus: Boolean,
+        providerNonce: String? = null,
     ): MomentsTransportResult<MomentsSessionPayload>
 
     suspend fun createSession(
         provider: MomentAuthProvider,
         providerToken: String,
+        providerNonce: String? = null,
     ): MomentsTransportResult<MomentsSessionPayload>
+
+    suspend fun refreshSession(refreshToken: String): MomentsTransportResult<MomentsSessionPayload>
+
+    suspend fun signOutSession(accessToken: String): MomentsTransportResult<Unit>
 
     suspend fun deleteAccount(accessToken: String): MomentsTransportResult<Int>
 
@@ -215,6 +241,7 @@ interface MomentsTransport {
         accessToken: String,
         discoverEnabled: Boolean,
         friends: List<CircleFriend>,
+        refreshToken: String? = null,
     ) = Unit
 }
 
@@ -252,9 +279,29 @@ class InMemoryDemoMomentsTransport(
         val saves: MutableMap<String, Long> = mutableMapOf(),
     )
 
+    private data class SessionRec(
+        val accessToken: String,
+        val refreshToken: String,
+        val accountId: String,
+        val accessExpiresAtUtcMs: Long,
+        val refreshExpiresAtUtcMs: Long,
+        var rotatedAtUtcMs: Long? = null,
+        var revokedAtUtcMs: Long? = null,
+    )
+
+    private data class EmailOtpChallengeRec(
+        val challengeId: String,
+        val email: String,
+        val code: String,
+        val expiresAtUtcMs: Long,
+        var consumed: Boolean = false,
+    )
+
     private val accounts = mutableMapOf<String, AccountRec>()
     private val accountsByProvider = mutableMapOf<String, String>()
-    private val sessions = mutableMapOf<String, String>()
+    private val sessionsByAccessToken = mutableMapOf<String, SessionRec>()
+    private val sessionsByRefreshToken = mutableMapOf<String, SessionRec>()
+    private val emailOtpChallenges = mutableMapOf<String, EmailOtpChallengeRec>()
     private val invites = mutableMapOf<String, InviteRec>()
     private val friends = mutableMapOf<String, MutableSet<String>>()
     private val friendshipMeta = mutableMapOf<String, Pair<String, Long>>()
@@ -375,19 +422,24 @@ class InMemoryDemoMomentsTransport(
     }
 
     private fun requireAccount(accessToken: String): MomentsTransportResult<AccountRec> {
-        val accountId =
-            sessions[accessToken]
+        val session =
+            sessionsByAccessToken[accessToken]
                 ?: return MomentsTransportResult.Failure(
-                    MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Invalid session"),
+                    MomentsTransportFailure.Unauthorized("Invalid session"),
                 )
+        if (session.revokedAtUtcMs != null || session.accessExpiresAtUtcMs <= clock.utcMs) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.Unauthorized("Session revoked or expired"),
+            )
+        }
         val account =
-            accounts[accountId]
+            accounts[session.accountId]
                 ?: return MomentsTransportResult.Failure(
-                    MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Account missing"),
+                    MomentsTransportFailure.Unauthorized("Account missing"),
                 )
         if (account.deleted) {
             return MomentsTransportResult.Failure(
-                MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Account deleted"),
+                MomentsTransportFailure.Unauthorized("Account deleted"),
             )
         }
         if (account.suspended) {
@@ -398,15 +450,107 @@ class InMemoryDemoMomentsTransport(
         return MomentsTransportResult.Success(account)
     }
 
+    override suspend fun requestEmailOtp(email: String): MomentsTransportResult<EmailOtpChallengePayload> {
+        val normalized = email.trim().lowercase()
+        if (!EMAIL_REGEX.matches(normalized)) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.ApiError(400, "BAD_REQUEST", "Invalid email"),
+            )
+        }
+        val challengeId = idGenerator.nextId()
+        val expiresAtUtcMs = clock.utcMs + EMAIL_OTP_TTL_MS
+        emailOtpChallenges[challengeId] =
+            EmailOtpChallengeRec(
+                challengeId = challengeId,
+                email = normalized,
+                code = DEMO_EMAIL_OTP_CODE,
+                expiresAtUtcMs = expiresAtUtcMs,
+            )
+        return MomentsTransportResult.Success(
+            EmailOtpChallengePayload(
+                challengeId = challengeId,
+                expiresAtUtcMs = expiresAtUtcMs,
+            ),
+        )
+    }
+
+    private fun peekProviderIdentity(
+        provider: MomentAuthProvider,
+        providerToken: String,
+    ): MomentsTransportResult<Pair<String, EmailOtpChallengeRec?>> {
+        val trimmedToken = providerToken.trim()
+        if (trimmedToken.isEmpty()) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.Unauthorized("Missing provider token"),
+            )
+        }
+        if (provider != MomentAuthProvider.EMAIL_OTP) {
+            return MomentsTransportResult.Success("${provider.name}:$trimmedToken" to null)
+        }
+        val decoded = decodeEmailOtpTokenOrNull(trimmedToken)
+        if (decoded == null) {
+            if (trimmedToken.startsWith("{")) {
+                return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.Unauthorized("Malformed email OTP payload"),
+                )
+            }
+            return MomentsTransportResult.Success("${provider.name}:$trimmedToken" to null)
+        }
+        val normalizedEmail = decoded.email.trim().lowercase()
+        val normalizedCode = decoded.code.trim()
+        if (!EMAIL_REGEX.matches(normalizedEmail) || !OTP_CODE_REGEX.matches(normalizedCode)) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.Unauthorized("Invalid email or OTP code"),
+            )
+        }
+        val requestedChallengeId = decoded.challengeId?.trim()?.takeIf { it.isNotEmpty() }
+        val challenge =
+            if (requestedChallengeId != null) {
+                val found = emailOtpChallenges[requestedChallengeId]
+                if (found == null ||
+                    found.email != normalizedEmail ||
+                    found.consumed ||
+                    found.expiresAtUtcMs <= clock.utcMs ||
+                    found.code != normalizedCode
+                ) {
+                    return MomentsTransportResult.Failure(
+                        MomentsTransportFailure.Unauthorized("Invalid or expired OTP challenge"),
+                    )
+                }
+                found
+            } else {
+                val activeForEmail =
+                    emailOtpChallenges.values
+                        .filter { it.email == normalizedEmail && !it.consumed && it.expiresAtUtcMs > clock.utcMs }
+                        .maxByOrNull { it.expiresAtUtcMs }
+                if (activeForEmail != null) {
+                    if (activeForEmail.code != normalizedCode) {
+                        return MomentsTransportResult.Failure(
+                            MomentsTransportFailure.Unauthorized("Invalid OTP code"),
+                        )
+                    }
+                    activeForEmail
+                } else if (normalizedCode != DEMO_EMAIL_OTP_CODE) {
+                    return MomentsTransportResult.Failure(
+                        MomentsTransportFailure.Unauthorized("Invalid OTP code"),
+                    )
+                } else {
+                    null
+                }
+            }
+        return MomentsTransportResult.Success("EMAIL_OTP:$normalizedEmail" to challenge)
+    }
+
     override suspend fun createAccount(
         provider: MomentAuthProvider,
         providerToken: String,
         displayName: String,
         dateOfBirth: String,
         ageAttested16Plus: Boolean,
+        providerNonce: String?,
     ): MomentsTransportResult<MomentsSessionPayload> {
         val age =
-            MomentsAgeCalculator.completedAgeYearsUtc(dateOfBirth, clock.utcMs)
+            MomentsAgeCalculator.completedAgeYearsIct(dateOfBirth, clock.utcMs)
                 ?: return MomentsTransportResult.Failure(
                     MomentsTransportFailure.ApiError(400, "BAD_REQUEST", "Invalid date of birth"),
                 )
@@ -415,7 +559,18 @@ class InMemoryDemoMomentsTransport(
                 MomentsTransportFailure.AgeGateUnder16("Wordway Moments requires age 16+"),
             )
         }
-        val providerKey = "${provider.name}:${providerToken.trim()}"
+        val (providerKey, matchedChallenge) =
+            when (val idRes = peekProviderIdentity(provider, providerToken)) {
+                is MomentsTransportResult.Success -> idRes.value
+                is MomentsTransportResult.Failure -> return idRes
+            }
+        val existingId = accountsByProvider[providerKey]
+        if (existingId != null && accounts[existingId]?.deleted == false) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.AccountAlreadyExists("Account already exists"),
+            )
+        }
+        matchedChallenge?.consumed = true
         val accountId = idGenerator.nextId()
         val rec =
             AccountRec(
@@ -432,21 +587,26 @@ class InMemoryDemoMomentsTransport(
     override suspend fun createSession(
         provider: MomentAuthProvider,
         providerToken: String,
+        providerNonce: String?,
     ): MomentsTransportResult<MomentsSessionPayload> {
-        val key = "${provider.name}:${providerToken.trim()}"
+        val (providerKey, matchedChallenge) =
+            when (val idRes = peekProviderIdentity(provider, providerToken)) {
+                is MomentsTransportResult.Success -> idRes.value
+                is MomentsTransportResult.Failure -> return idRes
+            }
         val accountId =
-            accountsByProvider[key]
+            accountsByProvider[providerKey]
                 ?: return MomentsTransportResult.Failure(
-                    MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Account not found"),
+                    MomentsTransportFailure.AccountNotFound("Account not found"),
                 )
         val rec =
             accounts[accountId]
                 ?: return MomentsTransportResult.Failure(
-                    MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Account not found"),
+                    MomentsTransportFailure.AccountNotFound("Account not found"),
                 )
         if (rec.deleted) {
             return MomentsTransportResult.Failure(
-                MomentsTransportFailure.ApiError(401, "UNAUTHORIZED", "Account deleted"),
+                MomentsTransportFailure.AccountNotFound("Account deleted"),
             )
         }
         if (rec.suspended) {
@@ -454,21 +614,113 @@ class InMemoryDemoMomentsTransport(
                 MomentsTransportFailure.AccountSuspended("Account is suspended"),
             )
         }
+        matchedChallenge?.consumed = true
         return issueSession(rec)
     }
 
+    override suspend fun refreshSession(refreshToken: String): MomentsTransportResult<MomentsSessionPayload> {
+        val trimmed = refreshToken.trim()
+        if (trimmed.isEmpty()) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.ApiError(400, "BAD_REQUEST", "refresh_token is required"),
+            )
+        }
+        val session =
+            sessionsByRefreshToken[trimmed]
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.Unauthorized("Invalid refresh token"),
+                )
+        if (session.rotatedAtUtcMs != null || session.revokedAtUtcMs != null) {
+            val now = clock.utcMs
+            sessionsByAccessToken.values
+                .filter { it.accountId == session.accountId && it.revokedAtUtcMs == null }
+                .forEach { it.revokedAtUtcMs = now }
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.Unauthorized("Refresh token replay detected"),
+            )
+        }
+        val acc =
+            accounts[session.accountId]
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.Unauthorized("Account missing"),
+                )
+        if (acc.deleted) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.Unauthorized("Account deleted"),
+            )
+        }
+        if (acc.suspended) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.AccountSuspended("Account is suspended"),
+            )
+        }
+        if (session.refreshExpiresAtUtcMs <= clock.utcMs) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.Unauthorized("Refresh token expired"),
+            )
+        }
+        val now = clock.utcMs
+        session.rotatedAtUtcMs = now
+        session.revokedAtUtcMs = now
+        return issueSession(acc)
+    }
+
+    override suspend fun signOutSession(accessToken: String): MomentsTransportResult<Unit> {
+        val session =
+            sessionsByAccessToken[accessToken]
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.Unauthorized("Invalid session"),
+                )
+        if (session.revokedAtUtcMs != null) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.Unauthorized("Session already revoked"),
+            )
+        }
+        val acc =
+            accounts[session.accountId]
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.Unauthorized("Account missing"),
+                )
+        if (acc.deleted) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.Unauthorized("Account deleted"),
+            )
+        }
+        if (acc.suspended) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.AccountSuspended("Account is suspended"),
+            )
+        }
+        session.revokedAtUtcMs = clock.utcMs
+        return MomentsTransportResult.Success(Unit)
+    }
+
     private fun issueSession(rec: AccountRec): MomentsTransportResult<MomentsSessionPayload> {
-        val token = "tok_${idGenerator.nextId()}"
-        sessions[token] = rec.accountId
+        val now = clock.utcMs
+        val accessToken = "tok_${idGenerator.nextId()}"
+        val refreshToken = "ref_${idGenerator.nextId()}"
+        val accessExpiresAt = now + ACCESS_TOKEN_TTL_MS
+        val refreshExpiresAt = now + REFRESH_TOKEN_TTL_MS
+        val session =
+            SessionRec(
+                accessToken = accessToken,
+                refreshToken = refreshToken,
+                accountId = rec.accountId,
+                accessExpiresAtUtcMs = accessExpiresAt,
+                refreshExpiresAtUtcMs = refreshExpiresAt,
+            )
+        sessionsByAccessToken[accessToken] = session
+        sessionsByRefreshToken[refreshToken] = session
         return MomentsTransportResult.Success(
             MomentsSessionPayload(
                 accountId = rec.accountId,
                 displayName = rec.displayName,
                 authProvider = rec.provider,
-                accessToken = token,
-                expiresAtUtcMs = clock.utcMs + 86_400_000L,
+                accessToken = accessToken,
+                expiresAtUtcMs = accessExpiresAt,
                 discoverEnabled = rec.discoverEnabled,
                 circleCount = friendSet(rec.accountId).size,
+                refreshToken = refreshToken,
             ),
         )
     }
@@ -481,7 +733,10 @@ class InMemoryDemoMomentsTransport(
             }
         acc.deleted = true
         accountsByProvider.remove(acc.providerKey)
-        sessions.entries.removeAll { it.value == acc.accountId }
+        val now = clock.utcMs
+        sessionsByAccessToken.values
+            .filter { it.accountId == acc.accountId }
+            .forEach { it.revokedAtUtcMs = now }
         friendSet(acc.accountId).toList().forEach { fid ->
             friendSet(acc.accountId).remove(fid)
             friendSet(fid).remove(acc.accountId)
@@ -521,6 +776,7 @@ class InMemoryDemoMomentsTransport(
         accessToken: String,
         discoverEnabled: Boolean,
         friends: List<CircleFriend>,
+        refreshToken: String?,
     ) {
         val normalizedId = accountId.trim()
         val normalizedToken = accessToken.trim()
@@ -541,7 +797,18 @@ class InMemoryDemoMomentsTransport(
         } else {
             existing.discoverEnabled = discoverEnabled
         }
-        sessions[normalizedToken] = normalizedId
+        val restoredRefresh = refreshToken?.trim()?.takeIf { it.isNotEmpty() } ?: "ref_restored_$normalizedId"
+        val now = clock.utcMs
+        val session =
+            SessionRec(
+                accessToken = normalizedToken,
+                refreshToken = restoredRefresh,
+                accountId = normalizedId,
+                accessExpiresAtUtcMs = now + ACCESS_TOKEN_TTL_MS,
+                refreshExpiresAtUtcMs = now + REFRESH_TOKEN_TTL_MS,
+            )
+        sessionsByAccessToken[normalizedToken] = session
+        sessionsByRefreshToken[restoredRefresh] = session
 
         for (friend in friends) {
             if (!accounts.containsKey(friend.accountId)) {
@@ -1070,7 +1337,13 @@ class InMemoryDemoMomentsTransport(
 
     companion object {
         const val DEMO_FRIEND_INVITE_CODE = "WW-DEMO-LAN"
+        const val DEMO_EMAIL_OTP_CODE = "123456"
         private const val DEMO_FRIEND_ACCOUNT_ID = "demo-friend-lan"
         private const val DEMO_FRIEND_DISPLAY_NAME = "Lan (Wordway)"
+        private const val ACCESS_TOKEN_TTL_MS = 86_400_000L
+        private const val REFRESH_TOKEN_TTL_MS = 30L * 86_400_000L
+        private const val EMAIL_OTP_TTL_MS = 10L * 60_000L
+        private val EMAIL_REGEX = Regex("""^[^\s@]+@[^\s@]+\.[^\s@]+$""")
+        private val OTP_CODE_REGEX = Regex("""^\d{6}$""")
     }
 }

@@ -12,8 +12,10 @@ import com.wordway.shared.core.cards.LocalDateCodec
 import com.wordway.shared.core.engine.AskEngineCoordinator
 import com.wordway.shared.core.engine.Engine
 import com.wordway.shared.core.minigame.MinigameEngine
+import com.wordway.shared.core.moments.InMemorySecureTokenStorage
 import com.wordway.shared.core.moments.MomentsManager
 import com.wordway.shared.core.moments.MomentsTransport
+import com.wordway.shared.core.moments.SecureTokenStoragePort
 import com.wordway.shared.core.packs.ModelPackBenchmarkPort
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackDescriptor
@@ -43,6 +45,7 @@ class WordwayCore(
     private val idGenerator: IdGenerator = RandomUuidGenerator,
     engine: Engine? = null,
     momentsTransport: MomentsTransport? = null,
+    secureTokenStorage: SecureTokenStoragePort = InMemorySecureTokenStorage(),
     textToSpeechPort: TextToSpeechPort? = null,
     objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
     connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
@@ -63,6 +66,7 @@ class WordwayCore(
         idGenerator: IdGenerator = RandomUuidGenerator,
         engine: Engine? = null,
         momentsTransport: MomentsTransport? = null,
+        secureTokenStorage: SecureTokenStoragePort = InMemorySecureTokenStorage(),
         textToSpeechPort: TextToSpeechPort? = null,
         objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
         connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
@@ -82,6 +86,7 @@ class WordwayCore(
         idGenerator = idGenerator,
         engine = engine,
         momentsTransport = momentsTransport,
+        secureTokenStorage = secureTokenStorage,
         textToSpeechPort = textToSpeechPort,
         objectCutoutPort = objectCutoutPort,
         connectivityPort = connectivityPort,
@@ -141,6 +146,7 @@ class WordwayCore(
         lateinit var modelPacksModuleRef: ModelPacksModule
         lateinit var askSessionRef: AskSession
         lateinit var cardsModuleRef: CardsModule
+        lateinit var momentsModuleRef: MomentsModule
 
         val askCoordinator =
             AskEngineCoordinator(
@@ -216,6 +222,7 @@ class WordwayCore(
                 clock = clock,
                 idGenerator = idGenerator,
                 transport = momentsTransport,
+                secureTokenStorage = secureTokenStorage,
                 cardManager = cardManager,
                 activeTrack = { learnerModuleRef.activeTrack() },
                 allTracks = { learnerModuleRef.tracks() },
@@ -226,6 +233,7 @@ class WordwayCore(
                         activate = false,
                     )
                 },
+                onSessionCleared = { momentsModuleRef.handleSessionClearedInternal() },
             )
 
         learnerModuleRef =
@@ -301,7 +309,7 @@ class WordwayCore(
                 invalidator = invalidator,
             )
 
-        val momentsModuleRef =
+        momentsModuleRef =
             MomentsModule(
                 momentsManager = momentsManager,
                 activeTrack = { learnerModuleRef.activeTrack() },

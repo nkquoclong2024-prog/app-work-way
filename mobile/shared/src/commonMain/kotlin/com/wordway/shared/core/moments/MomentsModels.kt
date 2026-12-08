@@ -7,8 +7,11 @@ import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.CardOrigin
 import com.wordway.shared.core.cards.LocalDateCodec
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /** Supported v1.0 Moments sign-in providers; SMS OTP is explicitly forbidden (F-71, ADR-0004). */
 @Serializable
@@ -104,6 +107,59 @@ data class FriendInvite(
     val inviteUrl: String,
     val expiresAtUtcMs: Long,
 )
+
+@Serializable
+data class EmailOtpChallengePayload(
+    val challengeId: String,
+    val expiresAtUtcMs: Long,
+)
+
+@Serializable
+internal data class WireEmailOtpTokenPayload(
+    val email: String,
+    val code: String,
+    @SerialName("challenge_id") val challengeId: String? = null,
+)
+
+private val emailOtpTokenJson =
+    Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+        explicitNulls = false
+    }
+
+/**
+ * Encodes structured JSON `provider_token` for `MomentAuthProvider.EMAIL_OTP` matching
+ * `/api/moments/v1/accounts` and `/api/moments/v1/sessions` (ADR-0009).
+ */
+fun encodeEmailOtpToken(
+    email: String,
+    code: String,
+    challengeId: String? = null,
+): String =
+    emailOtpTokenJson.encodeToString(
+        WireEmailOtpTokenPayload(
+            email = email.trim(),
+            code = code.trim(),
+            challengeId = challengeId?.trim()?.takeIf { it.isNotEmpty() },
+        ),
+    )
+
+internal fun decodeEmailOtpTokenOrNull(raw: String): WireEmailOtpTokenPayload? {
+    val trimmed = raw.trim()
+    if (trimmed.startsWith("{")) {
+        return runCatching { emailOtpTokenJson.decodeFromString<WireEmailOtpTokenPayload>(trimmed) }.getOrNull()
+    }
+    val colonIdx = trimmed.lastIndexOf(':')
+    if (colonIdx > 0) {
+        val left = trimmed.substring(0, colonIdx).trim()
+        val right = trimmed.substring(colonIdx + 1).trim()
+        if (left.contains("@")) {
+            return WireEmailOtpTokenPayload(email = left, code = right, challengeId = null)
+        }
+    }
+    return null
+}
 
 /**
  * Validated square-photo metadata sent prior to uploading a Moment photo (PRD §8.3, F-81, F-82).
@@ -362,15 +418,33 @@ sealed interface SaveDiscoverMomentOutcome {
 }
 
 internal object MomentsAgeCalculator {
+    private const val ICT_OFFSET_MINUTES: Int = 7 * 60
+
     fun completedAgeYearsUtc(
         dateOfBirth: String,
         nowUtcMs: Long,
+    ): Int? = completedAgeYearsAtOffset(dateOfBirth = dateOfBirth, nowUtcMs = nowUtcMs, tzOffsetMinutes = 0)
+
+    fun completedAgeYearsIct(
+        dateOfBirth: String,
+        nowUtcMs: Long,
+    ): Int? =
+        completedAgeYearsAtOffset(
+            dateOfBirth = dateOfBirth,
+            nowUtcMs = nowUtcMs,
+            tzOffsetMinutes = ICT_OFFSET_MINUTES,
+        )
+
+    private fun completedAgeYearsAtOffset(
+        dateOfBirth: String,
+        nowUtcMs: Long,
+        tzOffsetMinutes: Int,
     ): Int? {
         val trimmed = dateOfBirth.trim()
         if (!LocalDateCodec.isValidIsoDate(trimmed)) {
             return null
         }
-        val todayIso = LocalDateCodec.localDateString(nowUtcMs, 0)
+        val todayIso = LocalDateCodec.localDateString(nowUtcMs, tzOffsetMinutes)
         val birthYear = trimmed.substring(0, 4).toInt()
         val birthMonth = trimmed.substring(5, 7).toInt()
         val birthDay = trimmed.substring(8, 10).toInt()

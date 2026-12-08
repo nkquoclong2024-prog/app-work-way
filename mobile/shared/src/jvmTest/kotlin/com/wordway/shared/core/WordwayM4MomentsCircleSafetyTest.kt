@@ -11,6 +11,7 @@ import com.wordway.shared.core.cards.ManualCardInput
 import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.core.moments.DirectMomentTtl
 import com.wordway.shared.core.moments.InMemoryDemoMomentsTransport
+import com.wordway.shared.core.moments.InMemorySecureTokenStorage
 import com.wordway.shared.core.moments.MomentAuthProvider
 import com.wordway.shared.core.moments.MomentReportReason
 import com.wordway.shared.core.moments.PushTokenPlatform
@@ -76,8 +77,7 @@ class WordwayM4MomentsCircleSafetyTest {
                             dateOfBirth = "2010-12-06",
                             ageAttested16Plus = true,
                         )
-                    val failure = assertIs<MomentsAccountOutcome.Failed>(under16)
-                    assertEquals(CoreError.MomentsAgeGateLocked, failure.error)
+                    assertIs<MomentsAccountOutcome.AgeGateUnder16>(under16)
                     assertTrue(core.moments.account().ageGateLockedUnder16)
                     assertFalse(core.moments.account().isSignedIn)
 
@@ -90,10 +90,7 @@ class WordwayM4MomentsCircleSafetyTest {
                             dateOfBirth = "1998-01-01",
                             ageAttested16Plus = true,
                         )
-                    assertEquals(
-                        CoreError.MomentsAgeGateLocked,
-                        assertIs<MomentsAccountOutcome.Failed>(retryAttempt).error,
-                    )
+                    assertIs<MomentsAccountOutcome.AgeGateUnder16>(retryAttempt)
 
                     // Offline core learning continues seamlessly with zero Account required
                     val track =
@@ -160,10 +157,16 @@ class WordwayM4MomentsCircleSafetyTest {
         runTest {
             val clock = FakeClock(utcMs = dec5th2026UtcMs)
             createInMemorySqlDriver().use { sharedDriver ->
+                val sharedTokenStorage = InMemorySecureTokenStorage()
                 // Session 1: create Moments account, connect demo friend, enable Discover
                 val transport1 = InMemoryDemoMomentsTransport(clock = clock)
                 val demoFriendAccountId: String
-                WordwayCore(driver = sharedDriver, clock = clock, momentsTransport = transport1).use { core1 ->
+                WordwayCore(
+                    driver = sharedDriver,
+                    clock = clock,
+                    momentsTransport = transport1,
+                    secureTokenStorage = sharedTokenStorage,
+                ).use { core1 ->
                     assertIs<TrackMutationOutcome.Succeeded>(core1.learner.createTrack(TargetLanguage.EN, Level.A2))
                     val acc1 =
                         assertIs<MomentsAccountOutcome.Connected>(
@@ -189,9 +192,14 @@ class WordwayM4MomentsCircleSafetyTest {
                     assertIs<DiscoverToggleOutcome.Updated>(core1.moments.setDiscoverEnabled(true))
                 }
 
-                // Session 2 (simulated app restart): fresh InMemoryDemoMomentsTransport + same SQLite DB
+                // Session 2 (simulated app restart): fresh InMemoryDemoMomentsTransport + same SQLite DB + Keystore
                 val transport2 = InMemoryDemoMomentsTransport(clock = clock)
-                WordwayCore(driver = sharedDriver, clock = clock, momentsTransport = transport2).use { core2 ->
+                WordwayCore(
+                    driver = sharedDriver,
+                    clock = clock,
+                    momentsTransport = transport2,
+                    secureTokenStorage = sharedTokenStorage,
+                ).use { core2 ->
                     assertTrue(core2.moments.account().isSignedIn)
                     // Every Moments action MUST succeed without 401 UNAUTHORIZED after restart!
                     val inviteAfterRestart =

@@ -46,19 +46,16 @@ class MomentsModule internal constructor(
         get() = _state.asStateFlow()
 
     init {
-        val friends = momentsManager.circleFriends()
-        val account = momentsManager.currentAccountState(circleCount = friends.size)
-        val inbox = momentsManager.cachedInboxMoments()
-        val pending = momentsManager.pendingMomentSends()
+        val initial = momentsManager.loadInitialSnapshot()
         _state =
             MutableStateFlow(
                 MomentsSlice(
-                    account = account,
-                    circleFriends = friends,
-                    inboxMoments = inbox,
+                    account = initial.account,
+                    circleFriends = initial.circleFriends,
+                    inboxMoments = initial.inboxMoments,
                     sentMoments = cachedSentMoments,
-                    pendingSends = pending,
-                    latestWidgetMoment = momentsManager.widgetMomentFrom(inbox),
+                    pendingSends = initial.pendingSends,
+                    latestWidgetMoment = momentsManager.widgetMomentFrom(initial.inboxMoments),
                     latestInvite = latestInvite,
                     discoverFeed = momentsManager.currentDiscoverFeed(),
                     discoverExhaustedNoticeVi = momentsManager.currentDiscoverExhaustedNoticeVi(),
@@ -67,7 +64,13 @@ class MomentsModule internal constructor(
             )
     }
 
-    fun account(): MomentsAccountState = _state.value.account
+    fun account(): MomentsAccountState {
+        if (_state.value.account.isSignedIn && !momentsManager.hasStoredAccessToken()) {
+            momentsManager.reconcileClearedStorageIfNeeded()
+            handleSessionClearedInternal()
+        }
+        return _state.value.account
+    }
 
     fun circleFriends(): List<CircleFriend> = _state.value.circleFriends
 
@@ -88,12 +91,56 @@ class MomentsModule internal constructor(
         }
     }
 
+    suspend fun validateSignUpEligibility(
+        displayName: String,
+        dateOfBirth: String,
+        ageAttested16Plus: Boolean,
+    ): MomentsSignUpEligibilityOutcome {
+        val outcome =
+            momentsManager.validateSignUpEligibility(
+                displayName = displayName,
+                dateOfBirth = dateOfBirth,
+                ageAttested16Plus = ageAttested16Plus,
+            )
+        if (outcome is MomentsSignUpEligibilityOutcome.LockedUnder16) {
+            invalidator.invalidate(DomainChange.MOMENTS_ACCOUNT)
+        }
+        return outcome
+    }
+
+    suspend fun requestEmailOtp(email: String): EmailOtpChallengeOutcome =
+        when (val result = momentsManager.requestEmailOtp(email)) {
+            is CoreResult.Success ->
+                EmailOtpChallengeOutcome.Sent(
+                    challengeId = result.value.challengeId,
+                    expiresAtUtcMs = result.value.expiresAtUtcMs,
+                )
+            is CoreResult.Failure ->
+                when (val err = result.error) {
+                    is CoreError.MomentsRateLimited ->
+                        EmailOtpChallengeOutcome.RateLimited(retryAfterSeconds = err.retryAfterSeconds)
+                    else -> EmailOtpChallengeOutcome.Failed(err)
+                }
+        }
+
+    fun encodeEmailOtpToken(
+        email: String,
+        code: String,
+        challengeId: String? = null,
+    ): String =
+        com.wordway.shared.core.moments.encodeEmailOtpToken(
+            email = email,
+            code = code,
+            challengeId = challengeId,
+        )
+
     suspend fun createAccount(
         provider: MomentAuthProvider,
         providerToken: String,
         displayName: String,
         dateOfBirth: String,
         ageAttested16Plus: Boolean,
+        providerNonce: String? = null,
     ): MomentsAccountOutcome =
         when (
             val result =
@@ -103,6 +150,7 @@ class MomentsModule internal constructor(
                     displayName = displayName,
                     dateOfBirth = dateOfBirth,
                     ageAttested16Plus = ageAttested16Plus,
+                    providerNonce = providerNonce,
                 )
         ) {
             is CoreResult.Success -> {
@@ -111,27 +159,46 @@ class MomentsModule internal constructor(
             }
             is CoreResult.Failure -> {
                 invalidator.invalidate(DomainChange.MOMENTS_ACCOUNT)
-                MomentsAccountOutcome.Failed(result.error)
+                mapAccountOutcomeFailure(result.error)
             }
         }
 
     suspend fun signInAccount(
         provider: MomentAuthProvider,
         providerToken: String,
+        providerNonce: String? = null,
     ): MomentsAccountOutcome =
         when (
             val result =
                 momentsManager.signInMomentsAccount(
                     provider = provider,
                     providerToken = providerToken,
+                    providerNonce = providerNonce,
                 )
         ) {
             is CoreResult.Success -> {
                 invalidator.invalidate(DomainChange.MOMENTS_ACCOUNT)
                 MomentsAccountOutcome.Connected(result.value)
             }
-            is CoreResult.Failure -> MomentsAccountOutcome.Failed(result.error)
+            is CoreResult.Failure -> mapAccountOutcomeFailure(result.error)
         }
+
+    private fun mapAccountOutcomeFailure(error: CoreError): MomentsAccountOutcome =
+        when (error) {
+            CoreError.MomentsAccountNotFound -> MomentsAccountOutcome.AccountNotFound()
+            CoreError.MomentsAccountAlreadyExists -> MomentsAccountOutcome.AccountAlreadyExists()
+            CoreError.MomentsAgeGateLocked -> MomentsAccountOutcome.AgeGateUnder16()
+            is CoreError.MomentsRateLimited ->
+                MomentsAccountOutcome.RateLimited(retryAfterSeconds = error.retryAfterSeconds)
+            is CoreError.MomentsUnauthorized -> MomentsAccountOutcome.Unauthorized()
+            else -> MomentsAccountOutcome.Failed(error)
+        }
+
+    suspend fun signOut(): SignOutMomentsOutcome {
+        val serverRevoked = momentsManager.signOutMomentsAccount()
+        handleSessionClearedInternal()
+        return SignOutMomentsOutcome.SignedOut(serverRevoked = serverRevoked)
+    }
 
     suspend fun deleteAccount(): DeleteMomentsAccountOutcome =
         when (val result = momentsManager.deleteMomentsAccount()) {
@@ -473,6 +540,21 @@ class MomentsModule internal constructor(
             }
             is CoreResult.Failure -> MomentReportOutcome.Failed(result.error)
         }
+
+    internal fun handleSessionClearedInternal() {
+        stateLock.withLock {
+            latestInvite = null
+            cachedSentMoments = emptyList()
+            missingTrackRequirement = null
+        }
+        invalidator.invalidate(
+            DomainChange.MOMENTS_ACCOUNT,
+            DomainChange.MOMENTS_CIRCLE,
+            DomainChange.MOMENTS_INBOX,
+            DomainChange.MOMENTS_OUTBOX,
+            DomainChange.MOMENTS_DISCOVER,
+        )
+    }
 
     internal fun refresh(changes: Set<DomainChange>) {
         val current = _state.value

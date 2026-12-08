@@ -6,7 +6,9 @@ import com.wordway.shared.core.ask.ConnectivityPort
 import com.wordway.shared.core.ask.NoOpObjectCutoutPort
 import com.wordway.shared.core.ask.ObjectCutoutPort
 import com.wordway.shared.core.engine.Engine
+import com.wordway.shared.core.moments.InMemorySecureTokenStorage
 import com.wordway.shared.core.moments.MomentsTransport
+import com.wordway.shared.core.moments.SecureTokenStoragePort
 import com.wordway.shared.core.packs.ModelPackBenchmarkPort
 import com.wordway.shared.core.packs.ModelPackStoragePort
 import com.wordway.shared.core.packs.ModelPackTransferPort
@@ -20,6 +22,7 @@ fun createAndroidWordwayCore(
     databaseName: String = "wordway.db",
     engine: Engine? = null,
     momentsTransport: MomentsTransport? = null,
+    secureTokenStorage: SecureTokenStoragePort = InMemorySecureTokenStorage(),
     textToSpeechPort: TextToSpeechPort? = null,
     objectCutoutPort: ObjectCutoutPort = NoOpObjectCutoutPort,
     connectivityPort: ConnectivityPort = AlwaysOnlineConnectivityPort,
@@ -33,6 +36,7 @@ fun createAndroidWordwayCore(
         driver = createAndroidSqlDriver(context = context, databaseName = databaseName),
         engine = engine,
         momentsTransport = momentsTransport,
+        secureTokenStorage = secureTokenStorage,
         textToSpeechPort = textToSpeechPort,
         objectCutoutPort = objectCutoutPort,
         connectivityPort = connectivityPort,
