@@ -755,3 +755,52 @@ def test_asgi_does_not_expose_removed_legacy_route_aliases() -> None:
             ).status_code
             == 404
         )
+
+
+def test_asgi_speech_endpoints_transcribe_synthesize_and_reject_unconfigured_prod_with_503() -> (
+    None
+):
+    app = create_inference_app(StatelessInferenceWorker())
+    audio_b64 = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii")
+    with TestClient(app) as client:
+        asr_res = client.post(
+            "/internal/v1/speech/transcribe",
+            json={"audio_b64": audio_b64, "language": "vi"},
+        )
+        assert asr_res.status_code == 200
+        asr_body = asr_res.json()
+        assert asr_body["language"] == "vi"
+        assert asr_body["backend_kind"] == "fixture"
+        assert asr_body["text"]
+
+        tts_res = client.post(
+            "/internal/v1/speech/synthesize",
+            json={"text": "Xin chào", "language": "vi"},
+        )
+        assert tts_res.status_code == 200
+        tts_body = tts_res.json()
+        assert tts_body["content_type"] == "audio/wav"
+        assert base64.b64decode(tts_body["audio_b64"])[:4] == b"RIFF"
+
+    prod_worker = create_worker_from_env(
+        {
+            "WORDWAY_ENV": "production",
+            "WORDWAY_INFERENCE_BACKEND": "vllm",
+            "WORDWAY_VLLM_BASE_URL": "http://vllm-gemma4.internal:8000",
+        }
+    )
+    with TestClient(create_inference_app(prod_worker)) as client:
+        assert (
+            client.post(
+                "/internal/v1/speech/transcribe",
+                json={"audio_b64": audio_b64, "language": "vi"},
+            ).status_code
+            == 503
+        )
+        assert (
+            client.post(
+                "/internal/v1/speech/synthesize",
+                json={"text": "Xin chào", "language": "vi"},
+            ).status_code
+            == 503
+        )

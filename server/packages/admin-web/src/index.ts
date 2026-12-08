@@ -94,6 +94,7 @@ export function renderAdminDashboardHtml(
       <ul>
         <li>Daily Cloud Asks: <strong>${cfg.default_daily_asks}</strong> (+${cfg.first_day_bonus_asks} first-day bonus)</li>
         <li>Daily Cloud PAM: <strong>${cfg.default_daily_pam}</strong></li>
+        <li>Daily Cloud Speech: <strong>${cfg.default_daily_speech ?? 60}</strong></li>
         <li>Min App Version: <code>${escapeHtml(cfg.min_app_version)}</code> (API: <code>${escapeHtml(cfg.min_api_version)}</code>)</li>
         <li>Max Request Bytes: ${cfg.max_request_bytes}</li>
       </ul>

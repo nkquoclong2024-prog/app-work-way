@@ -34,6 +34,16 @@ from wordway_inference.contracts import (
     ResponseContract,
     format_pydantic_error_summary,
 )
+from wordway_inference.speech import (
+    CompositeSpeechBackend,
+    FixtureSpeechBackend,
+    InferSpeechSynthesizeRequest,
+    InferSpeechSynthesizeResponse,
+    InferSpeechTranscribeRequest,
+    InferSpeechTranscribeResponse,
+    SpeechBackend,
+    build_speech_backend_from_env,
+)
 from wordway_inference.worker import WorkerConfig, WorkerReadiness, evaluate_worker_readiness
 
 _POLICY_BLOCK_TERMS: tuple[str, ...] = ("malware", "exploit")
@@ -167,6 +177,7 @@ class StatelessInferenceWorker:
         config: WorkerConfig | None = None,
         validator: ContractValidator | None = None,
         backend: InferenceBackend | None = None,
+        speech_backend: SpeechBackend | None = None,
     ) -> None:
         self.validator = validator or ContractValidator()
         self.backend: InferenceBackend = backend or FixtureInferenceBackend()
@@ -176,15 +187,32 @@ class StatelessInferenceWorker:
                 require_gpu=False,
                 backend_kind=self.backend.backend_kind,
             )
+            self.speech_backend: SpeechBackend = speech_backend or FixtureSpeechBackend()
         else:
             if config.is_production and self.backend.backend_kind == "fixture":
                 raise WorkerStartupError(
                     "FixtureInferenceBackend is strictly forbidden in production."
                 )
+            if speech_backend is None:
+                self.speech_backend = (
+                    CompositeSpeechBackend(asr_backend=None, tts_backend=None)
+                    if config.is_production
+                    else FixtureSpeechBackend()
+                )
+            else:
+                if config.is_production and (
+                    speech_backend.asr_backend_kind == "fixture"
+                    or speech_backend.tts_backend_kind == "fixture"
+                ):
+                    raise WorkerStartupError(
+                        "FixtureSpeechBackend is strictly forbidden in production."
+                    )
+                self.speech_backend = speech_backend
             self.config = config
 
     def close(self) -> None:
         self.backend.close()
+        self.speech_backend.close()
 
     def infer_ask(self, request: InferAskRequest) -> InferAskOutput:
         with (
@@ -333,6 +361,44 @@ class StatelessInferenceWorker:
                 estimated_cost_usd=raw.estimated_cost_usd,
             )
 
+    def transcribe_speech(
+        self,
+        request: InferSpeechTranscribeRequest,
+    ) -> InferSpeechTranscribeResponse:
+        with ephemeral_media_buffer(request.audio_b64) as audio_buf:
+            if not audio_buf or len(audio_buf) == 0:
+                raise WorkerDomainError(
+                    422,
+                    "AUDIO_QUALITY_LOW",
+                    "Audio sample is empty and cannot be transcribed.",
+                )
+            result = self.speech_backend.transcribe(request, audio_buf=audio_buf)
+            return InferSpeechTranscribeResponse(
+                text=result.text,
+                language=result.language,
+                backend_kind=result.backend_kind,
+                model_version=result.model_version,
+                duration_ms=result.duration_ms,
+            )
+
+    def synthesize_speech(
+        self,
+        request: InferSpeechSynthesizeRequest,
+    ) -> InferSpeechSynthesizeResponse:
+        result = self.speech_backend.synthesize(request)
+        try:
+            audio_b64 = base64.b64encode(result.wav_bytes).decode("ascii")
+        finally:
+            for idx in range(len(result.wav_bytes)):
+                result.wav_bytes[idx] = 0
+        return InferSpeechSynthesizeResponse(
+            audio_b64=audio_b64,
+            content_type="audio/wav",
+            sample_rate_hz=result.sample_rate_hz,
+            backend_kind=result.backend_kind,
+            model_version=result.model_version,
+        )
+
 
 def create_worker_from_env(
     env: Mapping[str, str] | None = None,
@@ -348,6 +414,10 @@ def create_worker_from_env(
         validator=resolved_validator,
         transport=transport,
     )
+    speech_backend = build_speech_backend_from_env(
+        source,
+        allow_unconfigured_in_production=True,
+    )
     queue_name = source.get("WORDWAY_INFERENCE_QUEUE", "wordway-cloud-infer").strip()
     require_gpu = source.get("WORDWAY_REQUIRE_GPU", "false").strip().lower() == "true"
     production = is_production_env(source)
@@ -362,6 +432,7 @@ def create_worker_from_env(
         config=config,
         validator=resolved_validator,
         backend=backend,
+        speech_backend=speech_backend,
     )
 
 
@@ -506,5 +577,15 @@ def create_inference_app(
             "assessment": out.assessment.model_dump(exclude_none=True),
             "estimated_cost_usd": out.estimated_cost_usd,
         }
+
+    @app.post("/internal/v1/speech/transcribe")
+    def speech_transcribe(req: InferSpeechTranscribeRequest) -> dict[str, Any]:
+        out = resolved_worker.transcribe_speech(req)
+        return out.model_dump(exclude_none=True)
+
+    @app.post("/internal/v1/speech/synthesize")
+    def speech_synthesize(req: InferSpeechSynthesizeRequest) -> dict[str, Any]:
+        out = resolved_worker.synthesize_speech(req)
+        return out.model_dump(exclude_none=True)
 
     return app

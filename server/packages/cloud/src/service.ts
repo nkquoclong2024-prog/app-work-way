@@ -21,7 +21,7 @@ import type {
   AttestationVerificationContext,
   AttestationVerificationResult,
 } from "./security.js";
-import { InMemoryCloudStateStore } from "./state-store.js";
+import { DEFAULT_DAILY_SPEECH_LIMIT, InMemoryCloudStateStore } from "./state-store.js";
 import type { CloudStateStore } from "./state-store.js";
 import type {
   AdminMetricBucket,
@@ -29,17 +29,23 @@ import type {
   AdminRuntimeConfig,
   AdminRuntimeConfigResponse,
   CancelAskResponse,
+  CloudAsrBackendKind,
   CloudAskJobInput,
   CloudAskJobResult,
   CloudConfigResponse,
   CloudErrorCode,
   CloudErrorResponse,
+  CloudSpeechSynthesizeJobInput,
+  CloudSpeechSynthesizeJobResult,
+  CloudSpeechTranscribeJobInput,
+  CloudTtsBackendKind,
   FeedbackAcceptedResponse,
   FeedbackRequest,
   FeedbackType,
   MetricsEndpointName,
   ModelPackManifest,
   PlatformDeviceTierThreshold,
+  SpeechTranscribeResponse,
 } from "./types.js";
 
 export interface DeviceHeaders {
@@ -113,6 +119,7 @@ const DEFAULT_RUNTIME_CONFIG: AdminRuntimeConfig = {
   default_daily_asks: 30,
   first_day_bonus_asks: 20,
   default_daily_pam: 30,
+  default_daily_speech: DEFAULT_DAILY_SPEECH_LIMIT,
   min_api_version: "1.0.0",
   min_app_version: "1.0.0",
   max_request_bytes: 5 * 1024 * 1024,
@@ -514,6 +521,256 @@ export class CloudService {
     }
   }
 
+  async handleSpeechTranscribe(
+    headers: Partial<DeviceHeaders>,
+    input: Omit<CloudSpeechTranscribeJobInput, "signal">,
+    payloadBytes: number,
+    options: AskExecutionOptions = {},
+  ): Promise<ServiceResult<SpeechTranscribeResponse>> {
+    const startMs = Date.now();
+    try {
+      const activeConfig = (await this.loadRuntimeConfig()).config;
+      if (!options.preAuthorized) {
+        const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
+        if (authErr) {
+          this.recordMetric(
+            "/speech/transcribe",
+            "gateway",
+            headers.appVersion ?? null,
+            Date.now() - startMs,
+            true,
+            0,
+          );
+          return authErr;
+        }
+      }
+
+      if (payloadBytes > activeConfig.max_request_bytes) {
+        this.recordMetric(
+          "/speech/transcribe",
+          "gateway",
+          headers.appVersion ?? null,
+          Date.now() - startMs,
+          true,
+          0,
+        );
+        return errorResult(
+          413,
+          "PAYLOAD_TOO_LARGE",
+          `Payload ${payloadBytes} exceeds max_request_bytes (${activeConfig.max_request_bytes}).`,
+        );
+      }
+
+      if (input.audioBuffer.byteLength === 0) {
+        return errorResult(400, "BAD_REQUEST", "Non-empty audio payload is required.");
+      }
+
+      const now = this.clock();
+      const deviceId = (headers.deviceId ?? "").trim().toLowerCase();
+      const idempotencyKey = `${deviceId}:${(headers.idempotencyKey ?? "").trim()}`;
+      const cached = await this.stateStore.getIdempotentSpeechTranscribe(idempotencyKey, now);
+      if (cached) {
+        return { statusCode: 200, body: cached };
+      }
+
+      const quotaCheck = await this.stateStore.consumeDailySpeechQuota(deviceId, activeConfig, now);
+      if (!quotaCheck.allowed) {
+        this.recordMetric(
+          "/speech/transcribe",
+          "gateway",
+          headers.appVersion ?? null,
+          Date.now() - startMs,
+          true,
+          0,
+        );
+        return errorResult(
+          429,
+          "QUOTA_EXCEEDED",
+          "Daily Cloud speech quota exceeded.",
+          null,
+          quotaCheck.retryAfterSeconds,
+        );
+      }
+
+      try {
+        const result = await this.backend.runSpeechTranscribe({
+          ...input,
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
+        await this.stateStore.setIdempotentSpeechTranscribe(
+          idempotencyKey,
+          result.response,
+          this.idempotencyTtlSeconds,
+          now,
+        );
+        this.recordMetric(
+          "/speech/transcribe",
+          result.response.model_version,
+          headers.appVersion ?? null,
+          Date.now() - startMs,
+          false,
+          result.estimatedCostUsd,
+        );
+        return { statusCode: 200, body: result.response };
+      } catch (err) {
+        await this.stateStore.refundDailySpeechQuota(deviceId, now);
+        this.recordMetric(
+          "/speech/transcribe",
+          "speech-asr",
+          headers.appVersion ?? null,
+          Date.now() - startMs,
+          true,
+          0,
+        );
+        if (err instanceof CloudInferenceError) {
+          return errorResult(err.statusCode, err.code, err.message, null, err.retryAfterSeconds);
+        }
+        return errorResult(503, "SERVICE_UNAVAILABLE", "Speech ASR worker unavailable.", null, 15);
+      }
+    } finally {
+      purgeMediaBuffers(input.audioBuffer);
+    }
+  }
+
+  async handleSpeechSynthesize(
+    headers: Partial<DeviceHeaders>,
+    input: Omit<CloudSpeechSynthesizeJobInput, "signal">,
+    payloadBytes: number,
+    options: AskExecutionOptions = {},
+  ): Promise<ServiceResult<CloudSpeechSynthesizeJobResult>> {
+    const startMs = Date.now();
+    const activeConfig = (await this.loadRuntimeConfig()).config;
+    if (!options.preAuthorized) {
+      const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
+      if (authErr) {
+        this.recordMetric(
+          "/speech/synthesize",
+          "gateway",
+          headers.appVersion ?? null,
+          Date.now() - startMs,
+          true,
+          0,
+        );
+        return authErr;
+      }
+    }
+
+    if (payloadBytes > activeConfig.max_request_bytes) {
+      this.recordMetric(
+        "/speech/synthesize",
+        "gateway",
+        headers.appVersion ?? null,
+        Date.now() - startMs,
+        true,
+        0,
+      );
+      return errorResult(
+        413,
+        "PAYLOAD_TOO_LARGE",
+        `Payload ${payloadBytes} exceeds max_request_bytes (${activeConfig.max_request_bytes}).`,
+      );
+    }
+
+    const trimmedText = input.text.trim();
+    if (!trimmedText || trimmedText.length > 600) {
+      return errorResult(
+        400,
+        "BAD_REQUEST",
+        "text must be non-empty and at most 600 characters.",
+      );
+    }
+    if (!Number.isFinite(input.speechRate) || input.speechRate < 0.5 || input.speechRate > 1.5) {
+      return errorResult(400, "BAD_REQUEST", "speech_rate must be between 0.5 and 1.5.");
+    }
+    if (
+      input.voiceId !== undefined &&
+      input.voiceId !== null &&
+      (input.voiceId.trim().length === 0 || input.voiceId.length > 64)
+    ) {
+      return errorResult(400, "BAD_REQUEST", "voice_id must be 1..64 non-blank characters.");
+    }
+
+    const now = this.clock();
+    const deviceId = (headers.deviceId ?? "").trim().toLowerCase();
+    const idempotencyKey = `${deviceId}:${(headers.idempotencyKey ?? "").trim()}`;
+    const cached = await this.stateStore.getIdempotentSpeechSynthesize(idempotencyKey, now);
+    if (cached) {
+      return {
+        statusCode: 200,
+        body: {
+          audioBuffer: Buffer.from(cached.audio_b64, "base64"),
+          contentType: cached.content_type,
+          sampleRateHz: cached.sample_rate_hz,
+          backendKind: cached.backend_kind,
+          modelVersion: cached.model_version,
+          estimatedCostUsd: 0,
+        },
+      };
+    }
+
+    const quotaCheck = await this.stateStore.consumeDailySpeechQuota(deviceId, activeConfig, now);
+    if (!quotaCheck.allowed) {
+      this.recordMetric(
+        "/speech/synthesize",
+        "gateway",
+        headers.appVersion ?? null,
+        Date.now() - startMs,
+        true,
+        0,
+      );
+      return errorResult(
+        429,
+        "QUOTA_EXCEEDED",
+        "Daily Cloud speech quota exceeded.",
+        null,
+        quotaCheck.retryAfterSeconds,
+      );
+    }
+
+    try {
+      const result = await this.backend.runSpeechSynthesize({
+        ...input,
+        text: trimmedText,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      await this.stateStore.setIdempotentSpeechSynthesize(
+        idempotencyKey,
+        {
+          audio_b64: result.audioBuffer.toString("base64"),
+          content_type: result.contentType,
+          sample_rate_hz: result.sampleRateHz,
+          backend_kind: result.backendKind,
+          model_version: result.modelVersion,
+        },
+        this.idempotencyTtlSeconds,
+        now,
+      );
+      this.recordMetric(
+        "/speech/synthesize",
+        result.modelVersion,
+        headers.appVersion ?? null,
+        Date.now() - startMs,
+        false,
+        result.estimatedCostUsd,
+      );
+      return { statusCode: 200, body: result };
+    } catch (err) {
+      await this.stateStore.refundDailySpeechQuota(deviceId, now);
+      this.recordMetric(
+        "/speech/synthesize",
+        "speech-tts",
+        headers.appVersion ?? null,
+        Date.now() - startMs,
+        true,
+        0,
+      );
+      if (err instanceof CloudInferenceError) {
+        return errorResult(err.statusCode, err.code, err.message, null, err.retryAfterSeconds);
+      }
+      return errorResult(503, "SERVICE_UNAVAILABLE", "Speech TTS worker unavailable.", null, 15);
+    }
+  }
+
   async submitFeedback(
     headers: Partial<DeviceHeaders>,
     rawPayload: unknown,
@@ -841,6 +1098,14 @@ export function isValidLevel(value: string): value is Level {
   return value === "A1" || value === "A2" || value === "B1" || value === "B2" || value === "C1";
 }
 
+export function isValidCloudAsrBackend(value: string): value is CloudAsrBackendKind {
+  return value === "parakeet_vi" || value === "zipformer_vi" || value === "whisper_base";
+}
+
+export function isValidCloudTtsBackend(value: string): value is CloudTtsBackendKind {
+  return value === "supertonic3" || value === "vieneu_nano";
+}
+
 const FEEDBACK_ALLOWED_KEYS = new Set([
   "feedback_type",
   "helpful",
@@ -856,6 +1121,7 @@ const ADMIN_CONFIG_ALLOWED_KEYS = new Set([
   "default_daily_asks",
   "first_day_bonus_asks",
   "default_daily_pam",
+  "default_daily_speech",
   "min_api_version",
   "min_app_version",
   "max_request_bytes",
@@ -1047,6 +1313,7 @@ function parseAdminRuntimeConfig(raw: unknown): AdminRuntimeConfig | null {
   const dailyAsks = raw["default_daily_asks"];
   const bonusAsks = raw["first_day_bonus_asks"];
   const dailyPam = raw["default_daily_pam"];
+  const dailySpeechRaw = raw["default_daily_speech"];
   const minApi = raw["min_api_version"];
   const minApp = raw["min_app_version"];
   const maxBytes = raw["max_request_bytes"];
@@ -1063,6 +1330,10 @@ function parseAdminRuntimeConfig(raw: unknown): AdminRuntimeConfig | null {
     typeof dailyPam !== "number" ||
     !Number.isInteger(dailyPam) ||
     dailyPam < 1 ||
+    (dailySpeechRaw !== undefined &&
+      (typeof dailySpeechRaw !== "number" ||
+        !Number.isInteger(dailySpeechRaw) ||
+        dailySpeechRaw < 1)) ||
     typeof minApi !== "string" ||
     !isValidSemver(minApi) ||
     typeof minApp !== "string" ||
@@ -1096,6 +1367,7 @@ function parseAdminRuntimeConfig(raw: unknown): AdminRuntimeConfig | null {
     default_daily_asks: dailyAsks,
     first_day_bonus_asks: bonusAsks,
     default_daily_pam: dailyPam,
+    default_daily_speech: dailySpeechRaw ?? DEFAULT_DAILY_SPEECH_LIMIT,
     min_api_version: minApi,
     min_app_version: minApp,
     max_request_bytes: maxBytes,

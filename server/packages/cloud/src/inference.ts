@@ -9,11 +9,18 @@ import type {
 } from "@wordway/contracts";
 import type { FetchLike } from "@wordway/server-auth";
 import type {
+  AsrBackendKind,
   CloudAskJobInput,
   CloudAskJobResult,
   CloudErrorCode,
   CloudPamJobInput,
   CloudPamJobResult,
+  CloudSpeechSynthesizeJobInput,
+  CloudSpeechSynthesizeJobResult,
+  CloudSpeechTranscribeJobInput,
+  CloudSpeechTranscribeJobResult,
+  SpeechTranscribeResponse,
+  TtsBackendKind,
 } from "./types.js";
 
 export class CloudInferenceError extends Error {
@@ -37,6 +44,8 @@ export class CloudInferenceError extends Error {
 export interface CloudInferenceBackend {
   runAsk(input: CloudAskJobInput): Promise<CloudAskJobResult>;
   runPronunciationAssessment(input: CloudPamJobInput): Promise<CloudPamJobResult>;
+  runSpeechTranscribe(input: CloudSpeechTranscribeJobInput): Promise<CloudSpeechTranscribeJobResult>;
+  runSpeechSynthesize(input: CloudSpeechSynthesizeJobInput): Promise<CloudSpeechSynthesizeJobResult>;
 }
 
 interface TargetWordFixture {
@@ -98,6 +107,115 @@ const MULTILINGUAL_DEFAULTS: Readonly<Record<TargetLanguageCode, TargetWordFixtu
 };
 
 const POLICY_BLOCK_TERMS = ["[policy-violation]", "malware", "exploit"] as const;
+
+const SPEECH_TRANSCRIPT_DEFAULTS: Readonly<Record<LanguageCode, string>> = {
+  vi: "Cái này trong tiếng Anh gọi là gì?",
+  en: "Could I have a cup of tea, please?",
+  ja: "温かいお茶をください。",
+  ko: "아이스 커피 한 잔 주세요.",
+  zh: "请给我一个干净的茶杯。",
+  fr: "Je voudrais une tasse de café.",
+};
+
+const SPEECH_TONE_HZ: Readonly<Record<LanguageCode, number>> = {
+  vi: 440,
+  en: 493.88,
+  ja: 523.25,
+  ko: 587.33,
+  zh: 659.25,
+  fr: 392,
+};
+
+const ASR_MODEL_VERSIONS: Readonly<Record<AsrBackendKind, string>> = {
+  fixture: "asr-fixture-1.0.0",
+  parakeet_vi: "parakeet-ctc-0.6b-vi-v1",
+  zipformer_vi: "zipformer-vi-30m-int8-v1",
+  whisper_base: "whisper-base-int8-v1",
+};
+
+const TTS_MODEL_VERSIONS: Readonly<Record<TtsBackendKind, string>> = {
+  fixture: "tts-fixture-1.0.0",
+  supertonic3: "supertonic-3-multilang-v1",
+  vieneu_nano: "vieneu-v3-nano-vi-v1",
+};
+
+const WORKER_ERROR_CODES: ReadonlySet<CloudErrorCode> = new Set([
+  "BAD_REQUEST",
+  "ATTESTATION_REQUIRED",
+  "ATTESTATION_INVALID",
+  "API_VERSION_UNSUPPORTED",
+  "PAYLOAD_TOO_LARGE",
+  "POLICY_VIOLATION",
+  "QUOTA_EXCEEDED",
+  "RATE_LIMITED",
+  "AUDIO_QUALITY_LOW",
+  "WORD_MISMATCH",
+  "OUT_OF_LEXICON",
+  "LANGUAGE_NOT_CALIBRATED",
+  "SERVICE_UNAVAILABLE",
+  "FORBIDDEN",
+]);
+
+function isCloudErrorCode(value: unknown): value is CloudErrorCode {
+  return typeof value === "string" && WORKER_ERROR_CODES.has(value as CloudErrorCode);
+}
+
+function isAsrBackendKind(value: unknown): value is AsrBackendKind {
+  return (
+    value === "fixture" ||
+    value === "parakeet_vi" ||
+    value === "zipformer_vi" ||
+    value === "whisper_base"
+  );
+}
+
+function isTtsBackendKind(value: unknown): value is TtsBackendKind {
+  return value === "fixture" || value === "supertonic3" || value === "vieneu_nano";
+}
+
+function synthesizeDeterministicWavBuffer(
+  text: string,
+  language: LanguageCode,
+  speechRate: number,
+  sampleRateHz = 16_000,
+): Buffer {
+  const baseSeconds = Math.min(0.6, Math.max(0.15, 0.12 + text.trim().length * 0.008));
+  const durationSeconds = Math.max(0.1, baseSeconds / Math.max(0.5, speechRate));
+  const frameCount = Math.max(160, Math.floor(sampleRateHz * durationSeconds));
+  const dataBytes = frameCount * 2;
+  const wav = Buffer.alloc(44 + dataBytes);
+
+  wav.write("RIFF", 0, "ascii");
+  wav.writeUInt32LE(36 + dataBytes, 4);
+  wav.write("WAVE", 8, "ascii");
+  wav.write("fmt ", 12, "ascii");
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(sampleRateHz, 24);
+  wav.writeUInt32LE(sampleRateHz * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36, "ascii");
+  wav.writeUInt32LE(dataBytes, 40);
+
+  const freqHz = SPEECH_TONE_HZ[language];
+  const twoPiFreq = 2 * Math.PI * freqHz;
+  const fadeSamples = Math.min(160, Math.floor(frameCount / 4));
+  for (let i = 0; i < frameCount; i += 1) {
+    let envelope = 1;
+    if (fadeSamples > 0) {
+      if (i < fadeSamples) {
+        envelope = i / fadeSamples;
+      } else if (i >= frameCount - fadeSamples) {
+        envelope = (frameCount - 1 - i) / fadeSamples;
+      }
+    }
+    const sample = Math.round(8000 * envelope * Math.sin((twoPiFreq * i) / sampleRateHz));
+    wav.writeInt16LE(sample, 44 + i * 2);
+  }
+  return wav;
+}
 
 /**
  * Guarantees learner photo & audio buffers are zeroed in RAM immediately after processing (F-41).
@@ -230,6 +348,85 @@ export function createDeterministicBackend(
         purgeMediaBuffers(input.audioBuffer);
       }
     },
+
+    async runSpeechTranscribe(
+      input: CloudSpeechTranscribeJobInput,
+    ): Promise<CloudSpeechTranscribeJobResult> {
+      try {
+        if (input.signal?.aborted) {
+          throw new CloudInferenceError(499, "SERVICE_UNAVAILABLE", "Speech transcribe cancelled");
+        }
+        if (input.audioBuffer.byteLength === 0) {
+          throw new CloudInferenceError(422, "AUDIO_QUALITY_LOW", "Audio buffer is empty.");
+        }
+        const backendKind: AsrBackendKind =
+          input.asrBackend ?? (input.language === "vi" ? "parakeet_vi" : "whisper_base");
+        if (
+          (backendKind === "parakeet_vi" || backendKind === "zipformer_vi") &&
+          input.language !== "vi"
+        ) {
+          throw new CloudInferenceError(
+            422,
+            "LANGUAGE_NOT_CALIBRATED",
+            `ASR backend '${backendKind}' only supports Vietnamese ('vi').`,
+          );
+        }
+        const durationMs = Math.max(1, Math.floor((input.audioBuffer.byteLength * 1000) / 32_000));
+        return {
+          response: {
+            text: SPEECH_TRANSCRIPT_DEFAULTS[input.language],
+            language: input.language,
+            backend_kind: backendKind,
+            model_version: ASR_MODEL_VERSIONS[backendKind],
+            duration_ms: durationMs,
+          },
+          estimatedCostUsd: 0.0004,
+        };
+      } finally {
+        purgeMediaBuffers(input.audioBuffer);
+      }
+    },
+
+    async runSpeechSynthesize(
+      input: CloudSpeechSynthesizeJobInput,
+    ): Promise<CloudSpeechSynthesizeJobResult> {
+      if (input.signal?.aborted) {
+        throw new CloudInferenceError(499, "SERVICE_UNAVAILABLE", "Speech synthesize cancelled");
+      }
+      const trimmed = input.text.trim();
+      if (!trimmed || trimmed.length > 600) {
+        throw new CloudInferenceError(
+          400,
+          "BAD_REQUEST",
+          "text must be non-empty and at most 600 characters.",
+        );
+      }
+      const backendKind: TtsBackendKind = input.ttsBackend ?? "supertonic3";
+      if (
+        backendKind === "vieneu_nano" &&
+        input.language !== "vi" &&
+        input.language !== "en"
+      ) {
+        throw new CloudInferenceError(
+          422,
+          "LANGUAGE_NOT_CALIBRATED",
+          "TTS backend 'vieneu_nano' only supports Vietnamese ('vi') and English ('en').",
+        );
+      }
+      const audioBuffer = synthesizeDeterministicWavBuffer(
+        trimmed,
+        input.language,
+        input.speechRate,
+      );
+      return {
+        audioBuffer,
+        contentType: "audio/wav",
+        sampleRateHz: 16_000,
+        backendKind,
+        modelVersion: TTS_MODEL_VERSIONS[backendKind],
+        estimatedCostUsd: 0.0003,
+      };
+    },
   };
 }
 
@@ -243,6 +440,30 @@ const DEFAULT_WORKER_TIMEOUT_MS = 30_000;
 function buildWorkerSignal(callerSignal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   return callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
+}
+
+async function parseWorkerError(
+  res: Awaited<ReturnType<FetchLike>>,
+  fallbackMessage: string,
+): Promise<CloudInferenceError> {
+  let code: CloudErrorCode = res.status >= 500 ? "SERVICE_UNAVAILABLE" : "BAD_REQUEST";
+  let message = fallbackMessage;
+  try {
+    const parsed = (await res.json()) as Record<string, unknown>;
+    if (isCloudErrorCode(parsed["code"])) {
+      code = parsed["code"];
+    }
+    if (typeof parsed["message"] === "string" && parsed["message"].trim()) {
+      message = parsed["message"].trim();
+    }
+  } catch {
+    // Keep sanitized fallback message when worker body is not JSON.
+  }
+  const statusCode = res.status >= 500 ? 503 : res.status;
+  if (statusCode === 503) {
+    code = "SERVICE_UNAVAILABLE";
+  }
+  return new CloudInferenceError(statusCode, code, message);
 }
 
 /**
@@ -337,6 +558,131 @@ export function createHttpWorkerBackend(
       } finally {
         purgeMediaBuffers(input.audioBuffer);
       }
+    },
+
+    async runSpeechTranscribe(
+      input: CloudSpeechTranscribeJobInput,
+    ): Promise<CloudSpeechTranscribeJobResult> {
+      try {
+        const res = await fetchImpl(`${base}/internal/v1/speech/transcribe`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          signal: buildWorkerSignal(input.signal, timeoutMs),
+          body: JSON.stringify({
+            audio_b64: input.audioBuffer.toString("base64"),
+            language: input.language,
+            ...(input.asrBackend ? { asr_backend: input.asrBackend } : {}),
+          }),
+        });
+        if (!res.ok) {
+          throw await parseWorkerError(
+            res,
+            `Speech transcribe worker returned HTTP ${res.status}`,
+          );
+        }
+        const payload = (await res.json()) as Record<string, unknown>;
+        const text = payload["text"];
+        const language = payload["language"];
+        const backendKind = payload["backend_kind"];
+        const modelVersion = payload["model_version"];
+        const durationMs = payload["duration_ms"];
+        if (
+          typeof text !== "string" ||
+          typeof language !== "string" ||
+          !isAsrBackendKind(backendKind) ||
+          typeof modelVersion !== "string" ||
+          modelVersion.trim().length === 0 ||
+          typeof durationMs !== "number" ||
+          !Number.isInteger(durationMs) ||
+          durationMs < 0
+        ) {
+          throw new CloudInferenceError(
+            503,
+            "SERVICE_UNAVAILABLE",
+            "Speech transcribe worker returned invalid contract payload.",
+          );
+        }
+        const response: SpeechTranscribeResponse = {
+          text,
+          language: input.language,
+          backend_kind: backendKind,
+          model_version: modelVersion,
+          duration_ms: durationMs,
+        };
+        return {
+          response,
+          estimatedCostUsd: 0.0004,
+        };
+      } finally {
+        purgeMediaBuffers(input.audioBuffer);
+      }
+    },
+
+    async runSpeechSynthesize(
+      input: CloudSpeechSynthesizeJobInput,
+    ): Promise<CloudSpeechSynthesizeJobResult> {
+      const res = await fetchImpl(`${base}/internal/v1/speech/synthesize`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        signal: buildWorkerSignal(input.signal, timeoutMs),
+        body: JSON.stringify({
+          text: input.text,
+          language: input.language,
+          speech_rate: input.speechRate,
+          ...(input.voiceId !== undefined ? { voice_id: input.voiceId } : {}),
+          ...(input.ttsBackend ? { tts_backend: input.ttsBackend } : {}),
+        }),
+      });
+      if (!res.ok) {
+        throw await parseWorkerError(
+          res,
+          `Speech synthesize worker returned HTTP ${res.status}`,
+        );
+      }
+      const payload = (await res.json()) as Record<string, unknown>;
+      const audioB64 = payload["audio_b64"];
+      const contentType = payload["content_type"];
+      const sampleRateHz = payload["sample_rate_hz"];
+      const backendKind = payload["backend_kind"];
+      const modelVersion = payload["model_version"];
+      if (
+        typeof audioB64 !== "string" ||
+        audioB64.trim().length === 0 ||
+        contentType !== "audio/wav" ||
+        typeof sampleRateHz !== "number" ||
+        !Number.isInteger(sampleRateHz) ||
+        sampleRateHz < 8_000 ||
+        !isTtsBackendKind(backendKind) ||
+        typeof modelVersion !== "string" ||
+        modelVersion.trim().length === 0
+      ) {
+        throw new CloudInferenceError(
+          503,
+          "SERVICE_UNAVAILABLE",
+          "Speech synthesize worker returned invalid contract payload.",
+        );
+      }
+      const decoded = Buffer.from(audioB64, "base64");
+      if (
+        decoded.byteLength < 44 ||
+        decoded.subarray(0, 4).toString("ascii") !== "RIFF" ||
+        decoded.subarray(8, 12).toString("ascii") !== "WAVE"
+      ) {
+        purgeMediaBuffers(decoded);
+        throw new CloudInferenceError(
+          503,
+          "SERVICE_UNAVAILABLE",
+          "Speech synthesize worker returned malformed RIFF/WAVE payload.",
+        );
+      }
+      return {
+        audioBuffer: decoded,
+        contentType: "audio/wav",
+        sampleRateHz,
+        backendKind,
+        modelVersion,
+        estimatedCostUsd: 0.0003,
+      };
     },
   };
 }
