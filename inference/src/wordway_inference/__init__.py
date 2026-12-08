@@ -11,8 +11,6 @@ from wordway_inference.backends import (
     WorkerDomainError,
     WorkerStartupError,
     build_backend_from_env,
-    extract_json_object,
-    is_production_env,
 )
 from wordway_inference.contracts import (
     Band,
@@ -44,11 +42,8 @@ from wordway_inference.pipeline import (
     InferAskOutput,
     InferPronunciationOutput,
     StatelessInferenceWorker,
-    create_app_from_env,
     create_inference_app,
-    create_internal_worker_server,
     create_worker_from_env,
-    ephemeral_media_buffer,
 )
 from wordway_inference.worker import (
     ComputeRuntime,
@@ -99,13 +94,8 @@ __all__ = [
     "WorkerReadiness",
     "WorkerStartupError",
     "build_backend_from_env",
-    "create_app_from_env",
     "create_inference_app",
-    "create_internal_worker_server",
     "create_worker_from_env",
-    "ephemeral_media_buffer",
     "evaluate_worker_readiness",
-    "extract_json_object",
-    "is_production_env",
     "locate_contracts_root",
 ]

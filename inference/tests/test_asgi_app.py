@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -19,7 +20,6 @@ from wordway_inference.backends import (
 )
 from wordway_inference.pipeline import (
     StatelessInferenceWorker,
-    create_app_from_env,
     create_inference_app,
     create_worker_from_env,
 )
@@ -86,8 +86,15 @@ class _SpyBackend:
             return self._pam_result
         return self._delegate.infer_pronunciation(request, audio_buf=audio_buf)
 
+    def close(self) -> None:
+        return None
 
-def test_asgi_healthz_and_readyz_report_readiness_and_zero_persistence() -> None:
+
+def test_asgi_healthz_and_readyz_report_readiness_and_zero_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("wordway_inference.worker._detect_local_gpu_available", lambda: False)
+
     ready_app = create_inference_app(StatelessInferenceWorker())
     assert isinstance(ready_app, FastAPI)
 
@@ -105,10 +112,6 @@ def test_asgi_healthz_and_readyz_report_readiness_and_zero_persistence() -> None
         assert ready.json()["status"] == "ready"
         assert ready.json()["ready"] is True
 
-        legacy = client.get("/internal/v1/health")
-        assert legacy.status_code == 200
-        assert legacy.json()["ready"] is True
-
     gpu_not_ready_app = create_inference_app(
         StatelessInferenceWorker(
             config=WorkerConfig(queue_name="wordway-gpu-infer", require_gpu=True),
@@ -121,10 +124,8 @@ def test_asgi_healthz_and_readyz_report_readiness_and_zero_persistence() -> None
         assert ready.json()["ready"] is False
 
 
-@pytest.mark.parametrize("path", ["/infer/ask", "/internal/v1/infer/ask"])
 @pytest.mark.parametrize("target_lang", ["en", "ja", "ko", "zh", "fr"])
 def test_asgi_infer_ask_serves_multilingual_contract_valid_responses(
-    path: str,
     target_lang: str,
 ) -> None:
     app = create_inference_app(StatelessInferenceWorker())
@@ -132,7 +133,7 @@ def test_asgi_infer_ask_serves_multilingual_contract_valid_responses(
 
     with TestClient(app) as client:
         resp = client.post(
-            path,
+            "/internal/v1/infer/ask",
             json={
                 "ask_id": f"asgi-ask-{target_lang}",
                 "native_language": "vi",
@@ -152,11 +153,11 @@ def test_asgi_infer_ask_serves_multilingual_contract_valid_responses(
     assert body["estimated_cost_usd"] > 0
 
 
-@pytest.mark.parametrize("path", ["/infer/pronunciation", "/internal/v1/infer/pronunciation"])
-def test_asgi_infer_pronunciation_enforces_english_calibration_and_audio_length(path: str) -> None:
+def test_asgi_infer_pronunciation_enforces_english_calibration_and_audio_length() -> None:
     app = create_inference_app(StatelessInferenceWorker())
     valid_audio = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii")
     short_audio = base64.b64encode(b"short").decode("ascii")
+    path = "/internal/v1/infer/pronunciation"
 
     with TestClient(app) as client:
         ok = client.post(
@@ -197,11 +198,10 @@ def test_asgi_ephemeral_buffers_zeroed_on_success_and_on_backend_exceptions() ->
     photo_b64 = base64.b64encode(b"PRIVATE-PHOTO-SECRET-9876543210").decode("ascii")
     audio_b64 = base64.b64encode(b"PRIVATE-AUDIO-SECRET-0123456789").decode("ascii")
 
-    # 1. Success path zeroes both photo and audio buffers
     ok_spy = _SpyBackend()
     with TestClient(create_inference_app(StatelessInferenceWorker(backend=ok_spy))) as client:
         res = client.post(
-            "/infer/ask",
+            "/internal/v1/infer/ask",
             json={
                 "ask_id": "wipe-ok",
                 "question_text": "What is this?",
@@ -215,14 +215,13 @@ def test_asgi_ephemeral_buffers_zeroed_on_success_and_on_backend_exceptions() ->
     assert all(b == 0 for b in ok_spy.seen_photo_bufs[0])
     assert all(b == 0 for b in ok_spy.seen_audio_bufs[0])
 
-    # 2. Unexpected backend exception still zeroes both buffers and does not leak secret bytes
     crash_spy = _SpyBackend(ask_exception=RuntimeError("gpu-oom-unexpected"))
     with TestClient(
         create_inference_app(StatelessInferenceWorker(backend=crash_spy)),
         raise_server_exceptions=False,
     ) as client:
         res = client.post(
-            "/infer/ask",
+            "/internal/v1/infer/ask",
             json={
                 "ask_id": "wipe-crash",
                 "question_text": "What is this?",
@@ -231,19 +230,20 @@ def test_asgi_ephemeral_buffers_zeroed_on_success_and_on_backend_exceptions() ->
             },
         )
     assert res.status_code == 500
+    assert photo_b64 not in res.text
+    assert audio_b64 not in res.text
     assert "PRIVATE-PHOTO-SECRET" not in res.text
     assert len(crash_spy.seen_photo_bufs) == 1
     assert len(crash_spy.seen_audio_bufs) == 1
     assert all(b == 0 for b in crash_spy.seen_photo_bufs[0])
     assert all(b == 0 for b in crash_spy.seen_audio_bufs[0])
 
-    # 3. Domain timeout error during PAM zeroes audio buffer
     pam_spy = _SpyBackend(
         pam_exception=WorkerDomainError(504, "INFERENCE_TIMEOUT", "PAM timed out")
     )
     with TestClient(create_inference_app(StatelessInferenceWorker(backend=pam_spy))) as client:
         res = client.post(
-            "/infer/pronunciation",
+            "/internal/v1/infer/pronunciation",
             json={
                 "reference_term": "cup",
                 "target_language": "en",
@@ -263,10 +263,10 @@ def test_asgi_rejects_contract_invalid_backend_outputs_with_502() -> None:
         "native_language": "vi",
         "target_language": "en",
         "processing_mode": "CLOUD",
-        "confidence": 1.5,  # violates schema maximum=1
+        "confidence": 1.5,
         "is_low_confidence": False,
         "model_version": "bad-model",
-        "segments": [],  # violates minItems=1
+        "segments": [],
     }
     bad_ask_spy = _SpyBackend(
         ask_result=BackendAskResult(
@@ -277,7 +277,7 @@ def test_asgi_rejects_contract_invalid_backend_outputs_with_502() -> None:
     )
     with TestClient(create_inference_app(StatelessInferenceWorker(backend=bad_ask_spy))) as client:
         res = client.post(
-            "/infer/ask",
+            "/internal/v1/infer/ask",
             json={"ask_id": "ask-bad", "question_text": "Hello?"},
         )
     assert res.status_code == 502
@@ -295,7 +295,6 @@ def test_asgi_rejects_contract_invalid_backend_outputs_with_502() -> None:
                         "text": "cup",
                         "score": 70.0,
                         "phonemes": [
-                            # omission MUST have heard=None
                             {"expected": "k", "heard": "k", "score": 10.0, "error": "omission"}
                         ],
                     }
@@ -307,14 +306,14 @@ def test_asgi_rejects_contract_invalid_backend_outputs_with_502() -> None:
     valid_audio = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii")
     with TestClient(create_inference_app(StatelessInferenceWorker(backend=bad_pam_spy))) as client:
         res = client.post(
-            "/infer/pronunciation",
+            "/internal/v1/infer/pronunciation",
             json={"reference_term": "cup", "target_language": "en", "audio_b64": valid_audio},
         )
     assert res.status_code == 502
     assert res.json()["code"] == "INFERENCE_CONTRACT_VIOLATION"
 
 
-def test_create_worker_and_app_from_env_enforce_production_fail_fast() -> None:
+def test_create_worker_from_env_enforces_production_fail_fast() -> None:
     with pytest.raises(WorkerStartupError):
         create_worker_from_env(
             {
@@ -323,7 +322,7 @@ def test_create_worker_and_app_from_env_enforce_production_fail_fast() -> None:
             }
         )
 
-    app = create_app_from_env(
+    worker = create_worker_from_env(
         {
             "WORDWAY_ENV": "production",
             "WORDWAY_INFERENCE_BACKEND": "vllm",
@@ -332,6 +331,7 @@ def test_create_worker_and_app_from_env_enforce_production_fail_fast() -> None:
             "WORDWAY_MODEL_VERSION": "google/gemma-4-e4b-it",
         }
     )
+    app = create_inference_app(worker)
     with TestClient(app) as client:
         health = client.get("/healthz")
         assert health.status_code == 200
@@ -352,9 +352,8 @@ def test_asgi_rejects_policy_violation_and_malformed_requests_without_leaking_me
     app = create_inference_app(StatelessInferenceWorker(backend=spy))
 
     with TestClient(app) as client:
-        # Safety policy violation rejects with 422 before calling backend and wipes buffer
         policy_res = client.post(
-            "/infer/ask",
+            "/internal/v1/infer/ask",
             json={
                 "ask_id": "ask-policy-1",
                 "question_text": "Tell me [policy-violation] details",
@@ -363,19 +362,19 @@ def test_asgi_rejects_policy_violation_and_malformed_requests_without_leaking_me
         )
         assert policy_res.status_code == 422
         assert policy_res.json()["code"] == "POLICY_VIOLATION"
+        assert secret_photo not in policy_res.text
         assert "ULTRA-SECRET" not in policy_res.text
+        assert spy.seen_photo_bufs == []
 
-        # Neither question_text nor audio_b64 -> 400 BAD_REQUEST
         empty_res = client.post(
-            "/infer/ask",
+            "/internal/v1/infer/ask",
             json={"ask_id": "ask-empty-1"},
         )
         assert empty_res.status_code == 400
         assert empty_res.json()["code"] == "BAD_REQUEST"
 
-        # Invalid base64 -> 400 BAD_REQUEST without reflecting media
         bad_b64_res = client.post(
-            "/infer/ask",
+            "/internal/v1/infer/ask",
             json={
                 "ask_id": "ask-bad-b64",
                 "question_text": "Hello",
@@ -385,9 +384,8 @@ def test_asgi_rejects_policy_violation_and_malformed_requests_without_leaking_me
         assert bad_b64_res.status_code == 400
         assert bad_b64_res.json()["code"] == "BAD_REQUEST"
 
-        # Schema-invalid request (extra forbidden field) -> 400 BAD_REQUEST without reflecting photo
         extra_field_res = client.post(
-            "/infer/ask",
+            "/internal/v1/infer/ask",
             json={
                 "ask_id": "ask-extra",
                 "photo_b64": secret_photo,
@@ -417,3 +415,343 @@ def test_cli_entrypoint_exits_nonzero_when_production_has_fixture_backend(
     assert exc_info.value.code == 1
     captured = capsys.readouterr()
     assert "fixture" in captured.err.lower()
+
+
+def test_asgi_rejects_oversized_body_via_content_length_and_chunked_stream_with_413() -> None:
+    spy = _SpyBackend()
+    app = create_inference_app(StatelessInferenceWorker(backend=spy), max_request_bytes=1024)
+    oversized_body = ('{"ask_id":"ask-huge","question_text":"' + ("a" * 2048) + '"}').encode(
+        "utf-8"
+    )
+
+    with TestClient(app) as client:
+        cl_res = client.post(
+            "/internal/v1/infer/ask",
+            content=oversized_body,
+            headers={"Content-Type": "application/json"},
+        )
+        assert cl_res.status_code == 413
+        assert cl_res.json()["code"] == "PAYLOAD_TOO_LARGE"
+        assert "aaaa" not in cl_res.text
+
+        def _chunked_body() -> Iterator[bytes]:
+            for idx in range(0, len(oversized_body), 256):
+                yield oversized_body[idx : idx + 256]
+
+        stream_res = client.post(
+            "/internal/v1/infer/ask",
+            content=_chunked_body(),
+            headers={"Content-Type": "application/json"},
+        )
+        assert stream_res.status_code == 413
+        assert stream_res.json()["code"] == "PAYLOAD_TOO_LARGE"
+        assert "aaaa" not in stream_res.text
+
+        ok_res = client.post(
+            "/internal/v1/infer/ask",
+            json={"ask_id": "ask-small", "question_text": "What is this?"},
+        )
+        assert ok_res.status_code == 200
+
+    assert spy.seen_photo_bufs == []
+    assert spy.seen_audio_bufs == []
+
+
+@pytest.mark.parametrize(
+    ("path", "payload", "expected_field"),
+    [
+        (
+            "/internal/v1/infer/ask",
+            {"ask_id": "ask-long-q", "question_text": "Q" * 4001},
+            "question_text",
+        ),
+        (
+            "/internal/v1/infer/ask",
+            {
+                "ask_id": "ask-long-ctx",
+                "question_text": "ok",
+                "session_context": "C" * 32001,
+            },
+            "session_context",
+        ),
+        (
+            "/internal/v1/infer/ask",
+            {
+                "ask_id": "ask-long-photo",
+                "question_text": "ok",
+                "photo_b64": "A" * 7_000_001,
+            },
+            "photo_b64",
+        ),
+        (
+            "/internal/v1/infer/ask",
+            {
+                "ask_id": "ask-long-audio",
+                "audio_b64": "B" * 7_000_001,
+            },
+            "audio_b64",
+        ),
+        (
+            "/internal/v1/infer/pronunciation",
+            {
+                "reference_term": "T" * 257,
+                "target_language": "en",
+                "audio_b64": base64.b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii"),
+            },
+            "reference_term",
+        ),
+        (
+            "/internal/v1/infer/pronunciation",
+            {
+                "reference_term": "cup",
+                "target_language": "en",
+                "audio_b64": "D" * 7_000_001,
+            },
+            "audio_b64",
+        ),
+    ],
+)
+def test_asgi_enforces_pydantic_field_max_length_without_echoing_input(
+    path: str,
+    payload: dict[str, Any],
+    expected_field: str,
+) -> None:
+    app = create_inference_app(
+        StatelessInferenceWorker(),
+        max_request_bytes=12 * 1024 * 1024,
+    )
+    with TestClient(app) as client:
+        res = client.post(path, json=payload)
+
+    assert res.status_code == 400
+    body = res.json()
+    assert body["code"] == "BAD_REQUEST"
+    assert {"field": expected_field, "type": "string_too_long"} in body["errors"]
+    assert "QQQQQQQQ" not in res.text
+    assert "CCCCCCCC" not in res.text
+    assert "AAAAAAAA" not in res.text
+    assert "BBBBBBBB" not in res.text
+    assert "TTTTTTTT" not in res.text
+    assert "DDDDDDDD" not in res.text
+
+
+def test_asgi_502_sanitizes_contract_errors_and_500_emits_pii_free_structured_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret_payload = "SENSITIVE-MODEL-VALUE-7777"
+    bad_ask_spy = _SpyBackend(
+        ask_result=BackendAskResult(
+            response_payload={
+                "response_id": "bad-leak",
+                "ask_id": "ask-bad-leak",
+                "native_language": "vi",
+                "target_language": secret_payload,
+                "processing_mode": "CLOUD",
+                "confidence": 0.9,
+                "is_low_confidence": False,
+                "model_version": "bad-model",
+                "segments": [{"seq": 0, "lang": "vi", "text": "ok"}],
+            },
+            card_candidate_payloads=[],
+            estimated_cost_usd=0.001,
+        )
+    )
+    with TestClient(create_inference_app(StatelessInferenceWorker(backend=bad_ask_spy))) as client:
+        res_502 = client.post(
+            "/internal/v1/infer/ask",
+            json={"ask_id": "ask-bad-leak", "question_text": "Hello"},
+        )
+    assert res_502.status_code == 502
+    body_502 = res_502.json()
+    assert body_502["code"] == "INFERENCE_CONTRACT_VIOLATION"
+    assert secret_payload not in res_502.text
+    assert "target_language" in body_502["message"]
+
+    photo_b64 = base64.b64encode(b"ULTRA-SECRET-PHOTO-FOR-500-LOG").decode("ascii")
+    crash_spy = _SpyBackend(ask_exception=RuntimeError("SECRET-INTERNAL-EXCEPTION-DETAIL"))
+    caplog.clear()
+    with (
+        caplog.at_level("ERROR", logger="wordway_inference.pipeline"),
+        TestClient(
+            create_inference_app(StatelessInferenceWorker(backend=crash_spy)),
+            raise_server_exceptions=False,
+        ) as client,
+    ):
+        res_500 = client.post(
+            "/internal/v1/infer/ask",
+            json={
+                "ask_id": "ask-500-log",
+                "question_text": "PRIVATE-QUESTION-999",
+                "photo_b64": photo_b64,
+            },
+            headers={"X-Secret-Header": "HEADER-TOKEN-XYZ"},
+        )
+
+    assert res_500.status_code == 500
+    assert res_500.json()["code"] == "INTERNAL_ERROR"
+    assert photo_b64 not in res_500.text
+    assert "SECRET-INTERNAL-EXCEPTION-DETAIL" not in res_500.text
+    assert len(caplog.records) == 1
+    log_msg = caplog.records[0].getMessage()
+    assert "RuntimeError" in log_msg
+    assert "/internal/v1/infer/ask" in log_msg
+    assert photo_b64 not in log_msg
+    assert "PRIVATE-QUESTION-999" not in log_msg
+    assert "HEADER-TOKEN-XYZ" not in log_msg
+    assert "SECRET-INTERNAL-EXCEPTION-DETAIL" not in log_msg
+
+
+def test_asgi_readyz_probes_readiness_once_and_lifespan_closes_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wordway_inference.pipeline as pipeline_mod
+
+    probe_calls = 0
+    real_eval = pipeline_mod.evaluate_worker_readiness
+
+    def _counting_eval(*args: Any, **kwargs: Any) -> Any:
+        nonlocal probe_calls
+        probe_calls += 1
+        return real_eval(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_mod, "evaluate_worker_readiness", _counting_eval)
+    monkeypatch.setattr("wordway_inference.worker._detect_local_gpu_available", lambda: False)
+
+    closed = False
+
+    class _ClosableSpyBackend(_SpyBackend):
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+
+    spy = _ClosableSpyBackend()
+    app = create_inference_app(StatelessInferenceWorker(backend=spy))
+    with TestClient(app) as client:
+        ready_res = client.get("/readyz")
+        assert ready_res.status_code == 200
+        assert probe_calls == 1
+        assert closed is False
+
+    assert closed is True
+
+
+def test_worker_skips_duplicate_contract_validation_for_prevalidated_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    import httpx
+
+    from wordway_inference.backends import OpenAICompatibleBackend
+    from wordway_inference.contracts import ContractValidator
+
+    validator = ContractValidator()
+    schema_calls = 0
+    real_summary = validator.validate_json_schema_summary
+
+    def _counting_summary(contract: Any, payload: object) -> list[str]:
+        nonlocal schema_calls
+        schema_calls += 1
+        return real_summary(contract, payload)
+
+    monkeypatch.setattr(validator, "validate_json_schema_summary", _counting_summary)
+
+    model_json = {
+        "response": {
+            "confidence": 0.9,
+            "is_low_confidence": False,
+            "segments": [{"seq": 0, "lang": "vi", "text": "Từ này là cup."}],
+        },
+        "card_candidates": [
+            {
+                "term": "cup",
+                "canonical_term": "cup",
+                "part_of_speech": "noun",
+                "sense": "cái tách",
+                "phonetic": "/kʌp/",
+                "example": {"target": "A cup of tea.", "native": "Một tách trà."},
+                "topic": "Dining",
+                "difficulty": "A1",
+            }
+        ],
+    }
+    backend = OpenAICompatibleBackend(
+        backend_kind="vllm",
+        base_url="http://vllm.internal:8000",
+        validator=validator,
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(model_json)}}]},
+            )
+        ),
+    )
+    worker = StatelessInferenceWorker(validator=validator, backend=backend)
+    with TestClient(create_inference_app(worker)) as client:
+        res = client.post(
+            "/internal/v1/infer/ask",
+            json={"ask_id": "ask-single-val", "question_text": "What is this?"},
+        )
+    assert res.status_code == 200
+    assert schema_calls == 2
+
+    pam_schema_calls = 0
+    pam_validator = ContractValidator()
+    real_pam_summary = pam_validator.validate_json_schema_summary
+
+    def _counting_pam_summary(contract: Any, payload: object) -> list[str]:
+        nonlocal pam_schema_calls
+        pam_schema_calls += 1
+        return real_pam_summary(contract, payload)
+
+    monkeypatch.setattr(pam_validator, "validate_json_schema_summary", _counting_pam_summary)
+    pam_json = {
+        "overall": 88.0,
+        "band": "GOOD",
+        "confidence": 0.91,
+        "words": [
+            {
+                "text": "cup",
+                "score": 88.0,
+                "phonemes": [{"expected": "k", "heard": "k", "score": 88.0}],
+            }
+        ],
+    }
+    pam_backend = OpenAICompatibleBackend(
+        backend_kind="vllm",
+        base_url="http://vllm.internal:8000",
+        validator=pam_validator,
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(pam_json)}}]},
+            )
+        ),
+    )
+    valid_audio = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii")
+    with TestClient(
+        create_inference_app(StatelessInferenceWorker(validator=pam_validator, backend=pam_backend))
+    ) as client:
+        pam_res = client.post(
+            "/internal/v1/infer/pronunciation",
+            json={"reference_term": "cup", "target_language": "en", "audio_b64": valid_audio},
+        )
+    assert pam_res.status_code == 200
+    assert pam_schema_calls == 1
+
+
+def test_asgi_does_not_expose_removed_legacy_route_aliases() -> None:
+    app = create_inference_app(StatelessInferenceWorker())
+    with TestClient(app) as client:
+        assert client.get("/internal/v1/health").status_code == 404
+        assert (
+            client.post("/infer/ask", json={"ask_id": "a1", "question_text": "hi"}).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                "/infer/pronunciation",
+                json={"reference_term": "cup", "target_language": "en", "audio_b64": "AAAA"},
+            ).status_code
+            == 404
+        )
