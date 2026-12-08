@@ -10,6 +10,6 @@ We split Wordway across three boundaries: a Kotlin Multiplatform (KMP) shared mo
 
 ## Consequences
 
-- `shared` (KMP) owns domain models, business rules, SQLDelight persistence, Ktor networking (`CloudEngine`, `MomentsClient`), `QueuedAsk` queue, and shared ViewModels/StateFlow (bridged to Swift via SKIE).
+- `shared` (KMP) owns domain models, business rules, SQLDelight persistence, platform-adapted networking (`CloudEngine`, `HttpMomentsTransport`), `QueuedAsk` queue, and `WordwayCore`'s 5 scoped modules (`learner`, `modelPacks`, `ask`, `cards`, `moments`) + `StateFlow` slices behind `SliceInvalidator` (bridged directly to Compose and SwiftUI `@Observable` via SKIE; see `ADR-0008`).
 - Native apps (`androidApp`, `iosApp`) own UI, camera, audio, `LocalEngine` runtime adapters, on-device face/plate blurring, App Attestation, push, and widgets; developing Android and iOS in parallel from `M0` prevents JVM-only leaks into `shared`.
 - Python GPU workers (`Gemma 4`, `Parakeet`, `PAM`) are never exposed publicly and never persist learner media to disk.

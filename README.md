@@ -60,17 +60,20 @@ Wordway uses a single contract-verified monorepo (`ADR-0005`) coordinated by Gra
 .
 ├── contracts/                  # Canonical JSON Schemas & OpenAPI 3.1 specs (cloud-v1, moments-v1)
 ├── mobile/
-│   ├── shared/                 # KMP core: SQLDelight, FSRS-5, Engines, Moments, DiscoverRanker, ViewModel
+│   ├── shared/                 # KMP core: SQLDelight, FSRS-5, Engines, Moments, DiscoverRanker, WordwayCore (5 scoped modules)
 │   ├── androidApp/             # Jetpack Compose UI, photo privacy processor, AppWidgetProvider
-│   └── iosApp/                 # SwiftUI UI (SKIE), WidgetKit provider, PrivacyInfo.xcprivacy
+│   └── iosApp/                 # SwiftUI UI (iOS 17 @Observable + SKIE), WidgetKit provider, PrivacyInfo.xcprivacy
 ├── server/
 │   └── packages/
 │       ├── contracts/          # TypeScript Ajv + Scalar OpenAPI validators
+│       ├── server-auth/        # Shared OIDC/JWKS verifier, Google OAuth2 JWT exchange & PRD §5.4 RBAC
 │       ├── cloud/              # Stateless /api/cloud/v1 gateway + App Attestation + quotas
 │       ├── moments/            # /api/moments/v1 service, 16+ gate, Circle, seeds, moderation
 │       └── admin-web/          # Internal SSR ADMIN Cloud Ops & MODERATOR Web Moderation consoles
 ├── inference/                  # Stateless Python GPU inference worker (wordway_inference)
-├── docs/                       # ADRs, M0 benchmark kit, release compliance & launch runbooks
+├── infra/
+│   └── docker/                 # Centralized non-root Dockerfiles (server.Dockerfile, inference.Dockerfile)
+├── docs/                       # ADRs, M0 benchmark kit, design kit, release compliance & launch runbooks
 ├── scripts/                    # check.sh, dev-stack.sh, domain guardrails & release verifier
 ├── compose.yaml                # Full-stack Docker Compose staging topology
 └── PRD-WordWay.md              # Product Requirements Document (v1.0)
@@ -82,10 +85,11 @@ Wordway uses a single contract-verified monorepo (`ADR-0005`) coordinated by Gra
 
 | Module | Runtime | Path | Responsibility |
 | :--- | :--- | :--- | :--- |
-| **`WordwayShared`** | Kotlin Multiplatform | [`mobile/shared`](./mobile/shared) | Shared domain logic, SQLDelight DB, FSRS-5, `WordwayCore`, `WordwayViewModel`, `DiscoverRanker`, `HttpMomentsTransport` |
+| **`WordwayShared`** | Kotlin Multiplatform | [`mobile/shared`](./mobile/shared) | Shared domain logic, SQLDelight DB, FSRS-5, `WordwayCore` 5 scoped modules (`learner`, `modelPacks`, `ask`, `cards`, `moments`) behind `SliceInvalidator`, `DiscoverRanker`, `HttpMomentsTransport` |
 | **`androidApp`** | Android (Compose) | [`mobile/androidApp`](./mobile/androidApp) | Native Android UI, square-photo blur/EXIF strip, `WordwayMomentWidgetProvider` |
-| **`WordwayApp`** | iOS (SwiftUI) | [`mobile/iosApp`](./mobile/iosApp) | Native iOS UI, `WordwayMomentWidget` (`WidgetKit`), `PrivacyInfo.xcprivacy` |
+| **`WordwayApp`** | iOS (SwiftUI) | [`mobile/iosApp`](./mobile/iosApp) | Native iOS 17+ `@Observable` UI, `WordwayMomentWidget` (`WidgetKit`), `PrivacyInfo.xcprivacy` |
 | **`@wordway/contracts`** | TypeScript | [`server/packages/contracts`](./server/packages/contracts) | Shared JSON Schema & OpenAPI 3.1 contract validation |
+| **`@wordway/server-auth`** | TypeScript | [`server/packages/server-auth`](./server/packages/server-auth) | Shared OIDC/JWKS verifier, Google service-account OAuth2 token exchange, and strict PRD §5.4 RBAC |
 | **`@wordway/cloud`** | Node.js / TS | [`server/packages/cloud`](./server/packages/cloud) | Stateless `/api/cloud/v1` API, App Attestation, daily quotas, SSE ask streaming |
 | **`@wordway/moments`** | Node.js / TS | [`server/packages/moments`](./server/packages/moments) | `/api/moments/v1` API, 16+ gate, 20-friend Circle, Discover seeds, moderation queue |
 | **`@wordway/admin-web`** | Node.js / TS | [`server/packages/admin-web`](./server/packages/admin-web) | Internal `/admin` (`ADMIN`) & `/moderation` (`MODERATOR`) SSR consoles |
@@ -148,7 +152,7 @@ adb install -r mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk
 
 ### 1. Mobile App (Android & iOS)
 
-Both Android (`mobile/androidApp`) and iOS (`mobile/iosApp`) expose the same 6 tabs backed by KMP `WordwayViewModel`:
+Both Android (`mobile/androidApp`) and iOS (`mobile/iosApp`) expose the same 6 tabs backed directly by KMP `WordwayCore`'s 5 scoped modules (`learner`, `modelPacks`, `ask`, `cards`, `moments`) and `StateFlow` slices:
 
 1. **Hỏi đáp (`Ask`)**: Tap any **Offline Demo** prompt (`F-30`) or pick one of the **12 Curated Scenarios** (`F-14`), ask in Vietnamese, listen to bilingual TTS segments, and save generated `CardCandidate`s.
 2. **Thẻ (`Collection`)**: Browse saved cards, filter by `Mastery` / `Trip` / `Incomplete`, create a `ManualCard`, listen to local TTS, or tap **"Gửi bạn"** (`F-73`) to share directly to friends.
@@ -227,7 +231,7 @@ curl -s -H "Authorization: Bearer dev-mod-sso-token-local" http://127.0.0.1:8083
 
 ### 3. Docker Compose Topology
 
-Run the full containerized staging topology (`inference-worker` isolated strictly on the `internal` network per `ADR-0001`):
+Run the full containerized staging topology built from centralized non-root Dockerfiles in `infra/docker/` (`inference-worker` isolated strictly on the `internal` network per `ADR-0001`):
 
 ```bash
 docker compose up --build
@@ -258,8 +262,8 @@ swiftc -parse mobile/iosApp/WordwayApp/*.swift
 # 3. TypeScript lint, strict typecheck & Vitest suites (all server packages)
 pnpm --dir server run check
 
-# 4. Python inference worker lint & pytest
-(cd inference && .venv/bin/ruff check . ../scripts && .venv/bin/pytest -v)
+# 4. Python inference worker format, lint, typecheck & pytest
+(cd inference && .venv/bin/ruff format --check . ../scripts && .venv/bin/ruff check . ../scripts && .venv/bin/mypy src tests ../scripts && .venv/bin/pytest -v)
 
 # 5. Cross-stack enum parity, GLOSSARY guardrails & v1.0 release artifact checks
 inference/.venv/bin/python scripts/check-domain-guardrails.py
@@ -273,9 +277,9 @@ inference/.venv/bin/python scripts/verify-release-readiness.py
 - **Product Spec**: [`PRD-WordWay.md`](./PRD-WordWay.md)
 - **Domain Ubiquitous Language**: [`GLOSSARY.md`](./GLOSSARY.md)
 - **Coding Standards**: [`CODING_STANDARDS.md`](./CODING_STANDARDS.md)
-- **Architecture Decision Records**: [`docs/adr/`](./docs/adr/) (`ADR-0001` through `ADR-0005`)
+- **Architecture Decision Records**: [`docs/adr/`](./docs/adr/) (`ADR-0001` through `ADR-0008`)
 - **Cross-Stack Contracts**: [`contracts/schemas/`](./contracts/schemas/) & [`contracts/openapi/`](./contracts/openapi/)
-- **Physical Device Benchmark Kit (M0 HITL)**: [`docs/benchmarks/M0_BENCHMARK_PROTOCOL.md`](./docs/benchmarks/M0_BENCHMARK_PROTOCOL.md)
+- **Physical Device Benchmark Kit (M0 HITL)**: [`docs/benchmarks/m0-device-benchmark.md`](./docs/benchmarks/m0-device-benchmark.md)
 - **Store Compliance & Launch Runbooks (M6)**:
   - [`docs/release/google-play-data-safety.md`](./docs/release/google-play-data-safety.md)
   - [`docs/release/app-store-review-notes.md`](./docs/release/app-store-review-notes.md)

@@ -1,6 +1,7 @@
 {
   "name": "wordway-monorepo",
   "private": true,
+  "packageManager": "pnpm@12.14.0",
   "description": "Wordway single monorepo (ADR-0005): KMP mobile, TypeScript modular monolith server, Python inference workers, and shared contracts.",
   "scripts": {
     "check": "./scripts/check.sh",
