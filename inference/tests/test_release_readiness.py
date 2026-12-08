@@ -140,7 +140,7 @@ def _write_minimal_png(path: Path, width: int, height: int, color_type: int = 2)
 
 
 def _clone_ios_release_tree(tmp_path: Path) -> Path:
-    """Copy only the files inspected by check_ios_bundle_and_store_metadata into tmp_path."""
+    """Copy only the files inspected by verify_ios_store_metadata into tmp_path."""
     rel_paths = [
         "mobile/iosApp/project.yml",
         "mobile/iosApp/WordwayApp/PrivacyInfo.xcprivacy",
@@ -179,13 +179,13 @@ def _clone_ios_release_tree(tmp_path: Path) -> Path:
 
 def test_ios_bundle_and_store_metadata_passes_repo() -> None:
     verifier = _load_verifier()
-    errors = verifier.check_ios_bundle_and_store_metadata(REPO_ROOT)
+    errors = verifier.verify_ios_store_metadata(REPO_ROOT)
     assert errors == []
 
 
 def test_ios_bundle_and_store_metadata_fails_closed_on_missing_tree(tmp_path: Path) -> None:
     verifier = _load_verifier()
-    errors = verifier.check_ios_bundle_and_store_metadata(tmp_path)
+    errors = verifier.verify_ios_store_metadata(tmp_path)
     assert any("project.yml" in err for err in errors)
     assert any("AppIcon.appiconset" in err for err in errors)
     assert any("WordwayMomentWidget.swift" in err for err in errors)
@@ -310,7 +310,7 @@ def test_ios_bundle_and_store_metadata_rejects_regressions(tmp_path: Path) -> No
     runbook_doc = root / "docs/release/v1.0-launch-runbook.md"
     runbook_doc.write_text("draining mediaHardDeleteQueue", encoding="utf-8")
 
-    errors = verifier.check_ios_bundle_and_store_metadata(root)
+    errors = verifier.verify_ios_store_metadata(root)
     assert any("1024x1024 PNG" in err for err in errors)
     assert any("opaque RGB PNG" in err for err in errors)
     assert any("xcodeVersion" in err for err in errors)

@@ -338,7 +338,7 @@ def check_glossary_bans(errors: list[str], repo_root: Path = ROOT) -> None:
                         )
 
 
-def check_seam1_no_internal_core_test_calls(errors: list[str], repo_root: Path = ROOT) -> None:
+def check_seam1_core_boundaries(errors: list[str], repo_root: Path = ROOT) -> None:
     internal_fun_owners: dict[str, set[str]] = {}
     internal_prop_owners: dict[str, set[str]] = {}
     fun_decl = re.compile(r"\binternal\s+(?:suspend\s+)?fun\s+(?:[A-Za-z0-9_<>.,\s]+\.)?(\w+)\s*\(")
@@ -423,7 +423,7 @@ def run_all_checks(repo_root: Path = ROOT) -> list[str]:
     check_enum_parity(errors, repo_root=repo_root)
     check_single_enum_source_in_kmp(errors, repo_root=repo_root)
     check_glossary_bans(errors, repo_root=repo_root)
-    check_seam1_no_internal_core_test_calls(errors, repo_root=repo_root)
+    check_seam1_core_boundaries(errors, repo_root=repo_root)
     return errors
 
 

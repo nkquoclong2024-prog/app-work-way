@@ -566,12 +566,6 @@ class CardsModule internal constructor(
         }
     }
 
-    fun currentLocalDateIso(): String = LocalDateCodec.localDateString(clock)
-
-    fun localDateIsoForUtcMs(utcMs: Long): String = LocalDateCodec.localDateString(utcMs, clock.tzOffsetMinutes)
-
-    fun localDateIsoOffsetDays(daysOffset: Int): String = LocalDateCodec.addDays(currentLocalDateIso(), daysOffset)
-
     fun dailyGoal(): DailyGoal = progressTracker.currentDailyGoal()
 
     fun updateDailyGoal(goal: DailyGoal): DailyGoal = progressTracker.updateDailyGoal(goal)

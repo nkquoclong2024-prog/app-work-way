@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { extractClientIp } from "@wordway/server-auth";
 import type { MomentsService } from "./service.js";
 import type { ModerationCaseStatus, MomentsErrorResponse, ServiceResult } from "./types.js";
 
@@ -17,34 +18,6 @@ function headerValue(req: IncomingMessage, name: string): string | undefined {
     return raw[0];
   }
   return typeof raw === "string" ? raw : undefined;
-}
-
-function extractClientIp(
-  req: IncomingMessage,
-  options: MomentsHttpServerOptions,
-): string | undefined {
-  if (options.trustProxy) {
-    const forwarded = headerValue(req, "x-forwarded-for");
-    if (forwarded) {
-      const parts = forwarded
-        .split(",")
-        .map((part) => part.trim())
-        .filter((part) => part.length > 0);
-      if (parts.length > 0) {
-        const hops =
-          options.trustedProxyHops !== undefined &&
-          Number.isInteger(options.trustedProxyHops) &&
-          options.trustedProxyHops > 0
-            ? options.trustedProxyHops
-            : 1;
-        const idx = Math.max(0, parts.length - hops);
-        const selected = parts[idx];
-        if (selected) return selected;
-      }
-    }
-  }
-  const remote = req.socket.remoteAddress?.trim();
-  return remote || undefined;
 }
 
 async function readJsonBody(

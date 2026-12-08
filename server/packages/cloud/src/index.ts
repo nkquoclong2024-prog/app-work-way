@@ -6,8 +6,6 @@ export * from "./state-store.js";
 export {
   assertProductionCloudEnv,
   buildCloudServiceFromEnv,
-  isPlaceholderEnvValue,
-  isProductionRuntimeEnv,
   parseCloudEnv,
   startCloudServerFromEnv,
 } from "./main.js";

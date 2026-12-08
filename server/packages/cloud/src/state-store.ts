@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { Redis } from "ioredis";
 import type { PronunciationAssessmentContract } from "@wordway/contracts";
+import {
+  REDIS_SLIDING_RATE_LIMIT_LUA,
+  resolveMaxEntries,
+  setBoundedEntry,
+} from "@wordway/server-auth";
 import type {
   AdminRuntimeConfig,
   AdminRuntimeConfigResponse,
@@ -248,27 +253,6 @@ interface TimedEntry<T> {
 
 export interface InMemoryStoreOptions {
   readonly maxEntries?: number;
-}
-
-const DEFAULT_MAX_IN_MEMORY_ENTRIES = 10_000;
-
-function resolveMaxEntries(maxEntries: number | undefined): number {
-  return maxEntries !== undefined && Number.isInteger(maxEntries) && maxEntries > 0
-    ? maxEntries
-    : DEFAULT_MAX_IN_MEMORY_ENTRIES;
-}
-
-function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
-  if (map.has(key)) {
-    map.delete(key);
-  } else {
-    while (map.size >= maxEntries) {
-      const oldestKey = map.keys().next().value;
-      if (oldestKey === undefined) break;
-      map.delete(oldestKey);
-    }
-  }
-  map.set(key, value);
 }
 
 /**
@@ -574,29 +558,6 @@ if cur > 0 then
   return nextVal
 end
 return 0
-`;
-
-const REDIS_SLIDING_RATE_LIMIT_LUA = `
-local zkey = KEYS[1]
-local nowMs = tonumber(ARGV[1])
-local windowMs = tonumber(ARGV[2])
-local limit = tonumber(ARGV[3])
-local member = ARGV[4]
-local cutoff = nowMs - windowMs
-redis.call('ZREMRANGEBYSCORE', zkey, '-inf', cutoff)
-local count = redis.call('ZCARD', zkey)
-if count >= limit then
-  local oldest = redis.call('ZRANGE', zkey, 0, 0, 'WITHSCORES')
-  local oldestScore = nowMs
-  if oldest and oldest[2] then
-    oldestScore = tonumber(oldest[2]) or nowMs
-  end
-  redis.call('PEXPIRE', zkey, windowMs)
-  return { 0, count, oldestScore }
-end
-redis.call('ZADD', zkey, nowMs, member)
-redis.call('PEXPIRE', zkey, windowMs)
-return { 1, count + 1, nowMs }
 `;
 
 /**

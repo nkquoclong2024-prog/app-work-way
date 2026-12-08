@@ -1,9 +1,13 @@
-import type { Server } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   createStaticStaffBearerVerifier,
+  isPlaceholderEnvValue,
+  isProductionRuntimeEnv,
+  isValidHttpUrl,
+  listenServer,
   OidcJwksStaffAuthVerifier,
+  parseCsvList,
   parseJwksJson,
 } from "@wordway/server-auth";
 import type { JsonWebKeySet, StaffAuthVerifier } from "@wordway/server-auth";
@@ -94,50 +98,6 @@ export interface MomentsEnvConfig {
 
 const MIN_PROD_OTP_PEPPER_LEN = 16;
 
-function isProductionEnv(env: NodeJS.ProcessEnv): boolean {
-  return (
-    (env["NODE_ENV"] ?? "").trim().toLowerCase() === "production" ||
-    (env["WORDWAY_ENV"] ?? "").trim().toLowerCase() === "production"
-  );
-}
-
-function isDevPlaceholderValue(raw: string): boolean {
-  const lower = raw.trim().toLowerCase();
-  if (lower.length === 0) {
-    return true;
-  }
-  return (
-    lower.startsWith("dev-") ||
-    lower.startsWith("dev_") ||
-    /^wordway[-_]dev[-_]/.test(lower) ||
-    /wordway[-_]local[-_]/.test(lower) ||
-    /replace[-_]with[-_]/.test(lower) ||
-    /^(?:placeholder|replace[-_]me)/.test(lower) ||
-    lower.includes("change-in-prod") ||
-    lower.includes("change_in_prod") ||
-    lower.includes("changeme") ||
-    lower === "minioadmin"
-  );
-}
-
-function isValidHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-function parseCsvList(raw: string | undefined): readonly string[] | undefined {
-  if (!raw) return undefined;
-  const items = raw
-    .split(",")
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0);
-  return items.length > 0 ? items : undefined;
-}
-
 function validateProductionDatabaseUrl(databaseUrl: string | undefined): string | null {
   const trimmed = databaseUrl?.trim() ?? "";
   if (trimmed.length === 0) {
@@ -146,14 +106,14 @@ function validateProductionDatabaseUrl(databaseUrl: string | undefined): string 
   if (!/^postgres(?:ql)?:\/\//i.test(trimmed)) {
     return "DATABASE_URL must be a valid postgres:// or postgresql:// connection string";
   }
-  if (isDevPlaceholderValue(trimmed)) {
+  if (isPlaceholderEnvValue(trimmed)) {
     return "DATABASE_URL must not use dev-... placeholder credentials in production";
   }
   try {
     const parsed = new URL(trimmed);
     if (
-      (parsed.username && isDevPlaceholderValue(parsed.username)) ||
-      (parsed.password && isDevPlaceholderValue(parsed.password))
+      (parsed.username && isPlaceholderEnvValue(parsed.username)) ||
+      (parsed.password && isPlaceholderEnvValue(parsed.password))
     ) {
       return "DATABASE_URL credentials must not use dev-... placeholder values in production";
     }
@@ -171,15 +131,15 @@ function validateProductionRedisUrl(redisUrl: string | undefined): string | null
   if (!/^rediss?:\/\//i.test(trimmed)) {
     return "REDIS_URL must be a valid redis:// or rediss:// connection string";
   }
-  if (isDevPlaceholderValue(trimmed)) {
+  if (isPlaceholderEnvValue(trimmed)) {
     return "REDIS_URL must not use dev-... placeholder values in production";
   }
   try {
     const parsed = new URL(trimmed);
     if (
-      (parsed.username && isDevPlaceholderValue(parsed.username)) ||
-      (parsed.password && isDevPlaceholderValue(parsed.password)) ||
-      isDevPlaceholderValue(parsed.hostname)
+      (parsed.username && isPlaceholderEnvValue(parsed.username)) ||
+      (parsed.password && isPlaceholderEnvValue(parsed.password)) ||
+      isPlaceholderEnvValue(parsed.hostname)
     ) {
       return "REDIS_URL credentials and host must not use placeholder values in production";
     }
@@ -203,7 +163,7 @@ export function assertProductionMomentsEnv(
   env: NodeJS.ProcessEnv = process.env,
   options: AssertProductionMomentsEnvOptions = {},
 ): void {
-  if (!isProductionEnv(env)) {
+  if (!isProductionRuntimeEnv(env)) {
     return;
   }
 
@@ -236,7 +196,7 @@ export function assertProductionMomentsEnv(
     oidcIssuer.length > 0 ||
     oidcAudience.length > 0;
   if (modToken.length > 0) {
-    if (isDevPlaceholderValue(modToken) || modToken.length < 16) {
+    if (isPlaceholderEnvValue(modToken) || modToken.length < 16) {
       errors.push(
         "WORDWAY_MODERATOR_SSO_TOKEN must be at least 16 characters and must not use dev-... values in production",
       );
@@ -245,9 +205,9 @@ export function assertProductionMomentsEnv(
     const validJwks =
       (oidcJwksUrl.length > 0 &&
         oidcJwksUrl.startsWith("https://") &&
-        !isDevPlaceholderValue(oidcJwksUrl)) ||
+        !isPlaceholderEnvValue(oidcJwksUrl)) ||
       oidcStaticJwks !== undefined;
-    if (!validJwks || isDevPlaceholderValue(oidcIssuer) || isDevPlaceholderValue(oidcAudience)) {
+    if (!validJwks || isPlaceholderEnvValue(oidcIssuer) || isPlaceholderEnvValue(oidcAudience)) {
       errors.push(
         "Moderator OIDC requires valid https:// WORDWAY_MODERATOR_OIDC_JWKS_URL (or JWKS JSON), WORDWAY_MODERATOR_OIDC_ISSUER, and WORDWAY_MODERATOR_OIDC_AUDIENCE",
       );
@@ -265,14 +225,14 @@ export function assertProductionMomentsEnv(
       .filter((id) => id.length > 0);
     if (googleClientIds.length === 0) {
       errors.push("WORDWAY_GOOGLE_CLIENT_IDS is required when NODE_ENV=production");
-    } else if (googleClientIds.some((id) => isDevPlaceholderValue(id))) {
+    } else if (googleClientIds.some((id) => isPlaceholderEnvValue(id))) {
       errors.push("WORDWAY_GOOGLE_CLIENT_IDS must not contain dev-... values in production");
     }
 
     const appleBundleId = env["WORDWAY_APPLE_BUNDLE_ID"]?.trim() ?? "";
     if (appleBundleId.length === 0) {
       errors.push("WORDWAY_APPLE_BUNDLE_ID is required when NODE_ENV=production");
-    } else if (isDevPlaceholderValue(appleBundleId)) {
+    } else if (isPlaceholderEnvValue(appleBundleId)) {
       errors.push("WORDWAY_APPLE_BUNDLE_ID must not use dev-... values in production");
     }
 
@@ -283,7 +243,7 @@ export function assertProductionMomentsEnv(
     const smtpUser = env["WORDWAY_SMTP_USER"]?.trim() ?? "";
     const smtpPass = env["WORDWAY_SMTP_PASS"]?.trim() ?? "";
 
-    if (!isValidEmailAddress(emailFrom) || isDevPlaceholderValue(emailFrom)) {
+    if (!isValidEmailAddress(emailFrom) || isPlaceholderEnvValue(emailFrom)) {
       errors.push(
         "WORDWAY_EMAIL_FROM must be a valid sender email address for Email OTP in production",
       );
@@ -294,18 +254,18 @@ export function assertProductionMomentsEnv(
       smtpHost.length > 0 || smtpPortRaw.length > 0 || smtpUser.length > 0 || smtpPass.length > 0;
 
     if (hasResend) {
-      if (isDevPlaceholderValue(resendApiKey)) {
+      if (isPlaceholderEnvValue(resendApiKey)) {
         errors.push("WORDWAY_RESEND_API_KEY must not use dev-... values in production");
       }
     } else if (hasAnySmtp) {
       const smtpPort = Number.parseInt(smtpPortRaw, 10);
       if (
-        isDevPlaceholderValue(smtpHost) ||
+        isPlaceholderEnvValue(smtpHost) ||
         !Number.isInteger(smtpPort) ||
         smtpPort < 1 ||
         smtpPort > 65535 ||
-        isDevPlaceholderValue(smtpUser) ||
-        isDevPlaceholderValue(smtpPass)
+        isPlaceholderEnvValue(smtpUser) ||
+        isPlaceholderEnvValue(smtpPass)
       ) {
         errors.push(
           "Email OTP SMTP requires non-dev WORDWAY_SMTP_HOST, WORDWAY_SMTP_PORT, WORDWAY_SMTP_USER, and WORDWAY_SMTP_PASS in production",
@@ -318,7 +278,7 @@ export function assertProductionMomentsEnv(
     }
 
     const otpPepper = env["WORDWAY_EMAIL_OTP_PEPPER"]?.trim() ?? "";
-    if (otpPepper.length < MIN_PROD_OTP_PEPPER_LEN || isDevPlaceholderValue(otpPepper)) {
+    if (otpPepper.length < MIN_PROD_OTP_PEPPER_LEN || isPlaceholderEnvValue(otpPepper)) {
       errors.push(
         `WORDWAY_EMAIL_OTP_PEPPER is required (minimum ${MIN_PROD_OTP_PEPPER_LEN} chars, non-placeholder) in production`,
       );
@@ -326,29 +286,29 @@ export function assertProductionMomentsEnv(
   }
 
   const s3Endpoint = env["WORDWAY_S3_ENDPOINT"]?.trim() ?? "";
-  if (!s3Endpoint || isDevPlaceholderValue(s3Endpoint) || !isValidHttpUrl(s3Endpoint)) {
+  if (!s3Endpoint || isPlaceholderEnvValue(s3Endpoint) || !isValidHttpUrl(s3Endpoint)) {
     errors.push(
       "WORDWAY_S3_ENDPOINT must be a valid non-dev http(s):// S3/R2 endpoint URL in production",
     );
   }
   const s3Bucket = env["WORDWAY_S3_BUCKET"]?.trim() ?? "";
-  if (!s3Bucket || isDevPlaceholderValue(s3Bucket)) {
+  if (!s3Bucket || isPlaceholderEnvValue(s3Bucket)) {
     errors.push("WORDWAY_S3_BUCKET is required and must not use dev-... values in production");
   }
   const s3AccessKeyId = env["WORDWAY_S3_ACCESS_KEY_ID"]?.trim() ?? "";
-  if (!s3AccessKeyId || isDevPlaceholderValue(s3AccessKeyId)) {
+  if (!s3AccessKeyId || isPlaceholderEnvValue(s3AccessKeyId)) {
     errors.push(
       "WORDWAY_S3_ACCESS_KEY_ID is required and must not use dev-... or minioadmin values in production",
     );
   }
   const s3SecretAccessKey = env["WORDWAY_S3_SECRET_ACCESS_KEY"]?.trim() ?? "";
-  if (!s3SecretAccessKey || isDevPlaceholderValue(s3SecretAccessKey)) {
+  if (!s3SecretAccessKey || isPlaceholderEnvValue(s3SecretAccessKey)) {
     errors.push(
       "WORDWAY_S3_SECRET_ACCESS_KEY is required and must not use dev-... or minioadmin values in production",
     );
   }
   const publicBaseUrl = env["WORDWAY_PUBLIC_BASE_URL"]?.trim() ?? "";
-  if (!publicBaseUrl || isDevPlaceholderValue(publicBaseUrl) || !isValidHttpUrl(publicBaseUrl)) {
+  if (!publicBaseUrl || isPlaceholderEnvValue(publicBaseUrl) || !isValidHttpUrl(publicBaseUrl)) {
     errors.push(
       "WORDWAY_PUBLIC_BASE_URL must be a valid non-dev http(s):// CDN URL in production",
     );
@@ -367,7 +327,7 @@ export function parseMomentsEnv(
 ): MomentsEnvConfig {
   assertProductionMomentsEnv(env, options);
 
-  const nodeEnv = isProductionEnv(env) ? "production" : (env["NODE_ENV"] ?? "development").trim();
+  const nodeEnv = isProductionRuntimeEnv(env) ? "production" : (env["NODE_ENV"] ?? "development").trim();
   const port = Number.parseInt(env["PORT"] ?? "8082", 10);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`Invalid Moments PORT: ${env["PORT"] ?? ""}`);
@@ -745,22 +705,6 @@ export function startMomentsMaintenanceInterval(
   }, intervalMs);
   timer.unref();
   return timer;
-}
-
-function listenServer(server: Server, port: number, host: string): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const onError = (err: Error): void => {
-      server.off("listening", onListening);
-      reject(err);
-    };
-    const onListening = (): void => {
-      server.off("error", onError);
-      resolve();
-    };
-    server.once("error", onError);
-    server.once("listening", onListening);
-    server.listen(port, host);
-  });
 }
 
 const isDirectRun =

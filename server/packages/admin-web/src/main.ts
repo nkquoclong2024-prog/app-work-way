@@ -4,31 +4,20 @@ import { pathToFileURL } from "node:url";
 import {
   assertProductionCloudEnv,
   buildCloudServiceFromEnv,
-  isPlaceholderEnvValue,
-  isProductionRuntimeEnv,
 } from "@wordway/cloud";
 import { initializeMomentsServiceFromEnv } from "@wordway/moments";
-import { createOidcStaffAuthVerifierFromEnv } from "@wordway/server-auth";
+import {
+  createOidcStaffAuthVerifierFromEnv,
+  isPlaceholderEnvValue,
+  isProductionRuntimeEnv,
+  isValidHttpUrl,
+  listenServer,
+} from "@wordway/server-auth";
 import { createAdminWebServer } from "./index.js";
 
 export interface AdminWebEnvConfig {
   readonly port: number;
   readonly host: string;
-}
-
-function isValidHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-function isPlaceholderStorageOrDbValue(raw: string): boolean {
-  const lower = raw.trim().toLowerCase();
-  if (!lower) return true;
-  return isPlaceholderEnvValue(raw) || lower === "minioadmin" || lower.includes("changeme");
 }
 
 function validateProductionDatabaseUrl(raw: string | undefined): string | null {
@@ -39,14 +28,14 @@ function validateProductionDatabaseUrl(raw: string | undefined): string | null {
   if (!/^postgres(?:ql)?:\/\//i.test(trimmed)) {
     return "DATABASE_URL must be a valid postgres:// or postgresql:// connection string";
   }
-  if (isPlaceholderStorageOrDbValue(trimmed)) {
+  if (isPlaceholderEnvValue(trimmed)) {
     return "DATABASE_URL must not use dev placeholders";
   }
   try {
     const parsed = new URL(trimmed);
     if (
-      (parsed.username && isPlaceholderStorageOrDbValue(parsed.username)) ||
-      (parsed.password && isPlaceholderStorageOrDbValue(parsed.password))
+      (parsed.username && isPlaceholderEnvValue(parsed.username)) ||
+      (parsed.password && isPlaceholderEnvValue(parsed.password))
     ) {
       return "DATABASE_URL credentials must not use dev placeholders";
     }
@@ -78,29 +67,29 @@ export function assertProductionAdminWebEnv(env: NodeJS.ProcessEnv = process.env
   }
 
   const s3Endpoint = env["WORDWAY_S3_ENDPOINT"]?.trim() ?? "";
-  if (!s3Endpoint || isPlaceholderStorageOrDbValue(s3Endpoint) || !isValidHttpUrl(s3Endpoint)) {
+  if (!s3Endpoint || isPlaceholderEnvValue(s3Endpoint) || !isValidHttpUrl(s3Endpoint)) {
     errors.push("WORDWAY_S3_ENDPOINT must be a valid non-dev http(s):// S3/R2 endpoint URL");
   }
 
   const s3Bucket = env["WORDWAY_S3_BUCKET"]?.trim() ?? "";
-  if (!s3Bucket || isPlaceholderStorageOrDbValue(s3Bucket)) {
+  if (!s3Bucket || isPlaceholderEnvValue(s3Bucket)) {
     errors.push("WORDWAY_S3_BUCKET is required and cannot be a dev placeholder");
   }
 
   const s3AccessKeyId = env["WORDWAY_S3_ACCESS_KEY_ID"]?.trim() ?? "";
-  if (!s3AccessKeyId || isPlaceholderStorageOrDbValue(s3AccessKeyId)) {
+  if (!s3AccessKeyId || isPlaceholderEnvValue(s3AccessKeyId)) {
     errors.push("WORDWAY_S3_ACCESS_KEY_ID is required and cannot be a dev or minioadmin placeholder");
   }
 
   const s3SecretAccessKey = env["WORDWAY_S3_SECRET_ACCESS_KEY"]?.trim() ?? "";
-  if (!s3SecretAccessKey || isPlaceholderStorageOrDbValue(s3SecretAccessKey)) {
+  if (!s3SecretAccessKey || isPlaceholderEnvValue(s3SecretAccessKey)) {
     errors.push(
       "WORDWAY_S3_SECRET_ACCESS_KEY is required and cannot be a dev or minioadmin placeholder",
     );
   }
 
   const publicBaseUrl = env["WORDWAY_PUBLIC_BASE_URL"]?.trim() ?? "";
-  if (!publicBaseUrl || isPlaceholderStorageOrDbValue(publicBaseUrl) || !isValidHttpUrl(publicBaseUrl)) {
+  if (!publicBaseUrl || isPlaceholderEnvValue(publicBaseUrl) || !isValidHttpUrl(publicBaseUrl)) {
     errors.push("WORDWAY_PUBLIC_BASE_URL must be a valid non-dev http(s):// CDN URL");
   }
 
@@ -129,22 +118,6 @@ export function parseAdminWebEnv(env: NodeJS.ProcessEnv = process.env): AdminWeb
     port,
     host: env["HOST"]?.trim() || "127.0.0.1",
   };
-}
-
-function listenServer(server: Server, port: number, host: string): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const onError = (err: Error): void => {
-      server.off("listening", onListening);
-      reject(err);
-    };
-    const onListening = (): void => {
-      server.off("error", onError);
-      resolve();
-    };
-    server.once("error", onError);
-    server.once("listening", onListening);
-    server.listen(port, host);
-  });
 }
 
 export async function startAdminWebServerFromEnv(

@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { Redis } from "ioredis";
+import {
+  REDIS_SLIDING_RATE_LIMIT_LUA,
+  resolveMaxEntries,
+  setBoundedEntry,
+} from "@wordway/server-auth";
 
 export interface MomentsRateLimitResult {
   readonly allowed: boolean;
@@ -58,14 +63,12 @@ export interface InMemoryRateLimiterOptions {
   readonly maxEntries?: number;
 }
 
-const DEFAULT_MAX_ENTRIES = 10_000;
-
 export class InMemoryMomentsRateLimiter implements MomentsRateLimiter {
   private readonly windows = new Map<string, number[]>();
   private readonly maxEntries: number;
 
   constructor(options: InMemoryRateLimiterOptions = {}) {
-    this.maxEntries = Math.max(1, options.maxEntries ?? DEFAULT_MAX_ENTRIES);
+    this.maxEntries = resolveMaxEntries(options.maxEntries);
   }
 
   async check(
@@ -79,7 +82,7 @@ export class InMemoryMomentsRateLimiter implements MomentsRateLimiter {
     const existing = (this.windows.get(key) ?? []).filter((ts) => ts > cutoff);
 
     if (existing.length >= limit) {
-      this.setBounded(key, existing);
+      setBoundedEntry(this.windows, key, existing, this.maxEntries);
       const oldest = existing[0] ?? nowMs;
       const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - nowMs) / 1000));
       return {
@@ -91,7 +94,7 @@ export class InMemoryMomentsRateLimiter implements MomentsRateLimiter {
     }
 
     existing.push(nowMs);
-    this.setBounded(key, existing);
+    setBoundedEntry(this.windows, key, existing, this.maxEntries);
     return {
       allowed: true,
       limit,
@@ -107,46 +110,11 @@ export class InMemoryMomentsRateLimiter implements MomentsRateLimiter {
   async close(): Promise<void> {
     this.windows.clear();
   }
-
-  private setBounded(key: string, timestamps: number[]): void {
-    if (this.windows.has(key)) {
-      this.windows.delete(key);
-    } else if (this.windows.size >= this.maxEntries) {
-      const oldestKey = this.windows.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.windows.delete(oldestKey);
-      }
-    }
-    this.windows.set(key, timestamps);
-  }
 }
 
 export interface RedisRateLimiterOptions {
   readonly keyPrefix?: string;
 }
-
-const REDIS_SLIDING_RATE_LIMIT_LUA = `
-local zkey = KEYS[1]
-local nowMs = tonumber(ARGV[1])
-local windowMs = tonumber(ARGV[2])
-local limit = tonumber(ARGV[3])
-local member = ARGV[4]
-local cutoff = nowMs - windowMs
-redis.call('ZREMRANGEBYSCORE', zkey, '-inf', cutoff)
-local count = redis.call('ZCARD', zkey)
-if count >= limit then
-  local oldest = redis.call('ZRANGE', zkey, 0, 0, 'WITHSCORES')
-  local oldestScore = nowMs
-  if oldest and oldest[2] then
-    oldestScore = tonumber(oldest[2]) or nowMs
-  end
-  redis.call('PEXPIRE', zkey, windowMs)
-  return { 0, count, oldestScore }
-end
-redis.call('ZADD', zkey, nowMs, member)
-redis.call('PEXPIRE', zkey, windowMs)
-return { 1, count + 1, nowMs }
-`;
 
 export class RedisMomentsRateLimiter implements MomentsRateLimiter {
   private readonly client: RedisRateLimitClient;

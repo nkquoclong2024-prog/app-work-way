@@ -203,7 +203,7 @@ def test_seam1_guardrail_catches_internal_calls_on_all_scoped_modules(tmp_path: 
     )
 
     errors: list[str] = []
-    guardrails.check_seam1_no_internal_core_test_calls(errors, repo_root=tmp_path)
+    guardrails.check_seam1_core_boundaries(errors, repo_root=tmp_path)
     joined = "\n".join(errors)
     for symbol in (
         "createTrackInternal",
@@ -221,7 +221,7 @@ def test_seam1_guardrail_fails_closed_on_missing_dirs_or_zero_symbols(tmp_path: 
 
     # Case 1: Empty repo -> missing module files and missing test dirs
     missing_errors: list[str] = []
-    guardrails.check_seam1_no_internal_core_test_calls(missing_errors, repo_root=tmp_path)
+    guardrails.check_seam1_core_boundaries(missing_errors, repo_root=tmp_path)
     assert any("AskSession.kt" in err for err in missing_errors)
     assert any("ModelPacksModule.kt" in err for err in missing_errors)
 
@@ -247,7 +247,7 @@ def test_seam1_guardrail_fails_closed_on_missing_dirs_or_zero_symbols(tmp_path: 
         "class BTest\n", encoding="utf-8"
     )
     zero_errors: list[str] = []
-    guardrails.check_seam1_no_internal_core_test_calls(zero_errors, repo_root=zero_sym_root)
+    guardrails.check_seam1_core_boundaries(zero_errors, repo_root=zero_sym_root)
     assert any("0 internal" in err for err in zero_errors), zero_errors
 
     # Case 3: Missing jvmTest dir -> must fail closed
@@ -264,7 +264,7 @@ def test_seam1_guardrail_fails_closed_on_missing_dirs_or_zero_symbols(tmp_path: 
         },
     )
     no_test_errors: list[str] = []
-    guardrails.check_seam1_no_internal_core_test_calls(no_test_errors, repo_root=no_tests_root)
+    guardrails.check_seam1_core_boundaries(no_test_errors, repo_root=no_tests_root)
     assert any("commonTest" in err for err in no_test_errors)
     assert any("jvmTest" in err for err in no_test_errors)
 

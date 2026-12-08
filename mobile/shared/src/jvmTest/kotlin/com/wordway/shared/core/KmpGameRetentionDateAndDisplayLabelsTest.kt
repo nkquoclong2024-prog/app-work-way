@@ -204,9 +204,8 @@ class KmpGameRetentionDateAndDisplayLabelsTest {
             val clock = FakeClock(utcMs = utcMs, tzOffsetMinutes = 420)
             WordwayCore(driver = driver, clock = clock).use { core ->
                 assertEquals("2026-12-07", core.currentLocalDateIso())
-                assertEquals("2026-12-07", core.cards.currentLocalDateIso())
                 assertEquals("2026-12-06", core.localDateIsoOffsetDays(-1))
-                assertEquals("2026-12-08", core.cards.localDateIsoOffsetDays(1))
+                assertEquals("2026-12-08", core.localDateIsoOffsetDays(1))
                 assertEquals("2026-12-07", core.localDateIsoForUtcMs(utcMs))
                 assertEquals(utcMs, core.currentUtcMs())
             }

@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { TZDate } from "@date-fns/tz";
 import { format } from "date-fns";
+import {
+  pushBoundedEntry,
+  resolveMaxEntries,
+  setBoundedEntry,
+} from "@wordway/server-auth";
 import type {
   CardOrigin,
   Difficulty,
@@ -612,39 +617,11 @@ async function runInTransaction<T>(
 
 const DEFAULT_AUDIT_LOG_LIMIT = 100;
 const MAX_AUDIT_LOG_LIMIT = 1000;
-const DEFAULT_MAX_IN_MEMORY_ENTRIES = 10_000;
-
 function clampAuditLogLimit(limit: number | undefined): number {
   if (limit === undefined || !Number.isFinite(limit)) {
     return DEFAULT_AUDIT_LOG_LIMIT;
   }
   return Math.min(Math.max(Math.trunc(limit), 1), MAX_AUDIT_LOG_LIMIT);
-}
-
-function resolveMaxEntries(maxEntries: number | undefined): number {
-  return maxEntries !== undefined && Number.isInteger(maxEntries) && maxEntries > 0
-    ? maxEntries
-    : DEFAULT_MAX_IN_MEMORY_ENTRIES;
-}
-
-function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
-  if (map.has(key)) {
-    map.delete(key);
-  } else {
-    while (map.size >= maxEntries) {
-      const oldestKey = map.keys().next().value;
-      if (oldestKey === undefined) break;
-      map.delete(oldestKey);
-    }
-  }
-  map.set(key, value);
-}
-
-function pushBoundedEntry<T>(list: T[], value: T, maxEntries: number): void {
-  while (list.length >= maxEntries) {
-    list.shift();
-  }
-  list.push(value);
 }
 
 function isPgUniqueViolation(err: unknown, expectedConstraint?: string): boolean {

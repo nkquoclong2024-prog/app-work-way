@@ -3,7 +3,12 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   createStaticStaffBearerVerifier,
+  isPlaceholderEnvValue,
+  isProductionRuntimeEnv,
+  isValidHttpUrl,
+  listenServer,
   OidcJwksStaffAuthVerifier,
+  parseCsvList,
   parseGoogleServiceAccount,
   parseJwksJson,
 } from "@wordway/server-auth";
@@ -70,38 +75,6 @@ export interface CloudEnvConfig {
   readonly rateLimits?: Partial<CloudRateLimitConfig>;
 }
 
-const PLACEHOLDER_PATTERNS: readonly RegExp[] = [
-  /^dev[-_]/i,
-  /^wordway[-_]dev[-_]/i,
-  /wordway[-_]local[-_]/i,
-  /change[-_]in[-_]prod/i,
-  /^(?:admin|mod)-dev-token$/i,
-  /^(?:placeholder|replace[-_]me)/i,
-  /replace[-_]with[-_]/i,
-];
-
-export function isProductionRuntimeEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  return (
-    (env["NODE_ENV"] ?? "").trim().toLowerCase() === "production" ||
-    (env["WORDWAY_ENV"] ?? "").trim().toLowerCase() === "production"
-  );
-}
-
-export function isPlaceholderEnvValue(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) return true;
-  return PLACEHOLDER_PATTERNS.some((pattern) => pattern.test(trimmed));
-}
-
-function isValidHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
 function isValidRedisUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
@@ -109,15 +82,6 @@ function isValidRedisUrl(raw: string): boolean {
   } catch {
     return false;
   }
-}
-
-function parseCsvList(raw: string | undefined): readonly string[] | undefined {
-  if (!raw) return undefined;
-  const items = raw
-    .split(",")
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0);
-  return items.length > 0 ? items : undefined;
 }
 
 function parsePositiveInt(raw: string | undefined): number | undefined {
@@ -445,22 +409,6 @@ export function buildCloudServiceFromEnv(
       ? { idempotencyTtlSeconds: overrides.idempotencyTtlSeconds }
       : {}),
     ...(overrides.clock ? { clock: overrides.clock } : {}),
-  });
-}
-
-function listenServer(server: Server, port: number, host: string): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const onError = (err: Error): void => {
-      server.off("listening", onListening);
-      reject(err);
-    };
-    const onListening = (): void => {
-      server.off("error", onError);
-      resolve();
-    };
-    server.once("error", onError);
-    server.once("listening", onListening);
-    server.listen(port, host);
   });
 }
 

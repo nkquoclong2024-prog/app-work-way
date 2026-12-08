@@ -14,6 +14,21 @@ export type {
   GoogleServiceAccount,
   GoogleTokenProviderOptions,
 } from "./google-oauth.js";
+export {
+  DEFAULT_MAX_IN_MEMORY_ENTRIES,
+  extractClientIp,
+  isPlaceholderEnvValue,
+  isProductionRuntimeEnv,
+  isValidHttpUrl,
+  listenServer,
+  parseCsvList,
+  pushBoundedEntry,
+  REDIS_SLIDING_RATE_LIMIT_LUA,
+  resolveMaxEntries,
+  setBoundedEntry,
+} from "./runtime-helpers.js";
+export type { ClientIpOptions } from "./runtime-helpers.js";
+import { parseCsvList } from "./runtime-helpers.js";
 
 export type StaffRole = "ADMIN" | "MODERATOR";
 
@@ -456,17 +471,6 @@ export class OidcJwksStaffAuthVerifier implements StaffAuthVerifier {
 
     return { subject, role };
   }
-}
-
-function parseCsvList(raw: string | undefined): readonly string[] | undefined {
-  if (!raw) {
-    return undefined;
-  }
-  const items = raw
-    .split(",")
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0);
-  return items.length > 0 ? items : undefined;
 }
 
 function readPrefixedEnv(

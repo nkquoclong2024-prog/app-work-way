@@ -563,7 +563,7 @@ def _check_ios_app_icon(repo_root: Path, errors: list[str]) -> None:
         )
 
 
-def _check_ios_privacy_widget_and_swift(repo_root: Path, errors: list[str]) -> None:
+def _verify_ios_privacy_widget(repo_root: Path, errors: list[str]) -> None:
     plist_path = repo_root / "mobile/iosApp/WordwayApp/PrivacyInfo.xcprivacy"
     if plist_path.is_file():
         try:
@@ -663,7 +663,7 @@ def _check_ios_privacy_widget_and_swift(repo_root: Path, errors: list[str]) -> N
             )
 
 
-def _check_android_release_and_docs_sync(repo_root: Path, errors: list[str]) -> None:
+def _verify_android_release_docs(repo_root: Path, errors: list[str]) -> None:
     gradle_path = repo_root / "mobile/androidApp/build.gradle.kts"
     if not gradle_path.is_file():
         errors.append("Missing mobile/androidApp/build.gradle.kts")
@@ -756,13 +756,13 @@ def _check_android_release_and_docs_sync(repo_root: Path, errors: list[str]) -> 
                 )
 
 
-def check_ios_bundle_and_store_metadata(repo_root: Path = REPO_ROOT) -> list[str]:
+def verify_ios_store_metadata(repo_root: Path = REPO_ROOT) -> list[str]:
     """Verify iOS AppIcon, bundle layout, store metadata, widget, consent gate, and notices."""
     errors: list[str] = []
     _check_ios_project_and_assets(repo_root, errors)
     _check_ios_app_icon(repo_root, errors)
-    _check_ios_privacy_widget_and_swift(repo_root, errors)
-    _check_android_release_and_docs_sync(repo_root, errors)
+    _verify_ios_privacy_widget(repo_root, errors)
+    _verify_android_release_docs(repo_root, errors)
     return errors
 
 
@@ -774,7 +774,7 @@ def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
         *verify_deployables(repo_root),
         *verify_third_party_notice_parity(repo_root),
         *verify_release_docs(repo_root),
-        *check_ios_bundle_and_store_metadata(repo_root),
+        *verify_ios_store_metadata(repo_root),
     ]
 
 
