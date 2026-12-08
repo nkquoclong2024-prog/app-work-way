@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -37,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,6 +105,8 @@ fun MomentsScreen(
     },
     preselectedCardId: String? = null,
     onConsumePreselectedCard: () -> Unit = {},
+    initialAuthTab: MomentsAuthTab? = null,
+    onConsumeInitialAuthTab: () -> Unit = {},
     onOpenCamera: () -> Unit = {},
     onOpenPlay: () -> Unit = {},
 ) {
@@ -116,18 +120,27 @@ fun MomentsScreen(
     var isProcessingPrivacyBlur by remember { mutableStateOf(false) }
 
     // Two-tab native auth onboarding state (shown only when !account.isSignedIn)
-    var authTab by remember { mutableStateOf(MomentsAuthTab.SIGN_UP) }
+    var authTab by remember { mutableStateOf(initialAuthTab ?: MomentsAuthTab.SIGN_UP) }
     var displayName by remember { mutableStateOf("") }
-    var dateOfBirth by remember { mutableStateOf("") }
+    var dobDay by remember { mutableStateOf("") }
+    var dobMonth by remember { mutableStateOf("") }
+    var dobYear by remember { mutableStateOf("") }
     var attested16Plus by remember { mutableStateOf(false) }
-    var showEmailOtpForm by remember { mutableStateOf(false) }
-    var otpStep by remember { mutableStateOf(EmailOtpStep.ENTER_EMAIL) }
     var otpEmail by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
     var otpChallengeId by remember { mutableStateOf<String?>(null) }
+    var otpSent by remember { mutableStateOf(false) }
     var otpResendCooldownSeconds by remember { mutableIntStateOf(0) }
     var isAuthBusy by remember { mutableStateOf(false) }
     var authNotice by remember { mutableStateOf<MomentsAuthNotice?>(null) }
+
+    LaunchedEffect(initialAuthTab) {
+        if (initialAuthTab != null) {
+            authTab = initialAuthTab
+            authNotice = null
+            onConsumeInitialAuthTab()
+        }
+    }
 
     LaunchedEffect(otpResendCooldownSeconds) {
         if (otpResendCooldownSeconds > 0) {
@@ -140,13 +153,14 @@ fun MomentsScreen(
         when (outcome) {
             is MomentsAccountOutcome.Connected -> {
                 displayName = ""
-                dateOfBirth = ""
+                dobDay = ""
+                dobMonth = ""
+                dobYear = ""
                 attested16Plus = false
-                showEmailOtpForm = false
-                otpStep = EmailOtpStep.ENTER_EMAIL
                 otpEmail = ""
                 otpCode = ""
                 otpChallengeId = null
+                otpSent = false
                 otpResendCooldownSeconds = 0
                 authNotice = null
                 statusBanner = "Đã kết nối Moments cho ${outcome.account.displayName}."
@@ -251,71 +265,82 @@ fun MomentsScreen(
             }
         }
 
-    Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
+    val isUnauthenticatedCanvas = !account.isSignedIn && !account.ageGateLockedUnder16
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(if (isUnauthenticatedCanvas) WordwayColors.CanvasCream else WordwayColors.SunlitCream),
+    ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding =
                 PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
+                    start = if (isUnauthenticatedCanvas) 20.dp else 16.dp,
+                    end = if (isUnauthenticatedCanvas) 20.dp else 16.dp,
                     top = 14.dp,
-                    bottom = if (account.isSignedIn && section == MomentsSection.CIRCLE) 182.dp else 118.dp,
+                    bottom = if (account.isSignedIn && section == MomentsSection.CIRCLE) 96.dp else 28.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 1. Compact Header — clean title + 2 icon/pill actions (Friends & Settings)
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    WordwayText(
-                        text = "Moments",
-                        style = WordwayDesign.typography.headlineLarge.copy(fontSize = 28.sp),
-                        color = WordwayColors.InkPrimary,
-                    )
-                    if (account.isSignedIn) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            // Circle Friends pill button
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .heightIn(min = 44.dp)
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(WordwayColors.SurfaceElevated)
-                                        .border(1.5.dp, WordwayColors.BorderCrisp, RoundedCornerShape(20.dp))
-                                        .clickable { activeSheet = MomentsSheet.FRIENDS }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.Center,
+            // 1. Compact Header (shown when signed in or under-16 locked; unauthenticated auth canvas renders its own hero)
+            if (!isUnauthenticatedCanvas) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WordwayText(
+                            text = "Moments",
+                            style = WordwayDesign.typography.headlineLarge.copy(fontSize = 28.sp),
+                            color = WordwayColors.InkPrimary,
+                        )
+                        if (account.isSignedIn) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                // Circle Friends pill button
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .heightIn(min = 44.dp)
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(WordwayColors.SurfaceElevated)
+                                            .border(1.5.dp, WordwayColors.BorderCrisp, RoundedCornerShape(20.dp))
+                                            .clickable { activeSheet = MomentsSheet.FRIENDS }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    WordwayIcon(
-                                        glyph = WordwayIconGlyph.PLUS,
-                                        tint = WordwayColors.ActionOrangePrimary,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    WordwayText(
-                                        text = "${account.circleCount}/${account.circleLimit} bạn",
-                                        style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
-                                        color = WordwayColors.InkPrimary,
-                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        WordwayIcon(
+                                            glyph = WordwayIconGlyph.PLUS,
+                                            tint = WordwayColors.ActionOrangePrimary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        WordwayText(
+                                            text = "${account.circleCount}/${account.circleLimit} bạn",
+                                            style =
+                                                WordwayDesign.typography.labelChip.copy(
+                                                    fontFeatureSettings = "tnum",
+                                                ),
+                                            color = WordwayColors.InkPrimary,
+                                        )
+                                    }
                                 }
+                                // Compact Settings icon button (tucks away Discover toggle, Sent history, Delete account)
+                                WordwayIconButton(
+                                    glyph = WordwayIconGlyph.SETTINGS,
+                                    onClick = { activeSheet = MomentsSheet.SETTINGS },
+                                    size = 44.dp,
+                                    cornerRadius = 14.dp,
+                                    contentDescription = "Cài đặt Moments",
+                                )
                             }
-                            // Compact Settings icon button (tucks away Discover toggle, Sent history, Delete account)
-                            WordwayIconButton(
-                                glyph = WordwayIconGlyph.SETTINGS,
-                                onClick = { activeSheet = MomentsSheet.SETTINGS },
-                                size = 44.dp,
-                                cornerRadius = 14.dp,
-                                contentDescription = "Cài đặt Moments",
-                            )
                         }
                     }
                 }
@@ -340,21 +365,24 @@ fun MomentsScreen(
                 }
             } else if (!account.isSignedIn) {
                 item {
+                    val formattedDob = formatDateOfBirthIso(dobDay, dobMonth, dobYear)
                     val authDraft =
                         MomentsAuthDraft(
                             tab = authTab,
                             displayName = displayName,
-                            dateOfBirth = dateOfBirth,
+                            dateOfBirth = formattedDob.orEmpty(),
                             ageAttested16Plus = attested16Plus,
                         )
-                    MomentsOnboardingCard(
+                    MomentsAuthCanvas(
                         state =
                             MomentsOnboardingState(
                                 draft = authDraft,
-                                showEmailOtpForm = showEmailOtpForm,
-                                otpStep = otpStep,
+                                dobDay = dobDay,
+                                dobMonth = dobMonth,
+                                dobYear = dobYear,
                                 otpEmail = otpEmail,
                                 otpCode = otpCode,
+                                otpSent = otpSent,
                                 otpResendCooldownSeconds = otpResendCooldownSeconds,
                                 isAuthBusy = isAuthBusy,
                                 authNotice = authNotice,
@@ -366,11 +394,22 @@ fun MomentsScreen(
                                     authNotice = null
                                 },
                                 onDisplayNameChange = { displayName = it },
-                                onDateOfBirthChange = { dateOfBirth = it },
+                                onDobDayChange = { raw -> dobDay = raw.filter { it.isDigit() }.take(2) },
+                                onDobMonthChange = { raw -> dobMonth = raw.filter { it.isDigit() }.take(2) },
+                                onDobYearChange = { raw -> dobYear = raw.filter { it.isDigit() }.take(4) },
                                 onAttestedChange = { attested16Plus = it },
                                 onDismissAuthNotice = { authNotice = null },
                                 onContinueWithGoogle = {
                                     if (isAuthBusy) return@MomentsOnboardingActions
+                                    if (authTab == MomentsAuthTab.SIGN_UP && formattedDob == null) {
+                                        authNotice =
+                                            MomentsAuthNotice(
+                                                messageVi =
+                                                    "Hãy nhập ngày, tháng, năm sinh hợp lệ (VD: 05 / 09 / 2002).",
+                                                isError = true,
+                                            )
+                                        return@MomentsOnboardingActions
+                                    }
                                     scope.launch {
                                         isAuthBusy = true
                                         authNotice = null
@@ -398,24 +437,25 @@ fun MomentsScreen(
                                         }
                                     }
                                 },
-                                onOpenEmailOtp = {
-                                    showEmailOtpForm = true
-                                    authNotice = null
+                                onOtpEmailChange = { nextEmail ->
+                                    if (nextEmail.trim() != otpEmail.trim()) {
+                                        otpChallengeId = null
+                                        otpSent = false
+                                    }
+                                    otpEmail = nextEmail
                                 },
-                                onHideEmailOtp = {
-                                    showEmailOtpForm = false
-                                    authNotice = null
-                                },
-                                onOtpEmailChange = { otpEmail = it },
                                 onOtpCodeChange = { raw -> otpCode = raw.filter { it.isDigit() }.take(6) },
-                                onChangeOtpEmail = {
-                                    otpStep = EmailOtpStep.ENTER_EMAIL
-                                    otpChallengeId = null
-                                    otpCode = ""
-                                    authNotice = null
-                                },
                                 onRequestEmailOtp = {
                                     if (isAuthBusy || otpResendCooldownSeconds > 0) return@MomentsOnboardingActions
+                                    if (authTab == MomentsAuthTab.SIGN_UP && formattedDob == null) {
+                                        authNotice =
+                                            MomentsAuthNotice(
+                                                messageVi =
+                                                    "Hãy nhập ngày, tháng, năm sinh hợp lệ (VD: 05 / 09 / 2002).",
+                                                isError = true,
+                                            )
+                                        return@MomentsOnboardingActions
+                                    }
                                     scope.launch {
                                         isAuthBusy = true
                                         authNotice = null
@@ -435,7 +475,7 @@ fun MomentsScreen(
                                                     when (val outcome = res.outcome) {
                                                         is EmailOtpChallengeOutcome.Sent -> {
                                                             otpChallengeId = outcome.challengeId
-                                                            otpStep = EmailOtpStep.VERIFY_CODE
+                                                            otpSent = true
                                                             otpResendCooldownSeconds = 60
                                                             authNotice =
                                                                 MomentsAuthNotice(
@@ -473,6 +513,15 @@ fun MomentsScreen(
                                 },
                                 onSubmitEmailOtp = {
                                     if (isAuthBusy) return@MomentsOnboardingActions
+                                    if (authTab == MomentsAuthTab.SIGN_UP && formattedDob == null) {
+                                        authNotice =
+                                            MomentsAuthNotice(
+                                                messageVi =
+                                                    "Hãy nhập ngày, tháng, năm sinh hợp lệ (VD: 05 / 09 / 2002).",
+                                                isError = true,
+                                            )
+                                        return@MomentsOnboardingActions
+                                    }
                                     scope.launch {
                                         isAuthBusy = true
                                         authNotice = null
@@ -734,7 +783,7 @@ fun MomentsScreen(
                 modifier =
                     Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 18.dp, bottom = 112.dp),
+                        .padding(end = 18.dp, bottom = 18.dp),
             ) {
                 WordwayPrimaryButton(
                     text = "Gửi thẻ",
@@ -1928,10 +1977,12 @@ private fun MomentsUnder16Card(
 
 private data class MomentsOnboardingState(
     val draft: MomentsAuthDraft,
-    val showEmailOtpForm: Boolean,
-    val otpStep: EmailOtpStep,
+    val dobDay: String,
+    val dobMonth: String,
+    val dobYear: String,
     val otpEmail: String,
     val otpCode: String,
+    val otpSent: Boolean,
     val otpResendCooldownSeconds: Int,
     val isAuthBusy: Boolean,
     val authNotice: MomentsAuthNotice?,
@@ -1940,70 +1991,69 @@ private data class MomentsOnboardingState(
 private data class MomentsOnboardingActions(
     val onSelectAuthTab: (MomentsAuthTab) -> Unit,
     val onDisplayNameChange: (String) -> Unit,
-    val onDateOfBirthChange: (String) -> Unit,
+    val onDobDayChange: (String) -> Unit,
+    val onDobMonthChange: (String) -> Unit,
+    val onDobYearChange: (String) -> Unit,
     val onAttestedChange: (Boolean) -> Unit,
     val onDismissAuthNotice: () -> Unit,
     val onContinueWithGoogle: () -> Unit,
-    val onOpenEmailOtp: () -> Unit,
-    val onHideEmailOtp: () -> Unit,
     val onOtpEmailChange: (String) -> Unit,
     val onOtpCodeChange: (String) -> Unit,
-    val onChangeOtpEmail: () -> Unit,
     val onRequestEmailOtp: () -> Unit,
     val onSubmitEmailOtp: () -> Unit,
 )
 
 @Composable
-private fun MomentsOnboardingCard(
+private fun MomentsAuthCanvas(
     state: MomentsOnboardingState,
     actions: MomentsOnboardingActions,
 ) {
     val authTab = state.draft.tab
     val displayName = state.draft.displayName
-    val dateOfBirth = state.draft.dateOfBirth
     val attested16Plus = state.draft.ageAttested16Plus
-    WordwayCard(
-        cornerRadius = 24.dp,
-        contentPadding = PaddingValues(20.dp),
-        showBottomLip = true,
+    val authTabs = MomentsAuthTab.entries
+
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        // Clean full-canvas hero header (zero nested box borders)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             WordwayMascotView(
                 pose = WordwayMascotPose.FRIENDS,
-                height = 72.dp,
+                height = 84.dp,
                 animated = true,
                 showShadow = false,
             )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                WordwayText(
-                    text = "Wordway Moments",
-                    style = WordwayDesign.typography.titleLarge,
-                )
-                WordwayText(
-                    text = "Gửi ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn).",
-                    style = WordwayDesign.typography.bodySmall,
-                    color = WordwayColors.InkSecondary,
-                )
-            }
+            WordwayText(
+                text =
+                    if (authTab == MomentsAuthTab.SIGN_UP) {
+                        MomentsAuthTab.SIGN_UP.labelVi
+                    } else {
+                        "Chào mừng trở lại"
+                    },
+                style = WordwayDesign.typography.headlineSmall,
+                color = WordwayColors.InkPrimary,
+                textAlign = TextAlign.Center,
+            )
+            WordwayText(
+                text = "Gửi ảnh từ vựng cùng vòng tròn bạn thân (tối đa 20 bạn).",
+                style = WordwayDesign.typography.bodySmall,
+                color = WordwayColors.InkSecondary,
+                textAlign = TextAlign.Center,
+            )
         }
 
-        // Two-tab selector using Wordway UI Kit tonal chips (preserves exact Vietnamese copy without clipping)
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MomentsAuthTab.entries.forEach { tab ->
-                WordwayTonalChip(
-                    text = tab.labelVi,
-                    selected = authTab == tab,
-                    onClick = { actions.onSelectAuthTab(tab) },
-                )
-            }
-        }
+        // Crisp 1-line segmented toggle ("Đăng ký (16+)" | "Đăng nhập")
+        WordwaySegmentedBar(
+            options = authTabs.map { it.shortTabLabelVi },
+            selectedIndex = authTabs.indexOf(authTab).coerceAtLeast(0),
+            onSelectIndex = { idx -> actions.onSelectAuthTab(authTabs[idx]) },
+        )
 
         state.authNotice?.let { notice ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2016,7 +2066,7 @@ private fun MomentsOnboardingCard(
                 when (notice.suggestedTab) {
                     MomentsAuthTab.SIGN_UP ->
                         WordwaySecondaryButton(
-                            text = "Chuyển sang Tạo tài khoản (16+)",
+                            text = "Chuyển sang Đăng ký (16+)",
                             icon = WordwayIconGlyph.FORWARD,
                             compact = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -2035,6 +2085,13 @@ private fun MomentsOnboardingCard(
             }
         }
 
+        // Email OTP immediately visible at top (no extra toggle)
+        WordwayText(
+            text = "Tiếp tục bằng Email OTP",
+            style = WordwayDesign.typography.titleSmall,
+            color = WordwayColors.InkPrimary,
+        )
+
         if (authTab == MomentsAuthTab.SIGN_UP) {
             WordwayTextField(
                 value = displayName,
@@ -2042,158 +2099,144 @@ private fun MomentsOnboardingCard(
                 label = "Tên hiển thị",
                 placeholder = "VD: Minh Anh",
             )
-            WordwayTextField(
-                value = dateOfBirth,
-                onValueChange = actions.onDateOfBirthChange,
-                label = "Ngày sinh",
-                placeholder = "VD: 2004-08-15",
-            )
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                WordwayText(
+                    text = "Ngày sinh (từ 16 tuổi trở lên)",
+                    style = WordwayDesign.typography.labelChip,
+                    color = WordwayColors.InkSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WordwayTextField(
+                        value = state.dobDay,
+                        onValueChange = actions.onDobDayChange,
+                        label = "Ngày",
+                        placeholder = "DD",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        tabularNums = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    WordwayTextField(
+                        value = state.dobMonth,
+                        onValueChange = actions.onDobMonthChange,
+                        label = "Tháng",
+                        placeholder = "MM",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        tabularNums = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    WordwayTextField(
+                        value = state.dobYear,
+                        onValueChange = actions.onDobYearChange,
+                        label = "Năm",
+                        placeholder = "YYYY",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        tabularNums = true,
+                        modifier = Modifier.weight(1.35f),
+                    )
+                }
+            }
+
             WordwayCheckboxRow(
                 checked = attested16Plus,
                 label = "Tôi xác nhận mình từ đủ 16 tuổi trở lên.",
                 onCheckedChange = actions.onAttestedChange,
             )
-            WordwayText(
-                text =
-                    "Độ tuổi 16+ được kiểm tra trực tiếp trên máy trước khi mở Google Sign-In hoặc gửi mã Email OTP.",
-                style = WordwayDesign.typography.labelNav,
-                color = WordwayColors.InkSecondary,
+        }
+
+        // Email field + inline tactile "Gửi mã" action
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            WordwayTextField(
+                value = state.otpEmail,
+                onValueChange = actions.onOtpEmailChange,
+                label = "Email của bạn",
+                placeholder = "minh@example.com",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                modifier = Modifier.weight(1f),
             )
-        } else {
-            WordwayText(
-                text =
-                    "Đăng nhập tài khoản Moments đã tạo để đồng bộ Vòng bạn bè và hộp thư. " +
-                        "Bộ thẻ học ngoại tuyến trên máy luôn giữ nguyên.",
-                style = WordwayDesign.typography.bodySmall,
-                color = WordwayColors.InkSecondary,
+            val sendOtpLabel =
+                when {
+                    state.otpResendCooldownSeconds > 0 -> "${state.otpResendCooldownSeconds}s"
+                    state.otpSent -> "Gửi lại"
+                    else -> "Gửi mã"
+                }
+            WordwaySecondaryButton(
+                text = sendOtpLabel,
+                enabled = !state.isAuthBusy && state.otpResendCooldownSeconds == 0,
+                compact = false,
+                modifier = Modifier.width(108.dp),
+                onClick = actions.onRequestEmailOtp,
             )
         }
 
-        WordwayDivider()
+        WordwayTextField(
+            value = state.otpCode,
+            onValueChange = actions.onOtpCodeChange,
+            label = "Mã xác thực 6 số",
+            placeholder = "Nhập 6 chữ số từ email",
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            tabularNums = true,
+        )
 
-        // Android provider matrix: Google Sign-In + 2-step Email OTP (Sign in with Apple hidden on Android)
+        val primarySubmitLabel =
+            when {
+                state.isAuthBusy -> "Đang xác thực..."
+                authTab == MomentsAuthTab.SIGN_UP -> "Đăng ký"
+                else -> "Đăng nhập"
+            }
         WordwayPrimaryButton(
-            text = if (state.isAuthBusy) "Đang xác thực..." else "Tiếp tục với Google",
+            text = primarySubmitLabel,
             tone = WordwayButtonTone.BURNT_ORANGE,
+            enabled = !state.isAuthBusy,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = actions.onSubmitEmailOtp,
+        )
+
+        // Crisp horizontal "— hoặc —" divider
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(modifier = Modifier.weight(1f).height(1.dp).background(WordwayColors.BorderCrisp))
+            WordwayText(
+                text = "hoặc",
+                style = WordwayDesign.typography.labelChip,
+                color = WordwayColors.InkTertiary,
+            )
+            Box(modifier = Modifier.weight(1f).height(1.dp).background(WordwayColors.BorderCrisp))
+        }
+
+        // Separated crisp white 3D tactile Google Sign-In button with authentic 4-color "G" vector
+        WordwayGoogleSignInButton(
+            text = if (state.isAuthBusy) "Đang xác thực..." else "Tiếp tục với Google",
             enabled = !state.isAuthBusy,
             modifier = Modifier.fillMaxWidth(),
             onClick = actions.onContinueWithGoogle,
         )
 
-        if (!state.showEmailOtpForm) {
-            WordwaySecondaryButton(
-                text = "Tiếp tục bằng Email OTP",
-                enabled = !state.isAuthBusy,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = actions.onOpenEmailOtp,
-            )
-        } else {
-            val otpShape = RoundedCornerShape(16.dp)
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(otpShape)
-                        .background(WordwayColors.CanvasCream)
-                        .border(1.5.dp, WordwayColors.BorderCrisp, otpShape)
-                        .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    WordwayText(
-                        text = "Xác thực bằng Email OTP",
-                        style = WordwayDesign.typography.titleSmall,
-                        color = WordwayColors.InkPrimary,
-                    )
-                    if (state.otpStep == EmailOtpStep.ENTER_EMAIL) {
-                        WordwayGhostButton(
-                            text = "Thu gọn",
-                            onClick = actions.onHideEmailOtp,
-                        )
-                    }
-                }
-
-                if (state.otpStep == EmailOtpStep.ENTER_EMAIL) {
-                    WordwayTextField(
-                        value = state.otpEmail,
-                        onValueChange = actions.onOtpEmailChange,
-                        label = "Địa chỉ email",
-                        placeholder = "VD: minh@example.com",
-                    )
-                    WordwayPrimaryButton(
-                        text = if (state.isAuthBusy) "Đang gửi mã..." else "Gửi mã 6 số",
-                        tone = WordwayButtonTone.SUCCESS,
-                        enabled = !state.isAuthBusy && state.otpResendCooldownSeconds == 0,
-                        compact = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = actions.onRequestEmailOtp,
-                    )
-                    if (state.otpResendCooldownSeconds > 0) {
-                        WordwayText(
-                            text = "Có thể gửi lại mã sau ${state.otpResendCooldownSeconds}s",
-                            style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
-                            color = WordwayColors.InkSecondary,
-                        )
-                    }
+        WordwayText(
+            text =
+                if (authTab == MomentsAuthTab.SIGN_UP) {
+                    "Độ tuổi 16+ được kiểm tra trực tiếp trên máy. Bộ thẻ học ngoại tuyến luôn ở lại trên thiết bị."
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        WordwayText(
-                            text = state.otpEmail.trim(),
-                            style = WordwayDesign.typography.labelChip,
-                            color = WordwayColors.InkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        WordwayGhostButton(
-                            text = "Đổi email",
-                            onClick = actions.onChangeOtpEmail,
-                        )
-                    }
-                    WordwayTextField(
-                        value = state.otpCode,
-                        onValueChange = actions.onOtpCodeChange,
-                        label = "Mã xác thực 6 số",
-                        placeholder = "Nhập 6 chữ số",
-                    )
-                    if (state.otpResendCooldownSeconds > 0) {
-                        WordwayText(
-                            text = "Gửi lại mã sau ${state.otpResendCooldownSeconds}s",
-                            style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
-                            color = WordwayColors.InkSecondary,
-                        )
-                    } else {
-                        WordwayGhostButton(
-                            text = "Gửi lại mã 6 số",
-                            onClick = actions.onRequestEmailOtp,
-                        )
-                    }
-                    val submitLabel =
-                        when {
-                            state.isAuthBusy -> "Đang xác nhận..."
-                            authTab == MomentsAuthTab.SIGN_UP -> "Xác nhận & Tạo tài khoản"
-                            else -> "Xác nhận & Đăng nhập"
-                        }
-                    WordwayPrimaryButton(
-                        text = submitLabel,
-                        icon = WordwayIconGlyph.CHECK,
-                        tone = WordwayButtonTone.SUCCESS,
-                        enabled = !state.isAuthBusy && state.otpCode.trim().length == 6,
-                        compact = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = actions.onSubmitEmailOtp,
-                    )
-                }
-            }
-        }
+                    "Bộ thẻ từ vựng và chuỗi ngày học ngoại tuyến trên máy luôn được giữ nguyên."
+                },
+            style = WordwayDesign.typography.labelNav,
+            color = WordwayColors.InkTertiary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

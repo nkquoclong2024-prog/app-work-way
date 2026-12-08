@@ -25,11 +25,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,6 +68,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -141,6 +145,7 @@ fun AskScreen(
 
     var cameraAvailability by remember { mutableStateOf(cameraController.currentAvailability()) }
     var useLiveViewfinder by remember { mutableStateOf(true) }
+    var useFrontCamera by remember { mutableStateOf(false) }
     var isCapturingPhoto by remember { mutableStateOf(false) }
     var flashActive by remember { mutableStateOf(false) }
 
@@ -164,10 +169,8 @@ fun AskScreen(
 
     // Sheets
     var showPersonaSheet by remember { mutableStateOf(false) }
-    var showScenarioSheet by remember { mutableStateOf(false) }
     var lastCelebratedSaveNonce by remember { mutableIntStateOf(askState.saveBurstNonce) }
 
-    val curatedScenarios = remember(askSession) { askSession.curatedScenarios() }
     val showResultOverlay = askState.showResultOverlay
     val isStreaming = askState.isStreaming
     val activeScenario = askState.activeScenario
@@ -175,6 +178,8 @@ fun AskScreen(
     val hasCameraPermission =
         cameraAvailability != CameraAvailabilityState.PERMISSION_REQUIRED &&
             cameraAvailability != CameraAvailabilityState.PERMISSION_DENIED
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
     suspend fun captureLiveCameraFrame(): CapturedCameraPhoto? {
         if (askState.activeScenarioSession != null) return null
@@ -270,9 +275,9 @@ fun AskScreen(
         AskInputFlowPolicy.shouldHideBottomNavBar(
             showResultOverlay = showResultOverlay,
             showCropSheet = showCropSheet,
-            showScenarioSheet = showScenarioSheet,
             showPersonaSheet = showPersonaSheet,
             inputStyle = inputStyle,
+            isImeVisible = isImeVisible,
         )
 
     LaunchedEffect(showResultOverlay) {
@@ -479,6 +484,7 @@ fun AskScreen(
         if (!showFrozenStage && cameraAvailability == CameraAvailabilityState.LIVE_READY) {
             WordwayLiveCameraPreview(
                 controller = cameraController,
+                useFrontCamera = useFrontCamera,
                 onAvailabilityChanged = { next -> cameraAvailability = next },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -557,7 +563,7 @@ fun AskScreen(
                             .padding(horizontal = 20.dp)
                             .padding(bottom = 90.dp),
                 )
-            } else if (hasCameraPermission && inputStyle != AskInputStyle.TEXT) {
+            } else if (hasCameraPermission) {
                 Column(
                     modifier = Modifier.align(Alignment.Center).padding(bottom = 96.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -570,6 +576,8 @@ fun AskScreen(
                                 "Đã ghim ảnh · Bấm micro để hỏi về ảnh này"
                             inputStyle == AskInputStyle.PHOTO ->
                                 "Đưa đồ vật vào giữa khung hình rồi bấm Chụp"
+                            inputStyle == AskInputStyle.TEXT ->
+                                "Đưa đồ vật vào khung hình rồi nhập câu hỏi bên dưới"
                             else ->
                                 "Đưa đồ vật vào khung hình — khung hình sẽ được ghim ngay khi bạn nói"
                         }
@@ -701,7 +709,8 @@ fun AskScreen(
                 textIncludePhoto = textIncludePhoto,
                 targetLanguageName = targetLanguageName,
                 statusNotice = askState.statusNoticeVi,
-                bottomClearanceDp = if (hideBottomBar) 14.dp else 102.dp,
+                bottomClearanceDp = if (hideBottomBar) 12.dp else 76.dp,
+                isFrontCamera = useFrontCamera,
                 onSelectStyle = { nextStyle ->
                     if (nextStyle != inputStyle) {
                         cancelActiveVoiceCapture()
@@ -714,7 +723,12 @@ fun AskScreen(
                 onTapPhotoShutter = { triggerPhotoShutter() },
                 onTapVoiceMic = { triggerVoiceCapture(isFollowUp = false) },
                 onOpenGallery = { onPickGalleryPhoto() },
-                onOpenScenarios = { showScenarioSheet = true },
+                onFlipCamera = {
+                    core.playSoundEffect(SoundCue.TAP)
+                    WordwayAndroidHaptics.performTap(view, hapticsEnabled)
+                    useFrontCamera = !useFrontCamera
+                    useLiveViewfinder = true
+                },
                 onTextQuestionChange = { inlineQuestionText = it },
                 onDetachTextPhoto = {
                     core.playSoundEffect(SoundCue.TAP)
@@ -852,73 +866,6 @@ fun AskScreen(
                 }
             },
         )
-    }
-
-    // 12 Curated Scenarios Sheet
-    if (showScenarioSheet) {
-        WordwayBottomSheet(
-            title = "Hội thoại tình huống",
-            subtitle = "${curatedScenarios.size} kịch bản giao tiếp thực tế không cần ảnh",
-            onDismissRequest = { showScenarioSheet = false },
-            badgePose = WordwayMascotPose.MIC,
-            headerTint = WordwayColors.HeroPeachBg,
-            footer =
-                if (activeScenario != null) {
-                    {
-                        WordwaySecondaryButton(
-                            text = "Kết thúc tình huống hiện tại",
-                            onClick = {
-                                askSession.endScenario()
-                                showScenarioSheet = false
-                            },
-                            compact = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                } else {
-                    null
-                },
-        ) {
-            curatedScenarios.forEach { scenario ->
-                val isCurrent = activeScenario?.code == scenario.code
-                val cardBg = if (isCurrent) WordwayColors.HeroPeachBg else WordwayColors.CanvasCream
-                val cardBorder = if (isCurrent) WordwayColors.ActionOrangePrimary else WordwayColors.BorderCrisp
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(cardBg)
-                            .border(if (isCurrent) 2.dp else 1.5.dp, cardBorder, RoundedCornerShape(18.dp))
-                            .clickable {
-                                askSession.startScenario(scenario.code)
-                                showScenarioSheet = false
-                            }.padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        WordwayText(
-                            text = scenario.titleVi,
-                            style = WordwayDesign.typography.titleSmall,
-                            color = WordwayColors.InkPrimary,
-                        )
-                        WordwayText(
-                            text = scenario.objectiveVi,
-                            style = WordwayDesign.typography.bodySmall,
-                            color = WordwayColors.InkSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    WordwayPillTag(
-                        text = "${scenario.maxTurns} lượt",
-                        background = WordwayColors.SurfaceElevated,
-                        contentColor = WordwayColors.InkSecondary,
-                    )
-                }
-            }
-        }
     }
 
     // Duplicate Sense Confirmation Dialog
@@ -1108,12 +1055,13 @@ private fun ThreeStyleCameraDock(
     targetLanguageName: String,
     statusNotice: String?,
     bottomClearanceDp: androidx.compose.ui.unit.Dp,
+    isFrontCamera: Boolean,
     onSelectStyle: (AskInputStyle) -> Unit,
     onCancelListening: () -> Unit,
     onTapPhotoShutter: () -> Unit,
     onTapVoiceMic: () -> Unit,
     onOpenGallery: () -> Unit,
-    onOpenScenarios: () -> Unit,
+    onFlipCamera: () -> Unit,
     onTextQuestionChange: (String) -> Unit,
     onDetachTextPhoto: () -> Unit,
     onReattachLivePhoto: () -> Unit,
@@ -1124,10 +1072,11 @@ private fun ThreeStyleCameraDock(
         modifier =
             modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .imePadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = bottomClearanceDp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         statusNotice?.let { msg ->
             Box(
@@ -1219,151 +1168,158 @@ private fun ThreeStyleCameraDock(
             onSelectStyle = onSelectStyle,
         )
 
-        when (inputStyle) {
-            AskInputStyle.PHOTO -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CameraDockRoundAction(
-                        glyph = WordwayIconGlyph.PHOTO,
-                        label = "Thư viện",
-                        highlighted = hasAnchoredPhoto,
-                        onClick = onOpenGallery,
-                        modifier = Modifier.weight(1f),
-                    )
-
-                    // Center Hero: Crisp double-ring Photo Shutter button
-                    Column(
-                        modifier = Modifier.weight(1.4f),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
+        // Fixed-height action stage keeps the 3-style pill bar anchored at the exact same Y
+        // across Chụp, Nói, and Nhập (zero 88dp jump).
+        Box(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 128.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            when (inputStyle) {
+                AskInputStyle.PHOTO -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(78.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.22f))
-                                    .border(3.dp, Color.White, CircleShape)
-                                    .padding(6.dp)
-                                    .semantics { contentDescription = "Chụp ảnh hỏi từ ngay" }
-                                    .clickable(enabled = !isCapturing, onClick = onTapPhotoShutter),
-                            contentAlignment = Alignment.Center,
+                        CameraDockRoundAction(
+                            glyph = WordwayIconGlyph.PHOTO,
+                            label = "Thư viện",
+                            highlighted = hasAnchoredPhoto,
+                            onClick = onOpenGallery,
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        // Center Hero: Crisp double-ring Photo Shutter button
+                        Column(
+                            modifier = Modifier.weight(1.4f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Box(
                                 modifier =
                                     Modifier
-                                        .fillMaxSize()
+                                        .size(78.dp)
                                         .clip(CircleShape)
-                                        .background(WordwayColors.BrandTangerine),
+                                        .background(Color.White.copy(alpha = 0.22f))
+                                        .border(3.dp, Color.White, CircleShape)
+                                        .padding(6.dp)
+                                        .semantics { contentDescription = "Chụp ảnh hỏi từ ngay" }
+                                        .clickable(enabled = !isCapturing, onClick = onTapPhotoShutter),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxSize()
+                                            .clip(CircleShape)
+                                            .background(WordwayColors.BrandTangerine),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WordwayIcon(
+                                        glyph = WordwayIconGlyph.CAMERA,
+                                        tint = WordwayColors.InkPrimary,
+                                        modifier = Modifier.size(30.dp),
+                                    )
+                                }
+                            }
+                            WordwayText(
+                                text = if (isCapturing) "Đang chụp..." else "Chụp ngay",
+                                style = WordwayDesign.typography.labelNav,
+                                color = WordwayColors.InkOnDark,
+                            )
+                        }
+
+                        CameraDockRoundAction(
+                            glyph = WordwayIconGlyph.REFRESH,
+                            label = "Đổi camera",
+                            highlighted = isFrontCamera,
+                            onClick = onFlipCamera,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                AskInputStyle.VOICE -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CameraDockRoundAction(
+                            glyph = WordwayIconGlyph.PHOTO,
+                            label = "Thư viện",
+                            highlighted = hasAnchoredPhoto,
+                            onClick = onOpenGallery,
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        // Center Hero: Voice Mic button (captures frame BEFORE ASR starts!)
+                        Column(
+                            modifier = Modifier.weight(1.4f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(78.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isListening) {
+                                                WordwayColors.ActionGreenPrimary
+                                            } else {
+                                                WordwayColors.ActionOrangePrimary
+                                            },
+                                        ).border(3.dp, Color.White, CircleShape)
+                                        .semantics {
+                                            contentDescription =
+                                                if (isListening) "Dừng nghe câu hỏi" else "Chạm để nói câu hỏi"
+                                        }.clickable(enabled = !isCapturing, onClick = onTapVoiceMic),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 WordwayIcon(
-                                    glyph = WordwayIconGlyph.CAMERA,
-                                    tint = WordwayColors.InkPrimary,
-                                    modifier = Modifier.size(30.dp),
+                                    glyph = WordwayIconGlyph.MIC,
+                                    tint = WordwayColors.InkOnDark,
+                                    modifier = Modifier.size(32.dp),
                                 )
                             }
-                        }
-                        WordwayText(
-                            text = if (isCapturing) "Đang chụp..." else "Chụp ngay",
-                            style = WordwayDesign.typography.labelNav,
-                            color = WordwayColors.InkOnDark,
-                        )
-                    }
-
-                    CameraDockRoundAction(
-                        glyph = WordwayIconGlyph.SCENARIOS,
-                        label = "Tình huống",
-                        highlighted = hasActiveScenario,
-                        onClick = onOpenScenarios,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            AskInputStyle.VOICE -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CameraDockRoundAction(
-                        glyph = WordwayIconGlyph.PHOTO,
-                        label = "Thư viện",
-                        highlighted = hasAnchoredPhoto,
-                        onClick = onOpenGallery,
-                        modifier = Modifier.weight(1f),
-                    )
-
-                    // Center Hero: Voice Mic button (captures frame BEFORE ASR starts!)
-                    Column(
-                        modifier = Modifier.weight(1.4f),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(78.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isListening) {
-                                            WordwayColors.ActionGreenPrimary
-                                        } else {
-                                            WordwayColors.ActionOrangePrimary
-                                        },
-                                    ).border(3.dp, Color.White, CircleShape)
-                                    .semantics {
-                                        contentDescription =
-                                            if (isListening) "Dừng nghe câu hỏi" else "Chạm để nói câu hỏi"
-                                    }.clickable(enabled = !isCapturing, onClick = onTapVoiceMic),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            WordwayIcon(
-                                glyph = WordwayIconGlyph.MIC,
-                                tint = WordwayColors.InkOnDark,
-                                modifier = Modifier.size(32.dp),
+                            WordwayText(
+                                text =
+                                    when {
+                                        isListening -> "Đang nghe..."
+                                        handsFreeEnabled -> "Nói (Rảnh tay)"
+                                        else -> "Chạm để nói"
+                                    },
+                                style = WordwayDesign.typography.labelNav,
+                                color = WordwayColors.InkOnDark,
                             )
                         }
-                        WordwayText(
-                            text =
-                                when {
-                                    isListening -> "Đang nghe..."
-                                    handsFreeEnabled -> "Nói (Rảnh tay)"
-                                    else -> "Chạm để nói"
-                                },
-                            style = WordwayDesign.typography.labelNav,
-                            color = WordwayColors.InkOnDark,
+
+                        CameraDockRoundAction(
+                            glyph = WordwayIconGlyph.REFRESH,
+                            label = "Đổi camera",
+                            highlighted = isFrontCamera,
+                            onClick = onFlipCamera,
+                            modifier = Modifier.weight(1f),
                         )
                     }
+                }
 
-                    CameraDockRoundAction(
-                        glyph = WordwayIconGlyph.SCENARIOS,
-                        label = "Tình huống",
-                        highlighted = hasActiveScenario,
-                        onClick = onOpenScenarios,
-                        modifier = Modifier.weight(1f),
+                AskInputStyle.TEXT -> {
+                    CompactInlineTextComposer(
+                        text = textQuestion,
+                        onTextChange = onTextQuestionChange,
+                        includePhoto = textIncludePhoto && !hasActiveScenario,
+                        hasActiveScenario = hasActiveScenario,
+                        anchoredPhotoUri = anchoredPhotoUri,
+                        targetLanguageName = targetLanguageName,
+                        isSending = isCapturing,
+                        onPickGallery = onOpenGallery,
+                        onDetachPhoto = onDetachTextPhoto,
+                        onReattachPhoto = onReattachLivePhoto,
+                        onSubmit = onSubmitTextAsk,
                     )
                 }
-            }
-
-            AskInputStyle.TEXT -> {
-                CompactInlineTextComposer(
-                    text = textQuestion,
-                    onTextChange = onTextQuestionChange,
-                    includePhoto = textIncludePhoto && !hasActiveScenario,
-                    hasActiveScenario = hasActiveScenario,
-                    anchoredPhotoUri = anchoredPhotoUri,
-                    targetLanguageName = targetLanguageName,
-                    isSending = isCapturing,
-                    onPickGallery = onOpenGallery,
-                    onDetachPhoto = onDetachTextPhoto,
-                    onReattachPhoto = onReattachLivePhoto,
-                    onSubmit = onSubmitTextAsk,
-                )
             }
         }
     }
@@ -1436,16 +1392,22 @@ private fun CompactInlineTextComposer(
     onReattachPhoto: () -> Unit,
     onSubmit: () -> Unit,
 ) {
-    val cardShape = RoundedCornerShape(22.dp)
+    val cardShape = RoundedCornerShape(24.dp)
+    val darkGlassSurface = Color(0xD91A1512)
+    val darkGlassBorder = Color.White.copy(alpha = 0.16f)
+    val darkFieldSurface = Color.White.copy(alpha = 0.08f)
+    val warmCreamInk = Color(0xFFFBF8F3)
+    val mutedCreamInk = Color(0xB3FBF8F3)
+
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(cardShape)
-                .background(WordwayColors.SurfaceElevated.copy(alpha = 0.97f))
-                .border(1.8.dp, WordwayColors.BorderCrisp, cardShape)
-                .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+                .background(darkGlassSurface)
+                .border(1.dp, darkGlassBorder, cardShape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (!hasActiveScenario) {
             Row(
@@ -1454,12 +1416,13 @@ private fun CompactInlineTextComposer(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (includePhoto) {
-                    Box(modifier = Modifier.size(56.dp)) {
+                    Box(modifier = Modifier.size(48.dp)) {
                         if (!anchoredPhotoUri.isNullOrBlank()) {
                             WordwayPhotoVisual(
                                 photoUri = anchoredPhotoUri,
                                 label = "Ảnh đính kèm",
                                 cornerRadius = 12.dp,
+                                containerColor = Color(0xFF28211C),
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
@@ -1468,77 +1431,110 @@ private fun CompactInlineTextComposer(
                                     Modifier
                                         .fillMaxSize()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(WordwayColors.HeroPeachBg)
-                                        .border(1.5.dp, WordwayColors.BrandTangerine, RoundedCornerShape(12.dp)),
+                                        .background(Color.White.copy(alpha = 0.10f))
+                                        .border(
+                                            width = 1.dp,
+                                            color = WordwayColors.BrandTangerine.copy(alpha = 0.7f),
+                                            shape = RoundedCornerShape(12.dp),
+                                        ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 WordwayIcon(
                                     glyph = WordwayIconGlyph.CAMERA,
-                                    tint = WordwayColors.ActionOrangePrimary,
-                                    modifier = Modifier.size(22.dp),
+                                    tint = WordwayColors.BrandTangerine,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
                         Box(
                             modifier =
                                 Modifier
-                                    .size(22.dp)
+                                    .size(20.dp)
                                     .align(Alignment.TopEnd)
                                     .offset(x = 4.dp, y = (-4).dp)
                                     .clip(CircleShape)
-                                    .background(WordwayColors.InkPrimary)
+                                    .background(Color(0xFF2B231E))
+                                    .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
                                     .semantics { contentDescription = "Gỡ ảnh đính kèm" }
                                     .clickable(onClick = onDetachPhoto),
                             contentAlignment = Alignment.Center,
                         ) {
                             WordwayIcon(
                                 glyph = WordwayIconGlyph.CLOSE,
-                                tint = WordwayColors.InkOnDark,
-                                modifier = Modifier.size(11.dp),
+                                tint = warmCreamInk,
+                                modifier = Modifier.size(10.dp),
                             )
                         }
                     }
 
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
                     ) {
                         WordwayText(
                             text = if (!anchoredPhotoUri.isNullOrBlank()) "Đã đính kèm ảnh" else "Khung hình trực tiếp",
-                            style = WordwayDesign.typography.titleSmall,
-                            color = WordwayColors.InkPrimary,
+                            style = WordwayDesign.typography.labelChip,
+                            fontWeight = FontWeight.Bold,
+                            color = warmCreamInk,
                         )
                         WordwayText(
                             text =
                                 if (!anchoredPhotoUri.isNullOrBlank()) {
-                                    "Bấm × để hỏi thuần chữ không kèm ảnh"
+                                    "Bấm × để hỏi thuần chữ"
                                 } else {
-                                    "Tự chụp khung hình hiện tại khi bạn bấm Gửi"
+                                    "Tự chụp khung hình khi bấm Gửi"
                                 },
                             style = WordwayDesign.typography.labelNav,
-                            color = WordwayColors.InkSecondary,
+                            color = mutedCreamInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 } else {
-                    WordwayTonalChip(
-                        text = "Kèm ảnh camera",
-                        icon = WordwayIconGlyph.CAMERA,
-                        selected = false,
-                        onClick = onReattachPhoto,
-                        modifier = Modifier.weight(1f),
-                    )
+                    Row(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(darkFieldSurface)
+                                .border(1.dp, darkGlassBorder, RoundedCornerShape(999.dp))
+                                .clickable(onClick = onReattachPhoto)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WordwayIcon(
+                            glyph = WordwayIconGlyph.CAMERA,
+                            tint = WordwayColors.BrandTangerine,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        WordwayText(
+                            text = "Kèm ảnh camera",
+                            style = WordwayDesign.typography.labelChip,
+                            color = warmCreamInk,
+                            maxLines = 1,
+                        )
+                    }
                 }
 
-                WordwayIconButton(
-                    glyph = WordwayIconGlyph.PHOTO,
-                    onClick = onPickGallery,
-                    size = 44.dp,
-                    cornerRadius = 14.dp,
-                    faceColor = WordwayColors.SurfaceTonal,
-                    borderColor = WordwayColors.BorderTonal,
-                    tint = WordwayColors.ActionOrangePrimary,
-                    contentDescription = "Chọn ảnh từ thư viện",
-                )
+                Box(
+                    modifier =
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(darkFieldSurface)
+                            .border(1.dp, darkGlassBorder, CircleShape)
+                            .semantics { contentDescription = "Chọn ảnh từ thư viện" }
+                            .clickable(onClick = onPickGallery),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WordwayIcon(
+                        glyph = WordwayIconGlyph.PHOTO,
+                        tint = warmCreamInk,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
 
@@ -1551,18 +1547,18 @@ private fun CompactInlineTextComposer(
                 modifier =
                     Modifier
                         .weight(1f)
-                        .heightIn(min = 46.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(WordwayColors.CanvasCream)
-                        .border(1.5.dp, WordwayColors.BorderInputRest, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(darkFieldSurface)
+                        .border(1.dp, darkGlassBorder, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (text.isEmpty()) {
                     WordwayText(
                         text = "Hỏi về vật này bằng $targetLanguageName...",
                         style = WordwayDesign.typography.bodyMedium,
-                        color = WordwayColors.InkTertiary,
+                        color = mutedCreamInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1571,8 +1567,8 @@ private fun CompactInlineTextComposer(
                     value = text,
                     onValueChange = onTextChange,
                     singleLine = true,
-                    textStyle = WordwayDesign.typography.bodyMedium.copy(color = WordwayColors.InkPrimary),
-                    cursorBrush = SolidColor(WordwayColors.ActionOrangePrimary),
+                    textStyle = WordwayDesign.typography.bodyMedium.copy(color = warmCreamInk),
+                    cursorBrush = SolidColor(WordwayColors.BrandTangerine),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -1581,16 +1577,17 @@ private fun CompactInlineTextComposer(
             Box(
                 modifier =
                     Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(if (canSend) WordwayColors.ActionOrangePrimary else WordwayColors.SurfaceMuted)
-                        .semantics { contentDescription = "Gửi câu hỏi" }
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (canSend) WordwayColors.ActionOrangePrimary else Color.White.copy(alpha = 0.14f),
+                        ).semantics { contentDescription = "Gửi câu hỏi" }
                         .clickable(enabled = canSend, onClick = onSubmit),
                 contentAlignment = Alignment.Center,
             ) {
                 WordwayIcon(
                     glyph = WordwayIconGlyph.FORWARD,
-                    tint = if (canSend) WordwayColors.InkOnDark else WordwayColors.InkTertiary,
+                    tint = if (canSend) WordwayColors.InkOnDark else mutedCreamInk,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -1690,6 +1687,7 @@ private fun PointAndSpeakResultOverlay(
         modifier =
             modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .imePadding()
                 .padding(start = 14.dp, end = 14.dp, bottom = 16.dp)
                 .verticalScroll(rememberScrollState()),

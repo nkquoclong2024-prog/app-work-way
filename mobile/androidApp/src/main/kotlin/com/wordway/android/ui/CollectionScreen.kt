@@ -146,7 +146,7 @@ fun CollectionScreen(
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 116.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             statusNotice?.let { msg ->

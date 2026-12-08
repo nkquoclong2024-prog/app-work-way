@@ -97,6 +97,7 @@ class AndroidCameraController(
     fun bindToPreview(
         previewView: PreviewView,
         lifecycleOwner: LifecycleOwner,
+        useFrontCamera: Boolean = false,
         onStatusChanged: (CameraAvailabilityState) -> Unit,
     ) {
         if (!hasCameraHardware()) {
@@ -120,12 +121,22 @@ class AndroidCameraController(
                     val provider = providerFuture.get()
                     cameraProvider = provider
 
+                    val preferredSelector =
+                        if (useFrontCamera) {
+                            CameraSelector.DEFAULT_FRONT_CAMERA
+                        } else {
+                            CameraSelector.DEFAULT_BACK_CAMERA
+                        }
+                    val fallbackSelector =
+                        if (useFrontCamera) {
+                            CameraSelector.DEFAULT_BACK_CAMERA
+                        } else {
+                            CameraSelector.DEFAULT_FRONT_CAMERA
+                        }
                     val selector =
                         when {
-                            provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) ->
-                                CameraSelector.DEFAULT_BACK_CAMERA
-                            provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) ->
-                                CameraSelector.DEFAULT_FRONT_CAMERA
+                            provider.hasCamera(preferredSelector) -> preferredSelector
+                            provider.hasCamera(fallbackSelector) -> fallbackSelector
                             else -> null
                         }
 
@@ -261,6 +272,7 @@ class AndroidCameraController(
 @Composable
 fun WordwayLiveCameraPreview(
     controller: AndroidCameraController,
+    useFrontCamera: Boolean = false,
     onAvailabilityChanged: (CameraAvailabilityState) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -277,10 +289,11 @@ fun WordwayLiveCameraPreview(
             }
         }
 
-    DisposableEffect(controller, lifecycleOwner, previewView) {
+    DisposableEffect(controller, lifecycleOwner, previewView, useFrontCamera) {
         controller.bindToPreview(
             previewView = previewView,
             lifecycleOwner = lifecycleOwner,
+            useFrontCamera = useFrontCamera,
             onStatusChanged = onAvailabilityChanged,
         )
         onDispose {

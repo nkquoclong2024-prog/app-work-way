@@ -56,29 +56,34 @@ class OnboardingFlowReducerTest {
     }
 
     @Test
-    fun navigatesCleanlyAcrossAllSixOnboardingSteps() {
-        var state = OnboardingDraftState()
+    fun navigatesCleanlyAcrossSplitLevelPersonaAndConditionalAccountChoiceSteps() {
+        // 1. With enableMoments = true -> 8 steps ending on ACCOUNT_CHOICE
+        var state = OnboardingDraftState(enableMoments = true)
         assertEquals(OnboardingStep.WELCOME, state.currentStep)
         assertFalse(state.canGoBack)
         assertFalse(state.isFinalStep)
-        assertEquals(1, state.currentStep.stepNumber)
+        assertEquals(1, state.stepNumber)
+        assertEquals(8, state.totalSteps)
 
         // Going back from step 1 stays on step 1
         assertEquals(OnboardingStep.WELCOME, OnboardingFlowReducer.previousStep(state).currentStep)
 
-        val expectedOrder =
+        val expectedMomentsOrder =
             listOf(
                 OnboardingStep.WELCOME,
                 OnboardingStep.LANGUAGE,
-                OnboardingStep.LEVEL_AND_PERSONA,
+                OnboardingStep.LEVEL,
+                OnboardingStep.PERSONA,
                 OnboardingStep.DAILY_GOAL,
                 OnboardingStep.PERMISSIONS,
                 OnboardingStep.AI_SETUP,
+                OnboardingStep.ACCOUNT_CHOICE,
             )
-        expectedOrder.forEachIndexed { idx, expected ->
+        expectedMomentsOrder.forEachIndexed { idx, expected ->
             assertEquals(expected, state.currentStep)
-            assertEquals(idx + 1, state.currentStep.stepNumber)
-            if (idx < expectedOrder.lastIndex) {
+            assertEquals(idx + 1, state.stepNumber)
+            if (idx < expectedMomentsOrder.lastIndex) {
+                assertFalse(state.isFinalStep)
                 state = OnboardingFlowReducer.nextStep(state)
             }
         }
@@ -86,17 +91,40 @@ class OnboardingFlowReducerTest {
         assertTrue(state.canGoBack)
         assertEquals(1f, state.progressFraction)
 
-        // Advancing past final step stays on AI_SETUP
-        assertEquals(OnboardingStep.AI_SETUP, OnboardingFlowReducer.nextStep(state).currentStep)
+        // Advancing past final step stays on ACCOUNT_CHOICE
+        assertEquals(OnboardingStep.ACCOUNT_CHOICE, OnboardingFlowReducer.nextStep(state).currentStep)
 
-        // Stepping back returns to PERMISSIONS
-        state = OnboardingFlowReducer.previousStep(state)
+        // Stepping back twice returns to PERMISSIONS, and skipping permissions jumps directly to AI_SETUP
+        state = OnboardingFlowReducer.previousStep(OnboardingFlowReducer.previousStep(state))
         assertEquals(OnboardingStep.PERMISSIONS, state.currentStep)
-
-        // Skipping permissions advances directly to AI_SETUP
         state = OnboardingFlowReducer.skipPermissions(state)
         assertTrue(state.permissionsSkipped)
         assertEquals(OnboardingStep.AI_SETUP, state.currentStep)
+        assertFalse(state.isFinalStep)
+
+        // 2. With enableMoments = false -> 7 steps ending on AI_SETUP (skips ACCOUNT_CHOICE)
+        var offlineOnlyState = OnboardingDraftState(enableMoments = false)
+        val expectedOfflineOrder =
+            listOf(
+                OnboardingStep.WELCOME,
+                OnboardingStep.LANGUAGE,
+                OnboardingStep.LEVEL,
+                OnboardingStep.PERSONA,
+                OnboardingStep.DAILY_GOAL,
+                OnboardingStep.PERMISSIONS,
+                OnboardingStep.AI_SETUP,
+            )
+        assertEquals(7, offlineOnlyState.totalSteps)
+        expectedOfflineOrder.forEachIndexed { idx, expected ->
+            assertEquals(expected, offlineOnlyState.currentStep)
+            assertEquals(idx + 1, offlineOnlyState.stepNumber)
+            if (idx < expectedOfflineOrder.lastIndex) {
+                assertFalse(offlineOnlyState.isFinalStep)
+                offlineOnlyState = OnboardingFlowReducer.nextStep(offlineOnlyState)
+            }
+        }
+        assertTrue(offlineOnlyState.isFinalStep)
+        assertEquals(OnboardingStep.AI_SETUP, OnboardingFlowReducer.nextStep(offlineOnlyState).currentStep)
     }
 
     @Test
