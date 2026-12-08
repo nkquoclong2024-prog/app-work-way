@@ -128,7 +128,7 @@ class CrossStackContractFixtureTest {
         val cloudYaml = openapiDir.resolve("cloud-v1.yaml").readText()
         val momentsYaml = openapiDir.resolve("moments-v1.yaml").readText()
 
-        // Cloud v1 OpenAPI declares X-Attestation-Platform (android | ios) on all 5 DeviceClient operations
+        // Cloud v1 OpenAPI declares X-Attestation-Platform (android | ios) on all 7 DeviceClient operations
         assertTrue(
             cloudYaml.contains("name: X-Attestation-Platform"),
             "cloud-v1.yaml must declare X-Attestation-Platform header parameter",
@@ -142,9 +142,19 @@ class CrossStackContractFixtureTest {
                 .findAll(cloudYaml)
                 .count()
         assertEquals(
-            5,
+            7,
             platformParamRefs,
-            "All 5 Cloud DeviceClient operations must reference XAttestationPlatform",
+            "All 7 Cloud DeviceClient operations must reference XAttestationPlatform",
+        )
+        assertTrue(
+            cloudYaml.contains("\n  /speech/transcribe:\n") &&
+                cloudYaml.contains("operationId: transcribeCloudSpeech"),
+            "cloud-v1.yaml must document POST /speech/transcribe",
+        )
+        assertTrue(
+            cloudYaml.contains("\n  /speech/synthesize:\n") &&
+                cloudYaml.contains("operationId: synthesizeCloudSpeech"),
+            "cloud-v1.yaml must document POST /speech/synthesize",
         )
 
         // Moments v1 OpenAPI must document POST /auth/email-otp for 6-digit Email OTP challenges
