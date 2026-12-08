@@ -98,7 +98,7 @@ object CoreErrorFormatter {
             is CoreError.CircleLimitReached ->
                 "Vòng bạn bè đã đạt tối đa ${error.limit} bạn."
             is CoreError.MomentNotFound ->
-                "Không tìm thấy khoảnh khắc này."
+                "Không tìm thấy Moment này."
             is CoreError.InvalidMomentInput ->
                 "Vui lòng kiểm tra lại thông tin đã nhập (tên hiển thị, ngày sinh hoặc bạn nhận)."
             is CoreError.MomentsRequestFailed ->

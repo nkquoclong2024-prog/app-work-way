@@ -979,6 +979,55 @@ const GOOGLE_ALLOWED_ISSUERS: ReadonlySet<string> = new Set([
   "accounts.google.com",
 ]);
 
+async function verifyOidcNonceClaimAndReplay(params: {
+  readonly verifier: Rs256JwksVerifier;
+  readonly idToken: string;
+  readonly allowedIssuers: ReadonlySet<string>;
+  readonly allowedAudiences: ReadonlySet<string>;
+  readonly requireEmailVerified: boolean;
+  readonly provider: "GOOGLE" | "APPLE";
+  readonly clock: () => Date;
+  readonly nonceReplayStore: NonceReplayStore;
+  readonly options?: ProviderTokenVerifyOptions | undefined;
+}): Promise<VerifiedProviderIdentity | null> {
+  let expectedNonceHash: string | undefined;
+  if (params.options?.providerNonce !== undefined) {
+    const rawNonce = params.options.providerNonce.trim();
+    if (rawNonce.length === 0) {
+      return null;
+    }
+    expectedNonceHash = hashProviderNonce(rawNonce);
+  }
+
+  const payload = await params.verifier.verifyRs256Jwt(params.idToken, {
+    allowedIssuers: params.allowedIssuers,
+    allowedAudiences: params.allowedAudiences,
+    requireEmailVerified: params.requireEmailVerified,
+    ...(expectedNonceHash !== undefined ? { expectedNonceHash } : {}),
+  });
+  if (!payload || typeof payload.sub !== "string" || typeof payload.exp !== "number") {
+    return null;
+  }
+
+  const providerKey = params.provider.toLowerCase();
+  if (expectedNonceHash !== undefined) {
+    const nowMs = params.clock().getTime();
+    const ttlMs = Math.max(MIN_NONCE_REPLAY_TTL_MS, Math.ceil(payload.exp * 1000 - nowMs));
+    const claimed = await params.nonceReplayStore.claimNonce(
+      `wordway:moments:nonce:${providerKey}:${expectedNonceHash}`,
+      ttlMs,
+      nowMs,
+    );
+    if (!claimed) {
+      return null;
+    }
+  }
+  return {
+    provider: params.provider,
+    subject: `${providerKey}:${payload.sub.trim()}`,
+  };
+}
+
 /**
  * Verifies Google OAuth RS256 ID tokens against Google's official JWKS endpoint,
  * enforcing `aud` in `WORDWAY_GOOGLE_CLIENT_IDS`, `iss`, `exp`, `email_verified === true`,
@@ -1012,40 +1061,17 @@ export class GoogleIdTokenVerifier {
     idToken: string,
     options?: ProviderTokenVerifyOptions,
   ): Promise<VerifiedProviderIdentity | null> {
-    let expectedNonceHash: string | undefined;
-    if (options?.providerNonce !== undefined) {
-      const rawNonce = options.providerNonce.trim();
-      if (rawNonce.length === 0) {
-        return null;
-      }
-      expectedNonceHash = hashProviderNonce(rawNonce);
-    }
-
-    const payload = await this.verifier.verifyRs256Jwt(idToken, {
+    return verifyOidcNonceClaimAndReplay({
+      verifier: this.verifier,
+      idToken,
       allowedIssuers: GOOGLE_ALLOWED_ISSUERS,
       allowedAudiences: this.allowedClientIds,
       requireEmailVerified: true,
-      ...(expectedNonceHash !== undefined ? { expectedNonceHash } : {}),
-    });
-    if (!payload || typeof payload.sub !== "string" || typeof payload.exp !== "number") {
-      return null;
-    }
-    if (expectedNonceHash !== undefined) {
-      const nowMs = this.clock().getTime();
-      const ttlMs = Math.max(MIN_NONCE_REPLAY_TTL_MS, Math.ceil(payload.exp * 1000 - nowMs));
-      const claimed = await this.nonceReplayStore.claimNonce(
-        `wordway:moments:nonce:google:${expectedNonceHash}`,
-        ttlMs,
-        nowMs,
-      );
-      if (!claimed) {
-        return null;
-      }
-    }
-    return {
       provider: "GOOGLE",
-      subject: `google:${payload.sub.trim()}`,
-    };
+      clock: this.clock,
+      nonceReplayStore: this.nonceReplayStore,
+      options,
+    });
   }
 }
 
@@ -1094,40 +1120,17 @@ export class AppleIdTokenVerifier {
     idToken: string,
     options?: ProviderTokenVerifyOptions,
   ): Promise<VerifiedProviderIdentity | null> {
-    let expectedNonceHash: string | undefined;
-    if (options?.providerNonce !== undefined) {
-      const rawNonce = options.providerNonce.trim();
-      if (rawNonce.length === 0) {
-        return null;
-      }
-      expectedNonceHash = hashProviderNonce(rawNonce);
-    }
-
-    const payload = await this.verifier.verifyRs256Jwt(idToken, {
+    return verifyOidcNonceClaimAndReplay({
+      verifier: this.verifier,
+      idToken,
       allowedIssuers: APPLE_ALLOWED_ISSUERS,
       allowedAudiences: this.allowedBundleIds,
       requireEmailVerified: false,
-      ...(expectedNonceHash !== undefined ? { expectedNonceHash } : {}),
-    });
-    if (!payload || typeof payload.sub !== "string" || typeof payload.exp !== "number") {
-      return null;
-    }
-    if (expectedNonceHash !== undefined) {
-      const nowMs = this.clock().getTime();
-      const ttlMs = Math.max(MIN_NONCE_REPLAY_TTL_MS, Math.ceil(payload.exp * 1000 - nowMs));
-      const claimed = await this.nonceReplayStore.claimNonce(
-        `wordway:moments:nonce:apple:${expectedNonceHash}`,
-        ttlMs,
-        nowMs,
-      );
-      if (!claimed) {
-        return null;
-      }
-    }
-    return {
       provider: "APPLE",
-      subject: `apple:${payload.sub.trim()}`,
-    };
+      clock: this.clock,
+      nonceReplayStore: this.nonceReplayStore,
+      options,
+    });
   }
 }
 

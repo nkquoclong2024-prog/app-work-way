@@ -420,31 +420,15 @@ sealed interface SaveDiscoverMomentOutcome {
 internal object MomentsAgeCalculator {
     private const val ICT_OFFSET_MINUTES: Int = 7 * 60
 
-    fun completedAgeYearsUtc(
-        dateOfBirth: String,
-        nowUtcMs: Long,
-    ): Int? = completedAgeYearsAtOffset(dateOfBirth = dateOfBirth, nowUtcMs = nowUtcMs, tzOffsetMinutes = 0)
-
     fun completedAgeYearsIct(
         dateOfBirth: String,
         nowUtcMs: Long,
-    ): Int? =
-        completedAgeYearsAtOffset(
-            dateOfBirth = dateOfBirth,
-            nowUtcMs = nowUtcMs,
-            tzOffsetMinutes = ICT_OFFSET_MINUTES,
-        )
-
-    private fun completedAgeYearsAtOffset(
-        dateOfBirth: String,
-        nowUtcMs: Long,
-        tzOffsetMinutes: Int,
     ): Int? {
         val trimmed = dateOfBirth.trim()
         if (!LocalDateCodec.isValidIsoDate(trimmed)) {
             return null
         }
-        val todayIso = LocalDateCodec.localDateString(nowUtcMs, tzOffsetMinutes)
+        val todayIso = LocalDateCodec.localDateString(nowUtcMs, ICT_OFFSET_MINUTES)
         val birthYear = trimmed.substring(0, 4).toInt()
         val birthMonth = trimmed.substring(5, 7).toInt()
         val birthDay = trimmed.substring(8, 10).toInt()

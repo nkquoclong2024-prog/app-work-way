@@ -202,6 +202,7 @@ describe("Seam 2: Canonical OpenAPI 3.1 Specifications (TypeScript)", () => {
     expect(sessionsPostResponses["429"]).toBeDefined();
 
     const accountsPostResponses = asRecord(asRecord(asRecord(paths["/accounts"])["post"])["responses"]);
+    expect(accountsPostResponses["401"]).toBeDefined();
     expect(accountsPostResponses["409"]).toBeDefined();
     expect(accountsPostResponses["429"]).toBeDefined();
 

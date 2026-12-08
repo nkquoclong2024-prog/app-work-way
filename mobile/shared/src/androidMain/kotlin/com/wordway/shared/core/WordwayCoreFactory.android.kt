@@ -33,7 +33,12 @@ fun createAndroidWordwayCore(
     onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
 ): WordwayCore =
     WordwayCore(
-        driver = createAndroidSqlDriver(context = context, databaseName = databaseName),
+        driver =
+            createAndroidSqlDriver(
+                context = context,
+                databaseName = databaseName,
+                secureTokenStorage = secureTokenStorage,
+            ),
         engine = engine,
         momentsTransport = momentsTransport,
         secureTokenStorage = secureTokenStorage,

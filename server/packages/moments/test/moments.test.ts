@@ -903,6 +903,26 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
     expect(missingSignIn.status).toBe(404);
     expect(await missingSignIn.json()).toMatchObject({ code: "ACCOUNT_NOT_FOUND" });
 
+    // Invalid 6-digit OTP on Sign-Up (POST /accounts) returns 401 UNAUTHORIZED (while blank token stays 400)
+    const wrongOtpCode = code1 === "000000" ? "999999" : "000000";
+    const badOtpSignUpRes = await fetch(`${baseUrl}/accounts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "EMAIL_OTP",
+        provider_token: JSON.stringify({
+          email: "dev-lan@gmail.com",
+          code: wrongOtpCode,
+          challenge_id: otp1.challenge_id,
+        }),
+        display_name: "Lan Dev",
+        date_of_birth: "2002-05-10",
+        age_attested_16_plus: true,
+      }),
+    });
+    expect(badOtpSignUpRes.status).toBe(401);
+    expect(await badOtpSignUpRes.json()).toMatchObject({ code: "UNAUTHORIZED" });
+
     // Switching to Sign-Up (POST /accounts) with the SAME OTP succeeds!
     const signUpRes = await fetch(`${baseUrl}/accounts`, {
       method: "POST",

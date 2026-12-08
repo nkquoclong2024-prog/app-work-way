@@ -78,7 +78,10 @@ enum IosGoogleOAuthPkceHelper {
         guard lower.hasSuffix(googleClientSuffix) else {
             return nil
         }
-        if lower.contains("replace-with-") || lower.contains("dev-") {
+        if lower.contains("replace-with-")
+            || lower.contains("dev-")
+            || lower.contains("placeholder")
+            || lower.contains("example") {
             return nil
         }
         let prefixEndIndex = trimmed.index(trimmed.endIndex, offsetBy: -googleClientSuffix.count)

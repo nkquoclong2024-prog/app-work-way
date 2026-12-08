@@ -18,6 +18,7 @@ enum WordwayColors {
     static let borderInteractive = Color(hex: 0x8D8074)
     static let borderInputRest = Color(hex: 0xD9CFC4)
     static let lipNeutral = Color(hex: 0xDDD2C5)
+    static let lipInk = Color(hex: 0x050404)
 
     static let inkPrimary = Color(hex: 0x211B18)
     static let inkSecondary = Color(hex: 0x524A44)

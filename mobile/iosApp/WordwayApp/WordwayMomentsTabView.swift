@@ -426,7 +426,7 @@ struct MomentsTabView: View {
                     }
                 } else {
                     let firstName = store.momentsState.circleFriends.first?.displayName ?? "bạn thân"
-                    Text("Chưa có khoảnh khắc mới").font(WordwayFonts.titleLarge)
+                    Text("Chưa có Moment mới").font(WordwayFonts.titleLarge)
                     Text("Hãy mở màn bằng cách gửi 1 thẻ từ vựng kèm ảnh chụp cho \(firstName) nhé!")
                         .font(WordwayFonts.bodySmall)
                         .foregroundColor(WordwayColors.inkSecondary)
@@ -478,7 +478,7 @@ struct MomentsTabView: View {
         let canSend = !store.isProcessingPrivacyBlur && activeCardId != nil && (publishToDiscover || !selectedFriendIds.isEmpty)
 
         WordwayBottomSheetOverlay(
-            title: "Gửi khoảnh khắc",
+            title: "Gửi Moment",
             subtitle: "Chia sẻ thẻ từ vựng kèm ảnh chụp thực tế",
             badgeIcon: .share,
             headerTint: WordwayColors.heroPeachBg,
@@ -824,14 +824,19 @@ struct MomentsTabView: View {
                     Text(
                         authTab == .signUp
                             ? "Gửi ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn). Bộ thẻ cá nhân luôn ở trên máy."
-                            : "Khôi phục vòng bạn bè và hộp thư khoảnh khắc trên thiết bị này."
+                            : "Khôi phục Vòng bạn bè và hộp thư Moments trên thiết bị này."
                     )
                     .font(WordwayFonts.bodySmall)
                     .foregroundColor(WordwayColors.inkSecondary)
                 }
             }
 
-            MomentsAuthTabBar(selectedTab: $authTab) { nextTab in
+            WordwaySegmentedBar(
+                options: MomentsAuthTab.allCases.map(\.titleVi),
+                selectedIndex: authTab.rawValue,
+                multiline: true
+            ) { idx in
+                guard let nextTab = MomentsAuthTab(rawValue: idx) else { return }
                 authTab = nextTab
                 authErrorMessage = nil
                 suggestedSwitchTab = nil
@@ -867,7 +872,7 @@ struct MomentsTabView: View {
                     title: "Tiếp tục với Apple",
                     badge: .apple,
                     faceColor: WordwayColors.cameraDark,
-                    lipColor: Color(hex: 0x050404),
+                    lipColor: WordwayColors.lipInk,
                     borderColor: WordwayColors.cameraDark,
                     inkColor: WordwayColors.inkOnDark,
                     enabled: !isAuthBusy
@@ -961,7 +966,7 @@ struct MomentsTabView: View {
 
             #if DEBUG
             if store.endpointConfig.momentsBaseUrl == nil {
-                Text("Chế độ thử nghiệm cục bộ: mã OTP mặc định là 123456.")
+                Text("Bản thử nghiệm cục bộ: mã OTP mặc định là 123456.")
                     .font(WordwayFonts.labelNav)
                     .foregroundColor(WordwayColors.inkSecondary)
                     .monospacedDigit()
@@ -1005,20 +1010,26 @@ struct MomentsTabView: View {
     @MainActor
     private func verifySignUpEligibilityIfNeeded() async -> Bool {
         guard authTab == .signUp else { return true }
-        let eligibility = await store.validateMomentsSignUpEligibility(
-            displayName: displayName,
-            dateOfBirth: dateOfBirth,
-            ageAttested16Plus: attested16Plus
-        )
-        switch eligibility {
-        case .eligible:
-            return true
-        case .lockedUnder16(let messageVi):
-            authErrorMessage = messageVi
-            suggestedSwitchTab = nil
-            return false
-        case .invalidInput(let messageVi):
-            authErrorMessage = messageVi
+        do {
+            let eligibility = try await store.validateMomentsSignUpEligibility(
+                displayName: displayName,
+                dateOfBirth: dateOfBirth,
+                ageAttested16Plus: attested16Plus
+            )
+            switch onEnum(of: eligibility) {
+            case .eligible:
+                return true
+            case .lockedUnder16(let locked):
+                authErrorMessage = locked.messageVi
+                suggestedSwitchTab = nil
+                return false
+            case .invalidInput(let invalid):
+                authErrorMessage = invalid.messageVi
+                suggestedSwitchTab = nil
+                return false
+            }
+        } catch {
+            authErrorMessage = "Không thể kiểm tra điều kiện độ tuổi lúc này. Vui lòng thử lại."
             suggestedSwitchTab = nil
             return false
         }
@@ -1074,24 +1085,31 @@ struct MomentsTabView: View {
     ) async {
         switch nativeOutcome {
         case .success(let idToken, let rawNonce):
-            let authOutcome: MomentsAuthOutcomeResult
-            if authTab == .signUp {
-                authOutcome = await store.createMomentsAccount(
-                    provider: provider,
-                    providerToken: idToken,
-                    displayName: displayName,
-                    dateOfBirth: dateOfBirth,
-                    ageAttested16Plus: attested16Plus,
-                    providerNonce: rawNonce
-                )
-            } else {
-                authOutcome = await store.signInMomentsAccount(
-                    provider: provider,
-                    providerToken: idToken,
-                    providerNonce: rawNonce
-                )
+            do {
+                let authOutcome: MomentsAccountOutcome
+                if authTab == .signUp {
+                    authOutcome = try await store.createMomentsAccount(
+                        provider: provider,
+                        providerToken: idToken,
+                        displayName: displayName,
+                        dateOfBirth: dateOfBirth,
+                        ageAttested16Plus: attested16Plus,
+                        providerNonce: rawNonce
+                    )
+                } else {
+                    authOutcome = try await store.signInMomentsAccount(
+                        provider: provider,
+                        providerToken: idToken,
+                        providerNonce: rawNonce
+                    )
+                }
+                handleMomentsAuthOutcome(authOutcome)
+            } catch {
+                authErrorMessage = authTab == .signUp
+                    ? "Không thể tạo tài khoản Moments. Vui lòng kiểm tra thông tin và thử lại."
+                    : "Không thể đăng nhập Moments lúc này. Vui lòng thử lại."
+                suggestedSwitchTab = nil
             }
-            handleMomentsAuthOutcome(authOutcome)
         case .cancelled:
             break
         case .unavailable(let messageVi), .failed(let messageVi):
@@ -1111,18 +1129,22 @@ struct MomentsTabView: View {
         defer { isAuthBusy = false }
 
         let trimmedEmail = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let requestResult = await store.requestMomentsEmailOtp(email: trimmedEmail)
-        switch requestResult {
-        case .sent(let challengeId, _):
-            activeOtpChallengeId = challengeId
-            otpEmailSentTo = trimmedEmail
-            otpStatusNotice = "Đã gửi mã 6 số tới \(trimmedEmail)."
-            startOtpCooldown(seconds: 60)
-        case .rateLimited(let retryAfterSeconds, let messageVi):
-            authErrorMessage = messageVi
-            startOtpCooldown(seconds: max(1, retryAfterSeconds ?? 60))
-        case .failed(let messageVi):
-            authErrorMessage = messageVi
+        do {
+            let outcome = try await store.requestMomentsEmailOtp(email: trimmedEmail)
+            switch onEnum(of: outcome) {
+            case .sent(let sent):
+                activeOtpChallengeId = sent.challengeId
+                otpEmailSentTo = trimmedEmail
+                otpStatusNotice = "Đã gửi mã 6 số tới \(trimmedEmail)."
+                startOtpCooldown(seconds: 60)
+            case .rateLimited(let limited):
+                authErrorMessage = limited.messageVi
+                startOtpCooldown(seconds: max(1, limited.retryAfterSeconds?.intValue ?? 60))
+            case .failed(let failed):
+                authErrorMessage = failed.messageVi
+            }
+        } catch {
+            authErrorMessage = "Không thể gửi mã xác thực qua email lúc này. Vui lòng kiểm tra mạng và thử lại."
         }
     }
 
@@ -1143,35 +1165,42 @@ struct MomentsTabView: View {
         isAuthBusy = true
         defer { isAuthBusy = false }
 
-        let encodedOtpToken = store.encodeMomentsEmailOtpToken(
+        let encodedOtpToken = store.core.moments.encodeEmailOtpToken(
             email: targetEmail,
             code: cleanedCode,
             challengeId: activeOtpChallengeId
         )
 
-        let authOutcome: MomentsAuthOutcomeResult
-        if authTab == .signUp {
-            authOutcome = await store.createMomentsAccount(
-                provider: .emailOtp,
-                providerToken: encodedOtpToken,
-                displayName: displayName,
-                dateOfBirth: dateOfBirth,
-                ageAttested16Plus: attested16Plus,
-                providerNonce: nil
-            )
-        } else {
-            authOutcome = await store.signInMomentsAccount(
-                provider: .emailOtp,
-                providerToken: encodedOtpToken,
-                providerNonce: nil
-            )
+        do {
+            let authOutcome: MomentsAccountOutcome
+            if authTab == .signUp {
+                authOutcome = try await store.createMomentsAccount(
+                    provider: .emailOtp,
+                    providerToken: encodedOtpToken,
+                    displayName: displayName,
+                    dateOfBirth: dateOfBirth,
+                    ageAttested16Plus: attested16Plus,
+                    providerNonce: nil
+                )
+            } else {
+                authOutcome = try await store.signInMomentsAccount(
+                    provider: .emailOtp,
+                    providerToken: encodedOtpToken,
+                    providerNonce: nil
+                )
+            }
+            handleMomentsAuthOutcome(authOutcome)
+        } catch {
+            authErrorMessage = authTab == .signUp
+                ? "Không thể tạo tài khoản Moments. Vui lòng kiểm tra thông tin và thử lại."
+                : "Không thể đăng nhập Moments lúc này. Vui lòng thử lại."
+            suggestedSwitchTab = nil
         }
-        handleMomentsAuthOutcome(authOutcome)
     }
 
     @MainActor
-    private func handleMomentsAuthOutcome(_ outcome: MomentsAuthOutcomeResult) {
-        switch outcome {
+    private func handleMomentsAuthOutcome(_ outcome: MomentsAccountOutcome) {
+        switch onEnum(of: outcome) {
         case .connected:
             authErrorMessage = nil
             suggestedSwitchTab = nil
@@ -1183,23 +1212,26 @@ struct MomentsTabView: View {
             otpCooldownTask?.cancel()
             otpCooldownTask = nil
             otpCooldownSeconds = 0
-        case .accountNotFound(let messageVi):
-            authErrorMessage = messageVi
+        case .accountNotFound(let notFound):
+            authErrorMessage = notFound.messageVi
             suggestedSwitchTab = .signUp
-        case .accountAlreadyExists(let messageVi):
-            authErrorMessage = messageVi
+        case .accountAlreadyExists(let exists):
+            authErrorMessage = exists.messageVi
             suggestedSwitchTab = .signIn
-        case .ageGateUnder16(let messageVi):
-            authErrorMessage = messageVi
+        case .ageGateUnder16(let under16):
+            authErrorMessage = under16.messageVi
             suggestedSwitchTab = nil
-        case .rateLimited(let retryAfterSeconds, let messageVi):
-            authErrorMessage = messageVi
+        case .rateLimited(let limited):
+            authErrorMessage = limited.messageVi
             suggestedSwitchTab = nil
-            if let seconds = retryAfterSeconds, seconds > 0 {
+            if let seconds = limited.retryAfterSeconds?.intValue, seconds > 0 {
                 startOtpCooldown(seconds: seconds)
             }
-        case .unauthorized(let messageVi), .failed(let messageVi):
-            authErrorMessage = messageVi
+        case .unauthorized(let unauthorized):
+            authErrorMessage = unauthorized.messageVi
+            suggestedSwitchTab = nil
+        case .failed(let failed):
+            authErrorMessage = failed.messageVi
             suggestedSwitchTab = nil
         }
     }
@@ -1218,57 +1250,6 @@ struct MomentsTabView: View {
                 }
             }
         }
-    }
-}
-
-private struct MomentsAuthTabBar: View {
-    @Binding var selectedTab: MomentsAuthTab
-    let onSelect: (MomentsAuthTab) -> Void
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(MomentsAuthTab.allCases, id: \.rawValue) { tab in
-                let isSelected = tab == selectedTab
-                Button {
-                    WordwayHaptics.selection()
-                    onSelect(tab)
-                } label: {
-                    ZStack(alignment: .top) {
-                        if isSelected {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(WordwayColors.lipNeutral)
-                                .frame(minHeight: 46)
-                                .offset(y: 2)
-                        }
-                        Text(tab.titleVi)
-                            .font(WordwayFonts.labelChip)
-                            .foregroundColor(isSelected ? WordwayColors.actionOrangePrimary : WordwayColors.inkSecondary)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.85)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, minHeight: 46)
-                            .background(isSelected ? WordwayColors.surfaceElevated : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .stroke(isSelected ? WordwayColors.borderCrisp : .clear, lineWidth: 1.5)
-                            )
-                    }
-                    .frame(minHeight: 48)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
-        }
-        .padding(4)
-        .background(WordwayColors.surfaceTrack)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
-        )
     }
 }
 
@@ -1303,44 +1284,17 @@ private struct MomentsAuthProviderButton: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(
-            MomentsAuthTactileButtonStyle(
+            WordwayTactileButtonStyle(
                 faceColor: resolvedFace,
                 lipColor: resolvedLip,
+                inkColor: resolvedInk,
                 borderColor: resolvedBorder,
-                inkColor: resolvedInk
+                borderWidth: 1.5,
+                height: 50,
+                lipDepth: 4
             )
         )
         .disabled(!enabled)
-    }
-}
-
-private struct MomentsAuthTactileButtonStyle: ButtonStyle {
-    let faceColor: Color
-    let lipColor: Color
-    let borderColor: Color
-    let inkColor: Color
-
-    func makeBody(configuration: Configuration) -> some View {
-        let pressY: CGFloat = configuration.isPressed ? 3 : 0
-        ZStack(alignment: .top) {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(lipColor)
-                .frame(height: 50)
-                .offset(y: 4)
-            configuration.label
-                .foregroundColor(inkColor)
-                .padding(.horizontal, 14)
-                .frame(height: 50)
-                .background(faceColor)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(borderColor, lineWidth: 1.5)
-                )
-                .offset(y: pressY)
-                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
-        }
-        .frame(height: 54)
     }
 }
 
@@ -1349,85 +1303,48 @@ private struct MomentsAuthProviderBadge: View {
     let tint: Color
 
     var body: some View {
-        Canvas { ctx, size in
-            let w = size.width
-            let h = size.height
-            let stroke = StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
-
+        Group {
             switch kind {
             case .apple:
-                var fruit = Path()
-                fruit.move(to: CGPoint(x: w * 0.50, y: h * 0.34))
-                fruit.addCurve(
-                    to: CGPoint(x: w * 0.22, y: h * 0.58),
-                    control1: CGPoint(x: w * 0.34, y: h * 0.28),
-                    control2: CGPoint(x: w * 0.20, y: h * 0.42)
-                )
-                fruit.addCurve(
-                    to: CGPoint(x: w * 0.42, y: h * 0.88),
-                    control1: CGPoint(x: w * 0.22, y: h * 0.76),
-                    control2: CGPoint(x: w * 0.34, y: h * 0.88)
-                )
-                fruit.addQuadCurve(
-                    to: CGPoint(x: w * 0.58, y: h * 0.88),
-                    control: CGPoint(x: w * 0.50, y: h * 0.83)
-                )
-                fruit.addCurve(
-                    to: CGPoint(x: w * 0.78, y: h * 0.62),
-                    control1: CGPoint(x: w * 0.68, y: h * 0.88),
-                    control2: CGPoint(x: w * 0.76, y: h * 0.76)
-                )
-                fruit.addCurve(
-                    to: CGPoint(x: w * 0.76, y: h * 0.40),
-                    control1: CGPoint(x: w * 0.68, y: h * 0.56),
-                    control2: CGPoint(x: w * 0.68, y: h * 0.44)
-                )
-                fruit.addCurve(
-                    to: CGPoint(x: w * 0.50, y: h * 0.34),
-                    control1: CGPoint(x: w * 0.68, y: h * 0.30),
-                    control2: CGPoint(x: w * 0.58, y: h * 0.32)
-                )
-                fruit.closeSubpath()
-                ctx.fill(fruit, with: .color(tint))
-
-                var leaf = Path()
-                leaf.move(to: CGPoint(x: w * 0.51, y: h * 0.28))
-                leaf.addQuadCurve(
-                    to: CGPoint(x: w * 0.64, y: h * 0.12),
-                    control: CGPoint(x: w * 0.52, y: h * 0.14)
-                )
-                leaf.addQuadCurve(
-                    to: CGPoint(x: w * 0.51, y: h * 0.28),
-                    control: CGPoint(x: w * 0.64, y: h * 0.26)
-                )
-                ctx.fill(leaf, with: .color(tint))
-
+                // Official Apple trademark SF Symbol for Sign in with Apple HIG compliance.
+                Image(systemName: "apple.logo")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(tint)
             case .google:
-                var arc = Path()
-                arc.addArc(
-                    center: CGPoint(x: w * 0.50, y: h * 0.50),
-                    radius: w * 0.34,
-                    startAngle: .degrees(320),
-                    endAngle: .degrees(0),
-                    clockwise: true
-                )
-                ctx.stroke(arc, with: .color(tint), style: stroke)
-                var bar = Path()
-                bar.move(to: CGPoint(x: w * 0.52, y: h * 0.50))
-                bar.addLine(to: CGPoint(x: w * 0.84, y: h * 0.50))
-                ctx.stroke(bar, with: .color(tint), style: stroke)
-
+                Canvas { ctx, size in
+                    let w = size.width
+                    let h = size.height
+                    let stroke = StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
+                    var arc = Path()
+                    arc.addArc(
+                        center: CGPoint(x: w * 0.50, y: h * 0.50),
+                        radius: w * 0.34,
+                        startAngle: .degrees(320),
+                        endAngle: .degrees(0),
+                        clockwise: true
+                    )
+                    ctx.stroke(arc, with: .color(tint), style: stroke)
+                    var bar = Path()
+                    bar.move(to: CGPoint(x: w * 0.52, y: h * 0.50))
+                    bar.addLine(to: CGPoint(x: w * 0.84, y: h * 0.50))
+                    ctx.stroke(bar, with: .color(tint), style: stroke)
+                }
             case .emailOtp:
-                let box = Path(
-                    roundedRect: CGRect(x: w * 0.12, y: h * 0.22, width: w * 0.76, height: h * 0.56),
-                    cornerRadius: w * 0.12
-                )
-                ctx.stroke(box, with: .color(tint), style: stroke)
-                var flap = Path()
-                flap.move(to: CGPoint(x: w * 0.16, y: h * 0.28))
-                flap.addLine(to: CGPoint(x: w * 0.50, y: h * 0.54))
-                flap.addLine(to: CGPoint(x: w * 0.84, y: h * 0.28))
-                ctx.stroke(flap, with: .color(tint), style: stroke)
+                Canvas { ctx, size in
+                    let w = size.width
+                    let h = size.height
+                    let stroke = StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
+                    let box = Path(
+                        roundedRect: CGRect(x: w * 0.12, y: h * 0.22, width: w * 0.76, height: h * 0.56),
+                        cornerRadius: w * 0.12
+                    )
+                    ctx.stroke(box, with: .color(tint), style: stroke)
+                    var flap = Path()
+                    flap.move(to: CGPoint(x: w * 0.16, y: h * 0.28))
+                    flap.addLine(to: CGPoint(x: w * 0.50, y: h * 0.54))
+                    flap.addLine(to: CGPoint(x: w * 0.84, y: h * 0.28))
+                    ctx.stroke(flap, with: .color(tint), style: stroke)
+                }
             }
         }
         .frame(width: 18, height: 18)

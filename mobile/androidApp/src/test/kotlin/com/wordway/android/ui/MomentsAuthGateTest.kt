@@ -59,10 +59,13 @@ class MomentsAuthGateTest {
             val result =
                 MomentsAuthCoordinator.submitGoogle(
                     core = core,
-                    tab = MomentsAuthTab.SIGN_UP,
-                    displayName = "Bé An",
-                    dateOfBirth = "2012-05-10",
-                    ageAttested16Plus = true,
+                    draft =
+                        MomentsAuthDraft(
+                            tab = MomentsAuthTab.SIGN_UP,
+                            displayName = "Bé An",
+                            dateOfBirth = "2012-05-10",
+                            ageAttested16Plus = true,
+                        ),
                     requestGoogleSignIn = {
                         googleLaunched = true
                         AndroidGoogleSignInResult.Success("google-id-token", "raw-nonce-1")
@@ -83,10 +86,13 @@ class MomentsAuthGateTest {
             val missingAttest =
                 MomentsAuthCoordinator.requestEmailOtp(
                     core = core,
-                    tab = MomentsAuthTab.SIGN_UP,
-                    displayName = "Minh",
-                    dateOfBirth = "2004-08-15",
-                    ageAttested16Plus = false,
+                    draft =
+                        MomentsAuthDraft(
+                            tab = MomentsAuthTab.SIGN_UP,
+                            displayName = "Minh",
+                            dateOfBirth = "2004-08-15",
+                            ageAttested16Plus = false,
+                        ),
                     email = "minh@example.com",
                 )
             val blockedAttest = assertIs<MomentsEmailOtpRequestResult.BlockedBeforeOtp>(missingAttest)
@@ -96,10 +102,13 @@ class MomentsAuthGateTest {
             val under16Otp =
                 MomentsAuthCoordinator.requestEmailOtp(
                     core = core,
-                    tab = MomentsAuthTab.SIGN_UP,
-                    displayName = "Bé Bi",
-                    dateOfBirth = "2013-01-01",
-                    ageAttested16Plus = true,
+                    draft =
+                        MomentsAuthDraft(
+                            tab = MomentsAuthTab.SIGN_UP,
+                            displayName = "Bé Bi",
+                            dateOfBirth = "2013-01-01",
+                            ageAttested16Plus = true,
+                        ),
                     email = "bi@example.com",
                 )
             val blockedAge = assertIs<MomentsEmailOtpRequestResult.BlockedBeforeOtp>(under16Otp)
@@ -110,13 +119,17 @@ class MomentsAuthGateTest {
     @Test
     fun `eligible 16-plus Google Sign-Up connects account, stores secure tokens, and handles cancellation`() =
         withCore { core, tokenStorage ->
-            val cancelled =
-                MomentsAuthCoordinator.submitGoogle(
-                    core = core,
+            val adultSignUp =
+                MomentsAuthDraft(
                     tab = MomentsAuthTab.SIGN_UP,
                     displayName = "Minh",
                     dateOfBirth = "2004-08-15",
                     ageAttested16Plus = true,
+                )
+            val cancelled =
+                MomentsAuthCoordinator.submitGoogle(
+                    core = core,
+                    draft = adultSignUp,
                     requestGoogleSignIn = { AndroidGoogleSignInResult.Cancelled },
                 )
             assertIs<MomentsGoogleFlowResult.Cancelled>(cancelled)
@@ -125,10 +138,7 @@ class MomentsAuthGateTest {
             val result =
                 MomentsAuthCoordinator.submitGoogle(
                     core = core,
-                    tab = MomentsAuthTab.SIGN_UP,
-                    displayName = "Minh",
-                    dateOfBirth = "2004-08-15",
-                    ageAttested16Plus = true,
+                    draft = adultSignUp,
                     requestGoogleSignIn = {
                         AndroidGoogleSignInResult.Success(
                             idToken = "google-sub-minh-001",
@@ -147,14 +157,20 @@ class MomentsAuthGateTest {
     @Test
     fun `Email OTP AccountNotFound and AccountAlreadyExists suggest tab switch without burning code`() =
         withCore { core, tokenStorage ->
+            val signInDraft = MomentsAuthDraft(tab = MomentsAuthTab.SIGN_IN)
+            val lanSignUpDraft =
+                MomentsAuthDraft(
+                    tab = MomentsAuthTab.SIGN_UP,
+                    displayName = "Lan",
+                    dateOfBirth = "2002-04-20",
+                    ageAttested16Plus = true,
+                )
+
             // 1. Learner tries Sign-In first with a new email -> AccountNotFound + switch to Sign-Up
             val firstOtp =
                 MomentsAuthCoordinator.requestEmailOtp(
                     core = core,
-                    tab = MomentsAuthTab.SIGN_IN,
-                    displayName = "",
-                    dateOfBirth = "",
-                    ageAttested16Plus = false,
+                    draft = signInDraft,
                     email = "lan@example.com",
                 )
             val firstChallenge =
@@ -165,10 +181,7 @@ class MomentsAuthGateTest {
             val signInAttempt =
                 MomentsAuthCoordinator.submitEmailOtp(
                     core = core,
-                    tab = MomentsAuthTab.SIGN_IN,
-                    displayName = "",
-                    dateOfBirth = "",
-                    ageAttested16Plus = false,
+                    draft = signInDraft,
                     email = "lan@example.com",
                     code = InMemoryDemoMomentsTransport.DEMO_EMAIL_OTP_CODE,
                     challengeId = firstChallenge.challengeId,
@@ -184,10 +197,7 @@ class MomentsAuthGateTest {
             val signUpWithSameCode =
                 MomentsAuthCoordinator.submitEmailOtp(
                     core = core,
-                    tab = MomentsAuthTab.SIGN_UP,
-                    displayName = "Lan",
-                    dateOfBirth = "2002-04-20",
-                    ageAttested16Plus = true,
+                    draft = lanSignUpDraft,
                     email = "lan@example.com",
                     code = InMemoryDemoMomentsTransport.DEMO_EMAIL_OTP_CODE,
                     challengeId = firstChallenge.challengeId,
@@ -212,10 +222,7 @@ class MomentsAuthGateTest {
             val secondOtp =
                 MomentsAuthCoordinator.requestEmailOtp(
                     core = core,
-                    tab = MomentsAuthTab.SIGN_UP,
-                    displayName = "Lan",
-                    dateOfBirth = "2002-04-20",
-                    ageAttested16Plus = true,
+                    draft = lanSignUpDraft,
                     email = "lan@example.com",
                 )
             val secondChallenge =
@@ -226,10 +233,7 @@ class MomentsAuthGateTest {
             val duplicateSignUp =
                 MomentsAuthCoordinator.submitEmailOtp(
                     core = core,
-                    tab = MomentsAuthTab.SIGN_UP,
-                    displayName = "Lan",
-                    dateOfBirth = "2002-04-20",
-                    ageAttested16Plus = true,
+                    draft = lanSignUpDraft,
                     email = "lan@example.com",
                     code = InMemoryDemoMomentsTransport.DEMO_EMAIL_OTP_CODE,
                     challengeId = secondChallenge.challengeId,
@@ -245,10 +249,7 @@ class MomentsAuthGateTest {
             val signInWithSameCode =
                 MomentsAuthCoordinator.submitEmailOtp(
                     core = core,
-                    tab = MomentsAuthTab.SIGN_IN,
-                    displayName = "",
-                    dateOfBirth = "",
-                    ageAttested16Plus = false,
+                    draft = signInDraft,
                     email = "lan@example.com",
                     code = InMemoryDemoMomentsTransport.DEMO_EMAIL_OTP_CODE,
                     challengeId = secondChallenge.challengeId,

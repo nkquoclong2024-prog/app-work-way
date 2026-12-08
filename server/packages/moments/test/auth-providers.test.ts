@@ -1069,6 +1069,22 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
       });
       expect(createRes.status).toBe(201);
 
+      // Replaying the same Google ID token + rawNonce on POST /accounts is blocked with 401 UNAUTHORIZED
+      const replayCreateRes = await fetch(`${baseUrl}/accounts`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          auth_provider: "GOOGLE",
+          provider_token: validGoogleJwt,
+          provider_nonce: rawNonce,
+          display_name: "Nonce User",
+          date_of_birth: "2000-01-01",
+          age_attested_16_plus: true,
+        }),
+      });
+      expect(replayCreateRes.status).toBe(401);
+      expect(await replayCreateRes.json()).toMatchObject({ code: "UNAUTHORIZED" });
+
       // Replaying the same Google ID token + rawNonce to POST /sessions is blocked with 401 UNAUTHORIZED
       const replaySessionRes = await fetch(`${baseUrl}/sessions`, {
         method: "POST",

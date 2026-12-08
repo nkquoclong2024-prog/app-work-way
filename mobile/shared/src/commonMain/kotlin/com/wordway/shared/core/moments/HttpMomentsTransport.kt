@@ -527,6 +527,18 @@ class HttpMomentsTransport(
         }
     }
 
+    private fun WireAuthSessionDto.toSessionPayload(defaultProvider: MomentAuthProvider): MomentsSessionPayload =
+        MomentsSessionPayload(
+            accountId = account.accountId,
+            displayName = account.displayName,
+            authProvider = account.authProvider ?: defaultProvider,
+            accessToken = accessToken,
+            expiresAtUtcMs = parseRequiredTimestamp(expiresAtUtc, "expires_at_utc"),
+            discoverEnabled = account.discoverEnabled,
+            circleCount = account.circleCount,
+            refreshToken = refreshToken,
+        )
+
     override suspend fun createAccount(
         provider: MomentAuthProvider,
         providerToken: String,
@@ -548,19 +560,7 @@ class HttpMomentsTransport(
             )
         return when (val res = callJson<WireAuthSessionDto>("POST", "/accounts", body = body)) {
             is MomentsTransportResult.Failure -> res
-            is MomentsTransportResult.Success ->
-                mapDecoded {
-                    MomentsSessionPayload(
-                        accountId = res.value.account.accountId,
-                        displayName = res.value.account.displayName,
-                        authProvider = res.value.account.authProvider ?: provider,
-                        accessToken = res.value.accessToken,
-                        expiresAtUtcMs = parseRequiredTimestamp(res.value.expiresAtUtc, "expires_at_utc"),
-                        discoverEnabled = res.value.account.discoverEnabled,
-                        circleCount = res.value.account.circleCount,
-                        refreshToken = res.value.refreshToken,
-                    )
-                }
+            is MomentsTransportResult.Success -> mapDecoded { res.value.toSessionPayload(defaultProvider = provider) }
         }
     }
 
@@ -579,19 +579,7 @@ class HttpMomentsTransport(
             )
         return when (val res = callJson<WireAuthSessionDto>("POST", "/sessions", body = body)) {
             is MomentsTransportResult.Failure -> res
-            is MomentsTransportResult.Success ->
-                mapDecoded {
-                    MomentsSessionPayload(
-                        accountId = res.value.account.accountId,
-                        displayName = res.value.account.displayName,
-                        authProvider = res.value.account.authProvider ?: provider,
-                        accessToken = res.value.accessToken,
-                        expiresAtUtcMs = parseRequiredTimestamp(res.value.expiresAtUtc, "expires_at_utc"),
-                        discoverEnabled = res.value.account.discoverEnabled,
-                        circleCount = res.value.account.circleCount,
-                        refreshToken = res.value.refreshToken,
-                    )
-                }
+            is MomentsTransportResult.Success -> mapDecoded { res.value.toSessionPayload(defaultProvider = provider) }
         }
     }
 
@@ -600,18 +588,7 @@ class HttpMomentsTransport(
         return when (val res = callJson<WireAuthSessionDto>("POST", "/sessions/refresh", body = body)) {
             is MomentsTransportResult.Failure -> res
             is MomentsTransportResult.Success ->
-                mapDecoded {
-                    MomentsSessionPayload(
-                        accountId = res.value.account.accountId,
-                        displayName = res.value.account.displayName,
-                        authProvider = res.value.account.authProvider ?: MomentAuthProvider.EMAIL_OTP,
-                        accessToken = res.value.accessToken,
-                        expiresAtUtcMs = parseRequiredTimestamp(res.value.expiresAtUtc, "expires_at_utc"),
-                        discoverEnabled = res.value.account.discoverEnabled,
-                        circleCount = res.value.account.circleCount,
-                        refreshToken = res.value.refreshToken,
-                    )
-                }
+                mapDecoded { res.value.toSessionPayload(defaultProvider = MomentAuthProvider.EMAIL_OTP) }
         }
     }
 

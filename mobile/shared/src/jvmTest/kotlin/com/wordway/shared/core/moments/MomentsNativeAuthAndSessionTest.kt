@@ -26,11 +26,13 @@ import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.cards.ManualCardInput
 import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.db.WordwayDatabase
+import com.wordway.shared.db.WordwayDatabaseMigrations
 import com.wordway.shared.db.createInMemorySqlDriver
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import java.util.Properties
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
@@ -636,7 +638,29 @@ class MomentsNativeAuthAndSessionTest {
                     val noNonceReq = captured.last { it.url.endsWith("/sessions") }
                     assertFalse(noNonceReq.jsonBody.orEmpty().contains("provider_nonce"))
 
-                    // 4. POST /accounts 409 ACCOUNT_ALREADY_EXISTS + 429 RATE_LIMITED + 403 AGE_GATE_UNDER_16
+                    // 4. POST /accounts 401 UNAUTHORIZED (wrong Sign-Up OTP / token) + 409 + 429 + 403
+                    accountsResponse =
+                        MomentsRawHttpResponse.Http(
+                            statusCode = 401,
+                            body = """{"code":"UNAUTHORIZED","message":"Invalid provider authentication token"}""",
+                        )
+                    val badSignUpOtp =
+                        assertIs<MomentsAccountOutcome.Unauthorized>(
+                            core.moments.createAccount(
+                                provider = MomentAuthProvider.EMAIL_OTP,
+                                providerToken =
+                                    core.moments.encodeEmailOtpToken(
+                                        email = "lan@wordway.app",
+                                        code = "999999",
+                                        challengeId = "ch-http-1",
+                                    ),
+                                displayName = "Lan HTTP",
+                                dateOfBirth = "1999-05-01",
+                                ageAttested16Plus = true,
+                            ),
+                        )
+                    assertTrue(badSignUpOtp.messageVi.isNotBlank())
+
                     accountsResponse =
                         MomentsRawHttpResponse.Http(
                             statusCode = 409,
@@ -1350,6 +1374,189 @@ class MomentsNativeAuthAndSessionTest {
                     assertEquals(CoreError.MomentsSessionExpired, syncOutcome.error)
                     assertNull(tokenStorage.read(), "Stale refresh must NOT write tokens back after signOut")
                     assertFalse(core.moments.state.value.account.isSignedIn)
+                }
+            }
+        }
+
+    @Test
+    fun `v2 to v3 migration preserves legacy SQLite tokens into SecureTokenStoragePort before 2_sqm scrub`() =
+        runTest {
+            val clock = FakeClock(utcMs = dec5th2026UtcMs)
+            val tokenStorage = InMemorySecureTokenStorage()
+            val properties = Properties().apply { put("foreign_keys", "true") }
+
+            JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, properties).use { driver ->
+                WordwayDatabase.Schema.create(driver)
+
+                val learnerId =
+                    WordwayCore(driver = driver, clock = clock, secureTokenStorage = InMemorySecureTokenStorage())
+                        .use { boot -> boot.learner.current().id }
+
+                // Seed a raw v2 SQLite row with legacy plaintext access_token + refresh_token
+                driver.execute(
+                    identifier = null,
+                    sql =
+                        """
+                        INSERT OR REPLACE INTO moments_account (
+                            learner_id, account_id, display_name, auth_provider,
+                            access_token, refresh_token, expires_at_utc_ms,
+                            discover_enabled, age_gate_blocked, age_gate_blocked_at_utc_ms, updated_at_utc_ms
+                        ) VALUES (
+                            '$learnerId', 'acc_v2_preserved', 'An V2 Upgrade', 'GOOGLE',
+                            'legacy_v2_access_tok', 'legacy_v2_refresh_tok', ${dec5th2026UtcMs + 86_400_000L},
+                            1, 0, NULL, $dec5th2026UtcMs
+                        );
+                        """.trimIndent(),
+                    parameters = 0,
+                )
+
+                // Run the shared v2 -> v3 migration wrapper (same path used by Android/iOS SQLite drivers)
+                WordwayDatabaseMigrations.schema(tokenStorage).migrate(
+                    driver = driver,
+                    oldVersion = 2L,
+                    newVersion = 3L,
+                )
+
+                // (a) Legacy tokens were copied into SecureTokenStoragePort BEFORE 2.sqm ran
+                assertEquals(
+                    MomentsSessionTokens("legacy_v2_access_tok", "legacy_v2_refresh_tok"),
+                    tokenStorage.read(),
+                )
+
+                // (b) 2.sqm scrubbed SQLite plaintext token columns to NULL
+                val (dbAccess, dbRefresh) = readSqliteTokens(driver)
+                assertNull(dbAccess, "2.sqm must scrub access_token to NULL after preserving it")
+                assertNull(dbRefresh, "2.sqm must scrub refresh_token to NULL after preserving it")
+
+                // (c) Booting WordwayCore on the migrated v3 DB stays signed in seamlessly
+                val transport = InMemoryDemoMomentsTransport(clock = clock)
+                WordwayCore(
+                    driver = driver,
+                    clock = clock,
+                    momentsTransport = transport,
+                    secureTokenStorage = tokenStorage,
+                ).use { core ->
+                    assertTrue(core.moments.state.value.account.isSignedIn)
+                    assertEquals("acc_v2_preserved", core.moments.account().accountId)
+                    assertEquals("An V2 Upgrade", core.moments.account().displayName)
+                    assertEquals(MomentAuthProvider.GOOGLE, core.moments.account().authProvider)
+                    assertIs<FriendInviteOutcome.Created>(core.moments.createFriendInvite())
+                }
+            }
+        }
+
+    @Test
+    fun `cancelling lead single-flight 401 refresh does not deadlock or cancel concurrent waiter`() =
+        runTest {
+            val clock = FakeClock(utcMs = dec5th2026UtcMs)
+            val refreshCalls = AtomicInteger(0)
+            val leadRefreshEntered = CompletableDeferred<Unit>()
+            val waiter401Delivered = CompletableDeferred<Unit>()
+            val holdLeadRefreshForever = CompletableDeferred<Unit>()
+
+            val rawClient =
+                object : MomentsRawHttpClient {
+                    override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse {
+                        if (request.url.endsWith("/accounts")) {
+                            return MomentsRawHttpResponse.Http(
+                                201,
+                                """
+                                {
+                                  "access_token": "ww_acc_cancel_old",
+                                  "refresh_token": "ww_ref_cancel_old",
+                                  "expires_at_utc": "2026-12-06T09:00:00Z",
+                                  "account": {
+                                    "account_id": "acc_cancel_1",
+                                    "display_name": "Cancel Safe",
+                                    "discover_enabled": false,
+                                    "circle_count": 0
+                                  }
+                                }
+                                """.trimIndent(),
+                            )
+                        }
+                        if (request.url.endsWith("/sessions/refresh")) {
+                            val attempt = refreshCalls.incrementAndGet()
+                            if (attempt == 1) {
+                                leadRefreshEntered.complete(Unit)
+                                holdLeadRefreshForever.await()
+                            }
+                            return MomentsRawHttpResponse.Http(
+                                200,
+                                """
+                                {
+                                  "access_token": "ww_acc_cancel_new",
+                                  "refresh_token": "ww_ref_cancel_new",
+                                  "expires_at_utc": "2026-12-07T09:00:00Z",
+                                  "account": {
+                                    "account_id": "acc_cancel_1",
+                                    "display_name": "Cancel Safe",
+                                    "discover_enabled": false,
+                                    "circle_count": 0
+                                  }
+                                }
+                                """.trimIndent(),
+                            )
+                        }
+                        if (request.headers["Authorization"] == "Bearer ww_acc_cancel_old") {
+                            if (request.url.endsWith("/moments/sent")) {
+                                waiter401Delivered.complete(Unit)
+                            }
+                            return MomentsRawHttpResponse.Http(
+                                401,
+                                """{"code":"UNAUTHORIZED","message":"Expired"}""",
+                            )
+                        }
+                        assertEquals("Bearer ww_acc_cancel_new", request.headers["Authorization"])
+                        return MomentsRawHttpResponse.Http(200, """{"items":[]}""")
+                    }
+                }
+
+            val transport =
+                HttpMomentsTransport(
+                    baseUrl = "https://moments.wordway.app/api/moments/v1",
+                    httpClient = rawClient,
+                    nowProvider = { clock.utcMs },
+                )
+            val tokenStorage = InMemorySecureTokenStorage()
+
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(
+                    driver = driver,
+                    clock = clock,
+                    momentsTransport = transport,
+                    secureTokenStorage = tokenStorage,
+                ).use { core ->
+                    assertIs<MomentsAccountOutcome.Connected>(
+                        core.moments.createAccount(
+                            provider = MomentAuthProvider.GOOGLE,
+                            providerToken = "tok-cancel-safe",
+                            displayName = "Cancel Safe",
+                            dateOfBirth = "1999-01-01",
+                            ageAttested16Plus = true,
+                        ),
+                    )
+
+                    val leadJob = async { core.moments.refreshInbox() }
+                    leadRefreshEntered.await()
+
+                    val waiterJob = async { core.moments.listSentMoments() }
+                    waiter401Delivered.await()
+                    repeat(3) { yield() }
+
+                    // Cancel the lead coroutine while suspended in POST /sessions/refresh
+                    leadJob.cancel()
+                    leadJob.join()
+                    assertTrue(leadJob.isCancelled)
+
+                    // Waiter MUST NOT be cancelled or deadlocked; it elects itself lead and succeeds!
+                    val waiterOutcome = waiterJob.await()
+                    assertIs<SentMomentsOutcome.Loaded>(waiterOutcome)
+                    assertEquals(2, refreshCalls.get())
+                    assertEquals(
+                        MomentsSessionTokens("ww_acc_cancel_new", "ww_ref_cancel_new"),
+                        tokenStorage.read(),
+                    )
                 }
             }
         }

@@ -182,7 +182,7 @@ struct WordwaySecondaryButton: View {
     }
 }
 
-private struct WordwayTactileButtonStyle: ButtonStyle {
+struct WordwayTactileButtonStyle: ButtonStyle {
     let faceColor: Color
     let lipColor: Color
     let inkColor: Color
@@ -524,9 +524,13 @@ struct WordwayProgressBar: View {
 struct WordwaySegmentedBar: View {
     let options: [String]
     let selectedIndex: Int
+    var multiline: Bool = false
     let onSelectIndex: (Int) -> Void
 
     var body: some View {
+        let itemHeight: CGFloat = multiline ? 46 : 42
+        let containerHeight: CGFloat = multiline ? 48 : 44
+
         HStack(spacing: 4) {
             ForEach(Array(options.enumerated()), id: \.offset) { idx, label in
                 let selected = idx == selectedIndex
@@ -538,15 +542,18 @@ struct WordwaySegmentedBar: View {
                         if selected {
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .fill(WordwayColors.lipNeutral)
-                                .frame(height: 42)
+                                .frame(minHeight: itemHeight, maxHeight: multiline ? nil : itemHeight)
                                 .offset(y: 2)
                         }
                         Text(label)
-                            .font(WordwayFonts.labelButton)
+                            .font(multiline ? WordwayFonts.labelChip : WordwayFonts.labelButton)
                             .foregroundColor(selected ? WordwayColors.actionOrangePrimary : WordwayColors.inkSecondary)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 42)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(multiline ? 2 : 1)
+                            .minimumScaleFactor(multiline ? 0.85 : 1.0)
+                            .padding(.horizontal, multiline ? 8 : 0)
+                            .padding(.vertical, multiline ? 8 : 0)
+                            .frame(maxWidth: .infinity, minHeight: itemHeight, maxHeight: multiline ? nil : itemHeight)
                             .background(selected ? WordwayColors.surfaceElevated : Color.clear)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(
@@ -554,7 +561,7 @@ struct WordwaySegmentedBar: View {
                                     .stroke(selected ? WordwayColors.borderCrisp : .clear, lineWidth: 1.5)
                             )
                     }
-                    .frame(height: 44)
+                    .frame(minHeight: containerHeight, maxHeight: multiline ? nil : containerHeight)
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])

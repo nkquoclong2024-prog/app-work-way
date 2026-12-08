@@ -3,28 +3,6 @@ import Observation
 import SwiftUI
 import WordwayShared
 
-enum MomentsSignUpEligibilityResult: Equatable {
-    case eligible
-    case lockedUnder16(messageVi: String)
-    case invalidInput(messageVi: String)
-}
-
-enum MomentsEmailOtpRequestResult: Equatable {
-    case sent(challengeId: String, expiresAtUtcMs: Int64)
-    case rateLimited(retryAfterSeconds: Int?, messageVi: String)
-    case failed(messageVi: String)
-}
-
-enum MomentsAuthOutcomeResult: Equatable {
-    case connected(displayName: String)
-    case accountNotFound(messageVi: String)
-    case accountAlreadyExists(messageVi: String)
-    case ageGateUnder16(messageVi: String)
-    case rateLimited(retryAfterSeconds: Int?, messageVi: String)
-    case unauthorized(messageVi: String)
-    case failed(messageVi: String)
-}
-
 /// Thin SwiftUI state bridge subscribing to KMP `WordwayCore`'s 5 domain slice `StateFlow`s via SKIE (ADR-0001).
 @MainActor
 @Observable
@@ -307,55 +285,16 @@ final class WordwayStore {
         displayName: String,
         dateOfBirth: String,
         ageAttested16Plus: Bool
-    ) async -> MomentsSignUpEligibilityResult {
-        do {
-            let outcome = try await core.moments.validateSignUpEligibility(
-                displayName: displayName,
-                dateOfBirth: dateOfBirth,
-                ageAttested16Plus: ageAttested16Plus
-            )
-            switch onEnum(of: outcome) {
-            case .eligible:
-                return .eligible
-            case .lockedUnder16(let locked):
-                return .lockedUnder16(messageVi: locked.messageVi)
-            case .invalidInput(let invalid):
-                return .invalidInput(messageVi: invalid.messageVi)
-            }
-        } catch {
-            return .invalidInput(messageVi: "Không thể kiểm tra điều kiện độ tuổi lúc này. Vui lòng thử lại.")
-        }
-    }
-
-    func requestMomentsEmailOtp(email: String) async -> MomentsEmailOtpRequestResult {
-        do {
-            let outcome = try await core.moments.requestEmailOtp(email: email)
-            switch onEnum(of: outcome) {
-            case .sent(let sent):
-                return .sent(challengeId: sent.challengeId, expiresAtUtcMs: sent.expiresAtUtcMs)
-            case .rateLimited(let limited):
-                return .rateLimited(
-                    retryAfterSeconds: limited.retryAfterSeconds?.intValue,
-                    messageVi: limited.messageVi
-                )
-            case .failed(let failed):
-                return .failed(messageVi: failed.messageVi)
-            }
-        } catch {
-            return .failed(messageVi: "Không thể gửi mã xác thực qua email lúc này. Vui lòng kiểm tra mạng và thử lại.")
-        }
-    }
-
-    func encodeMomentsEmailOtpToken(
-        email: String,
-        code: String,
-        challengeId: String?
-    ) -> String {
-        core.moments.encodeEmailOtpToken(
-            email: email,
-            code: code,
-            challengeId: challengeId
+    ) async throws -> MomentsSignUpEligibilityOutcome {
+        try await core.moments.validateSignUpEligibility(
+            displayName: displayName,
+            dateOfBirth: dateOfBirth,
+            ageAttested16Plus: ageAttested16Plus
         )
+    }
+
+    func requestMomentsEmailOtp(email: String) async throws -> EmailOtpChallengeOutcome {
+        try await core.moments.requestEmailOtp(email: email)
     }
 
     func authenticateWithApple() async -> IosNativeAuthResult {
@@ -373,49 +312,38 @@ final class WordwayStore {
         dateOfBirth: String,
         ageAttested16Plus: Bool,
         providerNonce: String? = nil
-    ) async -> MomentsAuthOutcomeResult {
-        do {
-            let outcome = try await core.moments.createAccount(
-                provider: provider,
-                providerToken: providerToken,
-                displayName: displayName,
-                dateOfBirth: dateOfBirth,
-                ageAttested16Plus: ageAttested16Plus,
-                providerNonce: providerNonce
-            )
-            return mapMomentsAccountOutcome(
-                outcome,
-                fallbackDisplayName: displayName,
-                isSignIn: false
-            )
-        } catch {
-            return .failed(messageVi: "Không thể tạo tài khoản Moments. Vui lòng kiểm tra thông tin và thử lại.")
+    ) async throws -> MomentsAccountOutcome {
+        let outcome = try await core.moments.createAccount(
+            provider: provider,
+            providerToken: providerToken,
+            displayName: displayName,
+            dateOfBirth: dateOfBirth,
+            ageAttested16Plus: ageAttested16Plus,
+            providerNonce: providerNonce
+        )
+        if case .connected(let connected) = onEnum(of: outcome) {
+            let resolvedName = connected.account.displayName ?? displayName
+            statusNotice = "Đã mở Moments cho \(resolvedName)."
         }
+        return outcome
     }
 
     func signInMomentsAccount(
         provider: MomentAuthProvider,
         providerToken: String,
         providerNonce: String? = nil
-    ) async -> MomentsAuthOutcomeResult {
-        do {
-            let outcome = try await core.moments.signInAccount(
-                provider: provider,
-                providerToken: providerToken,
-                providerNonce: providerNonce
-            )
-            let mapped = mapMomentsAccountOutcome(
-                outcome,
-                fallbackDisplayName: "Tài khoản Moments",
-                isSignIn: true
-            )
-            if case .connected = mapped {
-                refreshMoments()
-            }
-            return mapped
-        } catch {
-            return .failed(messageVi: "Không thể đăng nhập Moments lúc này. Vui lòng thử lại.")
+    ) async throws -> MomentsAccountOutcome {
+        let outcome = try await core.moments.signInAccount(
+            provider: provider,
+            providerToken: providerToken,
+            providerNonce: providerNonce
+        )
+        if case .connected(let connected) = onEnum(of: outcome) {
+            let resolvedName = connected.account.displayName ?? "Tài khoản Moments"
+            statusNotice = "Đã đăng nhập Moments (\(resolvedName))."
+            refreshMoments()
         }
+        return outcome
     }
 
     func signOutMomentsAccount() async {
@@ -432,36 +360,6 @@ final class WordwayStore {
             }
         } catch {
             statusNotice = "Không thể đăng xuất Moments lúc này. Vui lòng thử lại."
-        }
-    }
-
-    private func mapMomentsAccountOutcome(
-        _ outcome: MomentsAccountOutcome,
-        fallbackDisplayName: String,
-        isSignIn: Bool
-    ) -> MomentsAuthOutcomeResult {
-        switch onEnum(of: outcome) {
-        case .connected(let connected):
-            let resolvedName = connected.account.displayName ?? fallbackDisplayName
-            statusNotice = isSignIn
-                ? "Đã đăng nhập Moments (\(resolvedName))."
-                : "Đã mở Moments cho \(resolvedName)."
-            return .connected(displayName: resolvedName)
-        case .accountNotFound(let notFound):
-            return .accountNotFound(messageVi: notFound.messageVi)
-        case .accountAlreadyExists(let exists):
-            return .accountAlreadyExists(messageVi: exists.messageVi)
-        case .ageGateUnder16(let under16):
-            return .ageGateUnder16(messageVi: under16.messageVi)
-        case .rateLimited(let limited):
-            return .rateLimited(
-                retryAfterSeconds: limited.retryAfterSeconds?.intValue,
-                messageVi: limited.messageVi
-            )
-        case .unauthorized(let unauthorized):
-            return .unauthorized(messageVi: unauthorized.messageVi)
-        case .failed(let failed):
-            return .failed(messageVi: failed.messageVi)
         }
     }
 
@@ -521,7 +419,7 @@ final class WordwayStore {
                 _ = try? await core.moments.listSentMoments()
                 switch onEnum(of: inboxOutcome) {
                 case .loaded:
-                    statusNotice = "Đã đồng bộ khoảnh khắc mới nhất."
+                    statusNotice = "Đã đồng bộ Moments mới nhất."
                 case .failed(let failed):
                     statusNotice = failed.messageVi
                 }

@@ -770,6 +770,15 @@ def _verify_ios_privacy_widget(repo_root: Path, errors: list[str]) -> None:
                 "IosMomentsAuthCrypto.swift IosMomentsReleaseGate.isValidProductionMomentsUrl "
                 "must enforce non-local https://"
             )
+        scheme_body = _extract_function_body(crypto_text, "static func reversedClientIdScheme(")
+        if scheme_body is None or any(
+            token not in scheme_body
+            for token in ('"replace-with-"', '"dev-"', '"placeholder"', '"example"')
+        ):
+            errors.append(
+                "IosMomentsAuthCrypto.swift reversedClientIdScheme must reject "
+                "replace-with-, dev-, placeholder, and example client IDs"
+            )
 
 
 def _verify_android_moments_release_gate(repo_root: Path, errors: list[str]) -> None:
@@ -912,6 +921,11 @@ def _verify_android_release_docs(repo_root: Path, errors: list[str]) -> None:
             )
         if "Xóa hồ sơ Moments" in rn_text or "Xóa tài khoản Moments" not in rn_text:
             errors.append("app-store-review-notes.md must use canonical 'Xóa tài khoản Moments'")
+        if "/auth/email-otp/request" in rn_text:
+            errors.append(
+                "app-store-review-notes.md must reference POST /api/moments/v1/auth/email-otp "
+                "(not /auth/email-otp/request)"
+            )
         for required_token in (
             "Đăng xuất Moments",
             "ASWebAuthenticationSession",

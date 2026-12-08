@@ -27,9 +27,12 @@ import com.wordway.shared.db.Moments_account
 import com.wordway.shared.db.Moments_cache
 import com.wordway.shared.db.Pending_moment_outbox
 import com.wordway.shared.db.WordwayDatabase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 internal data class MomentsInitialSnapshot(
     val account: MomentsAccountState,
@@ -65,6 +68,14 @@ internal class MomentsManager(
         ) : RefreshAttemptResult
     }
 
+    private sealed interface InFlightRefreshResult {
+        data class Completed(
+            val result: RefreshAttemptResult,
+        ) : InFlightRefreshResult
+
+        data object LeadCancelled : InFlightRefreshResult
+    }
+
     private sealed interface RefreshDispatchPlan {
         data class AlreadyRefreshed(
             val accessToken: String,
@@ -73,11 +84,11 @@ internal class MomentsManager(
         data object MissingRefreshToken : RefreshDispatchPlan
 
         data class JoinInFlight(
-            val deferred: CompletableDeferred<RefreshAttemptResult>,
+            val deferred: CompletableDeferred<InFlightRefreshResult>,
         ) : RefreshDispatchPlan
 
         data class Lead(
-            val deferred: CompletableDeferred<RefreshAttemptResult>,
+            val deferred: CompletableDeferred<InFlightRefreshResult>,
             val refreshToken: String,
         ) : RefreshDispatchPlan
     }
@@ -85,7 +96,7 @@ internal class MomentsManager(
     private var cachedDiscoverFeed: List<DiscoverMoment> = emptyList()
     private var latestDiscoverExhaustedNoticeVi: String? = null
     private val refreshMutex = Mutex()
-    private var inFlightRefresh: CompletableDeferred<RefreshAttemptResult>? = null
+    private var inFlightRefresh: CompletableDeferred<InFlightRefreshResult>? = null
 
     init {
         rehydrateLocalDemoSessionIfPresent()
@@ -328,59 +339,70 @@ internal class MomentsManager(
         net: MomentsTransport,
         failedAccessToken: String,
     ): RefreshAttemptResult {
-        val plan: RefreshDispatchPlan =
-            refreshMutex.withLock {
-                val existingInFlight = inFlightRefresh
-                if (existingInFlight != null) {
-                    RefreshDispatchPlan.JoinInFlight(existingInFlight)
-                } else {
-                    val currentTokens = secureTokenStorage.read()
-                    val currentAccess = currentTokens?.accessToken?.takeIf { it.isNotBlank() }
-                    if (currentAccess != null && currentAccess != failedAccessToken) {
-                        RefreshDispatchPlan.AlreadyRefreshed(currentAccess)
+        while (true) {
+            val plan: RefreshDispatchPlan =
+                refreshMutex.withLock {
+                    val existingInFlight = inFlightRefresh
+                    if (existingInFlight != null) {
+                        RefreshDispatchPlan.JoinInFlight(existingInFlight)
                     } else {
-                        val refreshToken = currentTokens?.refreshToken?.takeIf { it.isNotBlank() }
-                        if (refreshToken == null) {
-                            secureTokenStorage.clear()
-                            RefreshDispatchPlan.MissingRefreshToken
+                        val currentTokens = secureTokenStorage.read()
+                        val currentAccess = currentTokens?.accessToken?.takeIf { it.isNotBlank() }
+                        if (currentAccess != null && currentAccess != failedAccessToken) {
+                            RefreshDispatchPlan.AlreadyRefreshed(currentAccess)
                         } else {
-                            val created = CompletableDeferred<RefreshAttemptResult>()
-                            inFlightRefresh = created
-                            RefreshDispatchPlan.Lead(created, refreshToken)
+                            val refreshToken = currentTokens?.refreshToken?.takeIf { it.isNotBlank() }
+                            if (refreshToken == null) {
+                                secureTokenStorage.clear()
+                                RefreshDispatchPlan.MissingRefreshToken
+                            } else {
+                                val created = CompletableDeferred<InFlightRefreshResult>()
+                                inFlightRefresh = created
+                                RefreshDispatchPlan.Lead(created, refreshToken)
+                            }
                         }
                     }
                 }
-            }
 
-        return when (plan) {
-            is RefreshDispatchPlan.AlreadyRefreshed -> RefreshAttemptResult.Refreshed(plan.accessToken)
-            RefreshDispatchPlan.MissingRefreshToken -> {
-                clearLocalMomentsAccountState()
-                onSessionCleared()
-                RefreshAttemptResult.Failed(CoreError.MomentsSessionExpired)
+            when (plan) {
+                is RefreshDispatchPlan.AlreadyRefreshed -> return RefreshAttemptResult.Refreshed(plan.accessToken)
+                RefreshDispatchPlan.MissingRefreshToken -> {
+                    clearLocalMomentsAccountState()
+                    onSessionCleared()
+                    return RefreshAttemptResult.Failed(CoreError.MomentsSessionExpired)
+                }
+                is RefreshDispatchPlan.JoinInFlight -> {
+                    when (val joined = plan.deferred.await()) {
+                        is InFlightRefreshResult.Completed -> return joined.result
+                        InFlightRefreshResult.LeadCancelled -> continue
+                    }
+                }
+                is RefreshDispatchPlan.Lead -> return executeLeadRefresh(net, plan.deferred, plan.refreshToken)
             }
-            is RefreshDispatchPlan.JoinInFlight -> plan.deferred.await()
-            is RefreshDispatchPlan.Lead -> executeLeadRefresh(net, plan.deferred, plan.refreshToken)
         }
     }
 
     private suspend fun executeLeadRefresh(
         net: MomentsTransport,
-        deferred: CompletableDeferred<RefreshAttemptResult>,
+        deferred: CompletableDeferred<InFlightRefreshResult>,
         refreshToken: String,
     ): RefreshAttemptResult {
         var shouldClearLocalState = false
-        val outcome: RefreshAttemptResult =
-            try {
+        var outcome: RefreshAttemptResult? = null
+        var unexpectedFailure: Throwable? = null
+        try {
+            val resolved: RefreshAttemptResult =
                 when (val res = net.refreshSession(refreshToken)) {
                     is MomentsTransportResult.Success -> {
-                        refreshMutex.withLock {
-                            val stillMatches = secureTokenStorage.read()?.refreshToken == refreshToken
-                            if (!stillMatches) {
-                                RefreshAttemptResult.Failed(CoreError.MomentsSessionExpired)
-                            } else {
-                                persistSession(res.value, preserveExistingProvider = true)
-                                RefreshAttemptResult.Refreshed(res.value.accessToken)
+                        withContext(NonCancellable) {
+                            refreshMutex.withLock {
+                                val stillMatches = secureTokenStorage.read()?.refreshToken == refreshToken
+                                if (!stillMatches) {
+                                    RefreshAttemptResult.Failed(CoreError.MomentsSessionExpired)
+                                } else {
+                                    persistSession(res.value, preserveExistingProvider = true)
+                                    RefreshAttemptResult.Refreshed(res.value.accessToken)
+                                }
                             }
                         }
                     }
@@ -391,18 +413,22 @@ internal class MomentsManager(
                             is MomentsTransportFailure.RateLimited ->
                                 RefreshAttemptResult.Failed(mapTransportFailure(err))
                             is MomentsTransportFailure.AccountSuspended -> {
-                                refreshMutex.withLock {
-                                    if (secureTokenStorage.read()?.refreshToken == refreshToken) {
-                                        secureTokenStorage.clear()
+                                withContext(NonCancellable) {
+                                    refreshMutex.withLock {
+                                        if (secureTokenStorage.read()?.refreshToken == refreshToken) {
+                                            secureTokenStorage.clear()
+                                        }
                                     }
                                 }
                                 shouldClearLocalState = true
                                 RefreshAttemptResult.Failed(CoreError.MomentsAccountSuspended(err.message))
                             }
                             else -> {
-                                refreshMutex.withLock {
-                                    if (secureTokenStorage.read()?.refreshToken == refreshToken) {
-                                        secureTokenStorage.clear()
+                                withContext(NonCancellable) {
+                                    refreshMutex.withLock {
+                                        if (secureTokenStorage.read()?.refreshToken == refreshToken) {
+                                            secureTokenStorage.clear()
+                                        }
                                     }
                                 }
                                 shouldClearLocalState = true
@@ -411,27 +437,33 @@ internal class MomentsManager(
                         }
                     }
                 }
-            } catch (t: Throwable) {
+            outcome = resolved
+            return resolved
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            unexpectedFailure = t
+            throw t
+        } finally {
+            withContext(NonCancellable) {
+                if (shouldClearLocalState) {
+                    clearLocalMomentsAccountState()
+                    onSessionCleared()
+                }
                 refreshMutex.withLock {
                     if (inFlightRefresh === deferred) {
                         inFlightRefresh = null
                     }
                 }
-                deferred.completeExceptionally(t)
-                throw t
-            }
-
-        if (shouldClearLocalState) {
-            clearLocalMomentsAccountState()
-            onSessionCleared()
-        }
-        refreshMutex.withLock {
-            if (inFlightRefresh === deferred) {
-                inFlightRefresh = null
+                val failure = unexpectedFailure
+                val completedOutcome = outcome
+                when {
+                    failure != null -> deferred.completeExceptionally(failure)
+                    completedOutcome != null -> deferred.complete(InFlightRefreshResult.Completed(completedOutcome))
+                    else -> deferred.complete(InFlightRefreshResult.LeadCancelled)
+                }
             }
         }
-        deferred.complete(outcome)
-        return outcome
     }
 
     fun validateSignUpEligibility(

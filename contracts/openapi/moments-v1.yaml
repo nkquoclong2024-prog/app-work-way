@@ -83,6 +83,8 @@ paths:
                 $ref: "#/components/schemas/AuthSessionResponse"
         "400":
           $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
         "403":
           description: Rejected by 16+ age gate (AGE_GATE_UNDER_16, F-84, AC-07.4).
           content:

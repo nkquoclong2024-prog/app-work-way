@@ -19,6 +19,13 @@ enum class EmailOtpStep {
     VERIFY_CODE,
 }
 
+data class MomentsAuthDraft(
+    val tab: MomentsAuthTab,
+    val displayName: String = "",
+    val dateOfBirth: String = "",
+    val ageAttested16Plus: Boolean = false,
+)
+
 data class MomentsAuthNotice(
     val messageVi: String,
     val isError: Boolean = true,
@@ -64,41 +71,54 @@ sealed interface MomentsEmailOtpSubmitResult {
     ) : MomentsEmailOtpSubmitResult
 }
 
+private data class SignUpEligibilityBlocker(
+    val messageVi: String,
+    val lockedUnder16: Boolean,
+)
+
 /**
  * Pure Kotlin Android auth coordinator enforcing the pre-OAuth 16+ eligibility gate before
  * Google Credential Manager or Email OTP calls and mapping exhaustive [MomentsAccountOutcome]
  * results to Vietnamese notices and one-tap tab switch actions (ADR-0009).
  */
 object MomentsAuthCoordinator {
+    private suspend fun ensureSignUpEligibleIfNeeded(
+        core: WordwayCore,
+        draft: MomentsAuthDraft,
+    ): SignUpEligibilityBlocker? {
+        if (draft.tab != MomentsAuthTab.SIGN_UP) return null
+        return when (
+            val eligibility =
+                core.moments.validateSignUpEligibility(
+                    displayName = draft.displayName,
+                    dateOfBirth = draft.dateOfBirth,
+                    ageAttested16Plus = draft.ageAttested16Plus,
+                )
+        ) {
+            MomentsSignUpEligibilityOutcome.Eligible -> null
+            is MomentsSignUpEligibilityOutcome.LockedUnder16 ->
+                SignUpEligibilityBlocker(
+                    messageVi = eligibility.messageVi,
+                    lockedUnder16 = true,
+                )
+            is MomentsSignUpEligibilityOutcome.InvalidInput ->
+                SignUpEligibilityBlocker(
+                    messageVi = eligibility.messageVi,
+                    lockedUnder16 = false,
+                )
+        }
+    }
+
     suspend fun submitGoogle(
         core: WordwayCore,
-        tab: MomentsAuthTab,
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Boolean,
+        draft: MomentsAuthDraft,
         requestGoogleSignIn: suspend () -> AndroidGoogleSignInResult,
     ): MomentsGoogleFlowResult {
-        if (tab == MomentsAuthTab.SIGN_UP) {
-            when (
-                val eligibility =
-                    core.moments.validateSignUpEligibility(
-                        displayName = displayName,
-                        dateOfBirth = dateOfBirth,
-                        ageAttested16Plus = ageAttested16Plus,
-                    )
-            ) {
-                MomentsSignUpEligibilityOutcome.Eligible -> Unit
-                is MomentsSignUpEligibilityOutcome.LockedUnder16 ->
-                    return MomentsGoogleFlowResult.BlockedBeforeOAuth(
-                        messageVi = eligibility.messageVi,
-                        lockedUnder16 = true,
-                    )
-                is MomentsSignUpEligibilityOutcome.InvalidInput ->
-                    return MomentsGoogleFlowResult.BlockedBeforeOAuth(
-                        messageVi = eligibility.messageVi,
-                        lockedUnder16 = false,
-                    )
-            }
+        ensureSignUpEligibleIfNeeded(core, draft)?.let { blocker ->
+            return MomentsGoogleFlowResult.BlockedBeforeOAuth(
+                messageVi = blocker.messageVi,
+                lockedUnder16 = blocker.lockedUnder16,
+            )
         }
 
         return when (val googleResult = requestGoogleSignIn()) {
@@ -109,14 +129,14 @@ object MomentsAuthCoordinator {
                 MomentsGoogleFlowResult.ProviderError(googleResult.messageVi)
             is AndroidGoogleSignInResult.Success -> {
                 val outcome =
-                    when (tab) {
+                    when (draft.tab) {
                         MomentsAuthTab.SIGN_UP ->
                             core.moments.createAccount(
                                 provider = MomentAuthProvider.GOOGLE,
                                 providerToken = googleResult.idToken,
-                                displayName = displayName,
-                                dateOfBirth = dateOfBirth,
-                                ageAttested16Plus = ageAttested16Plus,
+                                displayName = draft.displayName,
+                                dateOfBirth = draft.dateOfBirth,
+                                ageAttested16Plus = draft.ageAttested16Plus,
                                 providerNonce = googleResult.rawNonce,
                             )
                         MomentsAuthTab.SIGN_IN ->
@@ -133,33 +153,14 @@ object MomentsAuthCoordinator {
 
     suspend fun requestEmailOtp(
         core: WordwayCore,
-        tab: MomentsAuthTab,
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Boolean,
+        draft: MomentsAuthDraft,
         email: String,
     ): MomentsEmailOtpRequestResult {
-        if (tab == MomentsAuthTab.SIGN_UP) {
-            when (
-                val eligibility =
-                    core.moments.validateSignUpEligibility(
-                        displayName = displayName,
-                        dateOfBirth = dateOfBirth,
-                        ageAttested16Plus = ageAttested16Plus,
-                    )
-            ) {
-                MomentsSignUpEligibilityOutcome.Eligible -> Unit
-                is MomentsSignUpEligibilityOutcome.LockedUnder16 ->
-                    return MomentsEmailOtpRequestResult.BlockedBeforeOtp(
-                        messageVi = eligibility.messageVi,
-                        lockedUnder16 = true,
-                    )
-                is MomentsSignUpEligibilityOutcome.InvalidInput ->
-                    return MomentsEmailOtpRequestResult.BlockedBeforeOtp(
-                        messageVi = eligibility.messageVi,
-                        lockedUnder16 = false,
-                    )
-            }
+        ensureSignUpEligibleIfNeeded(core, draft)?.let { blocker ->
+            return MomentsEmailOtpRequestResult.BlockedBeforeOtp(
+                messageVi = blocker.messageVi,
+                lockedUnder16 = blocker.lockedUnder16,
+            )
         }
 
         val normalizedEmail = email.trim()
@@ -177,35 +178,16 @@ object MomentsAuthCoordinator {
 
     suspend fun submitEmailOtp(
         core: WordwayCore,
-        tab: MomentsAuthTab,
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Boolean,
+        draft: MomentsAuthDraft,
         email: String,
         code: String,
         challengeId: String?,
     ): MomentsEmailOtpSubmitResult {
-        if (tab == MomentsAuthTab.SIGN_UP) {
-            when (
-                val eligibility =
-                    core.moments.validateSignUpEligibility(
-                        displayName = displayName,
-                        dateOfBirth = dateOfBirth,
-                        ageAttested16Plus = ageAttested16Plus,
-                    )
-            ) {
-                MomentsSignUpEligibilityOutcome.Eligible -> Unit
-                is MomentsSignUpEligibilityOutcome.LockedUnder16 ->
-                    return MomentsEmailOtpSubmitResult.BlockedBeforeSubmit(
-                        messageVi = eligibility.messageVi,
-                        lockedUnder16 = true,
-                    )
-                is MomentsSignUpEligibilityOutcome.InvalidInput ->
-                    return MomentsEmailOtpSubmitResult.BlockedBeforeSubmit(
-                        messageVi = eligibility.messageVi,
-                        lockedUnder16 = false,
-                    )
-            }
+        ensureSignUpEligibleIfNeeded(core, draft)?.let { blocker ->
+            return MomentsEmailOtpSubmitResult.BlockedBeforeSubmit(
+                messageVi = blocker.messageVi,
+                lockedUnder16 = blocker.lockedUnder16,
+            )
         }
 
         val normalizedEmail = email.trim()
@@ -230,14 +212,14 @@ object MomentsAuthCoordinator {
                 challengeId = challengeId?.trim()?.takeIf { it.isNotEmpty() },
             )
         val outcome =
-            when (tab) {
+            when (draft.tab) {
                 MomentsAuthTab.SIGN_UP ->
                     core.moments.createAccount(
                         provider = MomentAuthProvider.EMAIL_OTP,
                         providerToken = encodedToken,
-                        displayName = displayName,
-                        dateOfBirth = dateOfBirth,
-                        ageAttested16Plus = ageAttested16Plus,
+                        displayName = draft.displayName,
+                        dateOfBirth = draft.dateOfBirth,
+                        ageAttested16Plus = draft.ageAttested16Plus,
                     )
                 MomentsAuthTab.SIGN_IN ->
                     core.moments.signInAccount(

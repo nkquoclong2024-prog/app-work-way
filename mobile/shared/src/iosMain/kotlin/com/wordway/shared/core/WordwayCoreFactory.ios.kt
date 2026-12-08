@@ -669,9 +669,6 @@ private class BridgedIosModelPackStoragePort(
 }
 
 object WordwayIosFactory {
-    fun wrapSecureTokenStorage(bridge: IosSecureTokenStorageBridge): SecureTokenStoragePort =
-        BridgedIosSecureTokenStoragePort(bridge)
-
     fun createCore(
         databaseName: String = "wordway.db",
         engine: Engine? = null,
@@ -687,7 +684,11 @@ object WordwayIosFactory {
         secureTokenStorage: SecureTokenStoragePort = InMemorySecureTokenStorage(),
     ): WordwayCore =
         WordwayCore(
-            driver = createNativeSqlDriver(databaseName = databaseName),
+            driver =
+                createNativeSqlDriver(
+                    databaseName = databaseName,
+                    secureTokenStorage = secureTokenStorage,
+                ),
             engine = engine,
             momentsTransport = momentsTransport,
             secureTokenStorage = secureTokenStorage,

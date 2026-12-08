@@ -379,13 +379,12 @@ def test_moments_release_gate_rejects_bypasses_and_ios_spm_dependencies(tmp_path
     # Case 2: Bypassing IosMomentsReleaseGate, dropping WORDWAY_GOOGLE_IOS_CLIENT_ID, adding SPM
     ios_root = _clone_ios_release_tree(tmp_path / "ios_bypass")
     crypto_swift = ios_root / "mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift"
-    crypto_swift.write_text(
-        crypto_swift.read_text(encoding="utf-8").replace(
-            "return isValidProductionMomentsUrl(momentsBaseUrl) && isValidGoogleIosClientId(googleIosClientId)",
-            "return true",
-        ),
-        encoding="utf-8",
+    crypto_text = crypto_swift.read_text(encoding="utf-8").replace(
+        "return isValidProductionMomentsUrl(momentsBaseUrl) && isValidGoogleIosClientId(googleIosClientId)",
+        "return true",
     )
+    crypto_text = crypto_text.replace('|| lower.contains("placeholder")', "")
+    crypto_swift.write_text(crypto_text, encoding="utf-8")
     proj_yml = ios_root / "mobile/iosApp/project.yml"
     proj_text = proj_yml.read_text(encoding="utf-8").replace(
         'WORDWAY_GOOGLE_IOS_CLIENT_ID: ""',
@@ -397,6 +396,7 @@ def test_moments_release_gate_rejects_bypasses_and_ios_spm_dependencies(tmp_path
     proj_yml.write_text(proj_text, encoding="utf-8")
     ios_errors = verifier.verify_ios_store_metadata(ios_root)
     assert any("IosMomentsReleaseGate" in err for err in ios_errors), ios_errors
+    assert any("placeholder" in err for err in ios_errors), ios_errors
     assert any("WORDWAY_GOOGLE_IOS_CLIENT_ID" in err for err in ios_errors), ios_errors
     assert any("SPM" in err or "packages" in err for err in ios_errors), ios_errors
 
@@ -642,7 +642,7 @@ def test_release_docs_reject_missing_moments_native_oauth_disclosures(tmp_path: 
     root = _clone_ios_release_tree(tmp_path)
 
     (root / "docs/release/app-store-review-notes.md").write_text(
-        "WORDWAY_ENABLE_MOMENTS=false\nXóa tài khoản Moments\n",
+        "WORDWAY_ENABLE_MOMENTS=false\nXóa tài khoản Moments\nPOST /api/moments/v1/auth/email-otp/request\n",
         encoding="utf-8",
     )
     (root / "docs/release/google-play-data-safety.md").write_text(
@@ -660,6 +660,7 @@ def test_release_docs_reject_missing_moments_native_oauth_disclosures(tmp_path: 
 
     errors = verifier.verify_ios_store_metadata(root)
     assert any("app-store-review-notes.md" in err and "Đăng xuất Moments" in err for err in errors)
+    assert any("/auth/email-otp/request" in err for err in errors)
     assert any("ASWebAuthenticationSession" in err for err in errors)
     assert any("kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly" in err for err in errors)
     assert any("google-play-data-safety.md" in err and "AndroidKeyStore" in err for err in errors)

@@ -640,7 +640,7 @@ export class MomentsService {
       providerNonce !== undefined ? { providerNonce } : undefined,
     );
     if (!prepared) {
-      return fail(400, "BAD_REQUEST", "Invalid provider authentication token");
+      return fail(401, "UNAUTHORIZED", "Invalid provider authentication token");
     }
     const verified = prepared.identity;
 
@@ -658,7 +658,7 @@ export class MomentsService {
 
     const committed = await prepared.commit();
     if (!committed) {
-      return fail(400, "BAD_REQUEST", "Invalid provider authentication token");
+      return fail(401, "UNAUTHORIZED", "Invalid provider authentication token");
     }
 
     const accountId = randomUUID();
@@ -772,21 +772,17 @@ export class MomentsService {
     }
 
     const nowMs = this.nowMs();
-    const nextSessionId = randomUUID();
-    const nextAccessToken = `ww_acc_${randomBytes(24).toString("hex")}`;
-    const nextRefreshToken = `ww_ref_${randomBytes(24).toString("hex")}`;
-    const nextExpiresAtMs = nowMs + ACCESS_SESSION_TTL_MS;
-    const nextRefreshExpiresAtMs = nowMs + REFRESH_SESSION_TTL_MS;
+    const nextSession = this.createSessionTokens("", nowMs);
 
     const rotated = await this.repository.rotateSessionByRefreshToken({
       refreshTokenHash: hashSessionToken(req.refresh_token.trim()),
       nowMs,
       nextSession: {
-        sessionId: nextSessionId,
-        accessTokenHash: hashSessionToken(nextAccessToken),
-        refreshTokenHash: hashSessionToken(nextRefreshToken),
-        expiresAtMs: nextExpiresAtMs,
-        refreshExpiresAtMs: nextRefreshExpiresAtMs,
+        sessionId: nextSession.record.sessionId,
+        accessTokenHash: nextSession.record.accessTokenHash,
+        refreshTokenHash: nextSession.record.refreshTokenHash,
+        expiresAtMs: nextSession.expiresAtMs,
+        refreshExpiresAtMs: nextSession.refreshExpiresAtMs,
       },
     });
     if (rotated.status === "ACCOUNT_SUSPENDED") {
@@ -799,9 +795,9 @@ export class MomentsService {
     return {
       statusCode: 200,
       body: {
-        access_token: nextAccessToken,
-        refresh_token: nextRefreshToken,
-        expires_at_utc: new Date(nextExpiresAtMs).toISOString(),
+        access_token: nextSession.accessToken,
+        refresh_token: nextSession.refreshToken,
+        expires_at_utc: new Date(nextSession.expiresAtMs).toISOString(),
         account: this.toAccountSummary(rotated.account, rotated.circleCount),
       },
     };

@@ -128,7 +128,7 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
     const serviceA = buildService();
     const baseUrlA = await mountServer(serviceA);
 
-    // Synthetic dev token is rejected in production mode
+    // Synthetic dev token is rejected in production mode with 401 UNAUTHORIZED
     const rejectedDevRes = await fetch(`${baseUrlA}/accounts`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -140,7 +140,8 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
         age_attested_16_plus: true,
       }),
     });
-    expect(rejectedDevRes.status).toBe(400);
+    expect(rejectedDevRes.status).toBe(401);
+    expect(await rejectedDevRes.json()).toMatchObject({ code: "UNAUTHORIZED" });
 
     // 1. Lan registers via real Email OTP HTTP flow
     const otpReqRes = await fetch(`${baseUrlA}/auth/email-otp`, {
