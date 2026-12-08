@@ -13,7 +13,7 @@ language certifications. Wordway is an independent product and is not
 endorsed by or affiliated with Google LLC.
 
 ============================================================================
-1. OPEN-WEIGHT AI MODELS (APACHE LICENSE 2.0)
+1. OPEN-WEIGHT AI & OPTIONAL DOWNLOADABLE SPEECH MODELS
 ============================================================================
 
 Gemma 4 E2B IT & Gemma 4 E4B IT (LiteRT-LM format)
@@ -26,8 +26,30 @@ Licensed under the Apache License, Version 2.0 (the "License"); you may not
 use this file except in compliance with the License. You may obtain a copy
 of the License at http://www.apache.org/licenses/LICENSE-2.0.
 
+Optional downloadable ONNX offline speech packs (not bundled inside the IPA;
+downloaded on demand by the learner with instant fallback to Apple OS speech):
+
+- Supertone/supertonic-3 (Multilingual ONNX TTS — Unicode text frontend)
+  Copyright (c) Supertone Inc.
+  License: BigScience Open RAIL-M License
+  Source: https://huggingface.co/Supertone/supertonic-3
+
+- VieNeu-TTS v3-Nano (Vietnamese–English ONNX TTS — sea-g2p frontend)
+  Copyright (c) VieNeu-TTS contributors
+  License: Apache License, Version 2.0
+
+- sherpa-onnx-zipformer-vi-30M-int8 (Vietnamese ONNX ASR)
+  Copyright (c) Xiaomi Corporation / Next-gen Kaldi (sherpa-onnx) contributors
+  License: Apache License, Version 2.0
+  Source: https://github.com/k2-fsa/sherpa-onnx
+
+- Whisper-base INT8 (Multilingual ONNX ASR)
+  Copyright (c) OpenAI and ONNX export contributors
+  License: MIT License
+  Source: https://github.com/openai/whisper
+
 ============================================================================
-2. OPEN-SOURCE iOS & SHARED CORE LIBRARIES (APACHE LICENSE 2.0)
+2. OPEN-SOURCE iOS & SHARED CORE LIBRARIES
 ============================================================================
 
 The following components are licensed under the Apache License, Version 2.0:
@@ -41,23 +63,31 @@ The following components are licensed under the Apache License, Version 2.0:
 - SKIE (co.touchlab.skie)
   Copyright (c) Touchlab, Inc.
 
+Optional local native runtime (MIT License, linked only as an optional local
+XCFramework when enabled in native Xcode builds; zero Swift Package Manager
+dependencies):
+
+- ONNX Runtime
+  Copyright (c) Microsoft Corporation
+  License: MIT License
+  Source: https://github.com/microsoft/onnxruntime
+
 ============================================================================
-3. APPLE PLATFORM FRAMEWORKS & SERVER ISOLATION
+3. APPLE PLATFORM FRAMEWORKS & ZERO-SPM ISOLATION
 ============================================================================
 
 On-device vision, foreground object masking, camera, speech recognition,
-text-to-speech, device attestation, native Moments authentication (Sign in with
-Apple & OAuth 2.0 PKCE browser session), cryptographic hashing, hardware-backed
-Keychain token storage, and widgets on iOS use Apple first-party frameworks
-(SwiftUI, Vision, CoreImage, AVFoundation, Speech, DeviceCheck / App Attest,
+text-to-speech, ZIP archive decompression, device attestation, native Moments
+authentication (Sign in with Apple & OAuth 2.0 PKCE browser session),
+cryptographic hashing, hardware-backed Keychain token storage, and widgets on
+iOS use Apple first-party frameworks (SwiftUI, Vision, CoreImage,
+AVFoundation, Speech, Compression, DeviceCheck / App Attest,
 AuthenticationServices, CryptoKit, Security, WidgetKit) with zero third-party
 Swift Package Manager dependencies.
 
-NOTE ON SERVER-SIDE COMPONENTS:
-Server-side Cloud and Inference workers run separately from the mobile
-application. Any GPLv3 components (such as espeak-ng for optional server
-phonemization) are strictly isolated to server containers and are NEVER
-linked or bundled into the Wordway iOS IPA.
+All on-device iOS speech pipelines use Unicode or permissive text frontends
+and contain zero copyleft native speech dependencies inside the Wordway iOS
+application bundle.
 
 ============================================================================
 4. TYPEFACES (SIL OPEN FONT LICENSE 1.1)
@@ -77,13 +107,29 @@ This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is available with a FAQ at: https://openfontlicense.org
 
 ============================================================================
-5. APACHE LICENSE, VERSION 2.0 SUMMARY
+5. LICENSE SUMMARIES (APACHE 2.0, MIT, BIGSCIENCE OPEN RAIL-M)
 ============================================================================
 
+Apache License, Version 2.0:
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
 WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
 License for the specific language governing permissions and limitations
 under the License.
-
 Full text: https://www.apache.org/licenses/LICENSE-2.0.txt
+
+MIT License:
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, subject to the standard MIT copyright and permission
+notice conditions. The Software is provided "AS IS", without warranty of any
+kind.
+
+BigScience Open RAIL-M License:
+Permits commercial and non-commercial use, distribution, and integration of
+the Supertone/supertonic-3 speech model weights subject to the use-based
+restrictions specified in the BigScience Open RAIL-M License (including
+prohibiting deceptive impersonation or unlawful voice misuse). Wordway exposes
+preset educational voices only.
