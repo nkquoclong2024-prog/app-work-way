@@ -22,16 +22,42 @@ enum WordwayFonts {
     static let labelNav: Font = .custom("BeVietnamPro-SemiBold", size: 11, relativeTo: .caption2)
 }
 
+@MainActor
 enum WordwayHaptics {
-    static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .medium) {
+    static var isEnabled: Bool = true
+
+    static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .medium, enabled: Bool = WordwayHaptics.isEnabled) {
+        guard enabled else { return }
         #if canImport(UIKit)
         UIImpactFeedbackGenerator(style: style).impactOccurred()
         #endif
     }
 
-    static func selection() {
+    static func selection(enabled: Bool = WordwayHaptics.isEnabled) {
+        guard enabled else { return }
         #if canImport(UIKit)
         UISelectionFeedbackGenerator().selectionChanged()
+        #endif
+    }
+
+    static func success(enabled: Bool = WordwayHaptics.isEnabled) {
+        guard enabled else { return }
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        #endif
+    }
+
+    static func warning(enabled: Bool = WordwayHaptics.isEnabled) {
+        guard enabled else { return }
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        #endif
+    }
+
+    static func error(enabled: Bool = WordwayHaptics.isEnabled) {
+        guard enabled else { return }
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
         #endif
     }
 }

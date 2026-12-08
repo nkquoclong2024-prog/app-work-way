@@ -47,6 +47,11 @@ targets:
         buildPhase: resources
         includes:
           - "*.png"
+      - path: WordwayApp/Resources/Sounds
+        type: group
+        buildPhase: resources
+        includes:
+          - "*.wav"
       - path: WordwayApp/Assets.xcassets
         buildPhase: resources
       - path: WordwayApp/PrivacyInfo.xcprivacy

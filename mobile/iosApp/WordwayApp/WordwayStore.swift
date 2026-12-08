@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Observation
 import SwiftUI
@@ -23,10 +24,12 @@ final class WordwayStore {
     private let connectivityAdapter = IosConnectivityAdapter()
     private let modelPackTransferAdapter: IosModelPackTransferAdapter
     private let modelPackStorageAdapter: IosModelPackStorageAdapter
+    private let soundEffectsAdapter: IosSoundEffectsBridgeAdapter
+    private let speechRecognizerBridgeAdapter: IosSpeechRecognizerBridgeAdapter
     let tts = IosTextToSpeechAdapter()
     let cameraController = IosCameraController()
     let audioRecorder = IosAudioRecorderAdapter()
-    let speechRecognizer = IosSpeechRecognizerAdapter()
+    let speechRecognizer: IosSpeechRecognizerAdapter
     private let deviceProbe: IosDeviceCapabilityProbe
 
     @ObservationIgnored private var learnerStateTask: Task<Void, Never>?
@@ -71,6 +74,9 @@ final class WordwayStore {
         let storageAdapter = IosModelPackStorageAdapter()
         let runtimeAdapter = IosNativeLiteRtRuntimeAdapter()
         let imageResizerAdapter = IosImageResizerAdapter()
+        let speechAdapter = IosSpeechRecognizerAdapter()
+        let soundBridge = IosSoundEffectsBridgeAdapter()
+        let speechBridge = IosSpeechRecognizerBridgeAdapter(adapter: speechAdapter)
         weak var inferencePortRef: LiteRtOnDeviceInferencePort? = nil
         #if DEBUG
         let allowDemoMomentsFallback = true
@@ -107,7 +113,9 @@ final class WordwayStore {
             onCancelAskStream: { askId in
                 transport.cancelAskStream(askId: askId)
             },
-            secureTokenStorageBridge: tokenStorageBridge
+            secureTokenStorageBridge: tokenStorageBridge,
+            soundEffectsBridge: soundBridge,
+            speechRecognizerBridge: speechBridge
         )
         let core = handle.core
         let inferencePort = handle.inferencePort
@@ -123,6 +131,9 @@ final class WordwayStore {
         self.inferencePort = inferencePort
         self.modelPackTransferAdapter = transferAdapter
         self.modelPackStorageAdapter = storageAdapter
+        self.soundEffectsAdapter = soundBridge
+        self.speechRecognizerBridgeAdapter = speechBridge
+        self.speechRecognizer = speechAdapter
         self.deviceProbe = probe
         self.core = core
 
@@ -132,7 +143,7 @@ final class WordwayStore {
         self.modelPacksState = core.modelPacks.state.value
         self.momentsState = core.moments.state.value
 
-        if core.learner.state.value.activeTrack == nil {
+        if core.learner.state.value.learner.onboardingCompleted && core.learner.state.value.activeTrack == nil {
             _ = core.learner.createTrack(
                 targetLanguage: TargetLanguageCode.en,
                 level: Level.a2,
@@ -154,6 +165,7 @@ final class WordwayStore {
         self.cardsState = core.cards.state.value
         self.modelPacksState = core.modelPacks.state.value
         self.momentsState = core.moments.state.value
+        self.syncPlatformPreferences(from: core.learner.state.value.learner)
         self.syncWidgetCache(core.moments.state.value.latestWidgetMoment)
 
         startupReconcileTask = Task.detached(priority: .utility) {
@@ -169,6 +181,7 @@ final class WordwayStore {
             for await nextState in core.learner.state {
                 guard let self else { break }
                 self.learnerState = nextState
+                self.syncPlatformPreferences(from: nextState.learner)
             }
         }
         askStateTask = Task { [weak self] in
@@ -201,6 +214,7 @@ final class WordwayStore {
     deinit {
         startupReconcileTask?.cancel()
         httpTransport.cancelAllAskStreams()
+        soundEffectsAdapter.stopAll()
         tts.stop()
         cameraController.stopSessionImmediate()
         let cam = cameraController
@@ -220,6 +234,12 @@ final class WordwayStore {
         core.close()
     }
 
+    private func syncPlatformPreferences(from learner: Learner) {
+        WordwayHaptics.isEnabled = learner.hapticsEnabled
+        tts.speechRate = AVSpeechUtteranceDefaultSpeechRate * learner.ttsSpeechRate
+        tts.autoPlay = learner.ttsAutoPlay
+    }
+
     func dismissError() {
         lastErrorMessage = nil
     }
@@ -228,6 +248,116 @@ final class WordwayStore {
         Task {
             _ = try? await core.ask.drainQueuedAsks()
         }
+    }
+
+    @discardableResult
+    func completeOnboarding(
+        targetLanguage: TargetLanguageCode,
+        level: Level,
+        persona: Persona,
+        dailyGoalMinutes: Int = 10
+    ) -> Bool {
+        let outcome = core.learner.completeOnboarding(
+            targetLanguage: targetLanguage,
+            level: level,
+            persona: persona,
+            dailyGoalMinutes: Int32(dailyGoalMinutes)
+        )
+        switch onEnum(of: outcome) {
+        case .completed:
+            return true
+        case .failed(let failed):
+            lastErrorMessage = failed.messageVi
+            return false
+        }
+    }
+
+    func updateTrackLevel(_ level: Level) {
+        guard let activeTrack = learnerState.activeTrack else { return }
+        switch onEnum(of: core.learner.updateTrackLevel(trackId: activeTrack.id, level: level)) {
+        case .succeeded:
+            break
+        case .failed(let failed):
+            lastErrorMessage = failed.messageVi
+        }
+    }
+
+    func setDailyGoalMinutes(_ minutes: Int) {
+        switch onEnum(of: core.learner.setDailyGoalMinutes(minutes: Int32(minutes))) {
+        case .succeeded:
+            break
+        case .failed(let failed):
+            lastErrorMessage = failed.messageVi
+        }
+    }
+
+    func setAudioPreferences(
+        soundEffectsEnabled: Bool,
+        backgroundMusicEnabled: Bool,
+        hapticsEnabled: Bool
+    ) {
+        let updated = core.learner.setAudioPreferences(
+            soundEffectsEnabled: soundEffectsEnabled,
+            backgroundMusicEnabled: backgroundMusicEnabled,
+            hapticsEnabled: hapticsEnabled
+        )
+        syncPlatformPreferences(from: updated)
+    }
+
+    func setTtsPreferences(speechRate: Float, autoPlay: Bool) {
+        let updated = core.learner.setTtsPreferences(
+            speechRate: speechRate,
+            autoPlay: autoPlay
+        )
+        syncPlatformPreferences(from: updated)
+    }
+
+    func setHandsFree(_ enabled: Bool) {
+        _ = core.learner.setHandsFree(enabled: enabled)
+    }
+
+    func withdrawCloudConsent() {
+        Task {
+            do {
+                _ = try await core.learner.withdrawCloudConsent(
+                    policyVersion: WordwayCore.companion.DEFAULT_CONSENT_POLICY_VERSION
+                )
+                statusNotice = "Đã tắt AI đám mây và chuyển sang xử lý ngoại tuyến trên máy."
+            } catch {
+                lastErrorMessage = "Không thể rút lại đồng ý AI đám mây lúc này. Vui lòng thử lại."
+            }
+        }
+    }
+
+    func playSoundEffect(_ cue: SoundCue) {
+        core.playSoundEffect(cue: cue)
+    }
+
+    func playCorrectStreakSound(consecutiveCorrect: Int) {
+        core.playCorrectStreakSound(consecutiveCorrect: Int32(consecutiveCorrect))
+    }
+
+    func setBackgroundMusicActive(_ active: Bool) {
+        core.setBackgroundMusicActive(active: active)
+    }
+
+    func setMicrophoneDucking(_ active: Bool) {
+        core.setMicrophoneDucking(active: active)
+    }
+
+    func setAskInputStyle(_ style: AskInputStyle) {
+        core.ask.setInputStyle(style: style)
+    }
+
+    func clearAttachedPhoto() {
+        selectedPhotoUri = nil
+        core.ask.clearAttachedPhoto()
+    }
+
+    func speakTerm(_ term: String, slow: Bool = false) {
+        let iso = learnerState.activeTrack?.targetLanguage.isoCode ?? "en"
+        let lang = LanguageCode.companion.fromIsoCode(isoCode: iso)
+        core.ask.speakText(text: term, language: lang, slow: slow)
     }
 
     func setPersona(_ persona: Persona) {
