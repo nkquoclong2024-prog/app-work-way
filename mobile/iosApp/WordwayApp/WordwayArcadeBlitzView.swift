@@ -60,6 +60,7 @@ struct ArcadeBlitzHeroCard: View {
 /// Immersive 60-second Arcade Blitz gameplay view matching Android `ArcadeBlitzPlayStage`.
 /// Delegates all scoring, streak multiplier, and countdown formatting rules to KMP `WordwayCore`.
 struct ArcadeBlitzPlayView: View {
+    var store: WordwayStore
     let initialRound: MinigameRound
     let initialBestScore: Int
     var onLoadNextBatch: () -> MinigameRound
@@ -94,6 +95,7 @@ struct ArcadeBlitzPlayView: View {
     }
 
     init(
+        store: WordwayStore,
         initialRound: MinigameRound,
         initialBestScore: Int,
         onLoadNextBatch: @escaping () -> MinigameRound,
@@ -104,6 +106,7 @@ struct ArcadeBlitzPlayView: View {
         onCelebration: @escaping () -> Void,
         onRequestExit: @escaping (Bool) -> Void
     ) {
+        self.store = store
         self.initialRound = initialRound
         self.initialBestScore = initialBestScore
         self.onLoadNextBatch = onLoadNextBatch
@@ -146,6 +149,7 @@ struct ArcadeBlitzPlayView: View {
         isLocked = false
         hasRecordedFinal = false
         sessionNonce += 1
+        store.setBackgroundMusicActive(!isMuted)
     }
 
     private func handleChoiceTap(_ q: MinigameQuestion, choiceId: String) {
@@ -158,11 +162,19 @@ struct ArcadeBlitzPlayView: View {
         let step = onStepArcade(blitzState, q.targetCardId, isCorrect)
         blitzState = step.state
 
+        let hapticsEnabled = store.learnerState.learner.hapticsEnabled
         if step.correct {
             onCelebration()
             if !isMuted {
+                store.playCorrectStreakSound(consecutiveCorrect: Int(step.state.streak))
                 onSpeakTerm(q.targetTerm)
             }
+            WordwayHaptics.success(enabled: hapticsEnabled)
+        } else {
+            if !isMuted {
+                store.playSoundEffect(.wrongSoft)
+            }
+            WordwayHaptics.error(enabled: hapticsEnabled)
         }
 
         if isFinished {
@@ -252,6 +264,7 @@ struct ArcadeBlitzPlayView: View {
                     accessibilityLabelText: isMuted ? "Bật âm thanh" : "Tắt âm thanh"
                 ) {
                     isMuted.toggle()
+                    store.setBackgroundMusicActive(!isMuted && !isFinished)
                 }
             }
 
@@ -264,49 +277,37 @@ struct ArcadeBlitzPlayView: View {
             }
 
             if isFinished {
+                let elapsed = max(1, Int(ArcadeBlitzState.companion.DEFAULT_DURATION_SECONDS) - remainingSeconds)
+                let summary = LearningSessionSummary.companion.fromMinigame(
+                    gameTitleVi: "Phản xạ 60s",
+                    totalQuestions: max(1, blitzState.totalAnswered),
+                    correctCount: blitzState.correctCount,
+                    elapsedSeconds: Int32(elapsed),
+                    streakDays: Int32(store.learnerState.streakCount)
+                )
                 let beatRecord = score > initialBestScore && score > 0
-                WordwayCard(
-                    cornerRadius: 28,
-                    padding: 22,
-                    background: WordwayColors.heroPeachBg,
-                    borderColor: WordwayColors.borderTonal,
-                    showBottomLip: true,
-                    lipColor: WordwayColors.blobPeach
-                ) {
-                    VStack(spacing: 12) {
-                        WordwayMascotView(
-                            pose: score > 0 ? .celebrate : .waveBye,
-                            height: 136,
-                            animated: true,
-                            showShadow: true,
-                            showSparkles: false
+                VStack(spacing: 10) {
+                    if beatRecord {
+                        WordwayPillTag(
+                            text: "Kỷ lục mới: \(score) điểm!",
+                            icon: .star,
+                            background: WordwayColors.sunGoldSoft,
+                            foreground: WordwayColors.inkWarmBrown,
+                            borderColor: WordwayColors.sunGold
                         )
-                        if beatRecord {
-                            WordwayPillTag(
-                                text: "Kỷ lục mới!",
-                                icon: .star,
-                                background: WordwayColors.sunGoldSoft,
-                                foreground: WordwayColors.inkWarmBrown,
-                                borderColor: WordwayColors.sunGold
-                            )
-                        }
-                        Text(hearts == 0 ? "Hết 3 tim rồi!" : "Hết giờ 60 giây!")
-                            .font(WordwayFonts.headlineSmall)
-                            .multilineTextAlignment(.center)
-                        Text("Bạn đạt \(score) điểm · \(uniqueCorrectCount) từ chính xác · Chuỗi dài nhất \(maxStreak).")
-                            .font(WordwayFonts.bodyMedium)
-                            .monospacedDigit()
-                            .foregroundColor(WordwayColors.inkSecondary)
-                            .multilineTextAlignment(.center)
-                        WordwayPrimaryButton(text: "Chơi lại 60s", icon: .refresh, tone: .burntOrange) {
-                            restartArcade()
-                        }
-                        WordwaySecondaryButton(text: "Về danh sách trò chơi", compact: true) {
+                    }
+                    WordwayCompletionCelebrationView(
+                        store: store,
+                        summary: summary,
+                        primaryButtonTitle: "Tiếp tục",
+                        secondaryButtonTitle: "Chơi lại 60s",
+                        onSecondaryAction: { restartArcade() },
+                        onContinue: {
                             advanceTask?.cancel()
                             onRequestExit(true)
                         }
-                    }
-                    .frame(maxWidth: .infinity)
+                    )
+                    .frame(minHeight: 520)
                 }
             } else if let q = currentQuestion {
                 // 3. Object Spotlight Card

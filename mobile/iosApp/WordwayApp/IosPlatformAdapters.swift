@@ -2165,6 +2165,13 @@ struct IosSpeechDictationResult {
     let shouldFallbackToAudioCapture: Bool
 }
 
+enum IosSpeechAuthorizationState: Equatable {
+    case authorized
+    case notDetermined
+    case denied
+    case unavailable
+}
+
 /// Native iOS on-device `SFSpeechRecognizer` dictation bridge (ADR-0007).
 /// Emits live partial transcripts and ~1.5s silence auto-stop, and signals automatic
 /// fallback to `IosAudioRecorderAdapter` + Gemma 4 multimodal audio when offline ASR is unavailable.
@@ -2175,6 +2182,7 @@ final class IosSpeechRecognizerAdapter: NSObject {
     var partialTranscript: String = ""
     var normalizedRmsLevel: Float = 0
     var isOnDeviceAvailable: Bool = false
+    var authorizationState: IosSpeechAuthorizationState = .unavailable
 
     #if canImport(Speech) && os(iOS)
     @ObservationIgnored private let audioEngine = AVAudioEngine()
@@ -2183,6 +2191,8 @@ final class IosSpeechRecognizerAdapter: NSObject {
     #endif
     @ObservationIgnored private var silenceTimer: Timer?
     @ObservationIgnored private var activeCallback: ((IosSpeechDictationResult) -> Void)?
+    @ObservationIgnored private var activePartialCallback: ((String) -> Void)?
+    @ObservationIgnored private var activeRmsCallback: ((Float) -> Void)?
     @ObservationIgnored private var completedSession: Bool = false
 
     override init() {
@@ -2203,10 +2213,40 @@ final class IosSpeechRecognizerAdapter: NSObject {
 
     func refreshAvailability(localeIdentifier: String = "vi-VN") {
         isOnDeviceAvailable = supportsOnDeviceRecognition(localeIdentifier: localeIdentifier)
+        #if canImport(Speech) && os(iOS) && !targetEnvironment(simulator)
+        switch SFSpeechRecognizer.authorizationStatus() {
+        case .authorized:
+            authorizationState = .authorized
+        case .notDetermined:
+            authorizationState = .notDetermined
+        case .denied, .restricted:
+            authorizationState = .denied
+        @unknown default:
+            authorizationState = .unavailable
+        }
+        #else
+        authorizationState = .unavailable
+        #endif
+    }
+
+    func requestAuthorization(completion: @escaping (Bool) -> Void = { _ in }) {
+        #if canImport(Speech) && os(iOS) && !targetEnvironment(simulator)
+        SFSpeechRecognizer.requestAuthorization { [weak self] status in
+            Task { @MainActor [weak self] in
+                self?.refreshAvailability()
+                completion(status == .authorized)
+            }
+        }
+        #else
+        authorizationState = .unavailable
+        completion(false)
+        #endif
     }
 
     func startListening(
         localeIdentifier: String = "vi-VN",
+        onPartial: ((String) -> Void)? = nil,
+        onRmsChanged: ((Float) -> Void)? = nil,
         onResult: @escaping (IosSpeechDictationResult) -> Void
     ) -> Bool {
         #if canImport(Speech) && os(iOS) && !targetEnvironment(simulator)
@@ -2218,6 +2258,8 @@ final class IosSpeechRecognizerAdapter: NSObject {
         stopInternal()
         completedSession = false
         activeCallback = onResult
+        activePartialCallback = onPartial
+        activeRmsCallback = onRmsChanged
         partialTranscript = ""
         normalizedRmsLevel = 0
 
@@ -2239,7 +2281,9 @@ final class IosSpeechRecognizerAdapter: NSObject {
                 request.append(buffer)
                 let level = Self.computeBufferLevel(buffer)
                 Task { @MainActor [weak self] in
-                    self?.normalizedRmsLevel = level
+                    guard let self else { return }
+                    self.normalizedRmsLevel = level
+                    self.activeRmsCallback?(level)
                 }
             }
             audioEngine.prepare()
@@ -2253,6 +2297,7 @@ final class IosSpeechRecognizerAdapter: NSObject {
                         let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !text.isEmpty {
                             self.partialTranscript = text
+                            self.activePartialCallback?(text)
                             self.resetSilenceTimer(usedOnDevice: recognizer.supportsOnDeviceRecognition)
                         }
                         if result.isFinal {
@@ -2300,6 +2345,8 @@ final class IosSpeechRecognizerAdapter: NSObject {
     func cancel() {
         completedSession = true
         activeCallback = nil
+        activePartialCallback = nil
+        activeRmsCallback = nil
         stopInternal()
     }
 
@@ -2325,6 +2372,8 @@ final class IosSpeechRecognizerAdapter: NSObject {
         completedSession = true
         let callback = activeCallback
         activeCallback = nil
+        activePartialCallback = nil
+        activeRmsCallback = nil
         stopInternal()
         callback?(result)
     }
@@ -2332,6 +2381,8 @@ final class IosSpeechRecognizerAdapter: NSObject {
     private func stopInternal() {
         silenceTimer?.invalidate()
         silenceTimer = nil
+        activePartialCallback = nil
+        activeRmsCallback = nil
         #if canImport(Speech) && os(iOS)
         if audioEngine.isRunning {
             audioEngine.stop()

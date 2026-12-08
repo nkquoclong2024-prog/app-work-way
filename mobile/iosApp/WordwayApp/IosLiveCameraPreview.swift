@@ -71,23 +71,29 @@ final class IosCameraController: NSObject {
         #endif
     }
 
-    func requestPermission() {
+    func requestPermission(completion: @escaping (Bool) -> Void = { _ in }) {
         #if targetEnvironment(simulator)
         availability = .unavailable
+        completion(false)
         #else
         guard Self.preferredCameraDevice() != nil else {
             availability = .unavailable
+            completion(false)
             return
         }
         AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self else {
+                    completion(granted)
+                    return
+                }
                 if granted {
                     self.availability = .liveReady
                     self.configureAndStartIfNeeded()
                 } else {
                     self.availability = .permissionDenied
                 }
+                completion(granted)
             }
         }
         #endif
