@@ -1,9 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { createSign, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import net from "node:net";
-import os from "node:os";
-import path from "node:path";
 import tls from "node:tls";
 import { describe, expect, it } from "vitest";
 import { OidcJwksStaffAuthVerifier } from "@wordway/server-auth";
@@ -19,8 +15,9 @@ import {
   ResendEmailOtpSender,
   SmtpEmailOtpSender,
   createDefaultProviderTokenVerifier,
-  type SmtpMailMessage,
 } from "../src/index.js";
+import type { SmtpMailMessage } from "../src/index.js";
+import { generateSelfSignedTestCert } from "./helpers/self-signed-cert.js";
 
 function base64UrlEncode(input: Buffer | string): string {
   return Buffer.from(input).toString("base64url");
@@ -117,6 +114,66 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
     const thirdCode = /\b(\d{6})\b/.exec(thirdText)?.[1] ?? "";
     nowMs += 10 * 60 * 1000 + 1;
     expect(await otpProvider.verifyToken(`minh@wordway.app:${thirdCode}`)).toBeNull();
+  });
+
+  it("EmailOtpProvider consumes OTP atomically on concurrent replay and rejects missing/weak pepper in production", async () => {
+    const nowMs = Date.parse("2026-12-05T10:00:00Z");
+    const repo = new InMemoryMomentsRepository();
+    const issuedCodes: string[] = [];
+    const resendSignals: Array<AbortSignal | null | undefined> = [];
+
+    const resendSender = new ResendEmailOtpSender({
+      apiKey: "re_live_secret_key_12345",
+      fromAddress: "no-reply@wordway.app",
+      fetchFn: async (_input, init) => {
+        resendSignals.push(init?.signal);
+        const body = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+        const code = /\b(\d{6})\b/.exec(body.text ?? "")?.[1];
+        if (code) issuedCodes.push(code);
+        return new Response(JSON.stringify({ id: "email_ok" }), { status: 200 });
+      },
+    });
+
+    // Production EmailOtpProvider fails closed when pepper is omitted or too short
+    expect(
+      () =>
+        new EmailOtpProvider({
+          sender: resendSender,
+          store: repo,
+          nodeEnv: "production",
+        }),
+    ).toThrow(/WORDWAY_EMAIL_OTP_PEPPER|pepper/i);
+    expect(
+      () =>
+        new EmailOtpProvider({
+          sender: resendSender,
+          store: repo,
+          pepper: "short-pepper",
+          wordwayEnv: "production",
+        }),
+    ).toThrow(/WORDWAY_EMAIL_OTP_PEPPER|pepper/i);
+
+    const otpProvider = new EmailOtpProvider({
+      sender: resendSender,
+      store: repo,
+      clock: () => new Date(nowMs),
+      pepper: "prod-strong-otp-pepper-0123456789",
+      nodeEnv: "production",
+    });
+
+    await otpProvider.requestOtp("race@wordway.app");
+    expect(resendSignals[0]).toBeInstanceOf(AbortSignal);
+    const code = issuedCodes[0] ?? "";
+    expect(code).toHaveLength(6);
+
+    // Concurrent replay: two simultaneous verifyToken calls yield strictly one winner
+    const [first, second] = await Promise.all([
+      otpProvider.verifyToken(`race@wordway.app:${code}`),
+      otpProvider.verifyToken(`race@wordway.app:${code}`),
+    ]);
+    const winners = [first, second].filter((item) => item !== null);
+    expect(winners).toHaveLength(1);
+    expect(winners[0]).toEqual({ provider: "EMAIL_OTP", subject: "email:race@wordway.app" });
   });
 
   it("SmtpEmailOtpSender delivers OTP messages through injectable SMTP transport", async () => {
@@ -257,6 +314,65 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
       subject: "google:200000000001",
     });
     expect(fetchCalls).toBe(2);
+  });
+
+  it("Rs256JwksVerifier enforces AbortSignal timeout and 30s forced-refresh cooldown on repeated unknown kids", async () => {
+    let nowMs = Date.parse("2026-12-05T10:00:00Z");
+    const key1 = createRsaSigner("google-cool-1");
+    const unknown1 = createRsaSigner("unknown-kid-a");
+    const unknown2 = createRsaSigner("unknown-kid-b");
+    let fetchCalls = 0;
+    const seenSignals: Array<AbortSignal | null | undefined> = [];
+
+    const verifier = new GoogleIdTokenVerifier({
+      clientIds: ["wordway-client"],
+      clock: () => new Date(nowMs),
+      fetchFn: async (_url, init) => {
+        fetchCalls += 1;
+        seenSignals.push(init?.signal);
+        return new Response(JSON.stringify({ keys: [key1.jwk] }), { status: 200 });
+      },
+    });
+
+    const nowSec = Math.floor(nowMs / 1000);
+    const validJwt = key1.signJwt({
+      iss: "https://accounts.google.com",
+      aud: "wordway-client",
+      sub: "user-1",
+      email_verified: true,
+      exp: nowSec + 600,
+    });
+    expect(await verifier.verifyIdToken(validJwt)).not.toBeNull();
+    expect(fetchCalls).toBe(1);
+    expect(seenSignals[0]).toBeInstanceOf(AbortSignal);
+
+    // First unknown kid triggers one forced refresh
+    const bad1 = unknown1.signJwt({
+      iss: "https://accounts.google.com",
+      aud: "wordway-client",
+      sub: "user-2",
+      email_verified: true,
+      exp: nowSec + 600,
+    });
+    expect(await verifier.verifyIdToken(bad1)).toBeNull();
+    expect(fetchCalls).toBe(2);
+
+    // Repeated unknown kids within 30s cooldown MUST NOT hit JWKS again
+    nowMs += 10_000;
+    const bad2 = unknown2.signJwt({
+      iss: "https://accounts.google.com",
+      aud: "wordway-client",
+      sub: "user-3",
+      email_verified: true,
+      exp: nowSec + 600,
+    });
+    expect(await verifier.verifyIdToken(bad2)).toBeNull();
+    expect(fetchCalls).toBe(2);
+
+    // After 30s cooldown elapses, a forced refresh is permitted again
+    nowMs += 25_000;
+    expect(await verifier.verifyIdToken(bad2)).toBeNull();
+    expect(fetchCalls).toBe(3);
   });
 
   it("AppleIdTokenVerifier verifies RS256 ID tokens against Apple JWKS and enforces aud=bundleId, iss=https://appleid.apple.com, and exp", async () => {
@@ -507,24 +623,26 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
       await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
     }
 
-    // buildMomentsServiceFromEnv wires OidcJwksStaffAuthVerifier cleanly
-    const envService = buildMomentsServiceFromEnv({
-      WORDWAY_OIDC_ISSUER: issuer,
-      WORDWAY_OIDC_AUDIENCE: audience,
-      WORDWAY_OIDC_JWKS_JSON: JSON.stringify({ keys: [rsa.jwk, ecJwk] }),
-      WORDWAY_OIDC_MODERATOR_ROLES: "trust-safety",
-    });
+    // buildMomentsServiceFromEnv wires OidcJwksStaffAuthVerifier cleanly with injected clock
+    const envService = buildMomentsServiceFromEnv(
+      {
+        WORDWAY_OIDC_ISSUER: issuer,
+        WORDWAY_OIDC_AUDIENCE: audience,
+        WORDWAY_OIDC_JWKS_JSON: JSON.stringify({ keys: [rsa.jwk, ecJwk] }),
+        WORDWAY_OIDC_MODERATOR_ROLES: "trust-safety",
+      },
+      { clock: () => now },
+    );
     const envHttp = createMomentsHttpServer(envService);
     await new Promise<void>((resolve) => envHttp.listen(0, "127.0.0.1", resolve));
     const envAddr = envHttp.address() as net.AddressInfo;
     try {
-      const envNowSec = Math.floor(Date.now() / 1000);
       const freshJwt = rsa.signJwt({
         iss: issuer,
         aud: audience,
         sub: "env-mod@wordway.app",
         groups: ["trust-safety"],
-        exp: envNowSec + 300,
+        exp: nowSec + 300,
       });
       const res = await fetch(
         `http://127.0.0.1:${envAddr.port}/api/moments/v1/admin/moderation-cases?status=OPEN`,
@@ -537,30 +655,7 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
   });
 
   it("SmtpEmailOtpSender upgrades TCP via STARTTLS before AUTH LOGIN and refuses cleartext AUTH unless allowInsecureCleartext is set", async () => {
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "wordway-smtp-test-"));
-    const keyPath = path.join(tmpDir, "key.pem");
-    const certPath = path.join(tmpDir, "cert.pem");
-    execFileSync(
-      "openssl",
-      [
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-keyout",
-        keyPath,
-        "-out",
-        certPath,
-        "-days",
-        "1",
-        "-nodes",
-        "-subj",
-        "/CN=127.0.0.1",
-      ],
-      { stdio: "ignore" },
-    );
-    const keyPem = readFileSync(keyPath, "utf8");
-    const certPem = readFileSync(certPath, "utf8");
+    const { keyPem, certPem } = generateSelfSignedTestCert("127.0.0.1");
 
     const plainCommands: string[] = [];
     const tlsCommands: string[] = [];
@@ -728,7 +823,6 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
     } finally {
       await new Promise<void>((resolve) => startTlsServer.close(() => resolve()));
       await new Promise<void>((resolve) => noStartTlsServer.close(() => resolve()));
-      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

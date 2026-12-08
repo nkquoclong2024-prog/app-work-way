@@ -13,12 +13,14 @@ import {
   createDefaultAutomatedModerator,
   createLayeredAutomatedModerator,
   createMomentsHttpServer,
-  type AuthSessionResponse,
-  type DiscoverBatchResponse,
-  type FriendInviteResponse,
-  type MediaUploadResponse,
-  type ModerationCaseListResponse,
-  type MomentSummary,
+} from "../src/index.js";
+import type {
+  AuthSessionResponse,
+  DiscoverBatchResponse,
+  FriendInviteResponse,
+  MediaUploadResponse,
+  ModerationCaseListResponse,
+  MomentSummary,
 } from "../src/index.js";
 
 const SAMPLE_SHA = "d".repeat(64);
@@ -131,7 +133,30 @@ describe("Slice 3: Pluggable automated safety/NSFW moderation hook layered with 
       }),
     });
     const baseUrl = await mountServer(service);
-    const { session, upload } = await registerAndUpload(baseUrl, "lan-mod-1", "Lan");
+    const uploadPhoto = async (accessToken: string): Promise<MediaUploadResponse> =>
+      (await (
+        await fetch(`${baseUrl}/media/uploads`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            content_type: "image/webp",
+            width_px: 1080,
+            height_px: 1080,
+            is_square: true,
+            byte_size: 40000,
+            sha256: SAMPLE_SHA,
+            exif_stripped: true,
+            face_plate_blur_applied: true,
+          }),
+        })
+      ).json()) as MediaUploadResponse;
+
+    const { session, upload: spamUpload } = await registerAndUpload(baseUrl, "lan-mod-1", "Lan");
+    const upload = await uploadPhoto(session.access_token);
+    const flaggedUpload = await uploadPhoto(session.access_token);
 
     // 1. Vietnamese scam phrase blocked locally -> 0 external API calls
     const vnSpamRes = await fetch(`${baseUrl}/moments`, {
@@ -152,7 +177,7 @@ describe("Slice 3: Pluggable automated safety/NSFW moderation hook layered with 
         difficulty: "A1",
         target_language: "en",
         native_language: "vi",
-        media_key: upload.media_key,
+        media_key: spamUpload.media_key,
       }),
     });
     expect(vnSpamRes.status).toBe(201);
@@ -210,7 +235,7 @@ describe("Slice 3: Pluggable automated safety/NSFW moderation hook layered with 
         difficulty: "A1",
         target_language: "en",
         native_language: "vi",
-        media_key: upload.media_key,
+        media_key: flaggedUpload.media_key,
       }),
     });
     expect(flaggedRes.status).toBe(201);
@@ -281,6 +306,25 @@ describe("Slice 3: Pluggable automated safety/NSFW moderation hook layered with 
 
     // 2. Upstream 503 -> conservative REVIEW_REQUIRED -> PENDING + open moderation case
     behavior = "error503";
+    const errUpload = (await (
+      await fetch(`${baseUrl}/media/uploads`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${session.access_token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          content_type: "image/webp",
+          width_px: 1080,
+          height_px: 1080,
+          is_square: true,
+          byte_size: 40000,
+          sha256: SAMPLE_SHA,
+          exif_stripped: true,
+          face_plate_blur_applied: true,
+        }),
+      })
+    ).json()) as MediaUploadResponse;
     const errRes = await fetch(`${baseUrl}/moments`, {
       method: "POST",
       headers: {
@@ -299,7 +343,7 @@ describe("Slice 3: Pluggable automated safety/NSFW moderation hook layered with 
         difficulty: "A1",
         target_language: "en",
         native_language: "vi",
-        media_key: upload.media_key,
+        media_key: errUpload.media_key,
       }),
     });
     expect(errRes.status).toBe(201);
@@ -643,25 +687,30 @@ describe("Slice 4: Real FCM HTTP v1 & APNs ES256 PushDispatcher wired to DirectM
       ).status,
     ).toBe(201);
 
-    const upload = (await (
-      await fetch(`${baseUrl}/media/uploads`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${lan.access_token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          content_type: "image/webp",
-          width_px: 1080,
-          height_px: 1080,
-          is_square: true,
-          byte_size: 40000,
-          sha256: SAMPLE_SHA,
-          exif_stripped: true,
-          face_plate_blur_applied: true,
-        }),
-      })
-    ).json()) as MediaUploadResponse;
+    const uploadLanPhoto = async (): Promise<MediaUploadResponse> =>
+      (await (
+        await fetch(`${baseUrl}/media/uploads`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${lan.access_token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            content_type: "image/webp",
+            width_px: 1080,
+            height_px: 1080,
+            is_square: true,
+            byte_size: 40000,
+            sha256: SAMPLE_SHA,
+            exif_stripped: true,
+            face_plate_blur_applied: true,
+          }),
+        })
+      ).json()) as MediaUploadResponse;
+
+    const pubUpload = await uploadLanPhoto();
+    const directUpload = await uploadLanPhoto();
+    const rejectedUpload = await uploadLanPhoto();
 
     // 1. PublicMoment must NOT trigger DirectMoment push notifications
     const pubRes = await fetch(`${baseUrl}/moments`, {
@@ -682,7 +731,7 @@ describe("Slice 4: Real FCM HTTP v1 & APNs ES256 PushDispatcher wired to DirectM
         difficulty: "A1",
         target_language: "en",
         native_language: "vi",
-        media_key: upload.media_key,
+        media_key: pubUpload.media_key,
       }),
     });
     expect(pubRes.status).toBe(201);
@@ -708,7 +757,7 @@ describe("Slice 4: Real FCM HTTP v1 & APNs ES256 PushDispatcher wired to DirectM
         difficulty: "A1",
         target_language: "en",
         native_language: "vi",
-        media_key: upload.media_key,
+        media_key: directUpload.media_key,
         recipient_account_ids: [minh.account.account_id, hoa.account.account_id],
       }),
     });
@@ -748,7 +797,7 @@ describe("Slice 4: Real FCM HTTP v1 & APNs ES256 PushDispatcher wired to DirectM
         difficulty: "A1",
         target_language: "en",
         native_language: "vi",
-        media_key: upload.media_key,
+        media_key: rejectedUpload.media_key,
         recipient_account_ids: [minh.account.account_id],
       }),
     });
@@ -928,6 +977,90 @@ describe("Slice 4: Real FCM HTTP v1 & APNs ES256 PushDispatcher wired to DirectM
     } finally {
       await new Promise<void>((resolve) => h2Server.close(() => resolve()));
     }
+  });
+
+  it("ApnsPushDispatcher reuses a single HTTP/2 session per batch and FcmPushDispatcher fans out with bounded concurrency", async () => {
+    const now = new Date("2026-12-05T16:00:00.000Z");
+    const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const privateKeyPem = ec.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+
+    let sessionCount = 0;
+    let streamCount = 0;
+    const h2Server = http2.createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        streamCount += 1;
+        res.writeHead(200);
+        res.end();
+      });
+    });
+    h2Server.on("session", () => {
+      sessionCount += 1;
+    });
+
+    await new Promise<void>((resolve) => h2Server.listen(0, "127.0.0.1", resolve));
+    const port = (h2Server.address() as AddressInfo).port;
+    try {
+      const apns = new ApnsPushDispatcher({
+        keyId: "H2BATCHKEY",
+        teamId: "H2TEAM1234",
+        privateKeyPem,
+        bundleId: "com.wordway.app",
+        apiBaseUrl: `http://127.0.0.1:${port}`,
+        clock: () => now,
+      });
+
+      const iosTargets = Array.from({ length: 5 }, (_, idx) => ({
+        accountId: `acc-ios-${idx}`,
+        platform: "IOS_APNS" as const,
+        token: `ios-batch-token-0123456789-${idx}`,
+      }));
+
+      const apnsResult = await apns.sendDirectMomentPush(iosTargets, {
+        momentId: "mom-h2-batch",
+        senderDisplayName: "Lan",
+        term: "phở",
+        targetLanguage: "en",
+        widgetRefresh: true,
+        createdAtUtc: now.toISOString(),
+      });
+      expect(apnsResult).toMatchObject({ attempted: 5, delivered: 5, failed: 0 });
+      expect(streamCount).toBe(5);
+      expect(sessionCount).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => h2Server.close(() => resolve()));
+    }
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fcm = new FcmPushDispatcher({
+      projectId: "wordway-parallel",
+      accessToken: "ya29.parallel",
+      maxConcurrency: 3,
+      fetchImpl: async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        inFlight -= 1;
+        return new Response(JSON.stringify({ name: "msg/ok" }), { status: 200 });
+      },
+    });
+    const androidTargets = Array.from({ length: 7 }, (_, idx) => ({
+      accountId: `acc-and-${idx}`,
+      platform: "ANDROID_FCM" as const,
+      token: `android-batch-token-0123456789-${idx}`,
+    }));
+    const fcmResult = await fcm.sendDirectMomentPush(androidTargets, {
+      momentId: "mom-fcm-batch",
+      senderDisplayName: "Lan",
+      term: "tea",
+      targetLanguage: "en",
+      widgetRefresh: true,
+      createdAtUtc: now.toISOString(),
+    });
+    expect(fcmResult).toMatchObject({ attempted: 7, delivered: 7, failed: 0 });
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(3);
   });
 
   it("Moments HTTP server honors X-HTTP-Method-Override: PATCH on POST /moments/:id for Android HttpURLConnection clients", async () => {

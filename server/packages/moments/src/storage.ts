@@ -3,6 +3,7 @@ import { createHash, createHmac } from "node:crypto";
 export interface PresignedUploadInput {
   readonly objectKey: string;
   readonly contentType: "image/webp" | "image/jpeg";
+  readonly contentLength?: number;
   readonly expiresInSeconds?: number;
   readonly sha256?: string;
 }
@@ -37,11 +38,13 @@ export interface S3CompatibleObjectStorageOptions {
 export interface LocalFallbackObjectStorageOptions {
   readonly publicBaseUrl?: string;
   readonly clock?: () => Date;
+  readonly maxDeletedKeys?: number;
 }
 
 const DEFAULT_UPLOAD_EXPIRES_SECONDS = 15 * 60;
 const MAX_SIGV4_EXPIRES_SECONDS = 7 * 24 * 60 * 60;
 const DEFAULT_DELETE_TIMEOUT_MS = 10_000;
+const DEFAULT_MAX_DELETED_KEYS = 10_000;
 const EMPTY_PAYLOAD_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 function sha256Hex(value: string): string {
@@ -168,7 +171,24 @@ export class S3CompatibleObjectStorage implements ObjectStorageAdapter {
     const canonicalUri = this.buildCanonicalUri(input.objectKey);
     const host = this.endpointUrl.host;
     const contentType = input.contentType.trim();
-    const signedHeaders = "content-type;host";
+
+    const headerEntries: Array<[string, string]> = [
+      ["content-type", contentType],
+      ["host", host],
+    ];
+    if (input.contentLength !== undefined) {
+      if (!Number.isInteger(input.contentLength) || input.contentLength < 1) {
+        throw new Error("Presigned upload contentLength must be a positive integer");
+      }
+      headerEntries.push(["content-length", String(input.contentLength)]);
+    }
+    const normalizedSha256 = input.sha256?.trim().toLowerCase() || undefined;
+    if (normalizedSha256 !== undefined) {
+      headerEntries.push(["x-amz-content-sha256", normalizedSha256]);
+    }
+    headerEntries.sort(([a], [b]) => a.localeCompare(b));
+
+    const signedHeaders = headerEntries.map(([name]) => name).join(";");
 
     const queryPairs: Array<[string, string]> = [
       ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
@@ -184,14 +204,14 @@ export class S3CompatibleObjectStorage implements ObjectStorageAdapter {
       .map(([k, v]) => `${k}=${v}`)
       .join("&");
 
-    const canonicalHeaders = `content-type:${contentType}\nhost:${host}\n`;
+    const canonicalHeaders = headerEntries.map(([name, val]) => `${name}:${val}\n`).join("");
     const canonicalRequest = [
       "PUT",
       canonicalUri,
       canonicalQueryString,
       canonicalHeaders,
       signedHeaders,
-      "UNSIGNED-PAYLOAD",
+      normalizedSha256 ?? "UNSIGNED-PAYLOAD",
     ].join("\n");
 
     const stringToSign = [
@@ -280,11 +300,13 @@ export class S3CompatibleObjectStorage implements ObjectStorageAdapter {
 export class LocalFallbackObjectStorage implements ObjectStorageAdapter {
   private readonly publicBaseUrl: string;
   private readonly clock: () => Date;
+  private readonly maxDeletedKeys: number;
   private readonly deletedKeys: string[] = [];
 
   constructor(options: LocalFallbackObjectStorageOptions = {}) {
     this.publicBaseUrl = (options.publicBaseUrl ?? "https://cdn.wordway.app").replace(/\/+$/, "");
     this.clock = options.clock ?? (() => new Date());
+    this.maxDeletedKeys = Math.max(1, options.maxDeletedKeys ?? DEFAULT_MAX_DELETED_KEYS);
   }
 
   createPresignedUploadUrl(input: PresignedUploadInput): PresignedUploadUrlResult {
@@ -306,6 +328,9 @@ export class LocalFallbackObjectStorage implements ObjectStorageAdapter {
 
   async deleteObject(objectKey: string): Promise<void> {
     this.deletedKeys.push(normalizeObjectKey(objectKey));
+    while (this.deletedKeys.length > this.maxDeletedKeys) {
+      this.deletedKeys.shift();
+    }
   }
 
   getDeletedKeys(): readonly string[] {

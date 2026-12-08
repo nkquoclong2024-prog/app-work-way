@@ -1,4 +1,5 @@
-import { calculateAgeYears, type SqlExecutor, type SqlQueryResult } from "../../src/index.js";
+import { calculateAgeYears } from "../../src/index.js";
+import type { SqlExecutor, SqlQueryResult } from "../../src/index.js";
 
 interface TableStore {
   schema_migrations: Map<string, Record<string, unknown>>;
@@ -14,6 +15,7 @@ interface TableStore {
   moment_saves: Map<string, Record<string, unknown>>;
   push_tokens: Map<string, Record<string, unknown>>;
   moderation_cases: Map<string, Record<string, unknown>>;
+  moment_reports: Map<string, Record<string, unknown>>;
   moderation_audit: Map<string, Record<string, unknown>>;
   media_hard_delete_queue: Map<string, Record<string, unknown>>;
 }
@@ -33,6 +35,7 @@ function emptyStore(): TableStore {
     moment_saves: new Map(),
     push_tokens: new Map(),
     moderation_cases: new Map(),
+    moment_reports: new Map(),
     moderation_audit: new Map(),
     media_hard_delete_queue: new Map(),
   };
@@ -63,6 +66,25 @@ function toIso(value: unknown): string | null {
   return null;
 }
 
+function pgUniqueError(constraint: string): Error {
+  return Object.assign(new Error(`UNIQUE violation ${constraint}`), {
+    code: "23505",
+    constraint,
+  });
+}
+
+function queryResult<Row extends Record<string, unknown>>(
+  rows: readonly Record<string, unknown>[],
+  rowCount: number = rows.length,
+): SqlQueryResult<Row> {
+  // Test-harness adapter boundary: map untyped in-memory row records to caller's Row generic.
+  return { rows: rows as unknown as Row[], rowCount };
+}
+
+export interface InMemoryPostgresOptions {
+  readonly clock?: () => Date;
+}
+
 export interface InMemoryPostgresHarness {
   readonly sql: SqlExecutor;
   readonly store: () => TableStore;
@@ -70,19 +92,16 @@ export interface InMemoryPostgresHarness {
   readonly executedQueries: readonly string[];
 }
 
+const DEFAULT_TEST_CLOCK = (): Date => new Date("2026-12-05T10:00:00.000Z");
+
 /**
  * Relational PostgreSQL SQL contract harness for CI tests (no external daemon needed).
- * Enforces 001_moments_init.sql invariants:
- * - accounts: 16+ DOB check, provider allowlist, active provider uniqueness
- * - sessions: 64-char hex token hashes
- * - email_otp_challenges: max 5 attempts check
- * - friendships: CHECK (account_a < account_b) + UNIQUE (account_a, account_b)
- * - blocks: no self-block + unique pair
- * - media_uploads: square dimensions check + image-only MIME allowlist
- * - moments: ManualCard + PUBLIC ban
- * - atomic transaction rollback on failure
+ * Enforces 001_moments_init.sql and 002_moments_hardening.sql invariants with atomic rollback.
  */
-export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
+export function createInMemoryPostgresExecutor(
+  options: InMemoryPostgresOptions = {},
+): InMemoryPostgresHarness {
+  const clock = options.clock ?? DEFAULT_TEST_CLOCK;
   let state = emptyStore();
   let txCount = 0;
   const executedQueries: string[] = [];
@@ -95,9 +114,15 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
     const sql = rawSql.replace(/\s+/g, " ").trim();
     executedQueries.push(sql);
 
-    // DDL statements
-    if (/^CREATE\s+(TABLE|INDEX|UNIQUE\s+INDEX)/i.test(sql) || /^--/i.test(rawSql.trim())) {
-      return { rows: [], rowCount: 0 };
+    if (/^SELECT\s+pg_advisory_(?:lock|unlock)\(/i.test(sql) || /^SELECT\s+1$/i.test(sql)) {
+      return queryResult<Row>([{ ok: 1 }], 1);
+    }
+
+    if (
+      /^(?:CREATE|DROP|ALTER)\s+(?:TABLE|INDEX|UNIQUE\s+INDEX)/i.test(sql) ||
+      /^--/i.test(rawSql.trim())
+    ) {
+      return queryResult<Row>([], 0);
     }
 
     // schema_migrations
@@ -105,7 +130,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
       const rows = [...target.schema_migrations.values()].sort((a, b) =>
         String(a["version"]).localeCompare(String(b["version"])),
       );
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^INSERT INTO schema_migrations/i.test(sql)) {
       const version = String(params[0]);
@@ -113,9 +138,9 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
       target.schema_migrations.set(version, {
         version,
         checksum,
-        applied_at: new Date().toISOString(),
+        applied_at: clock().toISOString(),
       });
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
 
     // accounts
@@ -155,7 +180,6 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         throw new Error(`CHECK violation: invalid account status ${st}`);
       }
 
-      // Partial unique index on active (provider, provider_subject)
       if (deletedAt === null && st !== "DELETED") {
         for (const existing of target.accounts.values()) {
           if (
@@ -165,7 +189,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
             existing["provider"] === prov &&
             existing["provider_subject"] === String(providerSubject)
           ) {
-            throw new Error("UNIQUE violation idx_accounts_active_provider_subject");
+            throw pgUniqueError("idx_accounts_active_provider_subject");
           }
         }
       }
@@ -188,16 +212,16 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         updated_at: toIso(updatedAt),
         deleted_at: toIso(deletedAt),
       });
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^UPDATE accounts SET discover_enabled = \$2, updated_at = \$3 WHERE account_id = \$1/i.test(sql)) {
       const row = target.accounts.get(String(params[0]));
       if (row) {
         row["discover_enabled"] = Boolean(params[1]);
         row["updated_at"] = toIso(params[2]);
-        return { rows: [], rowCount: 1 };
+        return queryResult<Row>([], 1);
       }
-      return { rows: [], rowCount: 0 };
+      return queryResult<Row>([], 0);
     }
     if (/^SELECT .+ FROM accounts WHERE account_id = ANY\(\$1::uuid\[\]\)/i.test(sql)) {
       const ids = new Set((params[0] as readonly unknown[]).map(String));
@@ -209,11 +233,11 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
             r["status"] !== "DELETED",
         )
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
-    if (/^SELECT .+ FROM accounts WHERE account_id = \$1/i.test(sql)) {
+    if (/^SELECT .+ FROM accounts WHERE account_id = \$1(?:\s+FOR\s+UPDATE)?$/i.test(sql)) {
       const row = target.accounts.get(String(params[0]));
-      return { rows: row ? ([structuredClone(row)] as unknown as Row[]) : [], rowCount: row ? 1 : 0 };
+      return queryResult<Row>(row ? [structuredClone(row)] : []);
     }
     if (/^SELECT .+ FROM accounts WHERE provider = \$1 AND provider_subject = \$2/i.test(sql)) {
       const match = [...target.accounts.values()].find(
@@ -223,14 +247,11 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
           r["deleted_at"] === null &&
           r["status"] !== "DELETED",
       );
-      return {
-        rows: match ? ([structuredClone(match)] as unknown as Row[]) : [],
-        rowCount: match ? 1 : 0,
-      };
+      return queryResult<Row>(match ? [structuredClone(match)] : []);
     }
     if (/^SELECT .+ FROM accounts$/i.test(sql) || /^SELECT .+ FROM accounts ORDER BY/i.test(sql)) {
       const rows = [...target.accounts.values()].map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
 
     // sessions
@@ -245,7 +266,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
       }
       for (const s of target.sessions.values()) {
         if (s["access_token_hash"] === String(accessHash)) {
-          throw new Error("UNIQUE violation sessions.access_token_hash");
+          throw pgUniqueError("sessions_access_token_hash_key");
         }
       }
       target.sessions.set(String(sessionId), {
@@ -257,22 +278,19 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         created_at: toIso(createdAt),
         revoked_at: toIso(revokedAt),
       });
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^SELECT .+ FROM sessions WHERE access_token_hash = \$1/i.test(sql)) {
       const match = [...target.sessions.values()].find(
         (s) => s["access_token_hash"] === String(params[0]) && s["revoked_at"] === null,
       );
-      return {
-        rows: match ? ([structuredClone(match)] as unknown as Row[]) : [],
-        rowCount: match ? 1 : 0,
-      };
+      return queryResult<Row>(match ? [structuredClone(match)] : []);
     }
     if (/^SELECT .+ FROM sessions WHERE revoked_at IS NULL/i.test(sql)) {
       const rows = [...target.sessions.values()]
         .filter((s) => s["revoked_at"] === null)
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^UPDATE sessions SET revoked_at = \$2 WHERE account_id = \$1/i.test(sql)) {
       let count = 0;
@@ -282,7 +300,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
           count += 1;
         }
       }
-      return { rows: [], rowCount: count };
+      return queryResult<Row>([], count);
     }
 
     // email_otp_challenges
@@ -295,7 +313,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
           count += 1;
         }
       }
-      return { rows: [], rowCount: count };
+      return queryResult<Row>([], count);
     }
     if (/^INSERT INTO email_otp_challenges\b/i.test(sql)) {
       const [challengeId, email, otpHash, salt, expiresAt, attempts, consumedAt, createdAt] =
@@ -313,7 +331,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         consumed_at: toIso(consumedAt),
         created_at: toIso(createdAt),
       });
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^SELECT .+ FROM email_otp_challenges WHERE lower\(email\) = lower\(\$1\)/i.test(sql)) {
       const targetEmail = String(params[0]).toLowerCase();
@@ -323,23 +341,41 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         )
         .sort((a, b) => toMs(b["created_at"]) - toMs(a["created_at"]));
       const top = matches[0];
-      return { rows: top ? ([structuredClone(top)] as unknown as Row[]) : [], rowCount: top ? 1 : 0 };
+      return queryResult<Row>(top ? [structuredClone(top)] : []);
     }
     if (/^UPDATE email_otp_challenges SET attempts = attempts \+ 1 WHERE challenge_id = \$1/i.test(sql)) {
       const row = target.email_otp_challenges.get(String(params[0]));
-      if (!row) return { rows: [], rowCount: 0 };
+      if (!row || row["consumed_at"] !== null) {
+        return queryResult<Row>([], 0);
+      }
+      const maxAttempts = params[1] !== undefined ? Number(params[1]) : 5;
+      if (Number(row["attempts"]) >= maxAttempts) {
+        return queryResult<Row>([], 0);
+      }
+      if (params[2] !== undefined && toMs(row["expires_at"]) <= toMs(params[2])) {
+        return queryResult<Row>([], 0);
+      }
       const nextAttempts = Number(row["attempts"]) + 1;
       if (nextAttempts > 5) {
         throw new Error("CHECK violation email_otp_challenges.attempts <= 5");
       }
       row["attempts"] = nextAttempts;
-      return { rows: [{ attempts: nextAttempts }] as unknown as Row[], rowCount: 1 };
+      return queryResult<Row>([{ attempts: nextAttempts }], 1);
     }
     if (/^UPDATE email_otp_challenges SET consumed_at = \$2 WHERE challenge_id = \$1/i.test(sql)) {
       const row = target.email_otp_challenges.get(String(params[0]));
-      if (!row) return { rows: [], rowCount: 0 };
+      if (!row || row["consumed_at"] !== null) {
+        return queryResult<Row>([], 0);
+      }
+      const maxAttempts = params[2] !== undefined ? Number(params[2]) : 5;
+      if (Number(row["attempts"]) >= maxAttempts) {
+        return queryResult<Row>([], 0);
+      }
+      if (toMs(row["expires_at"]) <= toMs(params[1])) {
+        return queryResult<Row>([], 0);
+      }
       row["consumed_at"] = toIso(params[1]);
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([{ challenge_id: row["challenge_id"] }], 1);
     }
 
     // friend_invites
@@ -353,27 +389,28 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         used_at: toIso(usedAt),
         created_at: toIso(createdAt),
       });
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^UPDATE friend_invites SET used_by = \$2, used_at = \$3 WHERE code = \$1/i.test(sql)) {
       const row = target.friend_invites.get(String(params[0]));
-      if (row) {
-        row["used_by"] = String(params[1]);
-        row["used_at"] = toIso(params[2]);
-        return { rows: [], rowCount: 1 };
+      if (!row) return queryResult<Row>([], 0);
+      if (/AND used_by IS NULL/i.test(sql) && row["used_by"] !== null) {
+        return queryResult<Row>([], 0);
       }
-      return { rows: [], rowCount: 0 };
+      row["used_by"] = String(params[1]);
+      row["used_at"] = toIso(params[2]);
+      return queryResult<Row>([{ code: row["code"] }], 1);
     }
-    if (/^SELECT .+ FROM friend_invites WHERE code = \$1/i.test(sql)) {
+    if (/^SELECT .+ FROM friend_invites WHERE code = \$1(?:\s+FOR\s+UPDATE)?$/i.test(sql)) {
       const row = target.friend_invites.get(String(params[0]));
-      return { rows: row ? ([structuredClone(row)] as unknown as Row[]) : [], rowCount: row ? 1 : 0 };
+      return queryResult<Row>(row ? [structuredClone(row)] : []);
     }
     if (/^SELECT .+ FROM friend_invites\b/i.test(sql)) {
       const rows = [...target.friend_invites.values()].map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
 
-    // friendships (STRICT symmetric canonical order & unique pair checks!)
+    // friendships
     if (/^INSERT INTO friendships\b/i.test(sql)) {
       const [friendshipId, accountA, accountB, createdAt] = params;
       const a = String(accountA);
@@ -384,9 +421,9 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
       const pairKey = `${a}:${b}`;
       if (target.friendships.has(pairKey)) {
         if (/ON CONFLICT/i.test(sql)) {
-          return { rows: [], rowCount: 0 };
+          return queryResult<Row>([], 0);
         }
-        throw new Error(`UNIQUE violation friendships_unique_pair (${a}, ${b})`);
+        throw pgUniqueError("friendships_unique_pair");
       }
       target.friendships.set(pairKey, {
         friendship_id: String(friendshipId),
@@ -394,7 +431,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         account_b: b,
         created_at: toIso(createdAt),
       });
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^DELETE FROM friendships WHERE account_a = \$1 AND account_b = \$2/i.test(sql)) {
       const a = String(params[0]);
@@ -403,12 +440,9 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
       const existing = target.friendships.get(key);
       if (existing) {
         target.friendships.delete(key);
-        return {
-          rows: [{ friendship_id: existing["friendship_id"] }] as unknown as Row[],
-          rowCount: 1,
-        };
+        return queryResult<Row>([{ friendship_id: existing["friendship_id"] }], 1);
       }
-      return { rows: [], rowCount: 0 };
+      return queryResult<Row>([], 0);
     }
     if (/^DELETE FROM friendships WHERE account_a = \$1 OR account_b = \$1/i.test(sql)) {
       const id = String(params[0]);
@@ -419,22 +453,22 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
           count += 1;
         }
       }
-      return { rows: [], rowCount: count };
+      return queryResult<Row>([], count);
     }
     if (/^SELECT .+ FROM friendships WHERE account_a = \$1 AND account_b = \$2/i.test(sql)) {
       const row = target.friendships.get(`${String(params[0])}:${String(params[1])}`);
-      return { rows: row ? ([structuredClone(row)] as unknown as Row[]) : [], rowCount: row ? 1 : 0 };
+      return queryResult<Row>(row ? [structuredClone(row)] : []);
     }
     if (/^SELECT .+ FROM friendships WHERE account_a = \$1 OR account_b = \$1/i.test(sql)) {
       const id = String(params[0]);
       const rows = [...target.friendships.values()]
         .filter((r) => r["account_a"] === id || r["account_b"] === id)
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT .+ FROM friendships\b/i.test(sql)) {
       const rows = [...target.friendships.values()].map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
 
     // blocks
@@ -453,7 +487,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
           created_at: toIso(createdAt),
         });
       }
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^SELECT blocker_id, blocked_id FROM blocks WHERE \(blocker_id = \$1 AND blocked_id = \$2\)/i.test(sql)) {
       const a = String(params[0]);
@@ -465,18 +499,18 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
             (r["blocker_id"] === b && r["blocked_id"] === a),
         )
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT blocker_id, blocked_id FROM blocks WHERE blocker_id = \$1 OR blocked_id = \$1/i.test(sql)) {
       const id = String(params[0]);
       const rows = [...target.blocks.values()]
         .filter((r) => r["blocker_id"] === id || r["blocked_id"] === id)
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT .+ FROM blocks\b/i.test(sql)) {
       const rows = [...target.blocks.values()].map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
 
     // media_uploads
@@ -520,30 +554,30 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         scheduled_for_deletion: Boolean(scheduledForDeletion),
         created_at: toIso(createdAt),
       });
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^UPDATE media_uploads SET scheduled_for_deletion = TRUE WHERE object_key = \$1/i.test(sql)) {
       const row = target.media_uploads.get(String(params[0]));
       if (row) {
         row["scheduled_for_deletion"] = true;
-        return { rows: [], rowCount: 1 };
+        return queryResult<Row>([], 1);
       }
-      return { rows: [], rowCount: 0 };
+      return queryResult<Row>([], 0);
     }
     if (/^SELECT .+ FROM media_uploads WHERE object_key = \$1/i.test(sql)) {
       const row = target.media_uploads.get(String(params[0]));
-      return { rows: row ? ([structuredClone(row)] as unknown as Row[]) : [], rowCount: row ? 1 : 0 };
+      return queryResult<Row>(row ? [structuredClone(row)] : []);
     }
     if (/^SELECT object_key FROM media_uploads WHERE owner_account_id = \$1 AND scheduled_for_deletion = FALSE/i.test(sql)) {
       const ownerId = String(params[0]);
       const rows = [...target.media_uploads.values()]
         .filter((r) => r["owner_account_id"] === ownerId && r["scheduled_for_deletion"] === false)
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT .+ FROM media_uploads\b/i.test(sql)) {
       const rows = [...target.media_uploads.values()].map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
 
     // moments
@@ -578,7 +612,18 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         throw new Error("CHECK violation moments_no_manual_public");
       }
       if (/ON CONFLICT \(moment_id\) DO NOTHING/i.test(sql) && target.moments.has(String(momentId))) {
-        return { rows: [], rowCount: 0 };
+        return queryResult<Row>([], 0);
+      }
+      if (withdrawnAt === null || withdrawnAt === undefined) {
+        for (const existing of target.moments.values()) {
+          if (
+            existing["moment_id"] !== String(momentId) &&
+            existing["media_key"] === String(mediaKey) &&
+            existing["withdrawn_at"] === null
+          ) {
+            throw pgUniqueError("idx_moments_active_media_key");
+          }
+        }
       }
       target.moments.set(String(momentId), {
         moment_id: String(momentId),
@@ -599,14 +644,15 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         photo_url: String(photoUrl),
         is_official_seed: Boolean(isOfficialSeed),
         moderation_status: String(moderationStatus),
-        rejection_reason: rejectionReason !== null && rejectionReason !== undefined ? String(rejectionReason) : null,
+        rejection_reason:
+          rejectionReason !== null && rejectionReason !== undefined ? String(rejectionReason) : null,
         created_at: toIso(createdAt),
         approved_at: toIso(approvedAt),
         expires_at: toIso(expiresAt),
         last_active_at: toIso(lastActiveAt),
         withdrawn_at: toIso(withdrawnAt),
       });
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^UPDATE moments SET expires_at = \$2, approved_at = \$3/i.test(sql)) {
       const row = target.moments.get(String(params[0]));
@@ -618,25 +664,25 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         row["rejection_reason"] =
           params[5] !== null && params[5] !== undefined ? String(params[5]) : null;
         row["withdrawn_at"] = toIso(params[6]);
-        return { rows: [], rowCount: 1 };
+        return queryResult<Row>([], 1);
       }
-      return { rows: [], rowCount: 0 };
+      return queryResult<Row>([], 0);
     }
     if (/^UPDATE moments SET expires_at = \$2 WHERE moment_id = \$1/i.test(sql)) {
       const row = target.moments.get(String(params[0]));
       if (row) {
         row["expires_at"] = toIso(params[1]);
-        return { rows: [], rowCount: 1 };
+        return queryResult<Row>([], 1);
       }
-      return { rows: [], rowCount: 0 };
+      return queryResult<Row>([], 0);
     }
     if (/^UPDATE moments SET withdrawn_at = \$2 WHERE moment_id = \$1/i.test(sql)) {
       const row = target.moments.get(String(params[0]));
       if (row) {
         row["withdrawn_at"] = toIso(params[1]);
-        return { rows: [], rowCount: 1 };
+        return queryResult<Row>([], 1);
       }
-      return { rows: [], rowCount: 0 };
+      return queryResult<Row>([], 0);
     }
     if (/^UPDATE moments SET last_active_at = GREATEST/i.test(sql)) {
       const row = target.moments.get(String(params[0]));
@@ -646,9 +692,26 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         if (nextMs > currentMs) {
           row["last_active_at"] = toIso(params[1]);
         }
-        return { rows: [], rowCount: 1 };
+        return queryResult<Row>([], 1);
       }
-      return { rows: [], rowCount: 0 };
+      return queryResult<Row>([], 0);
+    }
+    if (/^SELECT 1 FROM moments WHERE media_key = \$1 AND withdrawn_at IS NULL AND moderation_status <> 'HIDDEN'/i.test(sql)) {
+      const mediaKey = String(params[0]);
+      const found = [...target.moments.values()].some(
+        (m) =>
+          m["media_key"] === mediaKey &&
+          m["withdrawn_at"] === null &&
+          m["moderation_status"] !== "HIDDEN",
+      );
+      return queryResult<Row>(found ? [{ ok: 1 }] : []);
+    }
+    if (/^SELECT 1 FROM moments WHERE media_key = \$1 AND withdrawn_at IS NULL/i.test(sql)) {
+      const mediaKey = String(params[0]);
+      const found = [...target.moments.values()].some(
+        (m) => m["media_key"] === mediaKey && m["withdrawn_at"] === null,
+      );
+      return queryResult<Row>(found ? [{ ok: 1 }] : []);
     }
     if (/^SELECT .+ FROM moments m INNER JOIN moment_recipients mr/i.test(sql)) {
       const recipientId = String(params[0]);
@@ -657,7 +720,11 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
       const offset = Number(params[3] ?? 0);
       const rows = [...target.moments.values()]
         .filter((m) => {
-          if (m["visibility"] !== "DIRECT" || m["moderation_status"] !== "APPROVED" || m["withdrawn_at"] !== null) {
+          if (
+            m["visibility"] !== "DIRECT" ||
+            m["moderation_status"] !== "APPROVED" ||
+            m["withdrawn_at"] !== null
+          ) {
             return false;
           }
           if (m["expires_at"] !== null && toMs(m["expires_at"]) <= nowMs) return false;
@@ -677,7 +744,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         .sort((a, b) => toMs(b["created_at"]) - toMs(a["created_at"]))
         .slice(offset, offset + limit)
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT .+ FROM moments m LEFT JOIN accounts sender/i.test(sql)) {
       const viewerId = String(params[0]);
@@ -716,7 +783,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         })
         .slice(offset, offset + limit)
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT m\.media_key FROM moments m INNER JOIN media_uploads u/i.test(sql)) {
       const rows = [...target.moments.values()]
@@ -726,7 +793,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
           return Boolean(u && u["scheduled_for_deletion"] === false);
         })
         .map((m) => ({ media_key: m["media_key"] }));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT moment_id, media_key FROM moments WHERE visibility = 'PUBLIC'/i.test(sql)) {
       const cutoffMs = toMs(params[0]);
@@ -740,24 +807,21 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
             toMs(m["last_active_at"]) <= cutoffMs,
         )
         .map((m) => ({ moment_id: m["moment_id"], media_key: m["media_key"] }));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT .+ FROM moments WHERE moment_id = ANY\(\$1::uuid\[\]\)/i.test(sql)) {
       const ids = new Set((params[0] as readonly unknown[]).map(String));
       const rows = [...target.moments.values()]
         .filter((r) => ids.has(String(r["moment_id"])))
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT moment_id FROM moments WHERE sender_account_id = \$1 ORDER BY created_at DESC LIMIT 1/i.test(sql)) {
       const senderId = String(params[0]);
       const match = [...target.moments.values()]
         .filter((m) => m["sender_account_id"] === senderId)
         .sort((a, b) => toMs(b["created_at"]) - toMs(a["created_at"]))[0];
-      return {
-        rows: match ? ([{ moment_id: match["moment_id"] }] as unknown as Row[]) : [],
-        rowCount: match ? 1 : 0,
-      };
+      return queryResult<Row>(match ? [{ moment_id: match["moment_id"] }] : []);
     }
     if (/^SELECT .+ FROM moments WHERE sender_account_id = \$1 AND withdrawn_at IS NULL ORDER BY created_at DESC LIMIT \$2 OFFSET \$3/i.test(sql)) {
       const senderId = String(params[0]);
@@ -768,22 +832,22 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         .sort((a, b) => toMs(b["created_at"]) - toMs(a["created_at"]))
         .slice(offset, offset + limit)
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT moment_id, media_key FROM moments WHERE sender_account_id = \$1 AND withdrawn_at IS NULL/i.test(sql)) {
       const senderId = String(params[0]);
       const rows = [...target.moments.values()]
         .filter((m) => m["sender_account_id"] === senderId && m["withdrawn_at"] === null)
         .map((m) => ({ moment_id: m["moment_id"], media_key: m["media_key"] }));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
-    if (/^SELECT .+ FROM moments WHERE moment_id = \$1/i.test(sql)) {
+    if (/^SELECT .+ FROM moments WHERE moment_id = \$1(?:\s+FOR\s+UPDATE)?$/i.test(sql)) {
       const row = target.moments.get(String(params[0]));
-      return { rows: row ? ([structuredClone(row)] as unknown as Row[]) : [], rowCount: row ? 1 : 0 };
+      return queryResult<Row>(row ? [structuredClone(row)] : []);
     }
     if (/^SELECT .+ FROM moments\b/i.test(sql)) {
       const rows = [...target.moments.values()].map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
 
     // moment_recipients
@@ -797,18 +861,18 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
           created_at: toIso(createdAt),
         });
       }
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^SELECT .+ FROM moment_recipients WHERE moment_id = ANY\(\$1::uuid\[\]\)/i.test(sql)) {
       const ids = new Set((params[0] as readonly unknown[]).map(String));
       const rows = [...target.moment_recipients.values()]
         .filter((r) => ids.has(String(r["moment_id"])))
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT .+ FROM moment_recipients\b/i.test(sql)) {
       const rows = [...target.moment_recipients.values()].map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
 
     // moment_saves
@@ -822,22 +886,22 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
           saved_at: toIso(savedAt),
         });
       }
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^SELECT saved_at FROM moment_saves WHERE moment_id = \$1 AND saver_account_id = \$2/i.test(sql)) {
       const row = target.moment_saves.get(`${String(params[0])}:${String(params[1])}`);
-      return { rows: row ? ([structuredClone(row)] as unknown as Row[]) : [], rowCount: row ? 1 : 0 };
+      return queryResult<Row>(row ? [structuredClone(row)] : []);
     }
     if (/^SELECT .+ FROM moment_saves WHERE moment_id = ANY\(\$1::uuid\[\]\)/i.test(sql)) {
       const ids = new Set((params[0] as readonly unknown[]).map(String));
       const rows = [...target.moment_saves.values()]
         .filter((r) => ids.has(String(r["moment_id"])))
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT .+ FROM moment_saves\b/i.test(sql)) {
       const rows = [...target.moment_saves.values()].map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
 
     // push_tokens
@@ -850,7 +914,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         token: String(token),
         updated_at: toIso(updatedAt),
       });
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^DELETE FROM push_tokens WHERE account_id = \$1/i.test(sql)) {
       const accountId = String(params[0]);
@@ -861,7 +925,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
           count += 1;
         }
       }
-      return { rows: [], rowCount: count };
+      return queryResult<Row>([], count);
     }
     if (/^SELECT pt\.account_id, pt\.platform, pt\.token FROM push_tokens pt INNER JOIN accounts a/i.test(sql)) {
       const ids = new Set((params[0] as readonly unknown[]).map(String));
@@ -873,14 +937,54 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
           return Boolean(acc && acc["status"] === "ACTIVE" && acc["deleted_at"] === null);
         })
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT .+ FROM push_tokens\b/i.test(sql)) {
       const rows = [...target.push_tokens.values()].map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
+    }
+
+    // moment_reports
+    if (/^INSERT INTO moment_reports\b/i.test(sql)) {
+      const [reporterAccountId, momentId, reasonCode, createdAt] = params;
+      const key = `${String(reporterAccountId)}:${String(momentId)}`;
+      if (target.moment_reports.has(key)) {
+        return queryResult<Row>([], 0);
+      }
+      const row = {
+        reporter_account_id: String(reporterAccountId),
+        moment_id: String(momentId),
+        reason_code: String(reasonCode),
+        created_at: toIso(createdAt),
+      };
+      target.moment_reports.set(key, row);
+      return queryResult<Row>([{ reporter_account_id: row.reporter_account_id }], 1);
     }
 
     // moderation_cases
+    if (/^INSERT INTO moderation_cases\b/i.test(sql) && /ON CONFLICT \(moment_id\) WHERE status = 'OPEN'/i.test(sql)) {
+      const [caseId, momentId, senderAccountId, createdAt] = params;
+      const existingOpen = [...target.moderation_cases.values()].find(
+        (c) => c["moment_id"] === String(momentId) && c["status"] === "OPEN",
+      );
+      if (existingOpen) {
+        existingOpen["report_count"] = Number(existingOpen["report_count"]) + 1;
+        return queryResult<Row>([structuredClone(existingOpen)], 1);
+      }
+      const created: Record<string, unknown> = {
+        case_id: String(caseId),
+        moment_id: String(momentId),
+        sender_account_id: String(senderAccountId),
+        status: "OPEN",
+        report_count: 1,
+        decision: null,
+        public_reason: null,
+        created_at: toIso(createdAt),
+        resolved_at: null,
+      };
+      target.moderation_cases.set(String(caseId), created);
+      return queryResult<Row>([structuredClone(created)], 1);
+    }
     if (/^INSERT INTO moderation_cases\b/i.test(sql)) {
       const [
         caseId,
@@ -904,14 +1008,32 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         created_at: toIso(createdAt),
         resolved_at: toIso(resolvedAt),
       });
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
+    }
+    if (/^UPDATE moderation_cases SET status = 'RESOLVED'/i.test(sql)) {
+      const row = target.moderation_cases.get(String(params[0]));
+      if (!row || row["status"] !== "OPEN") {
+        return queryResult<Row>([], 0);
+      }
+      row["status"] = "RESOLVED";
+      row["decision"] = String(params[1]);
+      row["public_reason"] = params[2] !== null && params[2] !== undefined ? String(params[2]) : null;
+      row["resolved_at"] = toIso(params[3]);
+      return queryResult<Row>([structuredClone(row)], 1);
     }
     if (/^SELECT .+ FROM moderation_cases WHERE moment_id = \$1 AND status = 'OPEN'/i.test(sql)) {
       const momentId = String(params[0]);
       const match = [...target.moderation_cases.values()].find(
         (c) => c["moment_id"] === momentId && c["status"] === "OPEN",
       );
-      return { rows: match ? ([structuredClone(match)] as unknown as Row[]) : [], rowCount: match ? 1 : 0 };
+      return queryResult<Row>(match ? [structuredClone(match)] : []);
+    }
+    if (/^SELECT .+ FROM moderation_cases WHERE moment_id = \$1 ORDER BY created_at DESC LIMIT 1/i.test(sql)) {
+      const momentId = String(params[0]);
+      const match = [...target.moderation_cases.values()]
+        .filter((c) => c["moment_id"] === momentId)
+        .sort((a, b) => toMs(b["created_at"]) - toMs(a["created_at"]))[0];
+      return queryResult<Row>(match ? [structuredClone(match)] : []);
     }
     if (/^SELECT .+ FROM moderation_cases WHERE status = \$1 ORDER BY created_at DESC LIMIT \$2 OFFSET \$3/i.test(sql)) {
       const status = String(params[0]);
@@ -922,15 +1044,15 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         .sort((a, b) => toMs(b["created_at"]) - toMs(a["created_at"]))
         .slice(offset, offset + limit)
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
-    if (/^SELECT .+ FROM moderation_cases WHERE case_id = \$1/i.test(sql)) {
+    if (/^SELECT .+ FROM moderation_cases WHERE case_id = \$1(?:\s+FOR\s+UPDATE)?$/i.test(sql)) {
       const row = target.moderation_cases.get(String(params[0]));
-      return { rows: row ? ([structuredClone(row)] as unknown as Row[]) : [], rowCount: row ? 1 : 0 };
+      return queryResult<Row>(row ? [structuredClone(row)] : []);
     }
     if (/^SELECT .+ FROM moderation_cases\b/i.test(sql)) {
       const rows = [...target.moderation_cases.values()].map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
 
     // moderation_audit
@@ -945,7 +1067,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         audit_notes: String(auditNotes),
         recorded_at: toIso(recordedAt),
       });
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^SELECT .+ FROM moderation_audit\b/i.test(sql)) {
       const desc = /ORDER BY recorded_at DESC/i.test(sql);
@@ -959,7 +1081,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
       if (/LIMIT \$1/i.test(sql)) {
         rows = rows.slice(0, Number(params[0]));
       }
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
 
     // media_hard_delete_queue
@@ -973,7 +1095,7 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         delete_after_at: toIso(deleteAfterAt),
         completed_at: null,
       });
-      return { rows: [], rowCount: 1 };
+      return queryResult<Row>([], 1);
     }
     if (/^SELECT .+ FROM media_hard_delete_queue WHERE completed_at IS NULL AND delete_after_at <= \$1/i.test(sql)) {
       const asOfMs = toMs(params[0]);
@@ -983,22 +1105,22 @@ export function createInMemoryPostgresExecutor(): InMemoryPostgresHarness {
         .sort((a, b) => toMs(a["delete_after_at"]) - toMs(b["delete_after_at"]))
         .slice(0, limit)
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^SELECT .+ FROM media_hard_delete_queue WHERE completed_at IS NULL/i.test(sql)) {
       const rows = [...target.media_hard_delete_queue.values()]
         .filter((r) => r["completed_at"] === null)
         .sort((a, b) => toMs(a["scheduled_at"]) - toMs(b["scheduled_at"]))
         .map((r) => structuredClone(r));
-      return { rows: rows as unknown as Row[], rowCount: rows.length };
+      return queryResult<Row>(rows);
     }
     if (/^UPDATE media_hard_delete_queue SET completed_at = \$2 WHERE queue_id = \$1/i.test(sql)) {
       const row = target.media_hard_delete_queue.get(String(params[0]));
       if (row) {
         row["completed_at"] = toIso(params[1]);
-        return { rows: [], rowCount: 1 };
+        return queryResult<Row>([], 1);
       }
-      return { rows: [], rowCount: 0 };
+      return queryResult<Row>([], 0);
     }
 
     throw new Error(`InMemoryPostgresExecutor: unsupported SQL statement: ${sql}`);

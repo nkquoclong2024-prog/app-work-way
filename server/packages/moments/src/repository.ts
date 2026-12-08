@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { TZDate } from "@date-fns/tz";
+import { format } from "date-fns";
 import type {
   CardOrigin,
   Difficulty,
@@ -17,6 +19,7 @@ import type {
   ModerationStatus,
   MomentVisibility,
   PushPlatform,
+  ReportReasonCode,
 } from "./types.js";
 
 export type AccountStatus = "ACTIVE" | "SUSPENDED" | "DELETED";
@@ -189,11 +192,24 @@ export type AcceptFriendInviteRepoResult =
         | "CIRCLE_LIMIT_REACHED";
     };
 
+export type ResolveModerationCaseResult =
+  | { readonly status: "OK"; readonly record: PersistedModerationCaseRecord }
+  | { readonly status: "NOT_FOUND" }
+  | { readonly status: "ALREADY_RESOLVED" };
+
 export interface EmailOtpChallengeStore {
   saveEmailOtpChallenge(challenge: EmailOtpChallengeRecord): Promise<void>;
   findLatestActiveEmailOtpChallenge(normalizedEmail: string): Promise<EmailOtpChallengeRecord | null>;
-  incrementEmailOtpAttempts(challengeId: string): Promise<number>;
-  consumeEmailOtpChallenge(challengeId: string, consumedAtMs: number): Promise<void>;
+  incrementEmailOtpAttempts(
+    challengeId: string,
+    nowMs?: number,
+    maxAttempts?: number,
+  ): Promise<number>;
+  consumeEmailOtpChallenge(
+    challengeId: string,
+    consumedAtMs: number,
+    maxAttempts?: number,
+  ): Promise<boolean>;
 }
 
 /**
@@ -201,10 +217,9 @@ export interface EmailOtpChallengeStore {
  * Implemented by `PostgresMomentsRepository` in production and `InMemoryMomentsRepository` in tests.
  */
 export interface MomentsRepository extends EmailOtpChallengeStore {
-  // Seed bootstrap (idempotent)
+  ping(): Promise<boolean>;
   ensureOfficialSeeds(seeds: readonly PersistedMomentRecord[]): Promise<void>;
 
-  // Direct reads
   findAccountById(accountId: string): Promise<PersistedAccountRecord | null>;
   findActiveAccountByProvider(
     provider: AuthProvider,
@@ -217,7 +232,6 @@ export interface MomentsRepository extends EmailOtpChallengeStore {
     readonly session: PersistedSessionRecord;
     readonly account: PersistedAccountRecord;
   } | null>;
-  findFriendInviteByCode(code: string): Promise<PersistedInviteRecord | null>;
   countFriendsForAccount(accountId: string): Promise<number>;
   listFriendsForAccount(accountId: string): Promise<readonly PersistedFriendshipRecord[]>;
   listFriendsWithAccounts(accountId: string): Promise<readonly FriendWithAccountRow[]>;
@@ -231,6 +245,7 @@ export interface MomentsRepository extends EmailOtpChallengeStore {
     readonly blockedEitherWayIds: ReadonlySet<string>;
   }>;
   findMediaUploadByKey(mediaKey: string): Promise<PersistedMediaUploadRecord | null>;
+  hasActiveMomentWithMediaKey(mediaKey: string): Promise<boolean>;
   findMomentById(momentId: string): Promise<PersistedMomentRecord | null>;
   findMomentsByIds(
     momentIds: readonly string[],
@@ -319,8 +334,10 @@ export interface MomentsRepository extends EmailOtpChallengeStore {
       readonly strikeThreshold: number;
       readonly strikeCaseId: string;
     };
-  }): Promise<void>;
-  withdrawMomentAndScheduleMediaDelete(params: {
+  }): Promise<
+    { readonly ok: true } | { readonly ok: false; readonly reason: "MEDIA_KEY_ALREADY_USED" }
+  >;
+  withdrawMomentAndQueueDelete(params: {
     readonly momentId: string;
     readonly senderAccountId: string;
     readonly nowMs: number;
@@ -338,6 +355,8 @@ export interface MomentsRepository extends EmailOtpChallengeStore {
     readonly momentId: string;
     readonly senderAccountId: string;
     readonly nowMs: number;
+    readonly reporterAccountId?: string;
+    readonly reasonCode?: ReportReasonCode;
   }): Promise<PersistedModerationCaseRecord>;
   resolveModerationCaseAtomic(params: {
     readonly caseId: string;
@@ -347,7 +366,7 @@ export interface MomentsRepository extends EmailOtpChallengeStore {
     readonly hardDeleteWindowMs: number;
     readonly queueId: string;
     readonly auditEntry: ModerationAuditEntry;
-  }): Promise<PersistedModerationCaseRecord | null>;
+  }): Promise<ResolveModerationCaseResult>;
   suspendAccountAtomic(params: {
     readonly accountId: string;
     readonly nowMs: number;
@@ -399,9 +418,11 @@ function toNullableIsoString(ms: number | null): string | null {
   return ms === null ? null : new Date(ms).toISOString();
 }
 
+const ICT_TIME_ZONE = "Asia/Ho_Chi_Minh";
+
 function toIsoDateOnly(value: unknown): string {
   if (value instanceof Date) {
-    return value.toISOString().slice(0, 10);
+    return format(new TZDate(value, ICT_TIME_ZONE), "yyyy-MM-dd");
   }
   return String(value).slice(0, 10);
 }
@@ -589,10 +610,71 @@ async function runInTransaction<T>(
   return fn(sql);
 }
 
+const DEFAULT_AUDIT_LOG_LIMIT = 100;
+const MAX_AUDIT_LOG_LIMIT = 1000;
+const DEFAULT_MAX_IN_MEMORY_ENTRIES = 10_000;
+
+function clampAuditLogLimit(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) {
+    return DEFAULT_AUDIT_LOG_LIMIT;
+  }
+  return Math.min(Math.max(Math.trunc(limit), 1), MAX_AUDIT_LOG_LIMIT);
+}
+
+function resolveMaxEntries(maxEntries: number | undefined): number {
+  return maxEntries !== undefined && Number.isInteger(maxEntries) && maxEntries > 0
+    ? maxEntries
+    : DEFAULT_MAX_IN_MEMORY_ENTRIES;
+}
+
+function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else {
+    while (map.size >= maxEntries) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
+
+function pushBoundedEntry<T>(list: T[], value: T, maxEntries: number): void {
+  while (list.length >= maxEntries) {
+    list.shift();
+  }
+  list.push(value);
+}
+
+function isPgUniqueViolation(err: unknown, expectedConstraint?: string): boolean {
+  if (typeof err !== "object" || err === null) {
+    return false;
+  }
+  const code = "code" in err ? err.code : undefined;
+  if (code !== "23505") {
+    return false;
+  }
+  if (!expectedConstraint) {
+    return true;
+  }
+  const constraint = "constraint" in err && typeof err.constraint === "string" ? err.constraint : "";
+  if (constraint === expectedConstraint) {
+    return true;
+  }
+  const message = err instanceof Error ? err.message : "";
+  return message.includes(expectedConstraint);
+}
+
+export interface InMemoryMomentsRepositoryOptions {
+  readonly maxEntries?: number;
+}
+
 /**
  * Local-substitutable in-memory `MomentsRepository` stand-in for fast unit tests.
  */
 export class InMemoryMomentsRepository implements MomentsRepository {
+  private readonly maxEntries: number;
   private readonly accounts = new Map<string, PersistedAccountRecord>();
   private readonly sessions = new Map<string, PersistedSessionRecord>();
   private readonly otpChallenges = new Map<string, EmailOtpChallengeRecord>();
@@ -603,8 +685,17 @@ export class InMemoryMomentsRepository implements MomentsRepository {
   private readonly moments = new Map<string, PersistedMomentRecord>();
   private readonly pushTokens = new Map<string, PersistedPushTokenRecord>();
   private readonly moderationCases = new Map<string, PersistedModerationCaseRecord>();
+  private readonly momentReports = new Map<string, { readonly reasonCode: ReportReasonCode; readonly createdAtMs: number }>();
   private readonly auditLog: ModerationAuditEntry[] = [];
   private readonly hardDeleteQueue = new Map<string, PersistedHardDeleteEntry>();
+
+  constructor(options: InMemoryMomentsRepositoryOptions = {}) {
+    this.maxEntries = resolveMaxEntries(options.maxEntries);
+  }
+
+  async ping(): Promise<boolean> {
+    return true;
+  }
 
   private cloneMoment(m: PersistedMomentRecord): PersistedMomentRecord {
     return {
@@ -614,6 +705,19 @@ export class InMemoryMomentsRepository implements MomentsRepository {
     };
   }
 
+  private hasActiveMediaReferenceSync(mediaKey: string): boolean {
+    for (const m of this.moments.values()) {
+      if (
+        m.mediaKey === mediaKey &&
+        m.withdrawnAtMs === null &&
+        m.moderationStatus !== "HIDDEN"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private scheduleHardDeleteSync(
     mediaKey: string,
     reason: MediaHardDeleteEntry["reason"],
@@ -621,18 +725,31 @@ export class InMemoryMomentsRepository implements MomentsRepository {
     hardDeleteWindowMs: number,
     queueId: string,
   ): void {
+    if (this.hasActiveMediaReferenceSync(mediaKey)) {
+      return;
+    }
     const media = this.mediaUploads.get(mediaKey);
     if (media && !media.scheduledForDeletion) {
-      this.mediaUploads.set(mediaKey, { ...media, scheduledForDeletion: true });
+      setBoundedEntry(
+        this.mediaUploads,
+        mediaKey,
+        { ...media, scheduledForDeletion: true },
+        this.maxEntries,
+      );
     }
-    this.hardDeleteQueue.set(queueId, {
+    setBoundedEntry(
+      this.hardDeleteQueue,
       queueId,
-      media_key: mediaKey,
-      scheduled_at_utc: toIsoString(nowMs),
-      purge_deadline_utc: toIsoString(nowMs + hardDeleteWindowMs),
-      reason,
-      completedAtMs: null,
-    });
+      {
+        queueId,
+        media_key: mediaKey,
+        scheduled_at_utc: toIsoString(nowMs),
+        purge_deadline_utc: toIsoString(nowMs + hardDeleteWindowMs),
+        reason,
+        completedAtMs: null,
+      },
+      this.maxEntries,
+    );
   }
 
   private openOrIncrementCaseSync(
@@ -647,7 +764,7 @@ export class InMemoryMomentsRepository implements MomentsRepository {
           ...existing,
           reportCount: existing.reportCount + 1,
         };
-        this.moderationCases.set(existing.caseId, updated);
+        setBoundedEntry(this.moderationCases, existing.caseId, updated, this.maxEntries);
         return { ...updated };
       }
     }
@@ -662,7 +779,7 @@ export class InMemoryMomentsRepository implements MomentsRepository {
       createdAtMs: nowMs,
       resolvedAtMs: null,
     };
-    this.moderationCases.set(caseId, created);
+    setBoundedEntry(this.moderationCases, caseId, created, this.maxEntries);
     return { ...created };
   }
 
@@ -738,7 +855,12 @@ export class InMemoryMomentsRepository implements MomentsRepository {
         this.otpChallenges.set(id, { ...existing, consumedAtMs: challenge.createdAtMs });
       }
     }
-    this.otpChallenges.set(challenge.challengeId, { ...challenge, email: normalizedEmail });
+    setBoundedEntry(
+      this.otpChallenges,
+      challenge.challengeId,
+      { ...challenge, email: normalizedEmail },
+      this.maxEntries,
+    );
   }
 
   async findLatestActiveEmailOtpChallenge(
@@ -752,26 +874,41 @@ export class InMemoryMomentsRepository implements MomentsRepository {
     return latest ? { ...latest } : null;
   }
 
-  async incrementEmailOtpAttempts(challengeId: string): Promise<number> {
+  async incrementEmailOtpAttempts(
+    challengeId: string,
+    nowMs?: number,
+    maxAttempts = 5,
+  ): Promise<number> {
     const existing = this.otpChallenges.get(challengeId);
-    if (!existing) {
-      return 0;
+    if (
+      !existing ||
+      existing.consumedAtMs !== null ||
+      existing.attempts >= maxAttempts ||
+      (nowMs !== undefined && existing.expiresAtMs <= nowMs)
+    ) {
+      return existing?.attempts ?? 0;
     }
     const next = existing.attempts + 1;
     this.otpChallenges.set(challengeId, { ...existing, attempts: next });
     return next;
   }
 
-  async consumeEmailOtpChallenge(challengeId: string, consumedAtMs: number): Promise<void> {
+  async consumeEmailOtpChallenge(
+    challengeId: string,
+    consumedAtMs: number,
+    maxAttempts = 5,
+  ): Promise<boolean> {
     const existing = this.otpChallenges.get(challengeId);
-    if (existing) {
-      this.otpChallenges.set(challengeId, { ...existing, consumedAtMs });
+    if (
+      !existing ||
+      existing.consumedAtMs !== null ||
+      existing.attempts >= maxAttempts ||
+      existing.expiresAtMs <= consumedAtMs
+    ) {
+      return false;
     }
-  }
-
-  async findFriendInviteByCode(code: string): Promise<PersistedInviteRecord | null> {
-    const row = this.invites.get(code);
-    return row ? { ...row } : null;
+    this.otpChallenges.set(challengeId, { ...existing, consumedAtMs });
+    return true;
   }
 
   async countFriendsForAccount(accountId: string): Promise<number> {
@@ -837,6 +974,15 @@ export class InMemoryMomentsRepository implements MomentsRepository {
   async findMediaUploadByKey(mediaKey: string): Promise<PersistedMediaUploadRecord | null> {
     const row = this.mediaUploads.get(mediaKey);
     return row ? { ...row } : null;
+  }
+
+  async hasActiveMomentWithMediaKey(mediaKey: string): Promise<boolean> {
+    for (const m of this.moments.values()) {
+      if (m.mediaKey === mediaKey && m.withdrawnAtMs === null) {
+        return true;
+      }
+    }
+    return false;
   }
 
   async findMomentById(momentId: string): Promise<PersistedMomentRecord | null> {
@@ -993,10 +1139,11 @@ export class InMemoryMomentsRepository implements MomentsRepository {
   }
 
   async listModerationAuditLog(limit?: number): Promise<readonly ModerationAuditEntry[]> {
-    const desc = [...this.auditLog]
+    const effectiveLimit = clampAuditLogLimit(limit);
+    return [...this.auditLog]
       .sort((a, b) => Date.parse(b.recorded_at_utc) - Date.parse(a.recorded_at_utc))
+      .slice(0, effectiveLimit)
       .map((entry) => ({ ...entry }));
-    return limit !== undefined ? desc.slice(0, limit) : desc;
   }
 
   async listDueMediaHardDeletes(
@@ -1021,11 +1168,11 @@ export class InMemoryMomentsRepository implements MomentsRepository {
   }
 
   async saveSession(session: PersistedSessionRecord): Promise<void> {
-    this.sessions.set(session.accessTokenHash, { ...session });
+    setBoundedEntry(this.sessions, session.accessTokenHash, { ...session }, this.maxEntries);
   }
 
   async saveFriendInvite(invite: PersistedInviteRecord): Promise<void> {
-    this.invites.set(invite.code, { ...invite });
+    setBoundedEntry(this.invites, invite.code, { ...invite }, this.maxEntries);
   }
 
   async deleteFriendship(accountA: string, accountB: string): Promise<boolean> {
@@ -1034,7 +1181,7 @@ export class InMemoryMomentsRepository implements MomentsRepository {
   }
 
   async saveMediaUpload(upload: PersistedMediaUploadRecord): Promise<void> {
-    this.mediaUploads.set(upload.mediaKey, { ...upload });
+    setBoundedEntry(this.mediaUploads, upload.mediaKey, { ...upload }, this.maxEntries);
   }
 
   async updateMomentExpiry(momentId: string, expiresAtMs: number): Promise<void> {
@@ -1061,7 +1208,12 @@ export class InMemoryMomentsRepository implements MomentsRepository {
     token: string,
     updatedAtMs: number,
   ): Promise<void> {
-    this.pushTokens.set(`${accountId}:${platform}`, { accountId, platform, token, updatedAtMs });
+    setBoundedEntry(
+      this.pushTokens,
+      `${accountId}:${platform}`,
+      { accountId, platform, token, updatedAtMs },
+      this.maxEntries,
+    );
   }
 
   async markMediaHardDeleteCompleted(queueId: string, completedAtMs: number): Promise<void> {
@@ -1087,11 +1239,16 @@ export class InMemoryMomentsRepository implements MomentsRepository {
         return { ok: false, reason: "DUPLICATE_PROVIDER_IDENTITY" };
       }
     }
-    this.accounts.set(account.accountId, {
-      ...account,
-      rejectionTimestampsMs: [...account.rejectionTimestampsMs],
-    });
-    this.sessions.set(session.accessTokenHash, { ...session });
+    setBoundedEntry(
+      this.accounts,
+      account.accountId,
+      {
+        ...account,
+        rejectionTimestampsMs: [...account.rejectionTimestampsMs],
+      },
+      this.maxEntries,
+    );
+    setBoundedEntry(this.sessions, session.accessTokenHash, { ...session }, this.maxEntries);
     return { ok: true };
   }
 
@@ -1202,12 +1359,17 @@ export class InMemoryMomentsRepository implements MomentsRepository {
       accountB,
       createdAtMs: params.nowMs,
     };
-    this.friendships.set(pairKey, friendship);
-    this.invites.set(invite.code, {
-      ...invite,
-      usedByAccountId: params.accepterAccountId,
-      usedAtMs: params.nowMs,
-    });
+    setBoundedEntry(this.friendships, pairKey, friendship, this.maxEntries);
+    setBoundedEntry(
+      this.invites,
+      invite.code,
+      {
+        ...invite,
+        usedByAccountId: params.accepterAccountId,
+        usedAtMs: params.nowMs,
+      },
+      this.maxEntries,
+    );
     return {
       status: "OK",
       friendship: { ...friendship },
@@ -1222,7 +1384,12 @@ export class InMemoryMomentsRepository implements MomentsRepository {
     blockedId: string,
     createdAtMs: number,
   ): Promise<boolean> {
-    this.blocks.set(`${blockerId}:${blockedId}`, { blockerId, blockedId, createdAtMs });
+    setBoundedEntry(
+      this.blocks,
+      `${blockerId}:${blockedId}`,
+      { blockerId, blockedId, createdAtMs },
+      this.maxEntries,
+    );
     const [a, b] = canonicalFriendshipPair(blockerId, blockedId);
     return this.friendships.delete(`${a}:${b}`);
   }
@@ -1237,8 +1404,26 @@ export class InMemoryMomentsRepository implements MomentsRepository {
       readonly strikeThreshold: number;
       readonly strikeCaseId: string;
     };
-  }): Promise<void> {
-    this.moments.set(params.moment.momentId, this.cloneMoment(params.moment));
+  }): Promise<
+    { readonly ok: true } | { readonly ok: false; readonly reason: "MEDIA_KEY_ALREADY_USED" }
+  > {
+    if (params.moment.withdrawnAtMs === null) {
+      for (const existing of this.moments.values()) {
+        if (
+          existing.momentId !== params.moment.momentId &&
+          existing.mediaKey === params.moment.mediaKey &&
+          existing.withdrawnAtMs === null
+        ) {
+          return { ok: false, reason: "MEDIA_KEY_ALREADY_USED" };
+        }
+      }
+    }
+    setBoundedEntry(
+      this.moments,
+      params.moment.momentId,
+      this.cloneMoment(params.moment),
+      this.maxEntries,
+    );
     if (params.openCase && params.moment.senderAccountId) {
       this.openOrIncrementCaseSync(
         params.openCase.caseId,
@@ -1267,9 +1452,10 @@ export class InMemoryMomentsRepository implements MomentsRepository {
         });
       }
     }
+    return { ok: true };
   }
 
-  async withdrawMomentAndScheduleMediaDelete(params: {
+  async withdrawMomentAndQueueDelete(params: {
     readonly momentId: string;
     readonly senderAccountId: string;
     readonly nowMs: number;
@@ -1327,7 +1513,27 @@ export class InMemoryMomentsRepository implements MomentsRepository {
     readonly momentId: string;
     readonly senderAccountId: string;
     readonly nowMs: number;
+    readonly reporterAccountId?: string;
+    readonly reasonCode?: ReportReasonCode;
   }): Promise<PersistedModerationCaseRecord> {
+    if (params.reporterAccountId) {
+      const reportKey = `${params.reporterAccountId}:${params.momentId}`;
+      if (this.momentReports.has(reportKey)) {
+        const existingCases = [...this.moderationCases.values()]
+          .filter((c) => c.momentId === params.momentId)
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+        const existing = existingCases[0];
+        if (existing) {
+          return { ...existing };
+        }
+      }
+      setBoundedEntry(
+        this.momentReports,
+        reportKey,
+        { reasonCode: params.reasonCode ?? "OTHER", createdAtMs: params.nowMs },
+        this.maxEntries,
+      );
+    }
     return this.openOrIncrementCaseSync(
       params.caseId,
       params.momentId,
@@ -1344,10 +1550,13 @@ export class InMemoryMomentsRepository implements MomentsRepository {
     readonly hardDeleteWindowMs: number;
     readonly queueId: string;
     readonly auditEntry: ModerationAuditEntry;
-  }): Promise<PersistedModerationCaseRecord | null> {
+  }): Promise<ResolveModerationCaseResult> {
     const existing = this.moderationCases.get(params.caseId);
     if (!existing) {
-      return null;
+      return { status: "NOT_FOUND" };
+    }
+    if (existing.status === "RESOLVED") {
+      return { status: "ALREADY_RESOLVED" };
     }
     const moment = this.moments.get(existing.momentId);
     if (params.decision === "APPROVE") {
@@ -1393,8 +1602,8 @@ export class InMemoryMomentsRepository implements MomentsRepository {
       resolvedAtMs: params.nowMs,
     };
     this.moderationCases.set(existing.caseId, resolved);
-    this.auditLog.push({ ...params.auditEntry });
-    return { ...resolved };
+    pushBoundedEntry(this.auditLog, { ...params.auditEntry }, this.maxEntries);
+    return { status: "OK", record: { ...resolved } };
   }
 
   async suspendAccountAtomic(params: {
@@ -1429,7 +1638,7 @@ export class InMemoryMomentsRepository implements MomentsRepository {
         );
       }
     }
-    this.auditLog.push({ ...params.auditEntry });
+    pushBoundedEntry(this.auditLog, { ...params.auditEntry }, this.maxEntries);
     return "SUSPENDED";
   }
 
@@ -1447,7 +1656,7 @@ export class InMemoryMomentsRepository implements MomentsRepository {
       status: "ACTIVE",
       updatedAtMs: params.nowMs,
     });
-    this.auditLog.push({ ...params.auditEntry });
+    pushBoundedEntry(this.auditLog, { ...params.auditEntry }, this.maxEntries);
     return "UNSUSPENDED";
   }
 
@@ -1504,6 +1713,15 @@ export class InMemoryMomentsRepository implements MomentsRepository {
 export class PostgresMomentsRepository implements MomentsRepository {
   constructor(private readonly sql: SqlExecutor) {}
 
+  async ping(): Promise<boolean> {
+    try {
+      await this.sql.query("SELECT 1");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async scheduleHardDeleteTx(
     tx: SqlExecutor,
     mediaKey: string,
@@ -1512,6 +1730,16 @@ export class PostgresMomentsRepository implements MomentsRepository {
     hardDeleteWindowMs: number,
     queueId: string,
   ): Promise<void> {
+    const activeRefRes = await tx.query(
+      `SELECT 1
+       FROM moments
+       WHERE media_key = $1 AND withdrawn_at IS NULL AND moderation_status <> 'HIDDEN'
+       LIMIT 1`,
+      [mediaKey],
+    );
+    if (activeRefRes.rows.length > 0) {
+      return;
+    }
     await tx.query(
       `UPDATE media_uploads
        SET scheduled_for_deletion = TRUE
@@ -1533,76 +1761,22 @@ export class PostgresMomentsRepository implements MomentsRepository {
     senderAccountId: string,
     nowMs: number,
   ): Promise<PersistedModerationCaseRecord> {
-    const existingRes = await tx.query(
-      `SELECT case_id, moment_id, sender_account_id, status, report_count,
-              decision, public_reason, created_at, resolved_at
-       FROM moderation_cases
-       WHERE moment_id = $1 AND status = 'OPEN'
-       LIMIT 1`,
-      [momentId],
-    );
-    const existingRow = existingRes.rows[0];
-    if (existingRow) {
-      const existing = mapModerationCaseRow(existingRow);
-      const updated: PersistedModerationCaseRecord = {
-        ...existing,
-        reportCount: existing.reportCount + 1,
-      };
-      await tx.query(
-        `INSERT INTO moderation_cases (
-           case_id, moment_id, sender_account_id, status, report_count,
-           decision, public_reason, created_at, resolved_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (case_id) DO UPDATE SET
-           status = EXCLUDED.status,
-           report_count = EXCLUDED.report_count,
-           decision = EXCLUDED.decision,
-           public_reason = EXCLUDED.public_reason,
-           resolved_at = EXCLUDED.resolved_at`,
-        [
-          updated.caseId,
-          updated.momentId,
-          updated.senderAccountId,
-          updated.status,
-          updated.reportCount,
-          updated.decision,
-          updated.publicReason,
-          toIsoString(updated.createdAtMs),
-          toNullableIsoString(updated.resolvedAtMs),
-        ],
-      );
-      return updated;
-    }
-
-    const created: PersistedModerationCaseRecord = {
-      caseId,
-      momentId,
-      senderAccountId,
-      status: "OPEN",
-      reportCount: 1,
-      decision: null,
-      publicReason: null,
-      createdAtMs: nowMs,
-      resolvedAtMs: null,
-    };
-    await tx.query(
+    const res = await tx.query(
       `INSERT INTO moderation_cases (
          case_id, moment_id, sender_account_id, status, report_count,
          decision, public_reason, created_at, resolved_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [
-        created.caseId,
-        created.momentId,
-        created.senderAccountId,
-        created.status,
-        created.reportCount,
-        created.decision,
-        created.publicReason,
-        toIsoString(created.createdAtMs),
-        null,
-      ],
+       ) VALUES ($1, $2, $3, 'OPEN', 1, NULL, NULL, $4, NULL)
+       ON CONFLICT (moment_id) WHERE status = 'OPEN'
+       DO UPDATE SET report_count = moderation_cases.report_count + 1
+       RETURNING case_id, moment_id, sender_account_id, status, report_count,
+                 decision, public_reason, created_at, resolved_at`,
+      [caseId, momentId, senderAccountId, toIsoString(nowMs)],
     );
-    return created;
+    const row = res.rows[0];
+    if (!row) {
+      throw new Error("Failed to open or increment moderation case");
+    }
+    return mapModerationCaseRow(row);
   }
 
   private async upsertAccountTx(tx: SqlExecutor, account: PersistedAccountRecord): Promise<void> {
@@ -1883,35 +2057,51 @@ export class PostgresMomentsRepository implements MomentsRepository {
     return row ? mapEmailOtpChallengeRow(row) : null;
   }
 
-  async incrementEmailOtpAttempts(challengeId: string): Promise<number> {
-    const result = await this.sql.query<{ attempts: number }>(
-      `UPDATE email_otp_challenges
-       SET attempts = attempts + 1
-       WHERE challenge_id = $1
-       RETURNING attempts`,
-      [challengeId],
-    );
+  async incrementEmailOtpAttempts(
+    challengeId: string,
+    nowMs?: number,
+    maxAttempts = 5,
+  ): Promise<number> {
+    const result =
+      nowMs !== undefined
+        ? await this.sql.query<{ attempts: number }>(
+            `UPDATE email_otp_challenges
+             SET attempts = attempts + 1
+             WHERE challenge_id = $1
+               AND consumed_at IS NULL
+               AND attempts < $2
+               AND expires_at > $3
+             RETURNING attempts`,
+            [challengeId, maxAttempts, toIsoString(nowMs)],
+          )
+        : await this.sql.query<{ attempts: number }>(
+            `UPDATE email_otp_challenges
+             SET attempts = attempts + 1
+             WHERE challenge_id = $1
+               AND consumed_at IS NULL
+               AND attempts < $2
+             RETURNING attempts`,
+            [challengeId, maxAttempts],
+          );
     return Number(result.rows[0]?.attempts ?? 0);
   }
 
-  async consumeEmailOtpChallenge(challengeId: string, consumedAtMs: number): Promise<void> {
-    await this.sql.query(
+  async consumeEmailOtpChallenge(
+    challengeId: string,
+    consumedAtMs: number,
+    maxAttempts = 5,
+  ): Promise<boolean> {
+    const result = await this.sql.query<{ challenge_id: string }>(
       `UPDATE email_otp_challenges
        SET consumed_at = $2
-       WHERE challenge_id = $1`,
-      [challengeId, toIsoString(consumedAtMs)],
+       WHERE challenge_id = $1
+         AND consumed_at IS NULL
+         AND attempts < $3
+         AND expires_at > $2
+       RETURNING challenge_id`,
+      [challengeId, toIsoString(consumedAtMs), maxAttempts],
     );
-  }
-
-  async findFriendInviteByCode(code: string): Promise<PersistedInviteRecord | null> {
-    const res = await this.sql.query(
-      `SELECT code, inviter_account_id, expires_at, used_by, used_at, created_at
-       FROM friend_invites
-       WHERE code = $1`,
-      [code],
-    );
-    const row = res.rows[0];
-    return row ? mapInviteRow(row) : null;
+    return result.rows.length > 0;
   }
 
   async countFriendsForAccount(accountId: string): Promise<number> {
@@ -2030,6 +2220,17 @@ export class PostgresMomentsRepository implements MomentsRepository {
     );
     const row = res.rows[0];
     return row ? mapMediaUploadRow(row) : null;
+  }
+
+  async hasActiveMomentWithMediaKey(mediaKey: string): Promise<boolean> {
+    const res = await this.sql.query(
+      `SELECT 1
+       FROM moments
+       WHERE media_key = $1 AND withdrawn_at IS NULL
+       LIMIT 1`,
+      [mediaKey],
+    );
+    return res.rows.length > 0;
   }
 
   async findMomentById(momentId: string): Promise<PersistedMomentRecord | null> {
@@ -2279,20 +2480,14 @@ export class PostgresMomentsRepository implements MomentsRepository {
   }
 
   async listModerationAuditLog(limit?: number): Promise<readonly ModerationAuditEntry[]> {
-    const res =
-      limit !== undefined
-        ? await this.sql.query(
-            `SELECT audit_id, moderator_subject, action, target_id, detail, audit_notes, recorded_at
-             FROM moderation_audit
-             ORDER BY recorded_at DESC
-             LIMIT $1`,
-            [limit],
-          )
-        : await this.sql.query(
-            `SELECT audit_id, moderator_subject, action, target_id, detail, audit_notes, recorded_at
-             FROM moderation_audit
-             ORDER BY recorded_at DESC`,
-          );
+    const effectiveLimit = clampAuditLogLimit(limit);
+    const res = await this.sql.query(
+      `SELECT audit_id, moderator_subject, action, target_id, detail, audit_notes, recorded_at
+       FROM moderation_audit
+       ORDER BY recorded_at DESC
+       LIMIT $1`,
+      [effectiveLimit],
+    );
     return res.rows.map(mapAuditRow);
   }
 
@@ -2448,34 +2643,41 @@ export class PostgresMomentsRepository implements MomentsRepository {
   ): Promise<
     { readonly ok: true } | { readonly ok: false; readonly reason: "DUPLICATE_PROVIDER_IDENTITY" }
   > {
-    return runInTransaction(this.sql, async (tx) => {
-      const existingRes = await tx.query(
-        `SELECT account_id
-         FROM accounts
-         WHERE provider = $1 AND provider_subject = $2 AND deleted_at IS NULL AND status <> 'DELETED'`,
-        [account.provider, account.providerSubject],
-      );
-      if (existingRes.rows.length > 0) {
+    try {
+      return await runInTransaction(this.sql, async (tx) => {
+        const existingRes = await tx.query(
+          `SELECT account_id
+           FROM accounts
+           WHERE provider = $1 AND provider_subject = $2 AND deleted_at IS NULL AND status <> 'DELETED'`,
+          [account.provider, account.providerSubject],
+        );
+        if (existingRes.rows.length > 0) {
+          return { ok: false, reason: "DUPLICATE_PROVIDER_IDENTITY" };
+        }
+        await this.upsertAccountTx(tx, account);
+        await tx.query(
+          `INSERT INTO sessions (
+             session_id, account_id, access_token_hash, refresh_token_hash,
+             expires_at, created_at, revoked_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            session.sessionId,
+            session.accountId,
+            session.accessTokenHash,
+            session.refreshTokenHash,
+            toIsoString(session.expiresAtMs),
+            toIsoString(session.createdAtMs),
+            toNullableIsoString(session.revokedAtMs),
+          ],
+        );
+        return { ok: true };
+      });
+    } catch (err: unknown) {
+      if (isPgUniqueViolation(err, "idx_accounts_active_provider_subject")) {
         return { ok: false, reason: "DUPLICATE_PROVIDER_IDENTITY" };
       }
-      await this.upsertAccountTx(tx, account);
-      await tx.query(
-        `INSERT INTO sessions (
-           session_id, account_id, access_token_hash, refresh_token_hash,
-           expires_at, created_at, revoked_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [
-          session.sessionId,
-          session.accountId,
-          session.accessTokenHash,
-          session.refreshTokenHash,
-          toIsoString(session.expiresAtMs),
-          toIsoString(session.createdAtMs),
-          toNullableIsoString(session.revokedAtMs),
-        ],
-      );
-      return { ok: true };
-    });
+      throw err;
+    }
   }
 
   async deleteAccountCascade(params: {
@@ -2578,7 +2780,8 @@ export class PostgresMomentsRepository implements MomentsRepository {
       const inviteRes = await tx.query(
         `SELECT code, inviter_account_id, expires_at, used_by, used_at, created_at
          FROM friend_invites
-         WHERE code = $1`,
+         WHERE code = $1
+         FOR UPDATE`,
         [params.code],
       );
       const inviteRow = inviteRes.rows[0];
@@ -2587,23 +2790,39 @@ export class PostgresMomentsRepository implements MomentsRepository {
       if (invite.usedByAccountId !== null || invite.expiresAtMs <= params.nowMs) {
         return { status: "INVITE_INVALID" };
       }
+      if (invite.inviterAccountId === params.accepterAccountId) {
+        return { status: "SELF_INVITE" };
+      }
 
-      const inviterRes = await tx.query(
-        `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
-                discover_enabled, status, warning_count, public_posting_suspended_until,
-                recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
-         FROM accounts
-         WHERE account_id = $1`,
-        [invite.inviterAccountId],
+      // Lock both account rows in canonical UUID order to prevent deadlocks and serialize Circle cap checks.
+      const [accountA, accountB] = canonicalFriendshipPair(
+        invite.inviterAccountId,
+        params.accepterAccountId,
       );
-      const inviterRow = inviterRes.rows[0];
-      if (!inviterRow) return { status: "INVITER_UNAVAILABLE" };
-      const inviter = mapAccountRow(inviterRow);
-      if (inviter.status !== "ACTIVE" || inviter.deletedAtMs !== null) {
+      const lockedAccounts = new Map<string, PersistedAccountRecord>();
+      for (const accountId of [accountA, accountB]) {
+        const accRes = await tx.query(
+          `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
+                  discover_enabled, status, warning_count, public_posting_suspended_until,
+                  recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
+           FROM accounts
+           WHERE account_id = $1
+           FOR UPDATE`,
+          [accountId],
+        );
+        const accRow = accRes.rows[0];
+        if (accRow) {
+          lockedAccounts.set(accountId, mapAccountRow(accRow));
+        }
+      }
+
+      const inviter = lockedAccounts.get(invite.inviterAccountId);
+      if (!inviter || inviter.status !== "ACTIVE" || inviter.deletedAtMs !== null) {
         return { status: "INVITER_UNAVAILABLE" };
       }
-      if (inviter.accountId === params.accepterAccountId) {
-        return { status: "SELF_INVITE" };
+      const accepter = lockedAccounts.get(params.accepterAccountId);
+      if (!accepter || accepter.status !== "ACTIVE" || accepter.deletedAtMs !== null) {
+        return { status: "INVITER_UNAVAILABLE" };
       }
 
       const blockRes = await tx.query(
@@ -2617,10 +2836,6 @@ export class PostgresMomentsRepository implements MomentsRepository {
         return { status: "BLOCKED" };
       }
 
-      const [accountA, accountB] = canonicalFriendshipPair(
-        inviter.accountId,
-        params.accepterAccountId,
-      );
       const existingPairRes = await tx.query(
         `SELECT friendship_id, account_a, account_b, created_at
          FROM friendships
@@ -2657,6 +2872,17 @@ export class PostgresMomentsRepository implements MomentsRepository {
         return { status: "CIRCLE_LIMIT_REACHED" };
       }
 
+      const redeemedRes = await tx.query(
+        `UPDATE friend_invites
+         SET used_by = $2, used_at = $3
+         WHERE code = $1 AND used_by IS NULL
+         RETURNING code`,
+        [invite.code, params.accepterAccountId, toIsoString(params.nowMs)],
+      );
+      if (redeemedRes.rows.length === 0) {
+        return { status: "INVITE_INVALID" };
+      }
+
       const friendship: PersistedFriendshipRecord = {
         friendshipId: params.friendshipId,
         accountA,
@@ -2668,12 +2894,6 @@ export class PostgresMomentsRepository implements MomentsRepository {
          VALUES ($1, $2, $3, $4)
          ON CONFLICT (account_a, account_b) DO NOTHING`,
         [friendship.friendshipId, accountA, accountB, toIsoString(params.nowMs)],
-      );
-      await tx.query(
-        `UPDATE friend_invites
-         SET used_by = $2, used_at = $3
-         WHERE code = $1`,
-        [invite.code, params.accepterAccountId, toIsoString(params.nowMs)],
       );
 
       return {
@@ -2719,57 +2939,68 @@ export class PostgresMomentsRepository implements MomentsRepository {
       readonly strikeThreshold: number;
       readonly strikeCaseId: string;
     };
-  }): Promise<void> {
-    await runInTransaction(this.sql, async (tx) => {
-      await this.insertMomentTx(tx, params.moment, false);
-      if (params.openCase && params.moment.senderAccountId) {
-        await this.openOrIncrementCaseTx(
-          tx,
-          params.openCase.caseId,
-          params.moment.momentId,
-          params.moment.senderAccountId,
-          params.openCase.createdAtMs,
-        );
-      }
-      if (params.rejectionStrike) {
-        const { accountId, nowMs, strikeWindowMs, strikeThreshold, strikeCaseId } =
-          params.rejectionStrike;
-        const accRes = await tx.query(
-          `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
-                  discover_enabled, status, warning_count, public_posting_suspended_until,
-                  recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
-           FROM accounts
-           WHERE account_id = $1`,
-          [accountId],
-        );
-        const accRow = accRes.rows[0];
-        if (accRow) {
-          const account = mapAccountRow(accRow);
-          const nextRejections = [...account.rejectionTimestampsMs, nowMs];
-          const recent = nextRejections.filter((ts) => ts >= nowMs - strikeWindowMs);
-          let nextSuspendedUntil = account.publicPostingSuspendedUntilMs;
-          if (recent.length >= strikeThreshold) {
-            nextSuspendedUntil = nowMs + strikeWindowMs;
-            await this.openOrIncrementCaseTx(
-              tx,
-              strikeCaseId,
-              params.moment.momentId,
-              accountId,
-              nowMs,
-            );
-          }
-          await this.upsertAccountTx(tx, {
-            ...account,
-            rejectionTimestampsMs: nextRejections,
-            publicPostingSuspendedUntilMs: nextSuspendedUntil,
-            updatedAtMs: nowMs,
-          });
+  }): Promise<
+    { readonly ok: true } | { readonly ok: false; readonly reason: "MEDIA_KEY_ALREADY_USED" }
+  > {
+    try {
+      await runInTransaction(this.sql, async (tx) => {
+        await this.insertMomentTx(tx, params.moment, false);
+        if (params.openCase && params.moment.senderAccountId) {
+          await this.openOrIncrementCaseTx(
+            tx,
+            params.openCase.caseId,
+            params.moment.momentId,
+            params.moment.senderAccountId,
+            params.openCase.createdAtMs,
+          );
         }
+        if (params.rejectionStrike) {
+          const { accountId, nowMs, strikeWindowMs, strikeThreshold, strikeCaseId } =
+            params.rejectionStrike;
+          const accRes = await tx.query(
+            `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
+                    discover_enabled, status, warning_count, public_posting_suspended_until,
+                    recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
+             FROM accounts
+             WHERE account_id = $1
+             FOR UPDATE`,
+            [accountId],
+          );
+          const accRow = accRes.rows[0];
+          if (accRow) {
+            const account = mapAccountRow(accRow);
+            const nextRejections = [...account.rejectionTimestampsMs, nowMs];
+            const recent = nextRejections.filter((ts) => ts >= nowMs - strikeWindowMs);
+            let nextSuspendedUntil = account.publicPostingSuspendedUntilMs;
+            if (recent.length >= strikeThreshold) {
+              nextSuspendedUntil = nowMs + strikeWindowMs;
+              await this.openOrIncrementCaseTx(
+                tx,
+                strikeCaseId,
+                params.moment.momentId,
+                accountId,
+                nowMs,
+              );
+            }
+            await this.upsertAccountTx(tx, {
+              ...account,
+              rejectionTimestampsMs: nextRejections,
+              publicPostingSuspendedUntilMs: nextSuspendedUntil,
+              updatedAtMs: nowMs,
+            });
+          }
+        }
+      });
+      return { ok: true };
+    } catch (err: unknown) {
+      if (isPgUniqueViolation(err, "idx_moments_active_media_key")) {
+        return { ok: false, reason: "MEDIA_KEY_ALREADY_USED" };
       }
-    });
+      throw err;
+    }
   }
 
-  async withdrawMomentAndScheduleMediaDelete(params: {
+  async withdrawMomentAndQueueDelete(params: {
     readonly momentId: string;
     readonly senderAccountId: string;
     readonly nowMs: number;
@@ -2780,7 +3011,8 @@ export class PostgresMomentsRepository implements MomentsRepository {
       const res = await tx.query(
         `SELECT moment_id, sender_account_id, media_key, withdrawn_at
          FROM moments
-         WHERE moment_id = $1`,
+         WHERE moment_id = $1
+         FOR UPDATE`,
         [params.momentId],
       );
       const row = res.rows[0];
@@ -2848,10 +3080,47 @@ export class PostgresMomentsRepository implements MomentsRepository {
     readonly momentId: string;
     readonly senderAccountId: string;
     readonly nowMs: number;
+    readonly reporterAccountId?: string;
+    readonly reasonCode?: ReportReasonCode;
   }): Promise<PersistedModerationCaseRecord> {
-    return runInTransaction(this.sql, async (tx) =>
-      this.openOrIncrementCaseTx(tx, params.caseId, params.momentId, params.senderAccountId, params.nowMs),
-    );
+    return runInTransaction(this.sql, async (tx) => {
+      if (params.reporterAccountId) {
+        const reportInsert = await tx.query(
+          `INSERT INTO moment_reports (reporter_account_id, moment_id, reason_code, created_at)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (reporter_account_id, moment_id) DO NOTHING
+           RETURNING reporter_account_id`,
+          [
+            params.reporterAccountId,
+            params.momentId,
+            params.reasonCode ?? "OTHER",
+            toIsoString(params.nowMs),
+          ],
+        );
+        if (reportInsert.rows.length === 0) {
+          const existingRes = await tx.query(
+            `SELECT case_id, moment_id, sender_account_id, status, report_count,
+                    decision, public_reason, created_at, resolved_at
+             FROM moderation_cases
+             WHERE moment_id = $1
+             ORDER BY created_at DESC
+             LIMIT 1`,
+            [params.momentId],
+          );
+          const existingRow = existingRes.rows[0];
+          if (existingRow) {
+            return mapModerationCaseRow(existingRow);
+          }
+        }
+      }
+      return this.openOrIncrementCaseTx(
+        tx,
+        params.caseId,
+        params.momentId,
+        params.senderAccountId,
+        params.nowMs,
+      );
+    });
   }
 
   async resolveModerationCaseAtomic(params: {
@@ -2862,18 +3131,38 @@ export class PostgresMomentsRepository implements MomentsRepository {
     readonly hardDeleteWindowMs: number;
     readonly queueId: string;
     readonly auditEntry: ModerationAuditEntry;
-  }): Promise<PersistedModerationCaseRecord | null> {
+  }): Promise<ResolveModerationCaseResult> {
     return runInTransaction(this.sql, async (tx) => {
       const caseRes = await tx.query(
         `SELECT case_id, moment_id, sender_account_id, status, report_count,
                 decision, public_reason, created_at, resolved_at
          FROM moderation_cases
-         WHERE case_id = $1`,
+         WHERE case_id = $1
+         FOR UPDATE`,
         [params.caseId],
       );
       const caseRow = caseRes.rows[0];
-      if (!caseRow) return null;
+      if (!caseRow) return { status: "NOT_FOUND" };
       const existing = mapModerationCaseRow(caseRow);
+      if (existing.status === "RESOLVED") {
+        return { status: "ALREADY_RESOLVED" };
+      }
+
+      const updatedCaseRes = await tx.query(
+        `UPDATE moderation_cases
+         SET status = 'RESOLVED',
+             decision = $2,
+             public_reason = $3,
+             resolved_at = $4
+         WHERE case_id = $1 AND status = 'OPEN'
+         RETURNING case_id, moment_id, sender_account_id, status, report_count,
+                   decision, public_reason, created_at, resolved_at`,
+        [params.caseId, params.decision, params.publicReason, toIsoString(params.nowMs)],
+      );
+      const updatedCaseRow = updatedCaseRes.rows[0];
+      if (!updatedCaseRow) {
+        return { status: "ALREADY_RESOLVED" };
+      }
 
       if (params.decision === "APPROVE" || params.decision === "HIDE_MOMENT") {
         const mRes = await tx.query(
@@ -2883,7 +3172,8 @@ export class PostgresMomentsRepository implements MomentsRepository {
                   moderation_status, rejection_reason, created_at, approved_at, expires_at,
                   last_active_at, withdrawn_at
            FROM moments
-           WHERE moment_id = $1`,
+           WHERE moment_id = $1
+           FOR UPDATE`,
           [existing.momentId],
         );
         const mRow = mRes.rows[0];
@@ -2919,7 +3209,8 @@ export class PostgresMomentsRepository implements MomentsRepository {
                   discover_enabled, status, warning_count, public_posting_suspended_until,
                   recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
            FROM accounts
-           WHERE account_id = $1`,
+           WHERE account_id = $1
+           FOR UPDATE`,
           [existing.senderAccountId],
         );
         const senderRow = senderRes.rows[0];
@@ -2933,36 +3224,6 @@ export class PostgresMomentsRepository implements MomentsRepository {
         }
       }
 
-      const resolved: PersistedModerationCaseRecord = {
-        ...existing,
-        status: "RESOLVED",
-        decision: params.decision,
-        publicReason: params.publicReason,
-        resolvedAtMs: params.nowMs,
-      };
-      await tx.query(
-        `INSERT INTO moderation_cases (
-           case_id, moment_id, sender_account_id, status, report_count,
-           decision, public_reason, created_at, resolved_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (case_id) DO UPDATE SET
-           status = EXCLUDED.status,
-           report_count = EXCLUDED.report_count,
-           decision = EXCLUDED.decision,
-           public_reason = EXCLUDED.public_reason,
-           resolved_at = EXCLUDED.resolved_at`,
-        [
-          resolved.caseId,
-          resolved.momentId,
-          resolved.senderAccountId,
-          resolved.status,
-          resolved.reportCount,
-          resolved.decision,
-          resolved.publicReason,
-          toIsoString(resolved.createdAtMs),
-          toNullableIsoString(resolved.resolvedAtMs),
-        ],
-      );
       await tx.query(
         `INSERT INTO moderation_audit (
            audit_id, moderator_subject, action, target_id, detail, audit_notes, recorded_at
@@ -2977,7 +3238,7 @@ export class PostgresMomentsRepository implements MomentsRepository {
           params.auditEntry.recorded_at_utc,
         ],
       );
-      return resolved;
+      return { status: "OK", record: mapModerationCaseRow(updatedCaseRow) };
     });
   }
 

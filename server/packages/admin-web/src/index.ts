@@ -1,4 +1,7 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { TZDate } from "@date-fns/tz";
+import { format } from "date-fns";
 import type {
   AdminMetricsResponse,
   AdminRuntimeConfig,
@@ -13,34 +16,36 @@ import type {
   MomentSummary,
 } from "@wordway/moments";
 
-export type AdminRole = "ADMIN" | "MODERATOR";
+const ADMIN_TIME_ZONE = "Asia/Ho_Chi_Minh";
+const MAX_ADMIN_BODY_BYTES = 256 * 1024;
 
-export interface AdminWebModuleManifest {
-  readonly name: "admin-web";
-  readonly allowedRoles: readonly AdminRole[];
-  readonly requiresInternalAuth: true;
+const HTML_SECURITY_HEADERS = {
+  "content-type": "text/html; charset=utf-8",
+  "cache-control": "no-store",
+  "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
+  "x-content-type-options": "nosniff",
+} as const;
+
+export interface AdminWebServerOptions {
+  readonly clock?: () => Date;
 }
 
-const ALLOWED_ROLES: readonly AdminRole[] = ["ADMIN", "MODERATOR"];
-
-export function getAdminWebModuleManifest(): AdminWebModuleManifest {
-  return {
-    name: "admin-web",
-    allowedRoles: ALLOWED_ROLES,
-    requiresInternalAuth: true,
-  };
-}
-
-export function canAccessAdminWeb(role: string): role is AdminRole {
-  return role === "ADMIN" || role === "MODERATOR";
-}
+type ReadinessMomentsService = MomentsService & {
+  readonly pingRepository?: () => Promise<boolean>;
+};
 
 function escapeHtml(raw: string): string {
   return raw
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function formatIctDate(now: Date): string {
+  return format(new TZDate(now, ADMIN_TIME_ZONE), "yyyy-MM-dd");
 }
 
 /**
@@ -82,6 +87,7 @@ export function renderAdminDashboardHtml(
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Wordway Internal Cloud Ops (ADMIN)</title>
 </head>
 <body>
@@ -102,10 +108,11 @@ export function renderAdminDashboardHtml(
     <section>
       <h2>Anonymous Operational Metrics (Zero Learner Media/Text)</h2>
       <table>
+        <caption>Anonymous operational metrics by date, endpoint, and model</caption>
         <thead>
           <tr>
-            <th>Date</th><th>Endpoint</th><th>Model</th><th>Requests</th>
-            <th>Error Rate</th><th>P50 / P90</th><th>Est. Cost/Req</th>
+            <th scope="col">Date</th><th scope="col">Endpoint</th><th scope="col">Model</th><th scope="col">Requests</th>
+            <th scope="col">Error Rate</th><th scope="col">P50 / P90</th><th scope="col">Est. Cost/Req</th>
           </tr>
         </thead>
         <tbody>${metricRows}</tbody>
@@ -169,6 +176,7 @@ export function renderModerationDashboardHtml(
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Wordway Internal Web Moderation (MODERATOR)</title>
 </head>
 <body>
@@ -178,10 +186,11 @@ export function renderModerationDashboardHtml(
     <section>
       <h2>Moderation Cases</h2>
       <table>
+        <caption>Reported Moments moderation queue</caption>
         <thead>
           <tr>
-            <th>Case ID</th><th>Moment ID</th><th>Snapshot</th><th>Sender Account</th>
-            <th>Reports</th><th>Status</th><th>Decision</th>
+            <th scope="col">Case ID</th><th scope="col">Moment ID</th><th scope="col">Snapshot</th><th scope="col">Sender Account</th>
+            <th scope="col">Reports</th><th scope="col">Status</th><th scope="col">Decision</th>
           </tr>
         </thead>
         <tbody>${caseRows}</tbody>
@@ -190,9 +199,10 @@ export function renderModerationDashboardHtml(
     <section>
       <h2>Moderator Audit Log</h2>
       <table>
+        <caption>Moderator audit actions log</caption>
         <thead>
           <tr>
-            <th>UTC</th><th>Moderator</th><th>Action</th><th>Detail</th><th>Audit Notes</th>
+            <th scope="col">UTC</th><th scope="col">Moderator</th><th scope="col">Action</th><th scope="col">Detail</th><th scope="col">Audit Notes</th>
           </tr>
         </thead>
         <tbody>${auditRows}</tbody>
@@ -202,8 +212,6 @@ export function renderModerationDashboardHtml(
 </body>
 </html>`;
 }
-
-const MAX_ADMIN_BODY_BYTES = 256 * 1024;
 
 class PayloadTooLargeError extends Error {
   constructor() {
@@ -285,9 +293,33 @@ function writeJson(
   res.writeHead(statusCode, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
     ...extraHeaders,
   });
   res.end(JSON.stringify(body));
+}
+
+async function probeCloudReadiness(cloudService: CloudService): Promise<boolean> {
+  try {
+    return await cloudService.pingStateStore();
+  } catch {
+    return false;
+  }
+}
+
+async function probeMomentsReadiness(momentsService?: MomentsService): Promise<boolean | null> {
+  if (!momentsService) {
+    return null;
+  }
+  const probe = (momentsService as ReadinessMomentsService).pingRepository;
+  if (typeof probe !== "function") {
+    return true;
+  }
+  try {
+    return await probe.call(momentsService);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -299,20 +331,41 @@ function writeJson(
 export function createAdminWebServer(
   cloudService: CloudService,
   momentsService?: MomentsService,
+  options: AdminWebServerOptions = {},
 ): Server {
+  const clock = options.clock ?? (() => new Date());
+
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
       try {
         const method = (req.method ?? "GET").toUpperCase();
         const url = new URL(req.url ?? "/", "http://localhost");
         const auth = headerValue(req, "authorization");
-        const today = new Date().toISOString().slice(0, 10);
+        const today = formatIctDate(clock());
 
-        if (method === "GET" && (url.pathname === "/healthz" || url.pathname === "/readyz")) {
+        if (method === "GET" && url.pathname === "/healthz") {
           writeJson(res, 200, {
-            status: url.pathname === "/healthz" ? "ok" : "ready",
+            status: "ok",
             service: "wordway-admin-web",
             moderation_enabled: Boolean(momentsService),
+          });
+          return;
+        }
+
+        if (method === "GET" && url.pathname === "/readyz") {
+          const [cloudRedisReady, momentsDbReady] = await Promise.all([
+            probeCloudReadiness(cloudService),
+            probeMomentsReadiness(momentsService),
+          ]);
+          const allReady = cloudRedisReady && (momentsDbReady === null || momentsDbReady);
+          writeJson(res, allReady ? 200 : 503, {
+            status: allReady ? "ready" : "not_ready",
+            service: "wordway-admin-web",
+            moderation_enabled: Boolean(momentsService),
+            checks: {
+              cloud_redis: cloudRedisReady,
+              moments_db: momentsDbReady,
+            },
           });
           return;
         }
@@ -329,10 +382,7 @@ export function createAdminWebServer(
             await cloudService.loadRuntimeConfig(),
             metricsResult.body as AdminMetricsResponse,
           );
-          res.writeHead(200, {
-            "content-type": "text/html; charset=utf-8",
-            "cache-control": "no-store",
-          });
+          res.writeHead(200, HTML_SECURITY_HEADERS);
           res.end(html);
           return;
         }
@@ -380,10 +430,7 @@ export function createAdminWebServer(
               momentSnapshots,
               statusParam,
             );
-            res.writeHead(200, {
-              "content-type": "text/html; charset=utf-8",
-              "cache-control": "no-store",
-            });
+            res.writeHead(200, HTML_SECURITY_HEADERS);
             res.end(html);
             return;
           }
@@ -473,5 +520,5 @@ export {
   assertProductionAdminWebEnv,
   parseAdminWebEnv,
   startAdminWebServerFromEnv,
-  type AdminWebEnvConfig,
 } from "./main.js";
+export type { AdminWebEnvConfig } from "./main.js";

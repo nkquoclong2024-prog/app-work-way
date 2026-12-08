@@ -11,10 +11,8 @@ import {
   createMomentsHttpServer,
   parseMomentsEnv,
   runMomentsMigrations,
-  type AuthSessionResponse,
-  type MediaUploadResponse,
-  type MomentSummary,
 } from "../src/index.js";
+import type { AuthSessionResponse, MediaUploadResponse, MomentSummary } from "../src/index.js";
 import { createInMemoryPostgresExecutor } from "./helpers/in-memory-postgres-executor.js";
 
 function sha256Hex(value: string): string {
@@ -115,6 +113,48 @@ describe("Slice 1: S3 / Cloudflare R2 ObjectStorageAdapter (SigV4 presign + DELE
     ).toString("hex");
 
     expect(actualSig).toBe(expectedSig);
+
+    // When contentLength and sha256 are supplied, SigV4 binds exact content-length and x-amz-content-sha256
+    const digest = "f".repeat(64);
+    const strictSigned = storage.createPresignedUploadUrl({
+      objectKey,
+      contentType: "image/webp",
+      contentLength: 42100,
+      sha256: digest,
+      expiresInSeconds: 900,
+    });
+    const strictParsed = new URL(strictSigned.uploadUrl);
+    expect(strictParsed.searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "content-length;content-type;host;x-amz-content-sha256",
+    );
+    const strictQueryPairs: Array<[string, string]> = [];
+    for (const [k, v] of strictParsed.searchParams.entries()) {
+      if (k !== "X-Amz-Signature") {
+        strictQueryPairs.push([encodeAwsUriComponent(k), encodeAwsUriComponent(v)]);
+      }
+    }
+    strictQueryPairs.sort(([ka, va], [kb, vb]) =>
+      ka === kb ? va.localeCompare(vb) : ka.localeCompare(kb),
+    );
+    const strictCanonicalRequest = [
+      "PUT",
+      "/wordway-moments/moments/acc-123/photo-1.webp",
+      strictQueryPairs.map(([k, v]) => `${k}=${v}`).join("&"),
+      `content-length:42100\ncontent-type:image/webp\nhost:acct123.r2.cloudflarestorage.com\nx-amz-content-sha256:${digest}\n`,
+      "content-length;content-type;host;x-amz-content-sha256",
+      digest,
+    ].join("\n");
+    const strictStringToSign = [
+      "AWS4-HMAC-SHA256",
+      "20261205T120000Z",
+      "20261205/auto/s3/aws4_request",
+      sha256Hex(strictCanonicalRequest),
+    ].join("\n");
+    const strictExpectedSig = hmacSha256(
+      deriveAwsSigningKey(secret, "20261205", "auto"),
+      strictStringToSign,
+    ).toString("hex");
+    expect(strictParsed.searchParams.get("X-Amz-Signature")).toBe(strictExpectedSig);
   });
 
   it("signs MinIO HTTP DELETE requests with AWS SigV4 Authorization header, succeeds on 204/404, and throws on 500", async () => {
@@ -208,6 +248,13 @@ describe("Slice 1: S3 / Cloudflare R2 ObjectStorageAdapter (SigV4 presign + DELE
 
     await local.deleteObject("moments/acc-1/pic.webp");
     expect(local.getDeletedKeys()).toEqual(["moments/acc-1/pic.webp"]);
+
+    // Bounded deletedKeys eviction prevents unbounded memory growth
+    const bounded = new LocalFallbackObjectStorage({ maxDeletedKeys: 2 });
+    await bounded.deleteObject("moments/acc-1/a.webp");
+    await bounded.deleteObject("moments/acc-1/b.webp");
+    await bounded.deleteObject("moments/acc-1/c.webp");
+    expect(bounded.getDeletedKeys()).toEqual(["moments/acc-1/b.webp", "moments/acc-1/c.webp"]);
   });
 });
 
@@ -317,7 +364,9 @@ describe("Slice 2: HTTP S3/R2 presigned uploads, 24h hard-delete draining, 90d c
     expect(parsedUpload1.pathname).toBe(`/wordway-moments-prod/${upload1.media_key}`);
     expect(parsedUpload1.searchParams.get("X-Amz-Algorithm")).toBe("AWS4-HMAC-SHA256");
     expect(parsedUpload1.searchParams.get("X-Amz-Expires")).toBe("900");
-    expect(parsedUpload1.searchParams.get("X-Amz-SignedHeaders")).toBe("content-type;host");
+    expect(parsedUpload1.searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "content-length;content-type;host;x-amz-content-sha256",
+    );
     expect(upload1.expires_at_utc).toBe("2026-12-05T12:15:00.000Z");
 
     // Publish 3 PublicMoments -> photo_url uses WORDWAY_PUBLIC_BASE_URL
@@ -424,11 +473,13 @@ describe("Slice 2: HTTP S3/R2 presigned uploads, 24h hard-delete draining, 90d c
       NODE_ENV: "production",
       PORT: "8082",
       DATABASE_URL: "postgresql://wordway_app:s3cur3P@ss@db.wordway.internal:5432/wordway_moments",
+      REDIS_URL: "redis://:r3disS3cur3@redis.wordway.internal:6379",
       WORDWAY_MODERATOR_SSO_TOKEN: "prod-mod-sso-token-9f8e7d6c5b4a3210",
       WORDWAY_GOOGLE_CLIENT_IDS: "123456-android.apps.googleusercontent.com",
       WORDWAY_APPLE_BUNDLE_ID: "com.wordway.app",
       WORDWAY_RESEND_API_KEY: "re_live_production_key_987654321",
       WORDWAY_EMAIL_FROM: "no-reply@wordway.app",
+      WORDWAY_EMAIL_OTP_PEPPER: "prod-otp-pepper-9f8e7d6c5b4a3210",
       WORDWAY_S3_ENDPOINT: "https://acct123.r2.cloudflarestorage.com",
       WORDWAY_S3_BUCKET: "wordway-moments-prod",
       WORDWAY_S3_REGION: "auto",
@@ -499,6 +550,8 @@ describe("Slice 2: HTTP S3/R2 presigned uploads, 24h hard-delete draining, 90d c
     ).body as MediaUploadResponse;
     expect(upload.upload_url).toContain("http://minio:9000/wordway-moments/");
     expect(upload.upload_url).toContain("X-Amz-Algorithm=AWS4-HMAC-SHA256");
-    expect(upload.upload_url).toContain("X-Amz-SignedHeaders=content-type%3Bhost");
+    expect(upload.upload_url).toContain(
+      "X-Amz-SignedHeaders=content-length%3Bcontent-type%3Bhost%3Bx-amz-content-sha256",
+    );
   });
 });

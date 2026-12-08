@@ -30,7 +30,7 @@ export interface AutomatedModerator {
   ): AutomatedModerationOutcome | Promise<AutomatedModerationOutcome>;
 }
 
-export interface ExternalSafetyModerationProviderOptions {
+export interface ExternalModerationOptions {
   readonly apiUrl: string;
   readonly apiKey?: string;
   readonly model?: string;
@@ -221,7 +221,7 @@ export class ExternalSafetyModerationProvider implements AutomatedModerator {
   private readonly fetchImpl: typeof fetch;
   private readonly openAiFormat: boolean;
 
-  constructor(options: ExternalSafetyModerationProviderOptions) {
+  constructor(options: ExternalModerationOptions) {
     const trimmedUrl = options.apiUrl.trim();
     const parsed = new URL(trimmedUrl);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {

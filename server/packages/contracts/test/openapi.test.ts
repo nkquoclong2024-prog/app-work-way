@@ -91,6 +91,7 @@ describe("Seam 2: Canonical OpenAPI 3.1 Specifications (TypeScript)", () => {
       "/accounts",
       "/sessions",
       "/accounts/me",
+      "/friends",
       "/friends/invites",
       "/friends/invites/{code}/accept",
       "/friends/{accountId}",
@@ -148,5 +149,18 @@ describe("Seam 2: Canonical OpenAPI 3.1 Specifications (TypeScript)", () => {
     const createMomentProps = asRecord(createMomentSchema["properties"]);
     expect(createMomentProps["is_learner_edited"]).toBeDefined();
     expect(createMomentProps["is_user_edited"]).toBeUndefined();
+    expect(asRecord(createMomentProps["term"])["maxLength"]).toBe(120);
+    expect(asRecord(createMomentProps["sense"])["maxLength"]).toBe(300);
+    expect(asRecord(createMomentProps["phonetic"])["maxLength"]).toBe(120);
+    expect(asRecord(createMomentProps["topic"])["maxLength"]).toBe(120);
+
+    const friendsGet = asRecord(asRecord(paths["/friends"])["get"]);
+    expect(friendsGet["operationId"]).toBe("listFriends");
+    expect(schemas["FriendListItem"]).toBeDefined();
+    expect(schemas["FriendListResponse"]).toBeDefined();
+    const errorCodeSchema = asRecord(asRecord(asRecord(schemas["MomentsErrorResponse"])["properties"])["code"]);
+    expect(errorCodeSchema["enum"]).toEqual(
+      expect.arrayContaining(["RATE_LIMITED", "INTERNAL_ERROR"]),
+    );
   });
 });

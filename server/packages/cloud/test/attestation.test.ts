@@ -1,21 +1,23 @@
 import { createHash, generateKeyPairSync, sign, verify as verifyCryptoSignature } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
+import { createGoogleTokenProvider } from "@wordway/server-auth";
 import {
   AppAttestVerifier,
   buildCloudServiceFromEnv,
   CloudService,
-  CompositeProductionAttestationVerifier,
+  CompositeAttestationVerifier,
   createCloudHttpServer,
-  createGoogleServiceAccountTokenProvider,
   InMemoryAppAttestKeyStore,
   InMemoryCloudStateStore,
   PlayIntegrityAttestationVerifier,
   RedisAppAttestKeyStore,
   signTestAttestationToken,
-  type AppAttestAssertionDecoder,
-  type CloudErrorResponse,
-  type RedisCommandClient,
+} from "../src/index.js";
+import type {
+  AppAttestAssertionDecoder,
+  CloudErrorResponse,
+  RedisCommandClient,
 } from "../src/index.js";
 
 const DEVICE_ANDROID = "11111111-1111-4111-8111-111111111111";
@@ -213,6 +215,24 @@ describe("@wordway/cloud production App Attestation verifiers over HTTP (ADR-000
           },
         },
       },
+      "missing-timestamp-token-1": {
+        status: 200,
+        payload: {
+          tokenPayloadExternal: {
+            requestDetails: {
+              requestPackageName: ANDROID_PACKAGE,
+              nonce: DEVICE_ANDROID,
+            },
+            appIntegrity: {
+              appRecognitionVerdict: "PLAY_RECOGNIZED",
+              packageName: ANDROID_PACKAGE,
+            },
+            deviceIntegrity: {
+              deviceRecognitionVerdict: ["MEETS_DEVICE_INTEGRITY"],
+            },
+          },
+        },
+      },
       "google-upstream-error-12": {
         status: 500,
         payload: { error: { message: "Backend error" } },
@@ -261,6 +281,7 @@ describe("@wordway/cloud production App Attestation verifiers over HTTP (ADR-000
       "rooted-device-token-1234",
       "wrong-nonce-device-12345",
       "stale-timestamp-token-12",
+      "missing-timestamp-token-1",
       "google-upstream-error-12",
     ]) {
       const res = await fetch(`${baseUrl}/config`, {
@@ -275,6 +296,26 @@ describe("@wordway/cloud production App Attestation verifiers over HTTP (ADR-000
       const body = (await res.json()) as CloudErrorResponse;
       expect(body.code).toBe("ATTESTATION_INVALID");
     }
+
+    // Play Integrity fetch must enforce bounded AbortSignal timeout and fail closed on hang.
+    let seenSignal: AbortSignal | null | undefined;
+    const hangingVerifier = new PlayIntegrityAttestationVerifier({
+      packageName: ANDROID_PACKAGE,
+      accessToken: "ya29.prod-google-token",
+      timeoutMs: 30,
+      fetchImpl: (_input, init) => {
+        seenSignal = init?.signal;
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(init.signal?.reason ?? new Error("timeout"));
+          });
+        });
+      },
+      clock: () => now,
+    });
+    const timeoutRes = await hangingVerifier.verify(DEVICE_ANDROID, "hanging-play-token-12345");
+    expect(timeoutRes.valid).toBe(false);
+    expect(seenSignal).toBeInstanceOf(AbortSignal);
   });
 
   it("verifies Apple App Attest ES256 assertions & custom CBOR decoder with team/bundle, key binding, and monotonic counter", async () => {
@@ -474,11 +515,11 @@ describe("@wordway/cloud production App Attestation verifiers over HTTP (ADR-000
     ).toBe(403);
   });
 
-  it("CompositeProductionAttestationVerifier routes android/ios platforms and unconditionally rejects ww-attest.* dev tokens", async () => {
+  it("CompositeAttestationVerifier routes android/ios platforms and unconditionally rejects ww-attest.* dev tokens", async () => {
     let androidCalls = 0;
     let iosCalls = 0;
 
-    const composite = new CompositeProductionAttestationVerifier({
+    const composite = new CompositeAttestationVerifier({
       androidVerifier: {
         verify(_deviceId, token) {
           androidCalls += 1;
@@ -656,8 +697,9 @@ describe("@wordway/cloud production App Attestation verifiers over HTTP (ADR-000
       );
     };
 
-    const tokenProvider = createGoogleServiceAccountTokenProvider({
+    const tokenProvider = createGoogleTokenProvider({
       serviceAccountJson,
+      scope: "https://www.googleapis.com/auth/playintegrity",
       fetchImpl: fakeFetch,
       clock: () => new Date(nowMs),
     });
@@ -794,6 +836,15 @@ describe("@wordway/cloud production App Attestation verifiers over HTTP (ADR-000
       },
       async zrangeWithScores() {
         return [];
+      },
+      async eval(_script, keys, args) {
+        const [bKey = "", cKey = ""] = keys;
+        if (!kv.has(bKey)) return 0;
+        const cur = Number.parseInt(kv.get(cKey) ?? "-1", 10);
+        const nxt = Number.parseInt(args[0] ?? "", 10);
+        if (!Number.isInteger(cur) || !Number.isInteger(nxt) || nxt <= cur) return 0;
+        kv.set(cKey, String(nxt));
+        return 1;
       },
       async ping() {
         return "PONG";

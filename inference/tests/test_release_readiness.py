@@ -12,6 +12,7 @@ import subprocess
 import sys
 import zlib
 from pathlib import Path
+from types import ModuleType
 
 import yaml
 
@@ -20,7 +21,7 @@ SCRIPT_PATH = REPO_ROOT / "scripts" / "verify-release-readiness.py"
 CLEAN_SUBPROCESS_ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C"}
 
 
-def _load_verifier():
+def _load_verifier() -> ModuleType:
     spec = importlib.util.spec_from_file_location("verify_release_readiness", SCRIPT_PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -83,6 +84,7 @@ def test_env_example_and_production_wizard_parity_including_ios_signing_stage() 
         text=True,
         check=False,
         env=CLEAN_SUBPROCESS_ENV,
+        timeout=15,
     )
     assert syntax.returncode == 0, syntax.stderr
 
@@ -362,16 +364,11 @@ def test_docker_hygiene_passes_on_repo_and_fails_closed_on_violations(tmp_path: 
     (tmp_path / "server" / "Dockerfile").write_text("FROM node:22-slim\n", encoding="utf-8")
     (tmp_path / "infra" / "docker").mkdir(parents=True)
     (tmp_path / "infra" / "docker" / "server.Dockerfile").write_text(
-        "FROM node:22-slim\n"
-        "RUN corepack enable\n"
-        "USER root\n"
-        'CMD ["sh", "-c", "node index.js"]\n',
+        'FROM node:22-slim\nRUN corepack enable\nUSER root\nCMD ["sh", "-c", "node index.js"]\n',
         encoding="utf-8",
     )
     (tmp_path / "infra" / "docker" / "inference.Dockerfile").write_text(
-        "FROM python:3.12-slim\n"
-        "RUN pip install ./inference\n"
-        "CMD python -m wordway_inference\n",
+        "FROM python:3.12-slim\nRUN pip install ./inference\nCMD python -m wordway_inference\n",
         encoding="utf-8",
     )
     (tmp_path / "inference").mkdir()
@@ -559,6 +556,7 @@ def test_wizard_write_env_defaults_to_env_production_and_cleans_temp_files(tmp_p
         text=True,
         check=False,
         env=env,
+        timeout=15,
     )
     assert result.returncode == 0, result.stderr
     assert local_env.read_text(encoding="utf-8") == "LOCAL_ONLY='keep-me'\n"
@@ -579,6 +577,7 @@ def test_dev_stack_launcher_redacts_non_dev_tokens_and_aligns_minio_url(tmp_path
         text=True,
         check=False,
         env=CLEAN_SUBPROCESS_ENV,
+        timeout=15,
     )
     assert syntax.returncode == 0, syntax.stderr
     assert "http://127.0.0.1:9000/wordway-moments" in dev_stack_text
@@ -603,6 +602,7 @@ def test_dev_stack_launcher_redacts_non_dev_tokens_and_aligns_minio_url(tmp_path
         text=True,
         check=False,
         env=CLEAN_SUBPROCESS_ENV,
+        timeout=15,
     )
     assert helper_check.returncode == 0, helper_check.stderr
     assert "dev=dev-admin-token" in helper_check.stdout
@@ -640,5 +640,6 @@ def test_dev_stack_launcher_redacts_non_dev_tokens_and_aligns_minio_url(tmp_path
         text=True,
         check=False,
         env=CLEAN_SUBPROCESS_ENV,
+        timeout=15,
     )
     assert tree_check.returncode == 0, tree_check.stderr

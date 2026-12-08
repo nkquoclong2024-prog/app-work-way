@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+from typing import Any, get_args
 
 import httpx
 import pytest
@@ -16,7 +17,14 @@ from wordway_inference.backends import (
     WorkerStartupError,
     build_backend_from_env,
 )
-from wordway_inference.contracts import ContractValidator
+from wordway_inference.contracts import (
+    Band,
+    ContractValidator,
+    Difficulty,
+    LanguageCode,
+    PartOfSpeech,
+    PhonemeErrorType,
+)
 
 
 def test_build_backend_defaults_to_fixture_in_non_production() -> None:
@@ -35,7 +43,7 @@ def test_production_startup_refuses_fixture_or_unset_backend(
     if backend_val:
         env["WORDWAY_INFERENCE_BACKEND"] = backend_val
 
-    with pytest.raises(WorkerStartupError, match="fixture|production"):
+    with pytest.raises(WorkerStartupError, match=r"fixture|production"):
         build_backend_from_env(env)
 
 
@@ -415,7 +423,14 @@ def test_gemini_backend_ask_sends_inline_media_and_response_schema() -> None:
     gen_cfg = sent["generationConfig"]
     assert isinstance(gen_cfg, dict)
     assert gen_cfg["responseMimeType"] == "application/json"
-    assert "responseSchema" in gen_cfg
+    resp_schema = gen_cfg["responseSchema"]
+    assert isinstance(resp_schema, dict)
+    assert resp_schema["properties"]["response"]["properties"]["segments"]["items"]["properties"][
+        "lang"
+    ]["enum"] == list(get_args(LanguageCode))
+    cand_props = resp_schema["properties"]["card_candidates"]["items"]["properties"]
+    assert cand_props["part_of_speech"]["enum"] == list(get_args(PartOfSpeech))
+    assert cand_props["difficulty"]["enum"] == list(get_args(Difficulty))
 
     contents = sent["contents"]
     assert isinstance(contents, list)
@@ -476,7 +491,13 @@ def test_gemini_backend_pronunciation_sends_inline_audio_and_schema() -> None:
     gen_cfg = captured_body["generationConfig"]
     assert isinstance(gen_cfg, dict)
     assert gen_cfg["responseMimeType"] == "application/json"
-    assert "responseSchema" in gen_cfg
+    pam_schema = gen_cfg["responseSchema"]
+    assert isinstance(pam_schema, dict)
+    assert pam_schema["properties"]["band"]["enum"] == list(get_args(Band))
+    phoneme_props = pam_schema["properties"]["words"]["items"]["properties"]["phonemes"]["items"][
+        "properties"
+    ]
+    assert phoneme_props["error"]["enum"] == list(get_args(PhonemeErrorType))
 
     validator = ContractValidator()
     assert validator.validate_json_schema("pronunciation-assessment", out.assessment_payload) == []
@@ -523,3 +544,713 @@ def test_gemini_backend_exhausted_repair_retry_raises_502_contract_violation() -
     assert calls == 2
     assert exc_info.value.status_code == 502
     assert exc_info.value.code == "INFERENCE_CONTRACT_VIOLATION"
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "",
+        "   ",
+        "file:///etc/passwd",
+        "ftp://upstream.internal/v1",
+        "javascript:alert(1)",
+        "http://",
+        "https://",
+        "http://:8000",
+        "https://api.example.com/v1?secret=1",
+        "https://api.example.com/v1#frag",
+    ],
+)
+def test_backends_reject_invalid_upstream_base_url_in_constructors_and_env(bad_url: str) -> None:
+    with pytest.raises(WorkerStartupError, match=r"base_url|URL"):
+        OpenAICompatibleBackend(
+            backend_kind="openai_compat",
+            base_url=bad_url,
+            api_key="sk-test",
+        )
+
+    with pytest.raises(WorkerStartupError, match=r"base_url|URL"):
+        GeminiApiBackend(
+            api_key="AIza-test",
+            base_url=bad_url,
+        )
+
+    if bad_url.strip():
+        with pytest.raises(WorkerStartupError, match="WORDWAY_VLLM_BASE_URL"):
+            build_backend_from_env(
+                {
+                    "WORDWAY_INFERENCE_BACKEND": "vllm",
+                    "WORDWAY_VLLM_BASE_URL": bad_url,
+                }
+            )
+        with pytest.raises(WorkerStartupError, match="WORDWAY_OPENAI_BASE_URL"):
+            build_backend_from_env(
+                {
+                    "WORDWAY_INFERENCE_BACKEND": "openai_compat",
+                    "WORDWAY_OPENAI_API_KEY": "sk-test",
+                    "WORDWAY_OPENAI_BASE_URL": bad_url,
+                }
+            )
+        with pytest.raises(WorkerStartupError, match="WORDWAY_GEMINI_BASE_URL"):
+            build_backend_from_env(
+                {
+                    "WORDWAY_INFERENCE_BACKEND": "gemini",
+                    "WORDWAY_GEMINI_API_KEY": "AIza-test",
+                    "WORDWAY_GEMINI_BASE_URL": bad_url,
+                }
+            )
+
+
+@pytest.mark.parametrize(
+    "bad_model",
+    [
+        "",
+        "   ",
+        "../secret",
+        "google/../../etc/passwd",
+        "gemini-2.5-flash?key=leak",
+        "gemini-2.5-flash#frag",
+        "model with spaces",
+        "/leading-slash",
+        "trailing-slash/",
+        "double//slash",
+    ],
+)
+def test_backends_reject_unsafe_model_identifiers(bad_model: str) -> None:
+    with pytest.raises(WorkerStartupError, match="model"):
+        OpenAICompatibleBackend(
+            backend_kind="openai_compat",
+            base_url="https://api.openai.com/v1",
+            api_key="sk-test",
+            model=bad_model,
+        )
+
+    with pytest.raises(WorkerStartupError, match="model"):
+        GeminiApiBackend(
+            api_key="AIza-test",
+            model=bad_model,
+        )
+
+    if bad_model.strip():
+        with pytest.raises(WorkerStartupError, match="model"):
+            build_backend_from_env(
+                {
+                    "WORDWAY_INFERENCE_BACKEND": "gemini",
+                    "WORDWAY_GEMINI_API_KEY": "AIza-test",
+                    "WORDWAY_GEMINI_MODEL": bad_model,
+                }
+            )
+
+
+@pytest.mark.parametrize("bad_gemini_model", ["models/gemini-2.5-flash", "gemini:embedContent"])
+def test_gemini_backend_rejects_path_and_method_separators_in_model_id(
+    bad_gemini_model: str,
+) -> None:
+    with pytest.raises(WorkerStartupError, match="model"):
+        GeminiApiBackend(api_key="AIza-test", model=bad_gemini_model)
+
+
+@pytest.mark.parametrize("bad_timeout", ["not-a-float", "0", "-5", "inf", "-inf", "nan", "NaN"])
+def test_startup_rejects_invalid_or_non_finite_timeout_env(bad_timeout: str) -> None:
+    with pytest.raises(WorkerStartupError, match="WORDWAY_INFERENCE_TIMEOUT_SECONDS"):
+        build_backend_from_env(
+            {
+                "WORDWAY_INFERENCE_BACKEND": "openai_compat",
+                "WORDWAY_OPENAI_API_KEY": "sk-test",
+                "WORDWAY_INFERENCE_TIMEOUT_SECONDS": bad_timeout,
+            }
+        )
+
+
+@pytest.mark.parametrize("bad_timeout", [0.0, -1.0, float("inf"), float("-inf"), float("nan")])
+def test_backend_constructors_reject_non_finite_or_non_positive_timeout(bad_timeout: float) -> None:
+    with pytest.raises(WorkerStartupError, match="timeout"):
+        OpenAICompatibleBackend(
+            backend_kind="vllm",
+            base_url="http://vllm.internal:8000",
+            timeout_seconds=bad_timeout,
+        )
+    with pytest.raises(WorkerStartupError, match="timeout"):
+        GeminiApiBackend(
+            api_key="AIza-test",
+            timeout_seconds=bad_timeout,
+        )
+
+
+@pytest.mark.parametrize(
+    "mutated_payload",
+    [
+        {
+            "response": {
+                "confidence": 0.9,
+                "is_low_confidence": False,
+                "segments": [{"seq": 0, "lang": "vi", "text": None}],
+            },
+            "card_candidates": [],
+        },
+        {
+            "response": {
+                "confidence": 0.9,
+                "is_low_confidence": False,
+                "segments": [{"seq": 0, "lang": "vi", "text": "Từ phù hợp"}],
+            },
+            "card_candidates": [
+                {
+                    "term": None,
+                    "canonical_term": "cup",
+                    "part_of_speech": "noun",
+                    "sense": "cái tách",
+                    "phonetic": "/kʌp/",
+                    "example": {"target": "A cup", "native": "Một cái tách"},
+                    "topic": "Dining",
+                    "difficulty": "A1",
+                }
+            ],
+        },
+        {
+            "response": {
+                "confidence": 0.9,
+                "is_low_confidence": False,
+                "segments": [{"seq": 0, "lang": "vi", "text": "Từ phù hợp"}],
+            },
+            "card_candidates": [
+                {
+                    "term": "cup",
+                    "canonical_term": "cup",
+                    "part_of_speech": "noun",
+                    "sense": None,
+                    "phonetic": "/kʌp/",
+                    "example": {"target": "A cup", "native": "Một cái tách"},
+                    "topic": "Dining",
+                    "difficulty": "A1",
+                }
+            ],
+        },
+        {
+            "response": {
+                "confidence": 0.9,
+                "is_low_confidence": False,
+                "segments": [{"seq": 0, "lang": "vi", "text": "Từ phù hợp"}],
+            },
+            "card_candidates": [
+                {
+                    "term": "cup",
+                    "canonical_term": "cup",
+                    "part_of_speech": "noun",
+                    "sense": "cái tách",
+                    "phonetic": "/kʌp/",
+                    "example": {"target": None, "native": "Một cái tách"},
+                    "topic": "Dining",
+                    "difficulty": "A1",
+                }
+            ],
+        },
+        {
+            "response": {
+                "confidence": 0.9,
+                "is_low_confidence": False,
+                "segments": [{"seq": 0, "lang": "vi", "text": "Từ phù hợp"}],
+            },
+            "card_candidates": [
+                {
+                    "term": "cup",
+                    "canonical_term": "cup",
+                    "part_of_speech": "noun",
+                    "sense": "cái tách",
+                    "phonetic": "/kʌp/",
+                    "example": {"target": "A cup", "native": "Một cái tách"},
+                    "topic": None,
+                    "difficulty": "A1",
+                }
+            ],
+        },
+    ],
+)
+def test_ask_normalizer_rejects_json_null_fields_instead_of_coercing_to_none(
+    mutated_payload: dict[str, object],
+) -> None:
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": json.dumps(mutated_payload)}}]},
+        )
+
+    backend = OpenAICompatibleBackend(
+        backend_kind="vllm",
+        base_url="http://vllm.internal:8000",
+        max_repair_attempts=0,
+        transport=httpx.MockTransport(handler),
+    )
+
+    with pytest.raises(WorkerDomainError) as exc_info:
+        backend.infer_ask(
+            InferAskRequest(
+                ask_id="ask-null-check",
+                native_language="vi",
+                target_language="en",
+                level="A1",
+                question_text="What is this?",
+            ),
+            photo_buf=None,
+            audio_buf=None,
+        )
+
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.code == "INFERENCE_CONTRACT_VIOLATION"
+
+
+def test_pronunciation_normalizer_rejects_json_null_word_text() -> None:
+    pam_json = {
+        "overall": 82.0,
+        "band": "GOOD",
+        "confidence": 0.9,
+        "words": [
+            {
+                "text": None,
+                "score": 82.0,
+                "phonemes": [{"expected": "k", "heard": "k", "score": 90.0}],
+            }
+        ],
+    }
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": json.dumps(pam_json)}]}}]},
+        )
+
+    backend = GeminiApiBackend(
+        api_key="AIza-test",
+        max_repair_attempts=0,
+        transport=httpx.MockTransport(handler),
+    )
+    wav_audio = bytearray(b"RIFF\x24\x00\x00\x00WAVEfmt-fake-audio-123456")
+
+    with pytest.raises(WorkerDomainError) as exc_info:
+        backend.infer_pronunciation(
+            InferPronunciationRequest(
+                reference_term="cup",
+                target_language="en",
+                audio_b64=base64.b64encode(wav_audio).decode("ascii"),
+            ),
+            audio_buf=wav_audio,
+        )
+
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.code == "INFERENCE_CONTRACT_VIOLATION"
+
+
+def test_backends_sanitize_502_contract_errors_without_leaking_model_values() -> None:
+    secret_marker = "LEARNER-PRIVATE-TEXT-DO-NOT-ECHO"
+    bad_json = {
+        "response": {
+            "confidence": 0.9,
+            "is_low_confidence": False,
+            "segments": [{"seq": 0, "lang": secret_marker, "text": secret_marker}],
+        },
+        "card_candidates": [],
+    }
+
+    openai_backend = OpenAICompatibleBackend(
+        backend_kind="vllm",
+        base_url="http://vllm.internal:8000",
+        max_repair_attempts=0,
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(bad_json)}}]},
+            )
+        ),
+    )
+    with pytest.raises(WorkerDomainError) as openai_exc:
+        openai_backend.infer_ask(
+            InferAskRequest(ask_id="ask-leak-1", question_text="Hello"),
+            photo_buf=None,
+            audio_buf=None,
+        )
+    assert openai_exc.value.status_code == 502
+    assert secret_marker not in openai_exc.value.message
+    assert "segments" in openai_exc.value.message
+
+    gemini_backend = GeminiApiBackend(
+        api_key="AIza-test",
+        max_repair_attempts=0,
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": json.dumps(bad_json)}]}}]},
+            )
+        ),
+    )
+    with pytest.raises(WorkerDomainError) as gemini_exc:
+        gemini_backend.infer_ask(
+            InferAskRequest(ask_id="ask-leak-2", question_text="Hello"),
+            photo_buf=None,
+            audio_buf=None,
+        )
+    assert gemini_exc.value.status_code == 502
+    assert secret_marker not in gemini_exc.value.message
+    assert "segments" in gemini_exc.value.message
+
+
+@pytest.mark.parametrize(
+    "bad_usage",
+    [
+        {"prompt_tokens": True, "completion_tokens": 100},
+        {"prompt_tokens": 100, "completion_tokens": False},
+        {"prompt_tokens": -50, "completion_tokens": 100},
+        {"prompt_tokens": float("nan"), "completion_tokens": 100},
+        {"prompt_tokens": float("inf"), "completion_tokens": 100},
+    ],
+)
+def test_openai_and_gemini_cost_estimation_rejects_bool_negative_and_non_finite_tokens(
+    bad_usage: dict[str, object],
+) -> None:
+    valid_model_json = {
+        "response": {
+            "confidence": 0.9,
+            "is_low_confidence": False,
+            "segments": [{"seq": 0, "lang": "vi", "text": "Từ phù hợp là cup."}],
+        },
+        "card_candidates": [],
+    }
+    openai_body = json.dumps(
+        {
+            "choices": [{"message": {"content": json.dumps(valid_model_json)}}],
+            "usage": bad_usage,
+        },
+        allow_nan=True,
+    ).encode("utf-8")
+    openai_backend = OpenAICompatibleBackend(
+        backend_kind="openai_compat",
+        base_url="https://api.openai.com/v1",
+        api_key="sk-test",
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                content=openai_body,
+                headers={"Content-Type": "application/json"},
+            )
+        ),
+    )
+    openai_res = openai_backend.infer_ask(
+        InferAskRequest(ask_id="ask-cost-1", question_text="What is this?"),
+        photo_buf=None,
+        audio_buf=None,
+    )
+    assert openai_res.estimated_cost_usd == 0.0020
+
+    gemini_usage = {
+        "promptTokenCount": bad_usage["prompt_tokens"],
+        "candidatesTokenCount": bad_usage["completion_tokens"],
+    }
+    gemini_body = json.dumps(
+        {
+            "candidates": [{"content": {"parts": [{"text": json.dumps(valid_model_json)}]}}],
+            "usageMetadata": gemini_usage,
+        },
+        allow_nan=True,
+    ).encode("utf-8")
+    gemini_backend = GeminiApiBackend(
+        api_key="AIza-test",
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                content=gemini_body,
+                headers={"Content-Type": "application/json"},
+            )
+        ),
+    )
+    gemini_res = gemini_backend.infer_ask(
+        InferAskRequest(ask_id="ask-cost-2", question_text="What is this?"),
+        photo_buf=None,
+        audio_buf=None,
+    )
+    assert gemini_res.estimated_cost_usd == 0.0008
+
+
+def test_repair_turns_omit_inline_media_for_openai_and_gemini() -> None:
+    photo_raw = b"\xff\xd8\xff\xe0PHOTO-MEDIA-DO-NOT-RESEND"
+    audio_raw = b"RIFF\x24\x00\x00\x00WAVEAUDIO-MEDIA-DO-NOT-RESEND"
+    photo_b64 = base64.b64encode(photo_raw).decode("ascii")
+    audio_b64 = base64.b64encode(audio_raw).decode("ascii")
+    valid_ask_json = {
+        "response": {
+            "confidence": 0.9,
+            "is_low_confidence": False,
+            "segments": [{"seq": 0, "lang": "vi", "text": "Từ này là cup."}],
+        },
+        "card_candidates": [],
+    }
+
+    openai_bodies: list[str] = []
+
+    def openai_handler(req: httpx.Request) -> httpx.Response:
+        raw = req.content.decode("utf-8")
+        openai_bodies.append(raw)
+        content = "{broken" if len(openai_bodies) == 1 else json.dumps(valid_ask_json)
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    openai_backend = OpenAICompatibleBackend(
+        backend_kind="openai_compat",
+        base_url="https://api.openai.com/v1",
+        api_key="sk-test",
+        max_repair_attempts=1,
+        transport=httpx.MockTransport(openai_handler),
+    )
+    openai_backend.infer_ask(
+        InferAskRequest(ask_id="ask-repair-media-oai", question_text="What is this?"),
+        photo_buf=bytearray(photo_raw),
+        audio_buf=bytearray(audio_raw),
+    )
+    assert len(openai_bodies) == 2
+    assert photo_b64 in openai_bodies[0] and audio_b64 in openai_bodies[0]
+    assert photo_b64 not in openai_bodies[1]
+    assert audio_b64 not in openai_bodies[1]
+    assert "image_url" not in openai_bodies[1]
+    assert "input_audio" not in openai_bodies[1]
+
+    gemini_bodies: list[str] = []
+
+    def gemini_handler(req: httpx.Request) -> httpx.Response:
+        raw = req.content.decode("utf-8")
+        gemini_bodies.append(raw)
+        content = "{broken" if len(gemini_bodies) == 1 else json.dumps(valid_ask_json)
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": content}]}}]},
+        )
+
+    gemini_backend = GeminiApiBackend(
+        api_key="AIza-test",
+        max_repair_attempts=1,
+        transport=httpx.MockTransport(gemini_handler),
+    )
+    gemini_backend.infer_ask(
+        InferAskRequest(ask_id="ask-repair-media-gem", question_text="What is this?"),
+        photo_buf=bytearray(photo_raw),
+        audio_buf=bytearray(audio_raw),
+    )
+    assert len(gemini_bodies) == 2
+    assert photo_b64 in gemini_bodies[0] and audio_b64 in gemini_bodies[0]
+    assert photo_b64 not in gemini_bodies[1]
+    assert audio_b64 not in gemini_bodies[1]
+    assert "inlineData" not in gemini_bodies[1]
+
+    valid_pam_json = {
+        "overall": 88.0,
+        "band": "GOOD",
+        "confidence": 0.92,
+        "words": [
+            {
+                "text": "cup",
+                "score": 88.0,
+                "phonemes": [{"expected": "k", "heard": "k", "score": 88.0}],
+            }
+        ],
+    }
+    pam_bodies: list[str] = []
+
+    def pam_handler(req: httpx.Request) -> httpx.Response:
+        raw = req.content.decode("utf-8")
+        pam_bodies.append(raw)
+        content = "{broken" if len(pam_bodies) == 1 else json.dumps(valid_pam_json)
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    pam_backend = OpenAICompatibleBackend(
+        backend_kind="openai_compat",
+        base_url="https://api.openai.com/v1",
+        api_key="sk-test",
+        max_repair_attempts=1,
+        transport=httpx.MockTransport(pam_handler),
+    )
+    try:
+        pam_backend.infer_pronunciation(
+            InferPronunciationRequest(
+                reference_term="cup",
+                target_language="en",
+                audio_b64=audio_b64,
+            ),
+            audio_buf=bytearray(audio_raw),
+        )
+    finally:
+        pam_backend.close()
+        openai_backend.close()
+        gemini_backend.close()
+
+    assert len(pam_bodies) == 2
+    assert audio_b64 in pam_bodies[0]
+    assert audio_b64 not in pam_bodies[1]
+    assert "input_audio" not in pam_bodies[1]
+
+
+def test_shared_wall_clock_deadline_aborts_retry_when_budget_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wordway_inference.backends as backends_mod
+
+    openai_calls = 0
+
+    def openai_handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal openai_calls
+        openai_calls += 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{broken"}}]})
+
+    ticks = iter([100.0, 100.0, 105.5])
+    monkeypatch.setattr(backends_mod.time, "monotonic", lambda: next(ticks))
+
+    openai_backend = OpenAICompatibleBackend(
+        backend_kind="vllm",
+        base_url="http://vllm.internal:8000",
+        timeout_seconds=5.0,
+        max_repair_attempts=2,
+        transport=httpx.MockTransport(openai_handler),
+    )
+    with pytest.raises(WorkerDomainError) as openai_exc:
+        openai_backend.infer_ask(
+            InferAskRequest(ask_id="ask-deadline-oai", question_text="What is this?"),
+            photo_buf=None,
+            audio_buf=None,
+        )
+    assert openai_calls == 1
+    assert openai_exc.value.status_code == 504
+    assert openai_exc.value.code == "INFERENCE_TIMEOUT"
+
+    gemini_calls = 0
+
+    def gemini_handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal gemini_calls
+        gemini_calls += 1
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "{broken"}]}}]},
+        )
+
+    ticks_gem = iter([200.0, 200.0, 206.0])
+    monkeypatch.setattr(backends_mod.time, "monotonic", lambda: next(ticks_gem))
+
+    gemini_backend = GeminiApiBackend(
+        api_key="AIza-test",
+        timeout_seconds=5.0,
+        max_repair_attempts=2,
+        transport=httpx.MockTransport(gemini_handler),
+    )
+    with pytest.raises(WorkerDomainError) as gemini_exc:
+        gemini_backend.infer_ask(
+            InferAskRequest(ask_id="ask-deadline-gem", question_text="What is this?"),
+            photo_buf=None,
+            audio_buf=None,
+        )
+    assert gemini_calls == 1
+    assert gemini_exc.value.status_code == 504
+    assert gemini_exc.value.code == "INFERENCE_TIMEOUT"
+
+
+def test_backends_reuse_single_pooled_httpx_client_and_close_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created_clients: list[httpx.Client] = []
+    real_client_cls = httpx.Client
+
+    def _make_client(*args: Any, **kwargs: Any) -> httpx.Client:
+        client = real_client_cls(*args, **kwargs)
+        created_clients.append(client)
+        return client
+
+    monkeypatch.setattr(httpx, "Client", _make_client)
+
+    valid_json = {
+        "response": {
+            "confidence": 0.9,
+            "is_low_confidence": False,
+            "segments": [{"seq": 0, "lang": "vi", "text": "Từ phù hợp."}],
+        },
+        "card_candidates": [],
+    }
+    backend = OpenAICompatibleBackend(
+        backend_kind="vllm",
+        base_url="http://vllm.internal:8000",
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(valid_json)}}]},
+            )
+        ),
+    )
+    for idx in range(3):
+        backend.infer_ask(
+            InferAskRequest(ask_id=f"ask-pool-{idx}", question_text="Hello"),
+            photo_buf=None,
+            audio_buf=None,
+        )
+
+    assert len(created_clients) == 1
+    assert created_clients[0].is_closed is False
+    backend.close()
+    assert created_clients[0].is_closed is True
+
+
+@pytest.mark.parametrize("backend_type", ["openai_compat", "gemini"])
+@pytest.mark.parametrize(
+    ("fault_kind", "expected_status", "expected_code"),
+    [
+        ("http_429", 429, "RATE_LIMITED"),
+        ("http_500", 503, "SERVICE_UNAVAILABLE"),
+        ("http_400", 502, "INFERENCE_UPSTREAM_ERROR"),
+        ("malformed_json", 502, "INFERENCE_UPSTREAM_ERROR"),
+        ("malformed_envelope", 502, "INFERENCE_UPSTREAM_ERROR"),
+        ("timeout", 504, "INFERENCE_TIMEOUT"),
+        ("network_error", 503, "SERVICE_UNAVAILABLE"),
+    ],
+)
+def test_upstream_http_error_matrix_for_openai_and_gemini(
+    backend_type: str,
+    fault_kind: str,
+    expected_status: int,
+    expected_code: str,
+) -> None:
+    def _handler(req: httpx.Request) -> httpx.Response:
+        if fault_kind == "http_429":
+            return httpx.Response(429, json={"error": "rate limit"})
+        if fault_kind == "http_500":
+            return httpx.Response(500, json={"error": "upstream crash"})
+        if fault_kind == "http_400":
+            return httpx.Response(400, json={"error": "bad upstream request"})
+        if fault_kind == "malformed_json":
+            return httpx.Response(
+                200,
+                content=b"<html>not json</html>",
+                headers={"Content-Type": "text/html"},
+            )
+        if fault_kind == "malformed_envelope":
+            return httpx.Response(200, json={"unexpected": []})
+        if fault_kind == "timeout":
+            raise httpx.ReadTimeout("upstream timed out", request=req)
+        raise httpx.ConnectError("connection refused", request=req)
+
+    backend: OpenAICompatibleBackend | GeminiApiBackend
+    if backend_type == "openai_compat":
+        backend = OpenAICompatibleBackend(
+            backend_kind="openai_compat",
+            base_url="https://api.openai.com/v1",
+            api_key="sk-test",
+            transport=httpx.MockTransport(_handler),
+        )
+    else:
+        backend = GeminiApiBackend(
+            api_key="AIza-test",
+            transport=httpx.MockTransport(_handler),
+        )
+
+    try:
+        with pytest.raises(WorkerDomainError) as exc_info:
+            backend.infer_ask(
+                InferAskRequest(ask_id=f"ask-err-{backend_type}-{fault_kind}", question_text="Hi"),
+                photo_buf=None,
+                audio_buf=None,
+            )
+    finally:
+        backend.close()
+
+    assert exc_info.value.status_code == expected_status
+    assert exc_info.value.code == expected_code

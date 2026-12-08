@@ -1,20 +1,19 @@
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
-import {
-  createMomentsHttpServer,
-  MomentsService,
-  type AccountSuspensionResponse,
-  type AuthSessionResponse,
-  type BlockAccountResponse,
-  type FriendInviteResponse,
-  type FriendshipResponse,
-  type MediaUploadResponse,
-  type ModerationCase,
-  type ModerationCaseListResponse,
-  type MomentFeedResponse,
-  type MomentSummary,
-  type SentMomentFeedResponse,
+import { createMomentsHttpServer, MomentsService } from "../src/index.js";
+import type {
+  AccountSuspensionResponse,
+  AuthSessionResponse,
+  BlockAccountResponse,
+  FriendInviteResponse,
+  FriendshipResponse,
+  MediaUploadResponse,
+  ModerationCase,
+  ModerationCaseListResponse,
+  MomentFeedResponse,
+  MomentSummary,
+  SentMomentFeedResponse,
 } from "../src/index.js";
 
 const MODERATOR_TOKEN = "mod-sso-secret-token";
@@ -422,6 +421,7 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
 
     // 3 automated moderation rejections within 24h pause Public publishing for 24h and open a ModerationCase
     for (let i = 0; i < 3; i += 1) {
+      const strikeUpload = await uploadSquarePhoto(baseUrl, sender.access_token, true);
       const badRes = await fetch(`${baseUrl}/moments`, {
         method: "POST",
         headers: {
@@ -440,7 +440,7 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
           difficulty: "A1",
           target_language: "en",
           native_language: "vi",
-          media_key: upload.media_key,
+          media_key: strikeUpload.media_key,
         }),
       });
       expect(badRes.status).toBe(201);
@@ -638,5 +638,177 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
       }),
     });
     expect(loginAfterUnsuspend.status).toBe(200);
+  });
+
+  it("enforces Moment field length caps, single-Moment media_key ownership, DIRECT report recipient auth, report deduplication, and single-resolution moderation cases", async () => {
+    const { baseUrl, service } = await startServer();
+    const sender = await registerAccount(baseUrl, "len-sender", "Sender");
+    const friend = await registerAccount(baseUrl, "len-friend", "Friend");
+    const stranger = await registerAccount(baseUrl, "len-stranger", "Stranger");
+    await connectFriends(baseUrl, sender.access_token, friend.access_token);
+
+    const upload = await uploadSquarePhoto(baseUrl, sender.access_token, true);
+
+    // Oversized term (>120) or sense (>300) rejected with 400 BAD_REQUEST
+    const longTermRes = await fetch(`${baseUrl}/moments`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sender.access_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        visibility: "DIRECT",
+        card_origin: "AI",
+        is_learner_edited: false,
+        term: "a".repeat(121),
+        sense: "short sense",
+        part_of_speech: "noun",
+        phonetic: "/a/",
+        topic: "daily",
+        difficulty: "A1",
+        target_language: "en",
+        native_language: "vi",
+        media_key: upload.media_key,
+        recipient_account_ids: [friend.account.account_id],
+      }),
+    });
+    expect(longTermRes.status).toBe(400);
+
+    const longSenseRes = await fetch(`${baseUrl}/moments`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sender.access_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        visibility: "DIRECT",
+        card_origin: "AI",
+        is_learner_edited: false,
+        term: "coffee",
+        sense: "b".repeat(301),
+        part_of_speech: "noun",
+        phonetic: "/a/",
+        topic: "daily",
+        difficulty: "A1",
+        target_language: "en",
+        native_language: "vi",
+        media_key: upload.media_key,
+        recipient_account_ids: [friend.account.account_id],
+      }),
+    });
+    expect(longSenseRes.status).toBe(400);
+
+    // Valid DirectMoment succeeds
+    const okRes = await fetch(`${baseUrl}/moments`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sender.access_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        visibility: "DIRECT",
+        card_origin: "AI",
+        is_learner_edited: false,
+        term: "coffee",
+        sense: "cà phê",
+        part_of_speech: "noun",
+        phonetic: "/ˈkɒfi/",
+        topic: "cafe",
+        difficulty: "A1",
+        target_language: "en",
+        native_language: "vi",
+        media_key: upload.media_key,
+        recipient_account_ids: [friend.account.account_id],
+      }),
+    });
+    expect(okRes.status).toBe(201);
+    const directMoment = (await okRes.json()) as MomentSummary;
+
+    // Reusing the same active media_key on a second Moment is rejected with 409
+    const reuseRes = await fetch(`${baseUrl}/moments`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${sender.access_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        visibility: "PUBLIC",
+        card_origin: "AI",
+        is_learner_edited: false,
+        term: "latte",
+        sense: "cà phê sữa",
+        part_of_speech: "noun",
+        phonetic: "/ˈlɑːteɪ/",
+        topic: "cafe",
+        difficulty: "A1",
+        target_language: "en",
+        native_language: "vi",
+        media_key: upload.media_key,
+      }),
+    });
+    expect(reuseRes.status).toBe(409);
+
+    // Stranger cannot report a private DIRECT Moment -> 403 FORBIDDEN
+    const strangerReportRes = await fetch(`${baseUrl}/reports`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${stranger.access_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        target_type: "MOMENT",
+        target_id: directMoment.moment_id,
+        reason_code: "OTHER",
+      }),
+    });
+    expect(strangerReportRes.status).toBe(403);
+
+    // Recipient reports twice -> deduplicated, report_count remains 1
+    for (let i = 0; i < 2; i += 1) {
+      const repRes = await fetch(`${baseUrl}/reports`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${friend.access_token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          target_type: "MOMENT",
+          target_id: directMoment.moment_id,
+          reason_code: "OTHER",
+        }),
+      });
+      expect(repRes.status).toBe(201);
+    }
+
+    const openCases = (await (
+      await fetch(`${baseUrl}/admin/moderation-cases?status=OPEN`, {
+        headers: { authorization: `Bearer ${MODERATOR_TOKEN}` },
+      })
+    ).json()) as ModerationCaseListResponse;
+    expect(openCases.items).toHaveLength(1);
+    expect(openCases.items[0]?.report_count).toBe(1);
+    const caseId = openCases.items[0]?.case_id ?? "";
+
+    // Resolve once -> 200; resolve a second time -> 409, warning count remains 1
+    const firstResolve = await fetch(`${baseUrl}/admin/moderation-cases/${caseId}/decision`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${MODERATOR_TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ decision: "WARN_ACCOUNT", audit_notes: "First decision" }),
+    });
+    expect(firstResolve.status).toBe(200);
+
+    const secondResolve = await fetch(`${baseUrl}/admin/moderation-cases/${caseId}/decision`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${MODERATOR_TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ decision: "WARN_ACCOUNT", audit_notes: "Duplicate decision" }),
+    });
+    expect(secondResolve.status).toBe(409);
+    expect(await service.getAccountWarningCount(sender.account.account_id)).toBe(1);
   });
 });

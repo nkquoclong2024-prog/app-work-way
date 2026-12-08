@@ -3,7 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, validate as validateOpenApi } from "@scalar/openapi-parser";
 import { readFiles } from "@scalar/openapi-parser/plugins/read-files";
-import { Ajv2020, type AnySchemaObject, type ValidateFunction } from "ajv/dist/2020.js";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import type { AnySchemaObject, ValidateFunction } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
 import { parse as parseYaml } from "yaml";
 import type {
@@ -36,10 +37,24 @@ const CONTRACT_NAMES: readonly ContractName[] = [
 
 type AddFormatsFn = (ajv: Ajv2020) => Ajv2020;
 
-const applyFormats: AddFormatsFn =
-  typeof addFormatsModule === "function"
-    ? (addFormatsModule as unknown as AddFormatsFn)
-    : ((addFormatsModule as unknown as { default: AddFormatsFn }).default);
+function resolveAddFormats(mod: unknown): AddFormatsFn {
+  if (typeof mod === "function") {
+    // Adapter boundary: ajv-formats exports the initializer directly under CJS/bundled ESM.
+    return mod as AddFormatsFn;
+  }
+  if (
+    typeof mod === "object" &&
+    mod !== null &&
+    "default" in mod &&
+    typeof mod.default === "function"
+  ) {
+    // Adapter boundary: ajv-formats wraps its default export under NodeNext ESM interop.
+    return mod.default as AddFormatsFn;
+  }
+  throw new Error("ajv-formats did not export a callable formats initializer");
+}
+
+const applyFormats: AddFormatsFn = resolveAddFormats(addFormatsModule);
 
 export function locateContractsRoot(startDir?: string): string {
   const initialDir = startDir

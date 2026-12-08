@@ -1,13 +1,15 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync, sign, verify as verifyCryptoSignature } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   constantTimeHexEqual,
+  createGoogleTokenProvider,
   createOidcStaffAuthVerifierFromEnv,
   createStaticStaffBearerVerifier,
   decodeBase64UrlJson,
   isValidUuid,
   OidcJwksStaffAuthVerifier,
   parseBearerToken,
+  parseGoogleServiceAccount,
   parseJwksJson,
 } from "../src/index.js";
 
@@ -335,5 +337,199 @@ describe("@wordway/server-auth OidcJwksStaffAuthVerifier & RBAC (PRD §5.4)", ()
     expect(parseJwksJson(JSON.stringify({ keys: [jwk] }))?.keys).toHaveLength(1);
     expect(parseJwksJson(JSON.stringify({ keys: [] }))).toBeNull();
     expect(parseJwksJson("not-json")).toBeNull();
+  });
+
+  it("enforces AbortSignal timeout and 30s forced-refresh cooldown on JWKS verification to block outbound DoS", async () => {
+    const rsa1 = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const rsa2 = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const attacker = generateKeyPairSync("rsa", { modulusLength: 2048 });
+
+    const rsa1Jwk = {
+      ...(rsa1.publicKey.export({ format: "jwk" }) as Record<string, unknown>),
+      kid: "k1",
+      use: "sig",
+      alg: "RS256",
+    };
+    const rsa2Jwk = {
+      ...(rsa2.publicKey.export({ format: "jwk" }) as Record<string, unknown>),
+      kid: "k2",
+      use: "sig",
+      alg: "RS256",
+    };
+
+    let activeKeys: Record<string, unknown>[] = [rsa1Jwk];
+    let fetchCount = 0;
+    const seenSignals: Array<AbortSignal | null | undefined> = [];
+    let nowMs = Date.parse("2026-12-07T15:00:00Z");
+
+    const verifier = new OidcJwksStaffAuthVerifier({
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      jwksUri: "https://sso.wordway.app/.well-known/jwks.json",
+      jwksCacheTtlMs: 300_000,
+      fetch: async (_input, init) => {
+        fetchCount += 1;
+        seenSignals.push(init?.signal);
+        return new Response(JSON.stringify({ keys: activeKeys }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+      clock: () => new Date(nowMs),
+    });
+
+    const nowSec = Math.floor(nowMs / 1000);
+    const validToken = signJwt(
+      "RS256",
+      "k1",
+      { iss: ISSUER, aud: AUDIENCE, sub: "ops@wordway.app", role: "admin", exp: nowSec + 600 },
+      rsa1.privateKey,
+    );
+    expect(await verifier.verify(`Bearer ${validToken}`)).toEqual({
+      subject: "ops@wordway.app",
+      role: "ADMIN",
+    });
+    expect(fetchCount).toBe(1);
+    expect(seenSignals[0]).toBeInstanceOf(AbortSignal);
+
+    // Flood of forged JWTs with unknown kids triggers at most ONE forced refresh within the 30s cooldown.
+    for (let i = 0; i < 10; i += 1) {
+      const forged = signJwt(
+        "RS256",
+        `forged-kid-${i}`,
+        { iss: ISSUER, aud: AUDIENCE, sub: "attacker@evil.test", role: "admin", exp: nowSec + 600 },
+        attacker.privateKey,
+      );
+      expect(await verifier.verify(`Bearer ${forged}`)).toBeNull();
+    }
+    expect(fetchCount).toBe(2);
+
+    // Still within 30s cooldown (29s later) -> no outbound fetch even if keys rotated.
+    nowMs += 29_000;
+    activeKeys = [rsa2Jwk];
+    const rotated = signJwt(
+      "RS256",
+      "k2",
+      { iss: ISSUER, aud: AUDIENCE, sub: "ops@wordway.app", role: "admin", exp: nowSec + 600 },
+      rsa2.privateKey,
+    );
+    expect(await verifier.verify(`Bearer ${rotated}`)).toBeNull();
+    expect(fetchCount).toBe(2);
+
+    // Once 30s cooldown elapses, forced refresh executes and picks up the rotated key.
+    nowMs += 1_000;
+    expect(await verifier.verify(`Bearer ${rotated}`)).toEqual({
+      subject: "ops@wordway.app",
+      role: "ADMIN",
+    });
+    expect(fetchCount).toBe(3);
+
+    // Hanging JWKS endpoint is aborted via jwksFetchTimeoutMs and fails closed cleanly.
+    const hangingVerifier = new OidcJwksStaffAuthVerifier({
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      jwksUri: "https://sso.wordway.app/.well-known/slow-jwks.json",
+      jwksFetchTimeoutMs: 30,
+      fetch: (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(init.signal?.reason ?? new Error("aborted"));
+          });
+        }),
+      clock: () => new Date(nowMs),
+    });
+    expect(await hangingVerifier.verify(`Bearer ${validToken}`)).toBeNull();
+  });
+
+  it("exports shared parseGoogleServiceAccount and createGoogleTokenProvider with RS256 signing, caching, and fetch timeout", async () => {
+    const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const privateKeyPem = rsa.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const rawJson = JSON.stringify({
+      project_id: "wordway-prod-01",
+      client_email: "svc@wordway-prod-01.iam.gserviceaccount.com",
+      private_key: privateKeyPem.replace(/\n/g, "\\n"),
+      token_uri: "https://oauth2.googleapis.com/token",
+    });
+
+    const parsed = parseGoogleServiceAccount(rawJson);
+    expect(parsed.project_id).toBe("wordway-prod-01");
+    expect(parsed.client_email).toBe("svc@wordway-prod-01.iam.gserviceaccount.com");
+    expect(parsed.private_key).toContain("\n");
+    expect(() => parseGoogleServiceAccount("not-json")).toThrow();
+    expect(() => parseGoogleServiceAccount(JSON.stringify({ client_email: "only@email" }))).toThrow();
+
+    let nowMs = Date.parse("2026-12-07T15:00:00Z");
+    let tokenCalls = 0;
+    const signals: Array<AbortSignal | null | undefined> = [];
+
+    const getToken = createGoogleTokenProvider({
+      serviceAccountJson: rawJson,
+      scope: "https://www.googleapis.com/auth/firebase.messaging",
+      clock: () => new Date(nowMs),
+      timeoutMs: 2_500,
+      fetchImpl: async (input, init) => {
+        tokenCalls += 1;
+        signals.push(init?.signal);
+        expect(String(input)).toBe("https://oauth2.googleapis.com/token");
+        const params = new URLSearchParams(String(init?.body ?? ""));
+        expect(params.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:jwt-bearer");
+        const assertion = params.get("assertion") ?? "";
+        const [hdr, body, sig] = assertion.split(".");
+        expect(hdr && body && sig).toBeTruthy();
+
+        const claims = JSON.parse(Buffer.from(body ?? "", "base64url").toString("utf8")) as {
+          iss: string;
+          scope: string;
+          aud: string;
+          iat: number;
+          exp: number;
+        };
+        expect(claims.iss).toBe("svc@wordway-prod-01.iam.gserviceaccount.com");
+        expect(claims.scope).toBe("https://www.googleapis.com/auth/firebase.messaging");
+        expect(claims.aud).toBe("https://oauth2.googleapis.com/token");
+        expect(claims.exp - claims.iat).toBe(3600);
+
+        const sigOk = verifyCryptoSignature(
+          "RSA-SHA256",
+          Buffer.from(`${hdr}.${body}`, "utf8"),
+          rsa.publicKey,
+          Buffer.from(sig ?? "", "base64url"),
+        );
+        expect(sigOk).toBe(true);
+
+        return new Response(
+          JSON.stringify({ access_token: `ya29.shared-${tokenCalls}`, expires_in: 3600 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+
+    expect(await getToken()).toBe("ya29.shared-1");
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(tokenCalls).toBe(1);
+
+    // Cached 30m later.
+    nowMs += 30 * 60 * 1000;
+    expect(await getToken()).toBe("ya29.shared-1");
+    expect(tokenCalls).toBe(1);
+
+    // Refreshed within 60s skew window.
+    nowMs += 29 * 60 * 1000 + 2_000;
+    expect(await getToken()).toBe("ya29.shared-2");
+    expect(tokenCalls).toBe(2);
+
+    // Hanging token endpoint aborts via timeoutMs.
+    const hangingProvider = createGoogleTokenProvider({
+      serviceAccountJson: rawJson,
+      scope: "https://www.googleapis.com/auth/playintegrity",
+      timeoutMs: 30,
+      fetchImpl: (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(init.signal?.reason ?? new Error("aborted"));
+          });
+        }),
+    });
+    await expect(hangingProvider()).rejects.toThrow();
   });
 });
