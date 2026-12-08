@@ -54,11 +54,18 @@ paths:
                 $ref: "#/components/schemas/EmailOtpChallengeResponse"
         "400":
           $ref: "#/components/responses/BadRequestError"
+        "429":
+          $ref: "#/components/responses/RateLimitedError"
 
   /accounts:
     post:
       operationId: createMomentsAccount
-      summary: Create a Moments Account via Email OTP, Sign in with Google, or Sign in with Apple with mandatory 16+ age gate (F-71, F-84).
+      summary: Create a Moments Account via Email OTP, Sign in with Google, or Sign in with Apple with mandatory 16+ age gate (F-71, F-84, ADR-0009).
+      description: >-
+        Validates display_name, date_of_birth (evaluated in Asia/Ho_Chi_Minh calendar time), and
+        age_attested_16_plus before consuming credentials. For EMAIL_OTP, account uniqueness is checked
+        before consuming the single-use OTP challenge so returning 409 ACCOUNT_ALREADY_EXISTS preserves
+        the code for an immediate switch to POST /sessions.
       tags:
         - Auth
       requestBody:
@@ -69,7 +76,7 @@ paths:
               $ref: "#/components/schemas/CreateAccountRequest"
       responses:
         "201":
-          description: Account created with active session token.
+          description: Account created with active opaque 24h access token and 30d sliding refresh token.
           content:
             application/json:
               schema:
@@ -83,12 +90,21 @@ paths:
               schema:
                 $ref: "#/components/schemas/MomentsErrorResponse"
         "409":
-          $ref: "#/components/responses/ConflictError"
+          description: Account already exists for this sign-in identity (ACCOUNT_ALREADY_EXISTS); Email OTP codes are preserved without consumption.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimitedError"
 
   /sessions:
     post:
       operationId: createMomentsSession
-      summary: Sign in to an existing Moments Account via Email OTP, Google, or Apple (F-71).
+      summary: Sign in to an existing Moments Account via Email OTP, Google, or Apple (F-71, ADR-0009).
+      description: >-
+        Validates provider credentials and checks account existence/status before consuming an Email OTP
+        challenge so 404 ACCOUNT_NOT_FOUND and 403 ACCOUNT_SUSPENDED never burn a single-use code.
       tags:
         - Auth
       requestBody:
@@ -104,6 +120,76 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuthSessionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          description: Account suspended by moderation (ACCOUNT_SUSPENDED).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+        "404":
+          description: No active Moments account registered for these verified credentials (ACCOUNT_NOT_FOUND); Email OTP codes are preserved without consumption.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimitedError"
+
+  /sessions/refresh:
+    post:
+      operationId: refreshMomentsSession
+      summary: Atomically rotate an opaque 24h access token and 30d sliding refresh token with rotated-token replay revocation (ADR-0009).
+      description: >-
+        Locks the session row by SHA-256(refresh_token) under FOR UPDATE. Replaying an already-rotated
+        or revoked refresh token immediately revokes all active sessions for that Account and returns
+        401 UNAUTHORIZED.
+      tags:
+        - Auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshSessionRequest"
+      responses:
+        "200":
+          description: Fresh rotated access_token (24h) and sliding refresh_token (30d) issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSessionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          description: Account suspended by moderation (ACCOUNT_SUSPENDED).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MomentsErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimitedError"
+
+  /sessions/me:
+    delete:
+      operationId: signOutMomentsSession
+      summary: Non-destructively revoke only the caller's active Moments session without affecting other sessions or local Cards (ADR-0009).
+      tags:
+        - Auth
+      security:
+        - AccountSessionAuth: []
+      responses:
+        "200":
+          description: Current session revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignOutSessionResponse"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
@@ -754,8 +840,8 @@ components:
     AccountSessionAuth:
       type: http
       scheme: bearer
-      bearerFormat: JWT
-      description: Moments Account session bearer token (ACCOUNT_SESSION, PRD 5.3 & 8.2).
+      bearerFormat: opaque
+      description: Opaque Moments Account session bearer token (`ww_acc_...`, 24h access TTL; rotated via POST /sessions/refresh using sliding 30d `ww_ref_...` refresh tokens, ADR-0009, PRD 5.3 & 8.2).
     InternalModeratorSso:
       type: http
       scheme: bearer
@@ -789,6 +875,18 @@ components:
             $ref: "#/components/schemas/MomentsErrorResponse"
     ConflictError:
       description: State conflict (e.g., duplicate account or Circle limit reached).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/MomentsErrorResponse"
+    RateLimitedError:
+      description: Request rate limit exceeded for the sliding window (RATE_LIMITED).
+      headers:
+        Retry-After:
+          description: Seconds until the client may retry the request.
+          schema:
+            type: integer
+            minimum: 1
       content:
         application/json:
           schema:
@@ -850,6 +948,8 @@ components:
             - UNAUTHORIZED
             - FORBIDDEN
             - NOT_FOUND
+            - ACCOUNT_NOT_FOUND
+            - ACCOUNT_ALREADY_EXISTS
             - AGE_GATE_UNDER_16
             - ACCOUNT_SUSPENDED
             - CIRCLE_LIMIT_REACHED
@@ -909,7 +1009,17 @@ components:
         provider_token:
           type: string
           minLength: 1
-          description: Verified Email OTP code token, Google ID token, or Apple identity token.
+          description: >-
+            Provider verification token. For EMAIL_OTP, accepts JSON string
+            {"email":"...","code":"123456","challenge_id":"..."} (challenge_id optional, strictly
+            bound when provided) or legacy "email:code". For GOOGLE or APPLE, a signed RS256 ID token.
+        provider_nonce:
+          type: string
+          minLength: 1
+          description: >-
+            Optional client-generated raw cryptographic nonce for GOOGLE or APPLE ID token anti-replay
+            (ADR-0009); when supplied, the JWT nonce claim must match hex SHA-256(provider_nonce)
+            and is enforced single-use via Redis replay cache.
         display_name:
           type: string
           minLength: 1
@@ -917,7 +1027,7 @@ components:
         date_of_birth:
           type: string
           format: date
-          description: Learner date of birth validated server-side to confirm age >= 16 (F-84, ADR-0004).
+          description: Learner date of birth validated server-side and in PostgreSQL against Asia/Ho_Chi_Minh (ICT) calendar date to confirm age >= 16 (F-84, ADR-0004, ADR-0009).
         age_attested_16_plus:
           const: true
           description: Explicit learner self-attestation confirming age 16 or above.
@@ -934,6 +1044,37 @@ components:
         provider_token:
           type: string
           minLength: 1
+          description: >-
+            Provider verification token. For EMAIL_OTP, accepts JSON string
+            {"email":"...","code":"123456","challenge_id":"..."} (challenge_id optional, strictly
+            bound when provided) or legacy "email:code". For GOOGLE or APPLE, a signed RS256 ID token.
+        provider_nonce:
+          type: string
+          minLength: 1
+          description: >-
+            Optional client-generated raw cryptographic nonce for GOOGLE or APPLE ID token anti-replay
+            (ADR-0009); when supplied, the JWT nonce claim must match hex SHA-256(provider_nonce)
+            and is enforced single-use via Redis replay cache.
+
+    RefreshSessionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - refresh_token
+      properties:
+        refresh_token:
+          type: string
+          minLength: 1
+          description: Opaque sliding 30-day refresh token (`ww_ref_...`) returned by POST /accounts, POST /sessions, or POST /sessions/refresh.
+
+    SignOutSessionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - signed_out
+      properties:
+        signed_out:
+          const: true
 
     AccountSummary:
       type: object
@@ -975,12 +1116,15 @@ components:
         access_token:
           type: string
           minLength: 1
+          description: Opaque 24-hour Moments session bearer token (`ww_acc_...`).
         refresh_token:
           type: string
           minLength: 1
+          description: Opaque 30-day sliding refresh token (`ww_ref_...`) for POST /sessions/refresh.
         expires_at_utc:
           type: string
           format: date-time
+          description: UTC expiration timestamp of access_token (24 hours from issuance/rotation).
         account:
           $ref: "#/components/schemas/AccountSummary"
 
