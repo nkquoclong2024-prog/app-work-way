@@ -30,6 +30,7 @@ import com.wordway.shared.core.packs.PartFileWriter
 import com.wordway.shared.core.packs.SingleHopOutcome
 import com.wordway.shared.core.packs.SingleHopRequest
 import com.wordway.shared.core.packs.TransferCancellationToken
+import com.wordway.shared.core.speech.OnnxSpeechPackManifest
 import com.wordway.shared.db.Model_packs
 import com.wordway.shared.db.WordwayDatabase
 import kotlinx.coroutines.CancellationException
@@ -241,42 +242,37 @@ class ModelPacksModule internal constructor(
             return PackDownloadOutcome.AlreadyDownloading(packId)
         }
 
-        val resolvedUrl = descriptor.resolveDownloadUrl(mirrorBaseUrl)
-        if (resolvedUrl == null || !ModelPackHttpProtocol.isHttpOrHttpsUrl(resolvedUrl)) {
-            val notice =
-                if (resolvedUrl == null) {
-                    descriptor.customMirrorNoticeVi
-                        ?: "Gói model này cần máy chủ mirror nội bộ để tải về."
-                } else {
-                    "URL tải gói model không hợp lệ — chỉ hỗ trợ HTTP/HTTPS."
-                }
-            val error = CoreError.InvalidModelPack(notice)
-            val diskPartBytes = storagePort.partFileSize(descriptor)
+        val targetValidationError = validateDownloadTarget(descriptor)
+        if (targetValidationError != null) {
+            val error = CoreError.InvalidModelPack(targetValidationError)
+            val diskPartBytes = currentPartialBytes(descriptor)
             dbLock.withLock {
-                modelPackManager.failModelPackDownload(packId, notice)
+                modelPackManager.failModelPackDownload(packId, targetValidationError)
                 stateLock.withLock {
                     if (activeTransfers[packId]?.job?.isActive != true) {
                         liveTelemetryByPackId[packId] =
                             LiveTransferTelemetry(
                                 downloadedBytes = diskPartBytes,
                                 totalBytes = descriptor.sizeBytes,
-                                errorMessageVi = notice,
+                                errorMessageVi = targetValidationError,
                             )
                     }
                 }
             }
             emitUiStateInMemory()
-            return PackDownloadOutcome.Failed(error, notice)
+            return PackDownloadOutcome.Failed(error, targetValidationError)
         }
+        val resolvedUrl = requireNotNull(descriptor.resolveDownloadUrl(mirrorBaseUrl))
 
         val effectiveAllowCellular =
             allowCellularOverride ?: stateLock.withLock { allowCellularDownload }
         val onWifi = transferPort.isOnWifi()
         val freeBytes = storagePort.freeStorageBytes()
         val existingOnDiskPath =
-            when (descriptor.archiveFormat) {
-                ModelPackArchiveFormat.SINGLE_FILE -> storagePort.installedFilePath(descriptor)
-                ModelPackArchiveFormat.ZIP_ARCHIVE -> storagePort.installedDirectoryPath(descriptor)
+            if (descriptor.isDirectoryPack) {
+                storagePort.installedDirectoryPath(descriptor)
+            } else {
+                storagePort.installedFilePath(descriptor)
             }
         val existingPack = _state.value.packs.firstOrNull { it.id == packId }
         if (existingPack?.status == ModelPackStatus.INSTALLED && existingOnDiskPath != null) {
@@ -288,7 +284,7 @@ class ModelPacksModule internal constructor(
             return PackDownloadOutcome.AlreadyInstalled(packId)
         }
 
-        val diskPartSize = storagePort.partFileSize(descriptor).coerceIn(0L, descriptor.sizeBytes)
+        val diskPartSize = currentPartialBytes(descriptor)
         val expectedResumeBytes =
             if (diskPartSize > 0L) {
                 diskPartSize
@@ -348,6 +344,7 @@ class ModelPacksModule internal constructor(
                     packId = packId,
                     freeStorageBytes = freeBytes,
                     networkPolicy = networkPolicy,
+                    diskResumeBytes = expectedResumeBytes,
                 )
             }
         when (startResult) {
@@ -448,7 +445,7 @@ class ModelPacksModule internal constructor(
         transferToCancel?.cancellation?.cancel()
         transferToCancel?.job?.cancel()
 
-        val diskBytes = storagePort.partFileSize(descriptor).coerceIn(0L, descriptor.sizeBytes)
+        val diskBytes = currentPartialBytes(descriptor)
         val dbResult =
             dbLock.withLock {
                 val stillPaused =
@@ -606,7 +603,7 @@ class ModelPacksModule internal constructor(
                     val shouldVerifyInstalled =
                         existing == null ||
                             existing.status != ModelPackStatus.INSTALLED ||
-                            descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE
+                            descriptor.isDirectoryPack
                     if (shouldVerifyInstalled) {
                         val actualSha =
                             storagePort.computeSha256Hex(
@@ -629,7 +626,7 @@ class ModelPacksModule internal constructor(
                             partialBytes.remove(descriptor.id)
                         } else {
                             validInstalledIds.remove(descriptor.id)
-                            val deletePart = descriptor.archiveFormat != ModelPackArchiveFormat.ZIP_ARCHIVE
+                            val deletePart = !descriptor.isDirectoryPack
                             runCatching {
                                 storagePort.deletePackFiles(
                                     descriptor = descriptor,
@@ -642,7 +639,7 @@ class ModelPacksModule internal constructor(
                             }
                         }
                     }
-                } else if (descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
+                } else if (descriptor.isDirectoryPack) {
                     val markerSha =
                         storagePort.computeSha256Hex(
                             descriptor = descriptor,
@@ -867,6 +864,14 @@ class ModelPacksModule internal constructor(
         transferToken: Long,
         cancellation: TransferCancellationToken,
     ) {
+        if (descriptor.archiveFormat == ModelPackArchiveFormat.MULTI_FILE_MANIFEST) {
+            executeMultiFileTransfer(
+                descriptor = descriptor,
+                transferToken = transferToken,
+                cancellation = cancellation,
+            )
+            return
+        }
         val packId = descriptor.id
         try {
             var initialOffset = storagePort.partFileSize(descriptor).coerceAtLeast(0L)
@@ -887,6 +892,7 @@ class ModelPacksModule internal constructor(
 
             var downloaded = initialOffset
             var effectiveTotal = descriptor.sizeBytes
+            var lastCheckpointedPackBytes = initialOffset
 
             if (!(descriptor.sizeBytes > 0L && initialOffset == descriptor.sizeBytes)) {
                 var currentOffset = initialOffset
@@ -895,11 +901,18 @@ class ModelPacksModule internal constructor(
                     when (
                         val hopResult =
                             executeRedirectLoop(
-                                descriptor = descriptor,
+                                packId = packId,
                                 initialUrl = initialUrl,
-                                initialOffset = currentOffset,
+                                initialFileOffset = currentOffset,
+                                expectedFileBytes = descriptor.sizeBytes,
+                                completedPackBytes = 0L,
+                                packTotalBytes = descriptor.sizeBytes,
+                                useFileTotalAsPackTotal = true,
                                 transferToken = transferToken,
                                 cancellation = cancellation,
+                                openWriter = { writeOffset -> storagePort.openPartWriter(descriptor, writeOffset) },
+                                initialCheckpointedPackBytes = lastCheckpointedPackBytes,
+                                onPackCheckpointed = { checkpointed -> lastCheckpointedPackBytes = checkpointed },
                             )
                     ) {
                         is HopStepOutcome.StreamCompleted -> {
@@ -1126,14 +1139,462 @@ class ModelPacksModule internal constructor(
         }
     }
 
-    private suspend fun executeRedirectLoop(
+    private suspend fun executeMultiFileTransfer(
         descriptor: ModelPackDescriptor,
-        initialUrl: String,
-        initialOffset: Long,
         transferToken: Long,
         cancellation: TransferCancellationToken,
-    ): HopStepOutcome {
+    ) {
         val packId = descriptor.id
+        try {
+            val initialStaged = currentPartialBytes(descriptor)
+            var reportedFloorBytes = initialStaged
+            var lastCheckpointedPackBytes = initialStaged
+
+            setTelemetryIfCurrent(
+                packId = packId,
+                transferToken = transferToken,
+                telemetry =
+                    LiveTransferTelemetry(
+                        downloadedBytes = initialStaged,
+                        totalBytes = descriptor.sizeBytes,
+                    ),
+            )
+
+            var completedBytes = 0L
+            for (remoteFile in descriptor.remoteFiles) {
+                if (!isCurrentToken(packId, transferToken)) {
+                    cleanupFilesIfRemoved(descriptor)
+                    return
+                }
+                if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
+                    recordPause(descriptor, descriptor.sizeBytes, transferToken)
+                    return
+                }
+
+                val safePath =
+                    OnnxSpeechPackManifest.normalizeRelativePath(
+                        remoteFile.relativePath,
+                        requireOnnxExtension = false,
+                    )
+                if (safePath == null || safePath == OnnxSpeechPackManifest.MANIFEST_FILE_NAME) {
+                    recordFailure(
+                        descriptor = descriptor,
+                        reasonVi = "Đường dẫn tệp gói mô hình không hợp lệ.",
+                        transferToken = transferToken,
+                    )
+                    return
+                }
+                val fileUrl = descriptor.resolveRemoteFileUrl(remoteFile, mirrorBaseUrl)
+                if (fileUrl == null || !ModelPackHttpProtocol.isHttpOrHttpsUrl(fileUrl)) {
+                    recordFailure(
+                        descriptor = descriptor,
+                        reasonVi = "URL tải gói model không hợp lệ — chỉ hỗ trợ HTTP/HTTPS.",
+                        transferToken = transferToken,
+                    )
+                    return
+                }
+
+                val existingSize = storagePort.stagedFileSize(descriptor, safePath).coerceAtLeast(0L)
+                var startOffset = 0L
+                var alreadyVerified = false
+                if (existingSize == remoteFile.sizeBytes && remoteFile.sizeBytes > 0L) {
+                    val stagedSha =
+                        storagePort.computeStagedFileSha256Hex(
+                            descriptor = descriptor,
+                            relativePath = safePath,
+                            cancellation = cancellation,
+                        )
+                    if (!isCurrentToken(packId, transferToken)) {
+                        cleanupFilesIfRemoved(descriptor)
+                        return
+                    }
+                    if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
+                        recordPause(descriptor, descriptor.sizeBytes, transferToken)
+                        return
+                    }
+                    if (stagedSha != null &&
+                        stagedSha.trim().equals(remoteFile.checksumSha256.trim(), ignoreCase = true)
+                    ) {
+                        alreadyVerified = true
+                    } else {
+                        startOffset = 0L
+                        reportedFloorBytes = completedBytes
+                    }
+                } else if (existingSize > remoteFile.sizeBytes) {
+                    startOffset = 0L
+                    reportedFloorBytes = completedBytes
+                } else {
+                    startOffset = existingSize
+                }
+
+                if (!alreadyVerified) {
+                    var currentFileOffset = startOffset
+                    var fileDownloaded = startOffset
+                    var completedStream = false
+                    for (attempt in 0..MAX_416_RETRIES) {
+                        when (
+                            val hopResult =
+                                executeRedirectLoop(
+                                    packId = packId,
+                                    initialUrl = fileUrl,
+                                    initialFileOffset = currentFileOffset,
+                                    expectedFileBytes = remoteFile.sizeBytes,
+                                    completedPackBytes = completedBytes,
+                                    packTotalBytes = descriptor.sizeBytes,
+                                    useFileTotalAsPackTotal = false,
+                                    transferToken = transferToken,
+                                    cancellation = cancellation,
+                                    openWriter = { writeOffset ->
+                                        storagePort.openStagedFileWriter(
+                                            descriptor = descriptor,
+                                            relativePath = safePath,
+                                            startOffset = writeOffset,
+                                        )
+                                    },
+                                    initialCheckpointedPackBytes = lastCheckpointedPackBytes,
+                                    onPackCheckpointed = { checkpointed ->
+                                        lastCheckpointedPackBytes = checkpointed
+                                    },
+                                )
+                        ) {
+                            is HopStepOutcome.StreamCompleted -> {
+                                fileDownloaded = hopResult.downloadedBytes
+                                completedStream = true
+                                break
+                            }
+                            is HopStepOutcome.AlreadyCompleteOnDisk -> {
+                                fileDownloaded = hopResult.totalBytes
+                                completedStream = true
+                                break
+                            }
+                            HopStepOutcome.RetryFromZeroOn416 -> {
+                                if (attempt < MAX_416_RETRIES) {
+                                    storagePort.openStagedFileWriter(descriptor, safePath, 0L).use {}
+                                    currentFileOffset = 0L
+                                    reportedFloorBytes = completedBytes
+                                    setTelemetryIfCurrent(
+                                        packId = packId,
+                                        transferToken = transferToken,
+                                        telemetry =
+                                            LiveTransferTelemetry(
+                                                downloadedBytes = completedBytes,
+                                                totalBytes = descriptor.sizeBytes,
+                                            ),
+                                    )
+                                    continue
+                                } else {
+                                    recordFailure(
+                                        descriptor = descriptor,
+                                        reasonVi = "Dải byte tải tiếp không hợp lệ (HTTP 416).",
+                                        transferToken = transferToken,
+                                    )
+                                    return
+                                }
+                            }
+                            is HopStepOutcome.Failed -> {
+                                recordFailure(
+                                    descriptor = descriptor,
+                                    reasonVi = hopResult.reasonVi,
+                                    transferToken = transferToken,
+                                )
+                                return
+                            }
+                            HopStepOutcome.Stopped -> {
+                                handleStopOrRemoval(descriptor, transferToken)
+                                return
+                            }
+                        }
+                    }
+                    if (!completedStream) {
+                        recordFailure(
+                            descriptor = descriptor,
+                            reasonVi = "Dải byte tải tiếp không hợp lệ (HTTP 416).",
+                            transferToken = transferToken,
+                        )
+                        return
+                    }
+
+                    if (!isCurrentToken(packId, transferToken)) {
+                        cleanupFilesIfRemoved(descriptor)
+                        return
+                    }
+                    if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
+                        recordPause(descriptor, descriptor.sizeBytes, transferToken)
+                        return
+                    }
+                    if (remoteFile.sizeBytes > 0L && fileDownloaded < remoteFile.sizeBytes) {
+                        recordFailure(
+                            descriptor = descriptor,
+                            reasonVi =
+                                "Kết nối kết thúc sớm ($fileDownloaded/${remoteFile.sizeBytes} byte) — nhấn tiếp tục tải.",
+                            transferToken = transferToken,
+                        )
+                        return
+                    }
+
+                    val actualFileSha =
+                        storagePort.computeStagedFileSha256Hex(
+                            descriptor = descriptor,
+                            relativePath = safePath,
+                            cancellation = cancellation,
+                        )
+                    if (!isCurrentToken(packId, transferToken)) {
+                        cleanupFilesIfRemoved(descriptor)
+                        return
+                    }
+                    if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
+                        recordPause(descriptor, descriptor.sizeBytes, transferToken)
+                        return
+                    }
+                    if (actualFileSha == null ||
+                        !actualFileSha.trim().equals(remoteFile.checksumSha256.trim(), ignoreCase = true)
+                    ) {
+                        recordResettableFailure(
+                            descriptor = descriptor,
+                            transferToken = transferToken,
+                            reasonVi = "Tệp $safePath bị lỗi kiểm tra SHA-256 — nhấn thử lại.",
+                            deleteInstalled = false,
+                        )
+                        return
+                    }
+                }
+
+                completedBytes += remoteFile.sizeBytes
+                val displayedBytes =
+                    maxOf(completedBytes, reportedFloorBytes).coerceAtMost(descriptor.sizeBytes)
+                reportedFloorBytes = displayedBytes
+                setTelemetryIfCurrent(
+                    packId = packId,
+                    transferToken = transferToken,
+                    telemetry =
+                        LiveTransferTelemetry(
+                            downloadedBytes = displayedBytes,
+                            totalBytes = descriptor.sizeBytes,
+                        ),
+                )
+                if (completedBytes - lastCheckpointedPackBytes >= checkpointIntervalBytes) {
+                    dbLock.withLock {
+                        if (isActiveTransfer(packId, transferToken) && !isShuttingDown()) {
+                            val clamped = completedBytes.coerceIn(0L, descriptor.sizeBytes)
+                            modelPackManager.updateDownloadProgress(packId, clamped)
+                            lastCheckpointedPackBytes = completedBytes
+                        }
+                    }
+                }
+            }
+
+            if (!isCurrentToken(packId, transferToken)) {
+                cleanupFilesIfRemoved(descriptor)
+                return
+            }
+            if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
+                recordPause(descriptor, descriptor.sizeBytes, transferToken)
+                return
+            }
+
+            val speechManifest = descriptor.speechManifest
+            if (speechManifest == null && ModelPackCatalog.isSpeechPack(descriptor)) {
+                recordResettableFailure(
+                    descriptor = descriptor,
+                    transferToken = transferToken,
+                    reasonVi = "Thiếu cấu hình manifest cho gói giọng nói — nhấn thử lại.",
+                    deleteInstalled = false,
+                )
+                return
+            }
+            val manifestJson = speechManifest?.toJson().orEmpty()
+
+            setTelemetryIfCurrent(
+                packId = packId,
+                transferToken = transferToken,
+                telemetry =
+                    LiveTransferTelemetry(
+                        downloadedBytes = descriptor.sizeBytes,
+                        totalBytes = descriptor.sizeBytes,
+                        isVerifying = true,
+                    ),
+            )
+
+            var commitFailureMsg: String? = null
+            val installedPath =
+                dbLock.withLock {
+                    if (!isCurrentToken(packId, transferToken) || isPaused(packId) || isShuttingDown()) {
+                        cleanupFilesIfRemovedLocked(descriptor)
+                        null
+                    } else {
+                        val committed =
+                            try {
+                                storagePort.atomicCommitStagedDirectory(
+                                    descriptor = descriptor,
+                                    manifestJson = manifestJson,
+                                    verifiedBundleSha256 = descriptor.checksumSha256,
+                                )
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                runCatching {
+                                    storagePort.deletePackFiles(
+                                        descriptor = descriptor,
+                                        deleteInstalled = true,
+                                        deletePart = true,
+                                    )
+                                }
+                                val failureVi = "Không thể hoàn tất lưu thư mục gói giọng nói — nhấn thử lại."
+                                commitFailureMsg = failureVi
+                                modelPackManager.updateDownloadProgress(packId, 0L)
+                                modelPackManager.failModelPackDownload(packId, failureVi)
+                                null
+                            }
+                        if (committed != null) {
+                            modelPackManager.completeDownload(packId, descriptor.checksumSha256)
+                            stateLock.withLock {
+                                if (activeTransfers[packId]?.token == transferToken) {
+                                    liveTelemetryByPackId.remove(packId)
+                                }
+                            }
+                        }
+                        committed
+                    }
+                }
+            val failureMessage = commitFailureMsg
+            if (failureMessage != null) {
+                setTelemetryIfCurrent(
+                    packId = packId,
+                    transferToken = transferToken,
+                    telemetry =
+                        LiveTransferTelemetry(
+                            downloadedBytes = 0L,
+                            totalBytes = descriptor.sizeBytes,
+                            errorMessageVi = failureMessage,
+                        ),
+                )
+                return
+            }
+            if (installedPath == null) return
+            emitUiStateInMemory()
+        } catch (cancelled: CancellationException) {
+            handleStopOrRemoval(descriptor, transferToken)
+            throw cancelled
+        } catch (_: Exception) {
+            if (isShuttingDown() ||
+                !isCurrentToken(packId, transferToken) ||
+                isPaused(packId) ||
+                cancellation.isCancelled ||
+                !currentCoroutineContext().isActive
+            ) {
+                handleStopOrRemoval(descriptor, transferToken)
+            } else {
+                val reason = "Không thể tải gói AI lúc này — nhấn thử lại."
+                recordFailure(descriptor, reason, transferToken)
+            }
+        } finally {
+            cleanupFilesIfRemoved(descriptor)
+        }
+    }
+
+    private fun recordResettableFailure(
+        descriptor: ModelPackDescriptor,
+        transferToken: Long,
+        reasonVi: String,
+        deleteInstalled: Boolean,
+    ) {
+        val packId = descriptor.id
+        val recorded =
+            dbLock.withLock {
+                if (!isCurrentToken(packId, transferToken) || isShuttingDown()) {
+                    cleanupFilesIfRemovedLocked(descriptor)
+                    false
+                } else {
+                    runCatching {
+                        storagePort.deletePackFiles(
+                            descriptor = descriptor,
+                            deleteInstalled = deleteInstalled,
+                            deletePart = true,
+                        )
+                    }
+                    modelPackManager.updateDownloadProgress(packId, 0L)
+                    modelPackManager.failModelPackDownload(packId, reasonVi)
+                    true
+                }
+            }
+        if (!recorded) return
+        setTelemetryIfCurrent(
+            packId = packId,
+            transferToken = transferToken,
+            telemetry =
+                LiveTransferTelemetry(
+                    downloadedBytes = 0L,
+                    totalBytes = descriptor.sizeBytes,
+                    errorMessageVi = reasonVi,
+                ),
+        )
+    }
+
+    private fun validateDownloadTarget(descriptor: ModelPackDescriptor): String? {
+        if (descriptor.archiveFormat != ModelPackArchiveFormat.MULTI_FILE_MANIFEST) {
+            val resolvedUrl = descriptor.resolveDownloadUrl(mirrorBaseUrl)
+            return when {
+                resolvedUrl == null ->
+                    descriptor.customMirrorNoticeVi
+                        ?: "Gói model này cần máy chủ mirror nội bộ để tải về."
+                !ModelPackHttpProtocol.isHttpOrHttpsUrl(resolvedUrl) ->
+                    "URL tải gói model không hợp lệ — chỉ hỗ trợ HTTP/HTTPS."
+                else -> null
+            }
+        }
+        if (descriptor.remoteFiles.isEmpty()) {
+            return "Gói mô hình đa tệp thiếu danh sách tệp tải về."
+        }
+        if (ModelPackCatalog.isSpeechPack(descriptor) && descriptor.speechManifest == null) {
+            return "Thiếu cấu hình manifest cho gói giọng nói."
+        }
+        for (remoteFile in descriptor.remoteFiles) {
+            val safePath =
+                OnnxSpeechPackManifest.normalizeRelativePath(
+                    remoteFile.relativePath,
+                    requireOnnxExtension = false,
+                )
+            if (safePath == null || safePath == OnnxSpeechPackManifest.MANIFEST_FILE_NAME) {
+                return "Đường dẫn tệp gói mô hình không hợp lệ."
+            }
+            val resolvedFileUrl = descriptor.resolveRemoteFileUrl(remoteFile, mirrorBaseUrl)
+            if (resolvedFileUrl == null) {
+                return descriptor.customMirrorNoticeVi
+                    ?: "Gói model này cần máy chủ mirror nội bộ để tải về."
+            }
+            if (!ModelPackHttpProtocol.isHttpOrHttpsUrl(resolvedFileUrl)) {
+                return "URL tải gói model không hợp lệ — chỉ hỗ trợ HTTP/HTTPS."
+            }
+        }
+        return null
+    }
+
+    private fun currentPartialBytes(descriptor: ModelPackDescriptor): Long =
+        if (descriptor.archiveFormat == ModelPackArchiveFormat.MULTI_FILE_MANIFEST) {
+            descriptor.remoteFiles
+                .sumOf { remoteFile ->
+                    storagePort
+                        .stagedFileSize(descriptor, remoteFile.relativePath)
+                        .coerceIn(0L, remoteFile.sizeBytes)
+                }.coerceIn(0L, descriptor.sizeBytes)
+        } else {
+            storagePort.partFileSize(descriptor).coerceIn(0L, descriptor.sizeBytes)
+        }
+
+    private suspend fun executeRedirectLoop(
+        packId: String,
+        initialUrl: String,
+        initialFileOffset: Long,
+        expectedFileBytes: Long,
+        completedPackBytes: Long,
+        packTotalBytes: Long,
+        useFileTotalAsPackTotal: Boolean,
+        transferToken: Long,
+        cancellation: TransferCancellationToken,
+        openWriter: (startOffset: Long) -> PartFileWriter,
+        initialCheckpointedPackBytes: Long,
+        onPackCheckpointed: (Long) -> Unit,
+    ): HopStepOutcome {
         var currentUrl = initialUrl
 
         for (hop in 0..ModelPackHttpProtocol.MAX_REDIRECT_HOPS) {
@@ -1147,7 +1608,7 @@ class ModelPacksModule internal constructor(
             val request =
                 SingleHopRequest(
                     url = currentUrl,
-                    rangeHeader = if (initialOffset > 0L) "bytes=$initialOffset-" else null,
+                    rangeHeader = if (initialFileOffset > 0L) "bytes=$initialFileOffset-" else null,
                     headers =
                         mapOf(
                             "Accept-Encoding" to "identity",
@@ -1156,10 +1617,10 @@ class ModelPacksModule internal constructor(
                 )
 
             var writer: PartFileWriter? = null
-            var downloaded = initialOffset
-            var effectiveTotal = descriptor.sizeBytes
+            var fileDownloaded = initialFileOffset
+            var effectiveFileTotal = expectedFileBytes
             var protocolErrorVi: String? = null
-            var lastCheckpointedBytes = initialOffset
+            var lastCheckpointedPackBytes = initialCheckpointedPackBytes
 
             var windowStartMs = monotonicTimeMs()
             var windowBytes = 0L
@@ -1178,8 +1639,8 @@ class ModelPacksModule internal constructor(
                                     val parsed = ModelPackHttpProtocol.parseContentRange(headers.contentRange)
                                     val writeOffset =
                                         when {
-                                            parsed == null -> initialOffset
-                                            parsed.start == initialOffset -> initialOffset
+                                            parsed == null -> initialFileOffset
+                                            parsed.start == initialFileOffset -> initialFileOffset
                                             parsed.start == 0L -> 0L
                                             else -> {
                                                 protocolErrorVi =
@@ -1187,21 +1648,27 @@ class ModelPacksModule internal constructor(
                                                 return@executeSingleHop false
                                             }
                                         }
-                                    effectiveTotal =
+                                    effectiveFileTotal =
                                         parsed?.total?.takeIf { it > 0L }
                                             ?: headers.contentLength?.takeIf { it > 0L }?.let { writeOffset + it }
-                                            ?: descriptor.sizeBytes
-                                    downloaded = writeOffset
-                                    lastCheckpointedBytes = writeOffset
-                                    writer = storagePort.openPartWriter(descriptor, writeOffset)
+                                            ?: expectedFileBytes
+                                    fileDownloaded = writeOffset
+                                    if (completedPackBytes + writeOffset < lastCheckpointedPackBytes) {
+                                        lastCheckpointedPackBytes = completedPackBytes + writeOffset
+                                        onPackCheckpointed(lastCheckpointedPackBytes)
+                                    }
+                                    writer = openWriter(writeOffset)
                                     true
                                 }
                                 ModelPackHttpProtocol.HTTP_OK -> {
-                                    effectiveTotal =
-                                        headers.contentLength?.takeIf { it > 0L } ?: descriptor.sizeBytes
-                                    downloaded = 0L
-                                    lastCheckpointedBytes = 0L
-                                    writer = storagePort.openPartWriter(descriptor, 0L)
+                                    effectiveFileTotal =
+                                        headers.contentLength?.takeIf { it > 0L } ?: expectedFileBytes
+                                    fileDownloaded = 0L
+                                    if (completedPackBytes < lastCheckpointedPackBytes) {
+                                        lastCheckpointedPackBytes = completedPackBytes
+                                        onPackCheckpointed(lastCheckpointedPackBytes)
+                                    }
+                                    writer = openWriter(0L)
                                     true
                                 }
                                 else -> false
@@ -1215,8 +1682,21 @@ class ModelPacksModule internal constructor(
                             }
                             val activeWriter = writer ?: return@executeSingleHop
                             activeWriter.write(buffer, 0, length)
-                            downloaded += length
+                            fileDownloaded += length
                             windowBytes += length
+
+                            val aggregateTotal =
+                                if (useFileTotalAsPackTotal) {
+                                    effectiveFileTotal
+                                } else {
+                                    packTotalBytes.takeIf { it > 0L } ?: (completedPackBytes + effectiveFileTotal)
+                                }
+                            val aggregateDownloaded =
+                                if (useFileTotalAsPackTotal) {
+                                    fileDownloaded
+                                } else {
+                                    (completedPackBytes + fileDownloaded).coerceAtMost(aggregateTotal)
+                                }
 
                             val nowMs = monotonicTimeMs()
                             if (nowMs - lastEmitMs >= progressEmitIntervalMs) {
@@ -1229,8 +1709,8 @@ class ModelPacksModule internal constructor(
                                         (smoothedBps * 6L + instantBps * 4L) / 10L
                                     }
                                 val etaSeconds =
-                                    if (smoothedBps > 0L && effectiveTotal > downloaded) {
-                                        ((effectiveTotal - downloaded) + smoothedBps - 1L) / smoothedBps
+                                    if (smoothedBps > 0L && aggregateTotal > aggregateDownloaded) {
+                                        ((aggregateTotal - aggregateDownloaded) + smoothedBps - 1L) / smoothedBps
                                     } else {
                                         null
                                     }
@@ -1240,8 +1720,8 @@ class ModelPacksModule internal constructor(
                                     transferToken = transferToken,
                                     telemetry =
                                         LiveTransferTelemetry(
-                                            downloadedBytes = downloaded,
-                                            totalBytes = effectiveTotal,
+                                            downloadedBytes = aggregateDownloaded,
+                                            totalBytes = aggregateTotal,
                                             speedBytesPerSec = smoothedBps,
                                             etaSeconds = etaSeconds,
                                         ),
@@ -1252,12 +1732,13 @@ class ModelPacksModule internal constructor(
                             }
 
                             // Cadence 2: Coarse >= 2 MB SQLite resume checkpoint
-                            if (downloaded - lastCheckpointedBytes >= checkpointIntervalBytes) {
+                            if (aggregateDownloaded - lastCheckpointedPackBytes >= checkpointIntervalBytes) {
                                 dbLock.withLock {
                                     if (isActiveTransfer(packId, transferToken) && !isShuttingDown()) {
-                                        val clamped = downloaded.coerceIn(0L, descriptor.sizeBytes)
+                                        val clamped = aggregateDownloaded.coerceIn(0L, packTotalBytes)
                                         modelPackManager.updateDownloadProgress(packId, clamped)
-                                        lastCheckpointedBytes = downloaded
+                                        lastCheckpointedPackBytes = aggregateDownloaded
+                                        onPackCheckpointed(lastCheckpointedPackBytes)
                                     }
                                 }
                             }
@@ -1316,14 +1797,14 @@ class ModelPacksModule internal constructor(
                                 HopStepOutcome.Stopped
                             } else {
                                 HopStepOutcome.StreamCompleted(
-                                    downloadedBytes = downloaded,
-                                    totalBytes = effectiveTotal,
+                                    downloadedBytes = fileDownloaded,
+                                    totalBytes = effectiveFileTotal,
                                 )
                             }
                         }
                         ModelPackHttpProtocol.HTTP_RANGE_NOT_SATISFIABLE -> {
-                            if (initialOffset > 0L && initialOffset == descriptor.sizeBytes) {
-                                HopStepOutcome.AlreadyCompleteOnDisk(descriptor.sizeBytes)
+                            if (initialFileOffset > 0L && initialFileOffset == expectedFileBytes) {
+                                HopStepOutcome.AlreadyCompleteOnDisk(expectedFileBytes)
                             } else {
                                 HopStepOutcome.RetryFromZeroOn416
                             }
@@ -1462,7 +1943,7 @@ class ModelPacksModule internal constructor(
     ) {
         val packId = descriptor.id
         if (isShuttingDown() || !isCurrentToken(packId, transferToken)) return
-        val savedBytes = storagePort.partFileSize(descriptor).coerceIn(0L, descriptor.sizeBytes)
+        val savedBytes = currentPartialBytes(descriptor)
         val persisted =
             dbLock.withLock {
                 if (!isCurrentToken(packId, transferToken) || isShuttingDown()) {
@@ -1492,7 +1973,7 @@ class ModelPacksModule internal constructor(
     ) {
         val packId = descriptor.id
         if (isShuttingDown() || !isCurrentToken(packId, transferToken)) return
-        val savedBytes = storagePort.partFileSize(descriptor).coerceIn(0L, descriptor.sizeBytes)
+        val savedBytes = currentPartialBytes(descriptor)
         val persisted =
             dbLock.withLock {
                 if (!isCurrentToken(packId, transferToken) || isShuttingDown()) {
@@ -1649,7 +2130,7 @@ class ModelPacksModule internal constructor(
         val speechPacks =
             items.filter {
                 ModelPackCatalog.isSpeechPack(it.descriptor) &&
-                    it.descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE
+                    it.descriptor.isDirectoryPack
             }
         val offlineReady = installedCoreIds.isNotEmpty()
         val banner = projectOfflineSetupBanner(offlineReady, items, activeCorePackId)
