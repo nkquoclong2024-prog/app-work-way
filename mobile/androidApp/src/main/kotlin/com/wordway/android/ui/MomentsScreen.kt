@@ -373,6 +373,19 @@ fun MomentsScreen(
                             dateOfBirth = formattedDob.orEmpty(),
                             ageAttested16Plus = attested16Plus,
                         )
+
+                    fun rejectInvalidSignUpDob(): Boolean {
+                        if (authTab == MomentsAuthTab.SIGN_UP && formattedDob == null) {
+                            authNotice =
+                                MomentsAuthNotice(
+                                    messageVi =
+                                        "Hãy nhập ngày, tháng, năm sinh hợp lệ (VD: 05 / 09 / 2002).",
+                                    isError = true,
+                                )
+                            return true
+                        }
+                        return false
+                    }
                     MomentsAuthCanvas(
                         state =
                             MomentsOnboardingState(
@@ -400,16 +413,7 @@ fun MomentsScreen(
                                 onAttestedChange = { attested16Plus = it },
                                 onDismissAuthNotice = { authNotice = null },
                                 onContinueWithGoogle = {
-                                    if (isAuthBusy) return@MomentsOnboardingActions
-                                    if (authTab == MomentsAuthTab.SIGN_UP && formattedDob == null) {
-                                        authNotice =
-                                            MomentsAuthNotice(
-                                                messageVi =
-                                                    "Hãy nhập ngày, tháng, năm sinh hợp lệ (VD: 05 / 09 / 2002).",
-                                                isError = true,
-                                            )
-                                        return@MomentsOnboardingActions
-                                    }
+                                    if (isAuthBusy || rejectInvalidSignUpDob()) return@MomentsOnboardingActions
                                     scope.launch {
                                         isAuthBusy = true
                                         authNotice = null
@@ -446,14 +450,7 @@ fun MomentsScreen(
                                 },
                                 onOtpCodeChange = { raw -> otpCode = raw.filter { it.isDigit() }.take(6) },
                                 onRequestEmailOtp = {
-                                    if (isAuthBusy || otpResendCooldownSeconds > 0) return@MomentsOnboardingActions
-                                    if (authTab == MomentsAuthTab.SIGN_UP && formattedDob == null) {
-                                        authNotice =
-                                            MomentsAuthNotice(
-                                                messageVi =
-                                                    "Hãy nhập ngày, tháng, năm sinh hợp lệ (VD: 05 / 09 / 2002).",
-                                                isError = true,
-                                            )
+                                    if (isAuthBusy || otpResendCooldownSeconds > 0 || rejectInvalidSignUpDob()) {
                                         return@MomentsOnboardingActions
                                     }
                                     scope.launch {
@@ -512,16 +509,7 @@ fun MomentsScreen(
                                     }
                                 },
                                 onSubmitEmailOtp = {
-                                    if (isAuthBusy) return@MomentsOnboardingActions
-                                    if (authTab == MomentsAuthTab.SIGN_UP && formattedDob == null) {
-                                        authNotice =
-                                            MomentsAuthNotice(
-                                                messageVi =
-                                                    "Hãy nhập ngày, tháng, năm sinh hợp lệ (VD: 05 / 09 / 2002).",
-                                                isError = true,
-                                            )
-                                        return@MomentsOnboardingActions
-                                    }
+                                    if (isAuthBusy || rejectInvalidSignUpDob()) return@MomentsOnboardingActions
                                     scope.launch {
                                         isAuthBusy = true
                                         authNotice = null

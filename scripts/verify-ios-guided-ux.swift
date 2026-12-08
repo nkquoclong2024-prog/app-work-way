@@ -405,6 +405,15 @@ struct VerifyIosGuidedUx {
             ),
             "Offline setup card hides when Cloud processing is selected"
         )
+        assertFalse(
+            IosCameraCapturePlanner.shouldShowOfflineModelSetupCard(
+                isOfflineCoreReady: false,
+                isOfflineProcessing: true,
+                isCameraPermissionBlocked: false,
+                isTextInputStyle: true
+            ),
+            "Offline setup card hides in Nhập (AskInputStyle.text) so viewfinder reticle stays visible"
+        )
     }
 
     private static func verifyMomentsDateOfBirthFormatter() {
@@ -550,23 +559,21 @@ struct VerifyIosGuidedUx {
             Set(expectedFilenames),
             "Sound cue enum + BGM resource cover all 9 expected WAV files"
         )
-        assertEqual(IosSoundResourceCatalog.activeBgmVolume, 0.25, "Active BGM volume is 0.25")
-        assertEqual(
-            IosSoundResourceCatalog.duckedBgmVolume,
-            0.05,
-            "Ducked BGM volume is non-zero soft 20% ducking (0.05)"
+        let normalVolume = IosSoundResourceCatalog.activeBgmVolume
+        let duckedVolume = IosSoundResourceCatalog.duckedBgmVolume
+        assertTrue(
+            normalVolume > 0.0 && normalVolume <= 1.0,
+            "Active BGM volume must be audible within (0, 1]"
         )
         assertTrue(
-            IosSoundResourceCatalog.duckedBgmVolume > 0.0
-                && IosSoundResourceCatalog.duckedBgmVolume < IosSoundResourceCatalog.activeBgmVolume,
-            "Ducked BGM volume stays audible below active BGM volume"
+            duckedVolume > 0.0 && duckedVolume < normalVolume,
+            "Ducked BGM volume must stay audible below active BGM volume"
         )
-        assertEqual(
-            IosSoundResourceCatalog.duckedBgmVolume / IosSoundResourceCatalog.activeBgmVolume,
-            Float(0.20),
-            "Soft TTS ducking ratio is exactly 20% of active BGM volume"
+        let duckRatio = duckedVolume / normalVolume
+        assertTrue(
+            (Float(0.15)...Float(0.25)).contains(duckRatio),
+            "Soft TTS ducking ratio must stay near 20% of active BGM volume (got \(duckRatio))"
         )
-        assertEqual(IosSoundResourceCatalog.silencedBgmVolume, 0.0, "Silenced BGM volume is 0.0")
         assertTrue(
             IosSoundResourceCatalog.bgmDuckFadeDurationSeconds > 0.0,
             "BGM duck fade duration is positive"

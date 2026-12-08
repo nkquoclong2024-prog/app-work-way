@@ -29,18 +29,12 @@ object AskInputFlowPolicy {
         showResultOverlay: Boolean,
         showCropSheet: Boolean = false,
         showPersonaSheet: Boolean = false,
-        inputStyle: AskInputStyle = AskInputStyle.PHOTO,
         isImeVisible: Boolean = false,
-    ): Boolean {
-        // Keep the docked bottom nav bar visible across PHOTO, VOICE, and idle TEXT (`ADR-0011`);
-        // hide only when results, modal sheets, or the software keyboard occupy the lower stage.
-        @Suppress("UNUSED_VARIABLE")
-        val selectedStyle = inputStyle
-        return showResultOverlay ||
+    ): Boolean =
+        showResultOverlay ||
             showCropSheet ||
             showPersonaSheet ||
             isImeVisible
-    }
 }
 
 /**

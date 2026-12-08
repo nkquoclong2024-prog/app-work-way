@@ -405,7 +405,9 @@ struct HomeTabView: View {
                         let trackBadge = store.learnerState.activeTrack.map {
                             "\($0.targetLanguage.isoCode.uppercased()) · \($0.level.name)"
                         } ?? "EN · A1"
-                        let aiSuffix = store.learnerState.processingMode == ProcessingMode.offline ? "Offline" : "Cloud"
+                        let aiSuffix = store.learnerState.processingMode == ProcessingMode.offline
+                            ? "Ngoại tuyến"
+                            : "AI đám mây"
 
                         Button(action: onOpenSettings) {
                             HStack(spacing: 5) {
@@ -2482,18 +2484,11 @@ struct ProgressPlayTabView: View {
                                             ForEach(q.choices, id: \.cardId) { choice in
                                                 let isPicked = selectedChoiceCardId == choice.cardId
                                                 let isTarget = choice.cardId == q.targetCardId
-                                                let tileBorder: Color = {
-                                                    guard let fb = pendingFeedback else { return WordwayColors.borderTonal }
-                                                    if isTarget { return WordwayColors.actionGreenPrimary }
-                                                    if isPicked && !fb.isCorrect { return WordwayColors.dangerPrimary }
-                                                    return WordwayColors.borderCrisp
-                                                }()
-                                                let tileBg: Color = {
-                                                    guard let fb = pendingFeedback else { return WordwayColors.surfaceElevated }
-                                                    if isTarget { return WordwayColors.actionGreenSoft }
-                                                    if isPicked && !fb.isCorrect { return WordwayColors.dangerSoft }
-                                                    return WordwayColors.surfaceElevated
-                                                }()
+                                                let tileColors = minigameTileColors(
+                                                    isTarget: isTarget,
+                                                    isPicked: isPicked,
+                                                    feedback: pendingFeedback
+                                                )
                                                 Button {
                                                     submitAnswer(q, correct: isTarget, chosenCardId: choice.cardId)
                                                 } label: {
@@ -2502,9 +2497,9 @@ struct ProgressPlayTabView: View {
                                                         Text(choice.sense).font(WordwayFonts.titleSmall).foregroundColor(WordwayColors.inkPrimary)
                                                     }
                                                     .padding(12)
-                                                    .background(tileBg)
+                                                    .background(tileColors.background)
                                                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                                                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(tileBorder, lineWidth: (isPicked || (pendingFeedback != nil && isTarget)) ? 2.5 : 1.5))
+                                                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(tileColors.border, lineWidth: (isPicked || (pendingFeedback != nil && isTarget)) ? 2.5 : 1.5))
                                                     .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(WordwayColors.blobPeach).offset(y: 4))
                                                     .padding(.bottom, 4)
                                                 }
@@ -2601,18 +2596,11 @@ struct ProgressPlayTabView: View {
                                             } else {
                                                 let isPicked = selectedChoiceCardId == choice.cardId
                                                 let isTarget = choice.cardId == q.targetCardId
-                                                let tileBorder: Color = {
-                                                    guard let fb = pendingFeedback else { return WordwayColors.borderTonal }
-                                                    if isTarget { return WordwayColors.actionGreenPrimary }
-                                                    if isPicked && !fb.isCorrect { return WordwayColors.dangerPrimary }
-                                                    return WordwayColors.borderCrisp
-                                                }()
-                                                let tileBg: Color = {
-                                                    guard let fb = pendingFeedback else { return WordwayColors.surfaceElevated }
-                                                    if isTarget { return WordwayColors.actionGreenSoft }
-                                                    if isPicked && !fb.isCorrect { return WordwayColors.dangerSoft }
-                                                    return WordwayColors.surfaceElevated
-                                                }()
+                                                let tileColors = minigameTileColors(
+                                                    isTarget: isTarget,
+                                                    isPicked: isPicked,
+                                                    feedback: pendingFeedback
+                                                )
                                                 Button {
                                                     submitAnswer(q, correct: isTarget, chosenCardId: choice.cardId)
                                                 } label: {
@@ -2627,9 +2615,9 @@ struct ProgressPlayTabView: View {
                                                     .padding(10)
                                                     .frame(maxWidth: .infinity)
                                                     .frame(height: 144)
-                                                    .background(tileBg)
+                                                    .background(tileColors.background)
                                                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(tileBorder, lineWidth: (isPicked || (pendingFeedback != nil && isTarget)) ? 2.5 : 2))
+                                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(tileColors.border, lineWidth: (isPicked || (pendingFeedback != nil && isTarget)) ? 2.5 : 2))
                                                     .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(WordwayColors.blobPeach).offset(y: 4))
                                                     .padding(.bottom, 4)
                                                 }
@@ -2899,6 +2887,23 @@ struct ProgressPlayTabView: View {
                 onSheetPresentedChanged(false)
             }
         }
+    }
+
+    private func minigameTileColors(
+        isTarget: Bool,
+        isPicked: Bool,
+        feedback: MinigameAnswerFeedback?
+    ) -> (border: Color, background: Color) {
+        guard let feedback else {
+            return (WordwayColors.borderTonal, WordwayColors.surfaceElevated)
+        }
+        if isTarget {
+            return (WordwayColors.actionGreenPrimary, WordwayColors.actionGreenSoft)
+        }
+        if isPicked && !feedback.isCorrect {
+            return (WordwayColors.dangerPrimary, WordwayColors.dangerSoft)
+        }
+        return (WordwayColors.borderCrisp, WordwayColors.surfaceElevated)
     }
 
     @ViewBuilder
@@ -4090,9 +4095,15 @@ private struct ModelPackSettingsSectionView: View {
                         let extractedLabel = desc.extractedSizeBytes.map {
                             WordwayDisplayLabels.shared.formatBytesVi(bytes: $0.int64Value)
                         }
-                        let sizeSummary = extractedLabel.map {
-                            "Tải \(sizeLabel) · Giải nén ~\($0)"
-                        } ?? sizeLabel
+                        let sizeSummary: String = {
+                            if desc.archiveFormat == ModelPackArchiveFormat.multiFileManifest && !desc.remoteFiles.isEmpty {
+                                return "\(sizeLabel) · \(desc.remoteFiles.count) tệp"
+                            }
+                            if desc.archiveFormat == ModelPackArchiveFormat.zipArchive, let extractedLabel {
+                                return "Tải \(sizeLabel) · Giải nén ~\(extractedLabel)"
+                            }
+                            return sizeLabel
+                        }()
                         Text(sizeSummary)
                             .font(WordwayFonts.labelChip)
                             .monospacedDigit()
@@ -4119,9 +4130,12 @@ private struct ModelPackSettingsSectionView: View {
 
             switch onEnum(of: item.stage) {
             case .notDownloaded:
-                let ctaLabel = store.modelPacksState.allowCellularDownload
-                    ? "Tải xuống"
-                    : "Tải qua Wi-Fi"
+                let ctaLabel: String = {
+                    if isSpeechPack && !desc.requiresCustomMirror {
+                        return "Tải về"
+                    }
+                    return store.modelPacksState.allowCellularDownload ? "Tải xuống" : "Tải qua Wi-Fi"
+                }()
                 HStack(spacing: 10) {
                     WordwayPrimaryButton(text: ctaLabel, tone: .tangerine, compact: true) {
                         startDownload(packId: desc.id)
@@ -4151,9 +4165,15 @@ private struct ModelPackSettingsSectionView: View {
 
             case .verifying(let verifying):
                 let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: verifying.totalBytes)
-                let verifyPrompt = desc.archiveFormat == ModelPackArchiveFormat.zipArchive
-                    ? "Đang xác minh & giải nén (\(totalLabel))..."
-                    : "Đang xác minh tệp tải về (\(totalLabel))..."
+                let verifyPrompt: String = {
+                    if desc.archiveFormat == ModelPackArchiveFormat.zipArchive {
+                        return "Đang xác minh & giải nén (\(totalLabel))..."
+                    }
+                    if desc.archiveFormat == ModelPackArchiveFormat.multiFileManifest {
+                        return "Đang xác minh & hoàn tất gói (\(totalLabel))..."
+                    }
+                    return "Đang xác minh tệp tải về (\(totalLabel))..."
+                }()
                 WordwayProgressBar(
                     progress: 1.0,
                     fillColor: WordwayColors.actionGreenPrimary

@@ -163,7 +163,7 @@ internal interface AndroidAudioBackend {
     fun startLoopingBgm(
         rawResId: Int,
         volume: Float,
-    )
+    ): Boolean
 
     fun setBgmVolume(volume: Float)
 
@@ -238,10 +238,10 @@ private class AndroidPlatformAudioBackend(
     override fun startLoopingBgm(
         rawResId: Int,
         volume: Float,
-    ) {
+    ): Boolean {
         val clamped = volume.coerceIn(0f, 1f)
-        synchronized(lock) {
-            if (released) return
+        return synchronized(lock) {
+            if (released) return@synchronized false
             val existing = bgmTrack
             if (existing != null) {
                 runCatching {
@@ -249,11 +249,13 @@ private class AndroidPlatformAudioBackend(
                     if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
                         existing.play()
                     }
-                }
-                return
+                    existing.playState == AudioTrack.PLAYSTATE_PLAYING
+                }.getOrDefault(false)
+            } else {
+                val created = createStaticLoopingAudioTrack(rawResId = rawResId, volume = clamped)
+                bgmTrack = created
+                created != null
             }
-            val created = createStaticLoopingAudioTrack(rawResId = rawResId, volume = clamped)
-            bgmTrack = created
         }
     }
 
@@ -294,28 +296,33 @@ private class AndroidPlatformAudioBackend(
                     .setBufferSizeInBytes(parsed.pcmBytes.size)
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                track.release()
-                return null
+            try {
+                if (track.state != AudioTrack.STATE_INITIALIZED) {
+                    track.release()
+                    return null
+                }
+                var writtenTotal = 0
+                while (writtenTotal < parsed.pcmBytes.size) {
+                    val written = track.write(parsed.pcmBytes, writtenTotal, parsed.pcmBytes.size - writtenTotal)
+                    if (written <= 0) break
+                    writtenTotal += written
+                }
+                if (writtenTotal != parsed.pcmBytes.size) {
+                    track.release()
+                    return null
+                }
+                val loopStatus = track.setLoopPoints(0, parsed.totalFrames, -1)
+                if (loopStatus != AudioTrack.SUCCESS) {
+                    track.release()
+                    return null
+                }
+                track.setVolume(volume)
+                track.play()
+                track
+            } catch (err: Throwable) {
+                runCatching { track.release() }
+                throw err
             }
-            var writtenTotal = 0
-            while (writtenTotal < parsed.pcmBytes.size) {
-                val written = track.write(parsed.pcmBytes, writtenTotal, parsed.pcmBytes.size - writtenTotal)
-                if (written <= 0) break
-                writtenTotal += written
-            }
-            if (writtenTotal != parsed.pcmBytes.size) {
-                track.release()
-                return null
-            }
-            val loopStatus = track.setLoopPoints(0, parsed.totalFrames, -1)
-            if (loopStatus != AudioTrack.SUCCESS) {
-                track.release()
-                return null
-            }
-            track.setVolume(volume)
-            track.play()
-            track
         }.getOrNull()
 
     override fun setBgmVolume(volume: Float) {
@@ -481,11 +488,11 @@ class AndroidSoundEffectsAdapter internal constructor(
             val targetVolume = if (bgmDucked) DUCKED_BGM_VOLUME else DEFAULT_BGM_VOLUME
             if (playing) {
                 if (!bgmStarted) {
-                    backend.startLoopingBgm(
-                        rawResId = AndroidSoundCueResources.BGM_LOOP_RAW_RES_ID,
-                        volume = targetVolume,
-                    )
-                    bgmStarted = true
+                    bgmStarted =
+                        backend.startLoopingBgm(
+                            rawResId = AndroidSoundCueResources.BGM_LOOP_RAW_RES_ID,
+                            volume = targetVolume,
+                        )
                 } else {
                     backend.setBgmVolume(targetVolume)
                     backend.resumeBgm()
@@ -508,11 +515,11 @@ class AndroidSoundEffectsAdapter internal constructor(
                     backend.resumeBgm()
                 }
             } else if (bgmRequested) {
-                backend.startLoopingBgm(
-                    rawResId = AndroidSoundCueResources.BGM_LOOP_RAW_RES_ID,
-                    volume = targetVolume,
-                )
-                bgmStarted = true
+                bgmStarted =
+                    backend.startLoopingBgm(
+                        rawResId = AndroidSoundCueResources.BGM_LOOP_RAW_RES_ID,
+                        volume = targetVolume,
+                    )
             }
         }
     }

@@ -489,7 +489,8 @@ struct AskTabView: View {
         let shouldShowOfflineSetupCard = IosCameraCapturePlanner.shouldShowOfflineModelSetupCard(
             isOfflineCoreReady: store.askState.isOfflineCoreReady,
             isOfflineProcessing: store.learnerState.processingMode == ProcessingMode.offline,
-            isCameraPermissionBlocked: isCameraPermissionBlocked
+            isCameraPermissionBlocked: isCameraPermissionBlocked,
+            isTextInputStyle: inputStyle == AskInputStyle.text
         )
 
         ZStack(alignment: .top) {
@@ -1184,11 +1185,12 @@ struct AskTabView: View {
                             VStack(spacing: 2) {
                                 WordwayIcon(glyph: .camera, tint: WordwayColors.brandTangerine, size: 16)
                                 Text("Gắn ảnh")
-                                    .font(.custom("BeVietnamPro-SemiBold", size: 10, relativeTo: .caption2))
+                                    .font(WordwayFonts.labelNav)
                                     .foregroundColor(WordwayColors.canvasCream.opacity(0.9))
                                     .lineLimit(1)
                             }
-                            .frame(width: 48, height: 48)
+                            .padding(.horizontal, 4)
+                            .frame(minWidth: 48, height: 48)
                             .background(Color.white.opacity(0.10))
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(
@@ -1267,7 +1269,7 @@ struct AskTabView: View {
         VStack(spacing: 2) {
             WordwayIcon(glyph: .camera, tint: WordwayColors.brandTangerine, size: 16)
             Text(isLive ? "Live" : "Ảnh")
-                .font(.custom("BeVietnamPro-SemiBold", size: 10, relativeTo: .caption2))
+                .font(WordwayFonts.labelNav)
                 .foregroundColor(WordwayColors.canvasCream)
                 .lineLimit(1)
         }

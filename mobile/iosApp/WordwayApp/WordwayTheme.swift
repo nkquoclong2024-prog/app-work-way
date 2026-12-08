@@ -82,17 +82,6 @@ enum WordwayNavTab: String, CaseIterable, Identifiable {
         case .settings: return "Cài đặt"
         }
     }
-
-    var glyph: WordwayIconGlyph {
-        switch self {
-        case .home: return .home
-        case .cards: return .library
-        case .camera: return .camera
-        case .play: return .gamepad
-        case .moments: return .heart
-        case .settings: return .settings
-        }
-    }
 }
 
 enum WordwayButtonTone {
@@ -1439,7 +1428,6 @@ struct WordwayBottomTabBar: View {
                                 .font(.custom("Nunito-Bold", size: 11, relativeTo: .caption2))
                                 .foregroundColor(labelColor)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.85)
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: 54)

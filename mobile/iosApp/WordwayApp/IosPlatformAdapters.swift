@@ -2343,10 +2343,7 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
             }
             try markerData.write(to: markerUrl, options: [.atomic])
 
-            var mutableStaging = stagingRoot
-            var excludeValues = URLResourceValues()
-            excludeValues.isExcludedFromBackup = true
-            try mutableStaging.setResourceValues(excludeValues)
+            try IosMediaStorage.excludeFromBackup(stagingRoot)
 
             if fm.fileExists(atPath: backupUrl.path) {
                 try fm.removeItem(at: backupUrl)

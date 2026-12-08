@@ -2165,7 +2165,7 @@ def _verify_direct_hf_speech_packs(repo_root: Path, errors: list[str]) -> None:
                 )
 
 
-def _verify_gapless_bgm_and_soft_ducking(repo_root: Path, errors: list[str]) -> None:
+def _verify_gapless_bgm_ducking(repo_root: Path, errors: list[str]) -> None:
     android_audio = (
         repo_root
         / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/AndroidSoundEffectsAdapter.kt"
@@ -2214,9 +2214,12 @@ def _verify_gapless_bgm_and_soft_ducking(repo_root: Path, errors: list[str]) -> 
                 "IosAudioFeedbackAdapter.swift must apply IosSoundResourceCatalog.duckedBgmVolume "
                 "for continuous soft 20% TTS ducking"
             )
-        if "IosSoundResourceCatalog.silencedBgmVolume" in ios_audio_text:
+        if re.search(
+            r"\b(?:setVolume\s*\(\s*0(?:\.0+)?\b|volume\s*=\s*0(?:\.0+)?\b)",
+            ios_audio_text,
+        ):
             errors.append(
-                "IosAudioFeedbackAdapter.swift must not mute BGM to silencedBgmVolume during ducking"
+                "IosAudioFeedbackAdapter.swift must not mute BGM volume to 0 during ducking"
             )
 
     main_kt = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/MainActivity.kt"
@@ -2244,7 +2247,7 @@ def _verify_gapless_bgm_and_soft_ducking(repo_root: Path, errors: list[str]) -> 
             )
 
 
-def _verify_duolingo_ux_and_navigation_parity(repo_root: Path, errors: list[str]) -> None:
+def _verify_duolingo_ux_parity(repo_root: Path, errors: list[str]) -> None:
     android_ui = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui"
     ios_dir = repo_root / "mobile/iosApp/WordwayApp"
 
@@ -2401,12 +2404,12 @@ def _verify_duolingo_ux_and_navigation_parity(repo_root: Path, errors: list[str]
         )
 
 
-def verify_direct_hf_audio_and_duolingo_ux_parity(repo_root: Path = REPO_ROOT) -> list[str]:
+def verify_hf_audio_ux_parity(repo_root: Path = REPO_ROOT) -> list[str]:
     """Verify Spec #112 (ADR-0011) direct HF speech packs, gapless BGM/ducking & Duolingo UX."""
     errors: list[str] = []
     _verify_direct_hf_speech_packs(repo_root, errors)
-    _verify_gapless_bgm_and_soft_ducking(repo_root, errors)
-    _verify_duolingo_ux_and_navigation_parity(repo_root, errors)
+    _verify_gapless_bgm_ducking(repo_root, errors)
+    _verify_duolingo_ux_parity(repo_root, errors)
     return errors
 
 
@@ -2422,7 +2425,7 @@ def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
         *verify_moments_native_auth(repo_root),
         *verify_guided_ux_and_audio_parity(repo_root),
         *verify_onnx_speech_compliance(repo_root),
-        *verify_direct_hf_audio_and_duolingo_ux_parity(repo_root),
+        *verify_hf_audio_ux_parity(repo_root),
     ]
 
 

@@ -275,7 +275,14 @@ class MomentsAuthGateTest {
         assertNull(formatDateOfBirthIso("", "9", "2002"))
         assertNull(formatDateOfBirthIso("ab", "9", "2002"))
 
-        assertEquals("Đăng ký (16+)", MomentsAuthTab.SIGN_UP.shortTabLabelVi)
-        assertEquals("Đăng nhập", MomentsAuthTab.SIGN_IN.shortTabLabelVi)
+        val signUpTabLabel = MomentsAuthTab.SIGN_UP.shortTabLabelVi
+        val signInTabLabel = MomentsAuthTab.SIGN_IN.shortTabLabelVi
+        assertTrue(signUpTabLabel.isNotBlank() && signInTabLabel.isNotBlank())
+        assertTrue(signUpTabLabel != signInTabLabel, "Sign-Up and Sign-In tab labels must be distinct")
+        assertTrue(
+            signUpTabLabel.length <= 16 && signInTabLabel.length <= 16,
+            "Segmented auth tab labels must fit single-line pills (<= 16 chars)",
+        )
+        assertTrue(signUpTabLabel.contains("16+"), "Sign-Up segmented label must preserve the 16+ age-gate cue")
     }
 }

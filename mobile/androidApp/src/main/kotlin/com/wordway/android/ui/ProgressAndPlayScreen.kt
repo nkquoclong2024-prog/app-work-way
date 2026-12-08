@@ -335,6 +335,7 @@ fun ProgressAndPlayScreen(
                             dailyPoints = dailyPoints,
                             showHint = showHint,
                             roundNotice = roundNotice,
+                            isQuestionLocked = pendingFeedback != null,
                             targetLanguage = targetLanguage,
                             pamAvailable = pamAvailable,
                             audioRecorder = audioRecorder,
@@ -794,6 +795,7 @@ private fun MinigameArenaStage(
     dailyPoints: Int,
     showHint: Boolean,
     roundNotice: String?,
+    isQuestionLocked: Boolean,
     targetLanguage: TargetLanguage,
     pamAvailable: Boolean,
     audioRecorder: AndroidAudioRecorder,
@@ -916,6 +918,7 @@ private fun MinigameArenaStage(
                         question = question,
                         targetLanguage = targetLanguage,
                         pamAvailable = pamAvailable,
+                        isQuestionLocked = isQuestionLocked,
                         audioRecorder = audioRecorder,
                         speechRecognizer = speechRecognizer,
                         onMicrophoneActiveChanged = onMicrophoneActiveChanged,
@@ -1197,6 +1200,7 @@ private fun SayTheWordArena(
     question: MinigameQuestion,
     targetLanguage: TargetLanguage,
     pamAvailable: Boolean,
+    isQuestionLocked: Boolean,
     audioRecorder: AndroidAudioRecorder,
     speechRecognizer: SpeechRecognizerPort,
     onMicrophoneActiveChanged: (Boolean) -> Unit,
@@ -1458,8 +1462,10 @@ private fun SayTheWordArena(
             )
         }
 
-        feedbackNotice?.let { msg ->
-            WordwayNoticeBanner(text = msg, isError = feedbackIsError)
+        if (!isQuestionLocked) {
+            feedbackNotice?.let { msg ->
+                WordwayNoticeBanner(text = msg, isError = feedbackIsError)
+            }
         }
 
         Row(
@@ -1474,8 +1480,10 @@ private fun SayTheWordArena(
             ) {
                 WordwayPulsingOrb(
                     glyph = WordwayIconGlyph.MIC,
-                    isPulsing = true,
+                    isPulsing = !isQuestionLocked,
+                    enabled = !isQuestionLocked,
                     onClick = {
+                        if (isQuestionLocked) return@WordwayPulsingOrb
                         if (isListeningAny) {
                             startOrFinishSpeech()
                         } else if (
@@ -1495,21 +1503,27 @@ private fun SayTheWordArena(
                 text = "Bỏ qua",
                 selected = false,
                 unselectedBg = WordwayColors.SunGoldSoft,
-                onClick = {
-                    recordingTimerJob?.cancel()
-                    recordingTimerJob = null
-                    asrListenJob?.cancel()
-                    asrListenJob = null
-                    audioRecorder.cancelAndRelease()
-                    speechRecognizer.cancel()
-                    isRecordingAudio = false
-                    isAsrListening = false
-                    onSkip()
-                },
+                modifier = Modifier.alpha(if (isQuestionLocked) 0.5f else 1f),
+                onClick =
+                    if (isQuestionLocked) {
+                        null
+                    } else {
+                        {
+                            recordingTimerJob?.cancel()
+                            recordingTimerJob = null
+                            asrListenJob?.cancel()
+                            asrListenJob = null
+                            audioRecorder.cancelAndRelease()
+                            speechRecognizer.cancel()
+                            isRecordingAudio = false
+                            isAsrListening = false
+                            onSkip()
+                        }
+                    },
             )
         }
 
-        if (feedbackIsError) {
+        if (feedbackIsError && !isQuestionLocked) {
             WordwayGhostButton(
                 text = "Đánh dấu cần ôn thêm & sang từ tiếp",
                 onClick = { onAnswer(question, false) },
@@ -2030,7 +2044,21 @@ private fun MinigameStickyFeedbackTray(
                 }
             }
 
-            if (!feedback.isCorrect) {
+            if (feedback.isCorrect) {
+                if (feedback.targetTerm.isNotBlank()) {
+                    val confirmedLabel =
+                        if (feedback.targetSense.isNotBlank()) {
+                            "${feedback.targetTerm} · ${feedback.targetSense}"
+                        } else {
+                            feedback.targetTerm
+                        }
+                    WordwayText(
+                        text = confirmedLabel,
+                        style = WordwayDesign.typography.titleSmall,
+                        color = WordwayColors.PamGoodInk,
+                    )
+                }
+            } else {
                 WordwayText(
                     text = "Đáp án đúng: ${feedback.targetTerm} (${feedback.targetSense})",
                     style = WordwayDesign.typography.titleSmall,

@@ -703,30 +703,34 @@ struct WordwayOnboardingView: View {
         VStack(spacing: 12) {
             OnboardingChoiceActionCard(
                 badgeText: "Khuyên dùng · Riêng tư",
-                badgeBg: WordwayColors.actionGreenSoft,
-                badgeInk: WordwayColors.pamGoodInk,
                 title: "Chạy ngoại tuyến ngay",
                 subtitle: "Không cần tài khoản. Toàn bộ Camera hỏi đáp, Bộ sưu tập, Ôn tập và Trò chơi hoạt động riêng tư ngay trên máy.",
                 icon: .camera,
-                accentBg: WordwayColors.heroMintBg,
-                accentBorder: WordwayColors.actionGreenPrimary,
-                accentLip: WordwayColors.actionGreenLip,
-                iconTint: WordwayColors.actionGreenPrimary
+                palette: OnboardingChoicePalette(
+                    badgeBg: WordwayColors.actionGreenSoft,
+                    badgeInk: WordwayColors.pamGoodInk,
+                    accentBg: WordwayColors.heroMintBg,
+                    accentBorder: WordwayColors.actionGreenPrimary,
+                    accentLip: WordwayColors.actionGreenLip,
+                    iconTint: WordwayColors.actionGreenPrimary
+                )
             ) {
                 finishOnboarding()
             }
 
             OnboardingChoiceActionCard(
                 badgeText: "Tùy chọn · Từ 16 tuổi",
-                badgeBg: WordwayColors.surfaceWarmActive,
-                badgeInk: WordwayColors.actionOrangeInk,
                 title: "Tạo tài khoản Moments (16+)",
                 subtitle: "Chia sẻ ảnh từ vựng lên widget của nhóm bạn thân (tối đa 20 bạn). Hoàn toàn tách biệt với bộ thẻ ngoại tuyến.",
                 icon: .heart,
-                accentBg: WordwayColors.heroPeachBg,
-                accentBorder: WordwayColors.actionOrangePrimary,
-                accentLip: WordwayColors.brandTangerineLip,
-                iconTint: WordwayColors.actionOrangePrimary
+                palette: OnboardingChoicePalette(
+                    badgeBg: WordwayColors.surfaceWarmActive,
+                    badgeInk: WordwayColors.actionOrangeInk,
+                    accentBg: WordwayColors.heroPeachBg,
+                    accentBorder: WordwayColors.actionOrangePrimary,
+                    accentLip: WordwayColors.brandTangerineLip,
+                    iconTint: WordwayColors.actionOrangePrimary
+                )
             ) {
                 finishOnboardingToMoments(openSignIn: false)
             }
@@ -807,17 +811,21 @@ struct WordwayOnboardingView: View {
     }
 }
 
-private struct OnboardingChoiceActionCard: View {
-    let badgeText: String
+private struct OnboardingChoicePalette {
     let badgeBg: Color
     let badgeInk: Color
-    let title: String
-    let subtitle: String
-    let icon: WordwayIconGlyph
     let accentBg: Color
     let accentBorder: Color
     let accentLip: Color
     let iconTint: Color
+}
+
+private struct OnboardingChoiceActionCard: View {
+    let badgeText: String
+    let title: String
+    let subtitle: String
+    let icon: WordwayIconGlyph
+    let palette: OnboardingChoicePalette
     let action: () -> Void
 
     var body: some View {
@@ -830,15 +838,15 @@ private struct OnboardingChoiceActionCard: View {
                             .frame(width: 44, height: 44)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .stroke(accentBorder.opacity(0.35), lineWidth: 1.5)
+                                    .stroke(palette.accentBorder.opacity(0.35), lineWidth: 1.5)
                             )
-                        WordwayIcon(glyph: icon, tint: iconTint, size: 22, filled: true)
+                        WordwayIcon(glyph: icon, tint: palette.iconTint, size: 22, filled: true)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         WordwayPillTag(
                             text: badgeText,
-                            background: badgeBg,
-                            foreground: badgeInk,
+                            background: palette.badgeBg,
+                            foreground: palette.badgeInk,
                             borderColor: nil
                         )
                         Text(title)
@@ -846,7 +854,7 @@ private struct OnboardingChoiceActionCard: View {
                             .foregroundColor(WordwayColors.inkPrimary)
                     }
                     Spacer()
-                    WordwayIcon(glyph: .forward, tint: iconTint, size: 18)
+                    WordwayIcon(glyph: .forward, tint: palette.iconTint, size: 18)
                 }
                 Text(subtitle)
                     .font(WordwayFonts.bodySmall)
@@ -855,15 +863,15 @@ private struct OnboardingChoiceActionCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
-            .background(accentBg)
+            .background(palette.accentBg)
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(accentBorder, lineWidth: 2)
+                    .stroke(palette.accentBorder, lineWidth: 2)
             )
             .background(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(accentLip)
+                    .fill(palette.accentLip)
                     .offset(y: 4)
             )
             .padding(.bottom, 4)

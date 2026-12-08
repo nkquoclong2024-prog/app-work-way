@@ -302,9 +302,10 @@ enum IosCameraCapturePlanner {
     static func shouldShowOfflineModelSetupCard(
         isOfflineCoreReady: Bool,
         isOfflineProcessing: Bool,
-        isCameraPermissionBlocked: Bool
+        isCameraPermissionBlocked: Bool,
+        isTextInputStyle: Bool = false
     ) -> Bool {
-        !isOfflineCoreReady && isOfflineProcessing && !isCameraPermissionBlocked
+        !isOfflineCoreReady && isOfflineProcessing && !isCameraPermissionBlocked && !isTextInputStyle
     }
 }
 
@@ -398,7 +399,6 @@ enum IosSoundResourceCatalog {
     static let resourceSubdirectory: String = "Sounds"
     static let activeBgmVolume: Float = 0.25
     static let duckedBgmVolume: Float = 0.05
-    static let silencedBgmVolume: Float = 0.0
     static let bgmDuckFadeDurationSeconds: TimeInterval = 0.12
 
     static let expectedFilenames: [String] = [

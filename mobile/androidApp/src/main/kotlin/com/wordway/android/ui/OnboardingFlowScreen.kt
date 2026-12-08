@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -740,30 +741,36 @@ private fun OnboardingAccountChoiceStep(
     // Choice 1: Recommended Offline-first entry (zero account required)
     OnboardingChoiceActionCard(
         badgeText = "Khuyên dùng · Riêng tư",
-        badgeBg = WordwayColors.ActionGreenSoft,
-        badgeInk = WordwayColors.PamGoodInk,
         title = "Chạy ngoại tuyến ngay",
         subtitle = "Học hoàn toàn trên thiết bị, không cần tài khoản. Dữ liệu chỉ lưu cục bộ.",
         icon = WordwayIconGlyph.CAMERA,
-        accentBg = WordwayColors.HeroMintBg,
-        borderColor = WordwayColors.ActionGreenPrimary,
-        lipColor = WordwayColors.ActionGreenLip,
-        iconBg = WordwayColors.ActionGreenPrimary,
+        palette =
+            OnboardingChoicePalette(
+                badgeBg = WordwayColors.ActionGreenSoft,
+                badgeInk = WordwayColors.PamGoodInk,
+                accentBg = WordwayColors.HeroMintBg,
+                borderColor = WordwayColors.ActionGreenPrimary,
+                lipColor = WordwayColors.ActionGreenLip,
+                iconBg = WordwayColors.ActionGreenPrimary,
+            ),
         onClick = onChooseOffline,
     )
 
     // Choice 2: Optional 16+ Moments account creation (ADR-0004 age gate enforced in Moments)
     OnboardingChoiceActionCard(
         badgeText = "Tùy chọn · 16+",
-        badgeBg = WordwayColors.HeroPeachBg,
-        badgeInk = WordwayColors.ActionOrangeInk,
         title = "Tạo tài khoản Moments (16+)",
         subtitle = "Chia sẻ thẻ từ vựng với vòng tròn bạn bè (chỉ dành cho người từ 16 tuổi trở lên).",
         icon = WordwayIconGlyph.HEART,
-        accentBg = WordwayColors.SurfaceElevated,
-        borderColor = WordwayColors.BorderCrisp,
-        lipColor = WordwayColors.LipNeutral,
-        iconBg = WordwayColors.ActionOrangePrimary,
+        palette =
+            OnboardingChoicePalette(
+                badgeBg = WordwayColors.HeroPeachBg,
+                badgeInk = WordwayColors.ActionOrangeInk,
+                accentBg = WordwayColors.SurfaceElevated,
+                borderColor = WordwayColors.BorderCrisp,
+                lipColor = WordwayColors.LipNeutral,
+                iconBg = WordwayColors.ActionOrangePrimary,
+            ),
         onClick = onChooseMomentsSignUp,
     )
 
@@ -776,18 +783,22 @@ private fun OnboardingAccountChoiceStep(
     )
 }
 
+private data class OnboardingChoicePalette(
+    val badgeBg: Color,
+    val badgeInk: Color,
+    val accentBg: Color,
+    val borderColor: Color,
+    val lipColor: Color,
+    val iconBg: Color,
+)
+
 @Composable
 private fun OnboardingChoiceActionCard(
     badgeText: String,
-    badgeBg: androidx.compose.ui.graphics.Color,
-    badgeInk: androidx.compose.ui.graphics.Color,
     title: String,
     subtitle: String,
     icon: WordwayIconGlyph,
-    accentBg: androidx.compose.ui.graphics.Color,
-    borderColor: androidx.compose.ui.graphics.Color,
-    lipColor: androidx.compose.ui.graphics.Color,
-    iconBg: androidx.compose.ui.graphics.Color,
+    palette: OnboardingChoicePalette,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -810,7 +821,7 @@ private fun OnboardingChoiceActionCard(
                     .matchParentSize()
                     .padding(top = 4.dp)
                     .clip(shape)
-                    .background(lipColor),
+                    .background(palette.lipColor),
         )
         Column(
             modifier =
@@ -819,15 +830,15 @@ private fun OnboardingChoiceActionCard(
                     .padding(bottom = 4.dp)
                     .offset(y = if (pressed) 2.5.dp else 0.dp)
                     .clip(shape)
-                    .background(accentBg)
-                    .border(2.dp, borderColor, shape)
+                    .background(palette.accentBg)
+                    .border(2.dp, palette.borderColor, shape)
                     .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             WordwayPillTag(
                 text = badgeText,
-                background = badgeBg,
-                contentColor = badgeInk,
+                background = palette.badgeBg,
+                contentColor = palette.badgeInk,
                 borderColor = null,
             )
             Row(
@@ -840,7 +851,7 @@ private fun OnboardingChoiceActionCard(
                         Modifier
                             .size(46.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(iconBg),
+                            .background(palette.iconBg),
                     contentAlignment = Alignment.Center,
                 ) {
                     WordwayIcon(

@@ -454,6 +454,17 @@ fun WordwayIcon(
     }
 }
 
+private fun tabIconOutlineColor(
+    selected: Boolean,
+    onDarkSurface: Boolean,
+): Color =
+    when {
+        onDarkSurface && selected -> Color(0xFFFFF8F0)
+        onDarkSurface -> Color(0xFFB8AEA6)
+        selected -> WordwayColors.InkPrimary
+        else -> Color(0xFF7D726A)
+    }
+
 /**
  * Multi-tone chunky Duolingo-inspired Home tab icon (terracotta roof + cream house + warm door).
  */
@@ -468,13 +479,7 @@ fun WordwayTabHomeIcon(
         val h = size.height
         val sw = (w * 0.068f).coerceAtLeast(1.6.dp.toPx())
         val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val outline =
-            when {
-                isDarkSurface && selected -> Color(0xFFFFF8F0)
-                isDarkSurface -> Color(0xFFB8AEA6)
-                selected -> WordwayColors.InkPrimary
-                else -> Color(0xFF7D726A)
-            }
+        val outline = tabIconOutlineColor(selected = selected, onDarkSurface = isDarkSurface)
         val roofFill =
             when {
                 selected -> Color(0xFFE85D2A)
@@ -551,13 +556,7 @@ fun WordwayTabReviewIcon(
         val h = size.height
         val sw = (w * 0.068f).coerceAtLeast(1.6.dp.toPx())
         val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val outline =
-            when {
-                isDarkSurface && selected -> Color(0xFFFFF8F0)
-                isDarkSurface -> Color(0xFFB8AEA6)
-                selected -> WordwayColors.InkPrimary
-                else -> Color(0xFF7D726A)
-            }
+        val outline = tabIconOutlineColor(selected = selected, onDarkSurface = isDarkSurface)
         val backCard =
             when {
                 selected -> WordwayColors.SunGold
@@ -644,13 +643,7 @@ fun WordwayTabCameraIcon(
         val h = size.height
         val sw = (w * 0.068f).coerceAtLeast(1.6.dp.toPx())
         val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val outline =
-            when {
-                isDarkSurface && selected -> Color(0xFFFFF8F0)
-                isDarkSurface -> Color(0xFFB8AEA6)
-                selected -> WordwayColors.InkPrimary
-                else -> Color(0xFF7D726A)
-            }
+        val outline = tabIconOutlineColor(selected = selected, onDarkSurface = isDarkSurface)
         val bodyFill =
             when {
                 selected -> WordwayColors.BrandTangerine
@@ -720,13 +713,7 @@ fun WordwayTabPlayIcon(
         val h = size.height
         val sw = (w * 0.068f).coerceAtLeast(1.6.dp.toPx())
         val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val outline =
-            when {
-                isDarkSurface && selected -> Color(0xFFFFF8F0)
-                isDarkSurface -> Color(0xFFB8AEA6)
-                selected -> WordwayColors.InkPrimary
-                else -> Color(0xFF7D726A)
-            }
+        val outline = tabIconOutlineColor(selected = selected, onDarkSurface = isDarkSurface)
         val bodyFill =
             when {
                 selected -> WordwayColors.SunGold
@@ -782,13 +769,7 @@ fun WordwayTabMomentsIcon(
         val h = size.height
         val sw = (w * 0.068f).coerceAtLeast(1.6.dp.toPx())
         val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val outline =
-            when {
-                isDarkSurface && selected -> Color(0xFFFFF8F0)
-                isDarkSurface -> Color(0xFFB8AEA6)
-                selected -> WordwayColors.InkPrimary
-                else -> Color(0xFF7D726A)
-            }
+        val outline = tabIconOutlineColor(selected = selected, onDarkSurface = isDarkSurface)
         val frameFill =
             when {
                 selected -> Color(0xFFFFFBF2)
@@ -849,13 +830,7 @@ fun WordwayTabSettingsIcon(
         val w = size.width
         val h = size.height
         val sw = (w * 0.072f).coerceAtLeast(1.7.dp.toPx())
-        val outline =
-            when {
-                isDarkSurface && selected -> Color(0xFFFFF8F0)
-                isDarkSurface -> Color(0xFFB8AEA6)
-                selected -> WordwayColors.InkPrimary
-                else -> Color(0xFF7D726A)
-            }
+        val outline = tabIconOutlineColor(selected = selected, onDarkSurface = isDarkSurface)
         val knobColors =
             if (selected) {
                 listOf(WordwayColors.BrandTangerine, WordwayColors.ActionGreenPrimary, WordwayColors.SunGold)
@@ -933,6 +908,47 @@ fun WordwayGoogleLogoIcon(modifier: Modifier = Modifier.size(20.dp)) {
             end = Offset(w * 0.90f, h * 0.50f),
             strokeWidth = strokeW,
             cap = StrokeCap.Butt,
+        )
+    }
+}
+
+/**
+ * Chunky warm streak flame badge for the Home top status strip (matching iOS `WordwayFlameIcon`).
+ */
+@Composable
+fun WordwayFlameIcon(
+    active: Boolean = true,
+    modifier: Modifier = Modifier.size(16.dp),
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val outer =
+            Path().apply {
+                moveTo(w * 0.50f, h * 0.08f)
+                cubicTo(w * 0.72f, h * 0.24f, w * 0.88f, h * 0.42f, w * 0.84f, h * 0.60f)
+                cubicTo(w * 0.82f, h * 0.80f, w * 0.68f, h * 0.92f, w * 0.50f, h * 0.92f)
+                cubicTo(w * 0.32f, h * 0.92f, w * 0.18f, h * 0.80f, w * 0.16f, h * 0.60f)
+                cubicTo(w * 0.14f, h * 0.40f, w * 0.34f, h * 0.24f, w * 0.50f, h * 0.08f)
+                close()
+            }
+        drawPath(
+            path = outer,
+            color = if (active) Color(0xFFF46036) else WordwayColors.BorderInteractive,
+        )
+
+        val inner =
+            Path().apply {
+                moveTo(w * 0.50f, h * 0.42f)
+                cubicTo(w * 0.64f, h * 0.52f, w * 0.70f, h * 0.62f, w * 0.68f, h * 0.72f)
+                cubicTo(w * 0.66f, h * 0.82f, w * 0.58f, h * 0.86f, w * 0.50f, h * 0.86f)
+                cubicTo(w * 0.42f, h * 0.86f, w * 0.34f, h * 0.82f, w * 0.32f, h * 0.72f)
+                cubicTo(w * 0.30f, h * 0.62f, w * 0.36f, h * 0.52f, w * 0.50f, h * 0.42f)
+                close()
+            }
+        drawPath(
+            path = inner,
+            color = if (active) WordwayColors.SunGold else WordwayColors.SurfaceMuted,
         )
     }
 }

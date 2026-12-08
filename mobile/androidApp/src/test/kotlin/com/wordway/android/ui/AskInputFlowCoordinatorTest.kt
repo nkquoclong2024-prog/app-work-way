@@ -338,22 +338,12 @@ class AskInputFlowCoordinatorTest {
             ),
         )
 
-        // Bottom nav bar stays visible on PHOTO, VOICE, and idle TEXT; hides on results, sheets, or active IME (ADR-0011)
+        // Bottom nav bar stays visible on idle camera & unfocused Nhập; hides on results, sheets, or IME (ADR-0011)
         assertFalse(
             AskInputFlowPolicy.shouldHideBottomNavBar(
                 showResultOverlay = false,
                 showCropSheet = false,
                 showPersonaSheet = false,
-                inputStyle = AskInputStyle.PHOTO,
-                isImeVisible = false,
-            ),
-        )
-        assertFalse(
-            AskInputFlowPolicy.shouldHideBottomNavBar(
-                showResultOverlay = false,
-                showCropSheet = false,
-                showPersonaSheet = false,
-                inputStyle = AskInputStyle.TEXT,
                 isImeVisible = false,
             ),
         )
@@ -362,7 +352,6 @@ class AskInputFlowCoordinatorTest {
                 showResultOverlay = false,
                 showCropSheet = false,
                 showPersonaSheet = false,
-                inputStyle = AskInputStyle.TEXT,
                 isImeVisible = true,
             ),
         )
@@ -371,7 +360,6 @@ class AskInputFlowCoordinatorTest {
                 showResultOverlay = true,
                 showCropSheet = false,
                 showPersonaSheet = false,
-                inputStyle = AskInputStyle.PHOTO,
                 isImeVisible = false,
             ),
         )
@@ -380,7 +368,14 @@ class AskInputFlowCoordinatorTest {
                 showResultOverlay = false,
                 showCropSheet = true,
                 showPersonaSheet = false,
-                inputStyle = AskInputStyle.VOICE,
+                isImeVisible = false,
+            ),
+        )
+        assertTrue(
+            AskInputFlowPolicy.shouldHideBottomNavBar(
+                showResultOverlay = false,
+                showCropSheet = false,
+                showPersonaSheet = true,
                 isImeVisible = false,
             ),
         )

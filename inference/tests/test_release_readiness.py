@@ -1580,7 +1580,7 @@ def test_onnx_speech_compliance_rejects_missing_settings_speech_packs_and_licens
 
 
 def _clone_direct_hf_duolingo_ux_tree(tmp_path: Path) -> Path:
-    """Copy all files inspected by verify_direct_hf_audio_and_duolingo_ux_parity into tmp_path."""
+    """Copy all files inspected by verify_hf_audio_ux_parity into tmp_path."""
     rel_paths = [
         "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/packs/ModelPackManager.kt",
         "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/AndroidSoundEffectsAdapter.kt",
@@ -1615,9 +1615,9 @@ def test_direct_hf_audio_and_duolingo_ux_passes_repo_and_fails_closed_on_missing
     tmp_path: Path,
 ) -> None:
     verifier = _load_verifier()
-    assert verifier.verify_direct_hf_audio_and_duolingo_ux_parity(REPO_ROOT) == []
+    assert verifier.verify_hf_audio_ux_parity(REPO_ROOT) == []
 
-    missing_errors = verifier.verify_direct_hf_audio_and_duolingo_ux_parity(tmp_path)
+    missing_errors = verifier.verify_hf_audio_ux_parity(tmp_path)
     for expected_file in (
         "ModelPackManager.kt",
         "AndroidSoundEffectsAdapter.kt",
@@ -1647,7 +1647,7 @@ def test_direct_hf_speech_packs_rejects_mirror_flag_zip_format_and_pending_check
 ) -> None:
     verifier = _load_verifier()
     clean_root = _clone_direct_hf_duolingo_ux_tree(tmp_path / "clean")
-    assert verifier.verify_direct_hf_audio_and_duolingo_ux_parity(clean_root) == []
+    assert verifier.verify_hf_audio_ux_parity(clean_root) == []
 
     bad_root = _clone_direct_hf_duolingo_ux_tree(tmp_path / "bad_packs")
     manager_path = (
@@ -1686,7 +1686,7 @@ def test_direct_hf_speech_packs_rejects_mirror_flag_zip_format_and_pending_check
     )
     manager_path.write_text(text, encoding="utf-8")
 
-    errors = verifier.verify_direct_hf_audio_and_duolingo_ux_parity(bad_root)
+    errors = verifier.verify_hf_audio_ux_parity(bad_root)
     assert any(
         "tts-supertonic3-multilang-v1" in err and "requiresCustomMirror = false" in err
         for err in errors
@@ -1731,7 +1731,7 @@ def test_gapless_bgm_and_soft_ducking_rejects_zero_ducking_mediaplayer_and_missi
     ios_audio.write_text(
         ios_audio.read_text(encoding="utf-8").replace(
             "IosSoundResourceCatalog.duckedBgmVolume",
-            "IosSoundResourceCatalog.silencedBgmVolume",
+            "0.0",
         ),
         encoding="utf-8",
     )
@@ -1748,7 +1748,7 @@ def test_gapless_bgm_and_soft_ducking_rejects_zero_ducking_mediaplayer_and_missi
         encoding="utf-8",
     )
 
-    errors = verifier.verify_direct_hf_audio_and_duolingo_ux_parity(root)
+    errors = verifier.verify_hf_audio_ux_parity(root)
     assert any("DUCKED_BGM_VOLUME = 0.05f" in err for err in errors), errors
     assert any("setLoopPoints" in err for err in errors), errors
     assert any("MediaPlayer" in err for err in errors), errors
@@ -1832,7 +1832,7 @@ def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_c
 
     ask_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt"
     ask_kt.write_text(
-        ask_kt.read_text(encoding="utf-8").replace('label = "Đổi camera"', 'label = "Tình huống"'),
+        ask_kt.read_text(encoding="utf-8").replace('label = "Thư viện"', 'label = "Tình huống"'),
         encoding="utf-8",
     )
 
@@ -1859,7 +1859,7 @@ def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_c
         encoding="utf-8",
     )
 
-    errors = verifier.verify_direct_hf_audio_and_duolingo_ux_parity(root)
+    errors = verifier.verify_hf_audio_ux_parity(root)
     assert any("WordwayIcons.kt" in err and "WordwayGoogleLogoIcon" in err for err in errors), (
         errors
     )

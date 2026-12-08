@@ -901,17 +901,20 @@ class ModelPacksModule internal constructor(
                     when (
                         val hopResult =
                             executeRedirectLoop(
-                                packId = packId,
-                                initialUrl = initialUrl,
-                                initialFileOffset = currentOffset,
-                                expectedFileBytes = descriptor.sizeBytes,
-                                completedPackBytes = 0L,
-                                packTotalBytes = descriptor.sizeBytes,
-                                useFileTotalAsPackTotal = true,
-                                transferToken = transferToken,
+                                spec =
+                                    RedirectTransferSpec(
+                                        packId = packId,
+                                        initialUrl = initialUrl,
+                                        initialFileOffset = currentOffset,
+                                        expectedFileBytes = descriptor.sizeBytes,
+                                        completedPackBytes = 0L,
+                                        packTotalBytes = descriptor.sizeBytes,
+                                        useFileTotalAsPackTotal = true,
+                                        transferToken = transferToken,
+                                        initialCheckpointedPackBytes = lastCheckpointedPackBytes,
+                                    ),
                                 cancellation = cancellation,
                                 openWriter = { writeOffset -> storagePort.openPartWriter(descriptor, writeOffset) },
-                                initialCheckpointedPackBytes = lastCheckpointedPackBytes,
                                 onPackCheckpointed = { checkpointed -> lastCheckpointedPackBytes = checkpointed },
                             )
                     ) {
@@ -1139,6 +1142,22 @@ class ModelPacksModule internal constructor(
         }
     }
 
+    private suspend fun shouldAbortMultiFileTransfer(
+        descriptor: ModelPackDescriptor,
+        transferToken: Long,
+        cancellation: TransferCancellationToken,
+    ): Boolean {
+        if (!isCurrentToken(descriptor.id, transferToken)) {
+            cleanupFilesIfRemoved(descriptor)
+            return true
+        }
+        if (isPaused(descriptor.id) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
+            recordPause(descriptor, descriptor.sizeBytes, transferToken)
+            return true
+        }
+        return false
+    }
+
     private suspend fun executeMultiFileTransfer(
         descriptor: ModelPackDescriptor,
         transferToken: Long,
@@ -1162,14 +1181,7 @@ class ModelPacksModule internal constructor(
 
             var completedBytes = 0L
             for (remoteFile in descriptor.remoteFiles) {
-                if (!isCurrentToken(packId, transferToken)) {
-                    cleanupFilesIfRemoved(descriptor)
-                    return
-                }
-                if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
-                    recordPause(descriptor, descriptor.sizeBytes, transferToken)
-                    return
-                }
+                if (shouldAbortMultiFileTransfer(descriptor, transferToken, cancellation)) return
 
                 val safePath =
                     OnnxSpeechPackManifest.normalizeRelativePath(
@@ -1204,14 +1216,7 @@ class ModelPacksModule internal constructor(
                             relativePath = safePath,
                             cancellation = cancellation,
                         )
-                    if (!isCurrentToken(packId, transferToken)) {
-                        cleanupFilesIfRemoved(descriptor)
-                        return
-                    }
-                    if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
-                        recordPause(descriptor, descriptor.sizeBytes, transferToken)
-                        return
-                    }
+                    if (shouldAbortMultiFileTransfer(descriptor, transferToken, cancellation)) return
                     if (stagedSha != null &&
                         stagedSha.trim().equals(remoteFile.checksumSha256.trim(), ignoreCase = true)
                     ) {
@@ -1235,14 +1240,18 @@ class ModelPacksModule internal constructor(
                         when (
                             val hopResult =
                                 executeRedirectLoop(
-                                    packId = packId,
-                                    initialUrl = fileUrl,
-                                    initialFileOffset = currentFileOffset,
-                                    expectedFileBytes = remoteFile.sizeBytes,
-                                    completedPackBytes = completedBytes,
-                                    packTotalBytes = descriptor.sizeBytes,
-                                    useFileTotalAsPackTotal = false,
-                                    transferToken = transferToken,
+                                    spec =
+                                        RedirectTransferSpec(
+                                            packId = packId,
+                                            initialUrl = fileUrl,
+                                            initialFileOffset = currentFileOffset,
+                                            expectedFileBytes = remoteFile.sizeBytes,
+                                            completedPackBytes = completedBytes,
+                                            packTotalBytes = descriptor.sizeBytes,
+                                            useFileTotalAsPackTotal = false,
+                                            transferToken = transferToken,
+                                            initialCheckpointedPackBytes = lastCheckpointedPackBytes,
+                                        ),
                                     cancellation = cancellation,
                                     openWriter = { writeOffset ->
                                         storagePort.openStagedFileWriter(
@@ -1251,7 +1260,6 @@ class ModelPacksModule internal constructor(
                                             startOffset = writeOffset,
                                         )
                                     },
-                                    initialCheckpointedPackBytes = lastCheckpointedPackBytes,
                                     onPackCheckpointed = { checkpointed ->
                                         lastCheckpointedPackBytes = checkpointed
                                     },
@@ -1314,14 +1322,7 @@ class ModelPacksModule internal constructor(
                         return
                     }
 
-                    if (!isCurrentToken(packId, transferToken)) {
-                        cleanupFilesIfRemoved(descriptor)
-                        return
-                    }
-                    if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
-                        recordPause(descriptor, descriptor.sizeBytes, transferToken)
-                        return
-                    }
+                    if (shouldAbortMultiFileTransfer(descriptor, transferToken, cancellation)) return
                     if (remoteFile.sizeBytes > 0L && fileDownloaded < remoteFile.sizeBytes) {
                         recordFailure(
                             descriptor = descriptor,
@@ -1338,14 +1339,7 @@ class ModelPacksModule internal constructor(
                             relativePath = safePath,
                             cancellation = cancellation,
                         )
-                    if (!isCurrentToken(packId, transferToken)) {
-                        cleanupFilesIfRemoved(descriptor)
-                        return
-                    }
-                    if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
-                        recordPause(descriptor, descriptor.sizeBytes, transferToken)
-                        return
-                    }
+                    if (shouldAbortMultiFileTransfer(descriptor, transferToken, cancellation)) return
                     if (actualFileSha == null ||
                         !actualFileSha.trim().equals(remoteFile.checksumSha256.trim(), ignoreCase = true)
                     ) {
@@ -1383,14 +1377,7 @@ class ModelPacksModule internal constructor(
                 }
             }
 
-            if (!isCurrentToken(packId, transferToken)) {
-                cleanupFilesIfRemoved(descriptor)
-                return
-            }
-            if (isPaused(packId) || cancellation.isCancelled || !currentCoroutineContext().isActive) {
-                recordPause(descriptor, descriptor.sizeBytes, transferToken)
-                return
-            }
+            if (shouldAbortMultiFileTransfer(descriptor, transferToken, cancellation)) return
 
             val speechManifest = descriptor.speechManifest
             if (speechManifest == null && ModelPackCatalog.isSpeechPack(descriptor)) {
@@ -1581,21 +1568,33 @@ class ModelPacksModule internal constructor(
             storagePort.partFileSize(descriptor).coerceIn(0L, descriptor.sizeBytes)
         }
 
+    private data class RedirectTransferSpec(
+        val packId: String,
+        val initialUrl: String,
+        val initialFileOffset: Long,
+        val expectedFileBytes: Long,
+        val completedPackBytes: Long,
+        val packTotalBytes: Long,
+        val useFileTotalAsPackTotal: Boolean,
+        val transferToken: Long,
+        val initialCheckpointedPackBytes: Long,
+    )
+
     private suspend fun executeRedirectLoop(
-        packId: String,
-        initialUrl: String,
-        initialFileOffset: Long,
-        expectedFileBytes: Long,
-        completedPackBytes: Long,
-        packTotalBytes: Long,
-        useFileTotalAsPackTotal: Boolean,
-        transferToken: Long,
+        spec: RedirectTransferSpec,
         cancellation: TransferCancellationToken,
         openWriter: (startOffset: Long) -> PartFileWriter,
-        initialCheckpointedPackBytes: Long,
         onPackCheckpointed: (Long) -> Unit,
     ): HopStepOutcome {
-        var currentUrl = initialUrl
+        val packId = spec.packId
+        val initialFileOffset = spec.initialFileOffset
+        val expectedFileBytes = spec.expectedFileBytes
+        val completedPackBytes = spec.completedPackBytes
+        val packTotalBytes = spec.packTotalBytes
+        val useFileTotalAsPackTotal = spec.useFileTotalAsPackTotal
+        val transferToken = spec.transferToken
+        val initialCheckpointedPackBytes = spec.initialCheckpointedPackBytes
+        var currentUrl = spec.initialUrl
 
         for (hop in 0..ModelPackHttpProtocol.MAX_REDIRECT_HOPS) {
             if (!isActiveTransfer(packId, transferToken) || cancellation.isCancelled) {

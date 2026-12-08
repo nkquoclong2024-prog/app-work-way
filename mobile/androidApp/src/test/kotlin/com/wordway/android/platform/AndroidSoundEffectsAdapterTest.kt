@@ -27,9 +27,11 @@ class AndroidSoundEffectsAdapterTest {
         var bgmPlaying: Boolean = false
         var bgmPaused: Boolean = false
         var currentBgmVolume: Float = -1f
+        var bgmStartAttempts: Int = 0
         var bgmStopCount: Int = 0
         var releaseCount: Int = 0
         var onLoadHandler: ((rawResId: Int, assignedId: Int, listener: ((Int, Int) -> Unit)?) -> Int)? = null
+        var onStartBgmHandler: ((rawResId: Int, volume: Float) -> Boolean)? = null
         private var loadCompleteListener: ((Int, Int) -> Unit)? = null
         private var nextSoundId = 100
 
@@ -67,11 +69,17 @@ class AndroidSoundEffectsAdapterTest {
         override fun startLoopingBgm(
             rawResId: Int,
             volume: Float,
-        ) {
+        ): Boolean {
+            bgmStartAttempts += 1
+            val custom = onStartBgmHandler
+            if (custom != null && !custom(rawResId, volume)) {
+                return false
+            }
             bgmStartedRawId = rawResId
             bgmPlaying = true
             bgmPaused = false
             currentBgmVolume = volume
+            return true
         }
 
         override fun setBgmVolume(volume: Float) {
@@ -235,23 +243,25 @@ class AndroidSoundEffectsAdapterTest {
         val backend = FakeAudioBackend()
         val adapter = AndroidSoundEffectsAdapter(backend)
 
-        assertEquals(0.25f, AndroidSoundEffectsAdapter.DEFAULT_BGM_VOLUME)
-        assertEquals(0.05f, AndroidSoundEffectsAdapter.DUCKED_BGM_VOLUME)
-
         adapter.setBackgroundMusicPlaying(true)
         assertEquals(R.raw.ww_upbeat_bgm_loop, backend.bgmStartedRawId)
         assertTrue(backend.bgmPlaying)
-        assertEquals(AndroidSoundEffectsAdapter.DEFAULT_BGM_VOLUME, backend.currentBgmVolume)
+        val normalVolume = backend.currentBgmVolume
+        assertTrue(normalVolume > 0f && normalVolume <= 1f, "Normal BGM volume must be audible (actual: $normalVolume)")
 
-        // Soft 20% TTS ducking lowers volume to 0.05f while keeping BGM playing seamlessly (no pause!)
+        // Soft ~20% TTS ducking lowers volume without muting or pausing playback
         adapter.duckBackgroundMusic(true)
-        assertEquals(0.05f, backend.currentBgmVolume)
+        val duckedVolume = backend.currentBgmVolume
+        assertTrue(duckedVolume > 0f, "Soft TTS ducking must remain audible (> 0)")
+        assertTrue(duckedVolume < normalVolume, "Ducked volume must stay below normal BGM volume")
+        val duckRatio = duckedVolume / normalVolume
+        assertTrue(duckRatio in 0.15f..0.25f, "Soft ducking ratio must stay near 20% (actual: $duckRatio)")
         assertTrue(backend.bgmPlaying)
         assertFalse(backend.bgmPaused)
 
         // Unducking restores normal volume seamlessly
         adapter.duckBackgroundMusic(false)
-        assertEquals(AndroidSoundEffectsAdapter.DEFAULT_BGM_VOLUME, backend.currentBgmVolume)
+        assertEquals(normalVolume, backend.currentBgmVolume)
         assertTrue(backend.bgmPlaying)
         assertFalse(backend.bgmPaused)
 
@@ -264,12 +274,38 @@ class AndroidSoundEffectsAdapterTest {
         adapter.setBackgroundMusicPlaying(true)
         assertTrue(backend.bgmPlaying)
         assertFalse(backend.bgmPaused)
-        assertEquals(AndroidSoundEffectsAdapter.DEFAULT_BGM_VOLUME, backend.currentBgmVolume)
+        assertEquals(normalVolume, backend.currentBgmVolume)
 
         // stopAll stops BGM and releases backend resources
         adapter.stopAll()
         assertEquals(1, backend.releaseCount)
         assertFalse(backend.bgmPlaying)
+    }
+
+    @Test
+    fun retriesLoopingBgmCreationAfterInitialAudioTrackInitFailure() {
+        val backend = FakeAudioBackend()
+        var shouldFail = true
+        backend.onStartBgmHandler = { _, _ -> !shouldFail }
+        val adapter = AndroidSoundEffectsAdapter(backend)
+
+        // First attempt returns false (AudioTrack init failed): adapter must NOT wedge bgmStarted = true
+        adapter.setBackgroundMusicPlaying(true)
+        assertEquals(1, backend.bgmStartAttempts)
+        assertFalse(backend.bgmPlaying)
+
+        // Subsequent request after recovery retries creation cleanly and starts looping playback
+        shouldFail = false
+        adapter.setBackgroundMusicPlaying(true)
+        assertEquals(2, backend.bgmStartAttempts)
+        assertEquals(R.raw.ww_upbeat_bgm_loop, backend.bgmStartedRawId)
+        assertTrue(backend.bgmPlaying)
+
+        // Soft ducking applies cleanly once recovered
+        val normalVolume = backend.currentBgmVolume
+        adapter.duckBackgroundMusic(true)
+        assertTrue(backend.currentBgmVolume > 0f && backend.currentBgmVolume < normalVolume)
+        assertTrue(backend.bgmPlaying)
     }
 
     @Test

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -145,7 +146,6 @@ fun AskScreen(
 
     var cameraAvailability by remember { mutableStateOf(cameraController.currentAvailability()) }
     var useLiveViewfinder by remember { mutableStateOf(true) }
-    var useFrontCamera by remember { mutableStateOf(false) }
     var isCapturingPhoto by remember { mutableStateOf(false) }
     var flashActive by remember { mutableStateOf(false) }
 
@@ -276,7 +276,6 @@ fun AskScreen(
             showResultOverlay = showResultOverlay,
             showCropSheet = showCropSheet,
             showPersonaSheet = showPersonaSheet,
-            inputStyle = inputStyle,
             isImeVisible = isImeVisible,
         )
 
@@ -484,7 +483,6 @@ fun AskScreen(
         if (!showFrozenStage && cameraAvailability == CameraAvailabilityState.LIVE_READY) {
             WordwayLiveCameraPreview(
                 controller = cameraController,
-                useFrontCamera = useFrontCamera,
                 onAvailabilityChanged = { next -> cameraAvailability = next },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -710,7 +708,6 @@ fun AskScreen(
                 targetLanguageName = targetLanguageName,
                 statusNotice = askState.statusNoticeVi,
                 bottomClearanceDp = if (hideBottomBar) 12.dp else 76.dp,
-                isFrontCamera = useFrontCamera,
                 onSelectStyle = { nextStyle ->
                     if (nextStyle != inputStyle) {
                         cancelActiveVoiceCapture()
@@ -723,12 +720,6 @@ fun AskScreen(
                 onTapPhotoShutter = { triggerPhotoShutter() },
                 onTapVoiceMic = { triggerVoiceCapture(isFollowUp = false) },
                 onOpenGallery = { onPickGalleryPhoto() },
-                onFlipCamera = {
-                    core.playSoundEffect(SoundCue.TAP)
-                    WordwayAndroidHaptics.performTap(view, hapticsEnabled)
-                    useFrontCamera = !useFrontCamera
-                    useLiveViewfinder = true
-                },
                 onTextQuestionChange = { inlineQuestionText = it },
                 onDetachTextPhoto = {
                     core.playSoundEffect(SoundCue.TAP)
@@ -1055,13 +1046,11 @@ private fun ThreeStyleCameraDock(
     targetLanguageName: String,
     statusNotice: String?,
     bottomClearanceDp: androidx.compose.ui.unit.Dp,
-    isFrontCamera: Boolean,
     onSelectStyle: (AskInputStyle) -> Unit,
     onCancelListening: () -> Unit,
     onTapPhotoShutter: () -> Unit,
     onTapVoiceMic: () -> Unit,
     onOpenGallery: () -> Unit,
-    onFlipCamera: () -> Unit,
     onTextQuestionChange: (String) -> Unit,
     onDetachTextPhoto: () -> Unit,
     onReattachLivePhoto: () -> Unit,
@@ -1229,13 +1218,8 @@ private fun ThreeStyleCameraDock(
                             )
                         }
 
-                        CameraDockRoundAction(
-                            glyph = WordwayIconGlyph.REFRESH,
-                            label = "Đổi camera",
-                            highlighted = isFrontCamera,
-                            onClick = onFlipCamera,
-                            modifier = Modifier.weight(1f),
-                        )
+                        // Equal-width spacer keeps the hero capture orb centered symmetrically (matching iOS).
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
 
@@ -1295,13 +1279,8 @@ private fun ThreeStyleCameraDock(
                             )
                         }
 
-                        CameraDockRoundAction(
-                            glyph = WordwayIconGlyph.REFRESH,
-                            label = "Đổi camera",
-                            highlighted = isFrontCamera,
-                            onClick = onFlipCamera,
-                            modifier = Modifier.weight(1f),
-                        )
+                        // Equal-width spacer keeps the hero voice orb centered symmetrically (matching iOS).
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
 

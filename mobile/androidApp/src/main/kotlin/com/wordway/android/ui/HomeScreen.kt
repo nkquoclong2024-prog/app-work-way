@@ -158,14 +158,49 @@ fun HomeScreen(
                             borderColor = WordwayColors.BorderCrisp,
                             tabularNums = true,
                         )
-                        WordwayPillTag(
-                            text = "${snapshot.streak.currentCount} ngày",
-                            icon = WordwayIconGlyph.SPARKLE,
-                            background = WordwayColors.HeroPeachBg,
-                            contentColor = WordwayColors.ActionOrangeInk,
-                            borderColor = WordwayColors.BorderTonal,
-                            tabularNums = true,
-                        )
+                        val hasActiveStreak = snapshot.streak.currentCount > 0
+                        val streakShape = RoundedCornerShape(999.dp)
+                        Row(
+                            modifier =
+                                Modifier
+                                    .heightIn(min = 28.dp)
+                                    .clip(streakShape)
+                                    .background(
+                                        if (hasActiveStreak) {
+                                            WordwayColors.HeroPeachBg
+                                        } else {
+                                            WordwayColors.SurfaceElevated
+                                        },
+                                    ).border(
+                                        width = 1.5.dp,
+                                        color =
+                                            if (hasActiveStreak) {
+                                                WordwayColors.BorderTonal
+                                            } else {
+                                                WordwayColors.BorderCrisp
+                                            },
+                                        shape = streakShape,
+                                    ).padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            WordwayFlameIcon(
+                                active = hasActiveStreak,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            WordwayText(
+                                text = "${snapshot.streak.currentCount} ngày",
+                                style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                                color =
+                                    if (hasActiveStreak) {
+                                        WordwayColors.ActionOrangeInk
+                                    } else {
+                                        WordwayColors.InkSecondary
+                                    },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         WordwayPillTag(
                             text = "${snapshot.todayRecallsCount}/${snapshot.dailyGoal.targetRecallsPerDay} mục tiêu",
                             icon = if (snapshot.dailyGoalMet) WordwayIconGlyph.CHECK else WordwayIconGlyph.STAR,
