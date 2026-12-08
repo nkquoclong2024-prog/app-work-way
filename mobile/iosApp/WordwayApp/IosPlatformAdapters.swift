@@ -903,6 +903,13 @@ extension WordwayEndpointConfig {
         #endif
     }
 
+    static func googleIosClientId(
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String? {
+        resolveConfigValue(key: "WORDWAY_GOOGLE_IOS_CLIENT_ID", bundle: bundle, environment: environment)
+    }
+
     static func isMomentsFeatureEnabled(
         bundle: Bundle = .main,
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -913,8 +920,11 @@ extension WordwayEndpointConfig {
         }
         return true
         #else
-        // v1.0 release builds lock Moments off until native Sign in with Apple / Google / Email OTP ships.
-        return false
+        return IosMomentsReleaseGate.isReleaseMomentsAllowed(
+            requestedFlag: resolveConfigValue(key: "WORDWAY_ENABLE_MOMENTS", bundle: bundle, environment: environment),
+            momentsBaseUrl: resolveConfigValue(key: "WORDWAY_MOMENTS_BASE_URL", bundle: bundle, environment: environment),
+            googleIosClientId: resolveConfigValue(key: "WORDWAY_GOOGLE_IOS_CLIENT_ID", bundle: bundle, environment: environment)
+        )
         #endif
     }
 
@@ -1381,7 +1391,13 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
                     return
                 }
                 let body = httpResp.statusCode == 204 ? "" : (String(data: data, encoding: .utf8) ?? "")
-                completion(MomentsRawHttpResponseHttp(statusCode: Int32(httpResp.statusCode), body: body))
+                completion(
+                    MomentsRawHttpResponseHttp(
+                        statusCode: Int32(httpResp.statusCode),
+                        body: body,
+                        headers: Self.responseHeaders(from: httpResp)
+                    )
+                )
             } catch {
                 completion(MomentsRawHttpResponseNetworkError(message: error.localizedDescription))
             }
@@ -1420,11 +1436,27 @@ final class IosHttpTransport: NSObject, IosCloudHttpBridge, IosMomentsHttpBridge
                     return
                 }
                 let body = httpResp.statusCode == 204 ? "" : (String(data: data, encoding: .utf8) ?? "")
-                completion(MomentsRawHttpResponseHttp(statusCode: Int32(httpResp.statusCode), body: body))
+                completion(
+                    MomentsRawHttpResponseHttp(
+                        statusCode: Int32(httpResp.statusCode),
+                        body: body,
+                        headers: Self.responseHeaders(from: httpResp)
+                    )
+                )
             } catch {
                 completion(MomentsRawHttpResponseNetworkError(message: error.localizedDescription))
             }
         }
+    }
+
+    private static func responseHeaders(from response: HTTPURLResponse) -> [String: String] {
+        var headers: [String: String] = [:]
+        for (key, value) in response.allHeaderFields {
+            if let name = key as? String {
+                headers[name] = String(describing: value)
+            }
+        }
+        return headers
     }
 
     private static func dataFromKotlinByteArray(_ bytes: KotlinByteArray) -> Data {

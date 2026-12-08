@@ -27,6 +27,24 @@ private enum MomentsActiveSheet {
     case settings
 }
 
+private enum MomentsAuthTab: Int, CaseIterable {
+    case signUp = 0
+    case signIn = 1
+
+    var titleVi: String {
+        switch self {
+        case .signUp: return "Tạo tài khoản Moments (16+)"
+        case .signIn: return "Đăng nhập"
+        }
+    }
+}
+
+private enum MomentsAuthProviderBadgeKind {
+    case apple
+    case google
+    case emailOtp
+}
+
 /// Photo-first, minimal-chrome Moments experience mirroring Android `MomentsScreen.kt`:
 /// - Main screen focuses purely on visual vocabulary Moments & Discover card stack.
 /// - All composer, friend-invite, sent-history, Discover-toggle, and delete-account controls
@@ -40,12 +58,22 @@ struct MomentsTabView: View {
     @State private var section: MomentsFeedSection = .circle
     @State private var activeSheet: MomentsActiveSheet = .none
 
-    // Onboarding
-    @State private var provider: MomentAuthProvider = .emailOtp
+    // Native OAuth & Email OTP Onboarding
+    @State private var authTab: MomentsAuthTab = .signUp
     @State private var displayName: String = ""
-    @State private var providerToken: String = ""
     @State private var dateOfBirth: String = ""
     @State private var attested16Plus: Bool = false
+    @State private var emailInput: String = ""
+    @State private var otpCodeInput: String = ""
+    @State private var activeOtpChallengeId: String? = nil
+    @State private var otpEmailSentTo: String? = nil
+    @State private var showEmailOtpSection: Bool = false
+    @State private var otpCooldownSeconds: Int = 0
+    @State private var otpCooldownTask: Task<Void, Never>? = nil
+    @State private var otpStatusNotice: String? = nil
+    @State private var isAuthBusy: Bool = false
+    @State private var authErrorMessage: String? = nil
+    @State private var suggestedSwitchTab: MomentsAuthTab? = nil
 
     // Filter + Composer + Safety
     @State private var filterFriendId: String? = nil
@@ -291,6 +319,10 @@ struct MomentsTabView: View {
         }
         .onChange(of: anySheetOpen) { _, open in
             onSheetPresentedChanged(open)
+        }
+        .onDisappear {
+            otpCooldownTask?.cancel()
+            otpCooldownTask = nil
         }
     }
 
@@ -700,6 +732,19 @@ struct MomentsTabView: View {
             }
 
             WordwayDivider()
+            VStack(alignment: .leading, spacing: 8) {
+                WordwaySecondaryButton(text: "Đăng xuất Moments", compact: true) {
+                    activeSheet = .none
+                    Task {
+                        await store.signOutMomentsAccount()
+                    }
+                }
+                Text("Đăng xuất chỉ ngắt phiên Moments trên thiết bị này. Toàn bộ bộ thẻ từ vựng và chuỗi ngày học ngoại tuyến của bạn vẫn được giữ nguyên.")
+                    .font(WordwayFonts.labelNav)
+                    .foregroundColor(WordwayColors.inkSecondary)
+            }
+
+            WordwayDivider()
             WordwayGhostButton(text: "Xóa tài khoản Moments", icon: .trash, isDanger: true) {
                 activeSheet = .none
                 showDeleteAccountConfirm = true
@@ -773,35 +818,619 @@ struct MomentsTabView: View {
             HStack(spacing: 12) {
                 WordwayMascotView(pose: .friends, height: 72, animated: false, showShadow: false)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Bật Moments").font(WordwayFonts.titleLarge)
-                    Text("Gửi ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn).")
-                        .font(WordwayFonts.bodySmall)
-                        .foregroundColor(WordwayColors.inkSecondary)
+                    Text(authTab == .signUp ? "Tạo tài khoản Moments (16+)" : "Đăng nhập Moments")
+                        .font(WordwayFonts.titleLarge)
+                        .foregroundColor(WordwayColors.inkPrimary)
+                    Text(
+                        authTab == .signUp
+                            ? "Gửi ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn). Bộ thẻ cá nhân luôn ở trên máy."
+                            : "Khôi phục vòng bạn bè và hộp thư khoảnh khắc trên thiết bị này."
+                    )
+                    .font(WordwayFonts.bodySmall)
+                    .foregroundColor(WordwayColors.inkSecondary)
                 }
             }
-            HStack(spacing: 8) {
-                WordwayTonalChip(text: "Email", selected: provider == .emailOtp) { provider = .emailOtp }
-                WordwayTonalChip(text: "Google", selected: provider == .google) { provider = .google }
-                WordwayTonalChip(text: "Apple", selected: provider == .apple) { provider = .apple }
+
+            MomentsAuthTabBar(selectedTab: $authTab) { nextTab in
+                authTab = nextTab
+                authErrorMessage = nil
+                suggestedSwitchTab = nil
             }
-            WordwayTextField(label: "Tên hiển thị", placeholder: "Minh", text: $displayName)
-            WordwayTextField(label: "Email hoặc mã xác thực", placeholder: "name@example.com", text: $providerToken)
-            WordwayTextField(label: "Ngày sinh", placeholder: "VD: 2004-08-15", text: $dateOfBirth)
-            WordwayCheckboxRow(label: "Tôi xác nhận mình từ đủ 16 tuổi trở lên.", checked: $attested16Plus)
-            WordwayPrimaryButton(
-                text: "Bật Wordway Moments",
-                tone: .burntOrange,
-                enabled: attested16Plus && !displayName.isEmpty && !providerToken.isEmpty && !dateOfBirth.isEmpty
-            ) {
-                store.createMomentsAccount(
-                    provider: provider,
-                    providerToken: providerToken,
-                    displayName: displayName,
-                    dateOfBirth: dateOfBirth,
-                    ageAttested16Plus: attested16Plus
-                )
+
+            if let authError = authErrorMessage {
+                VStack(alignment: .leading, spacing: 8) {
+                    WordwayNoticeBanner(text: authError, isError: true)
+                    if let targetTab = suggestedSwitchTab {
+                        let switchLabel = targetTab == .signUp
+                            ? "Chuyển sang Tạo tài khoản (16+)"
+                            : "Chuyển sang Đăng nhập"
+                        WordwaySecondaryButton(text: switchLabel, icon: .forward, compact: true) {
+                            authTab = targetTab
+                            authErrorMessage = nil
+                            suggestedSwitchTab = nil
+                        }
+                    }
+                }
+            }
+
+            if authTab == .signUp {
+                VStack(alignment: .leading, spacing: 10) {
+                    WordwayTextField(label: "Tên hiển thị", placeholder: "Minh", text: $displayName)
+                    WordwayTextField(label: "Ngày sinh (YYYY-MM-DD)", placeholder: "VD: 2004-08-15", text: $dateOfBirth)
+                    WordwayCheckboxRow(label: "Tôi xác nhận mình từ đủ 16 tuổi trở lên.", checked: $attested16Plus)
+                }
+                WordwayDivider()
+            }
+
+            VStack(spacing: 10) {
+                MomentsAuthProviderButton(
+                    title: "Tiếp tục với Apple",
+                    badge: .apple,
+                    faceColor: WordwayColors.cameraDark,
+                    lipColor: Color(hex: 0x050404),
+                    borderColor: WordwayColors.cameraDark,
+                    inkColor: WordwayColors.inkOnDark,
+                    enabled: !isAuthBusy
+                ) {
+                    Task { await runAppleAuth() }
+                }
+
+                MomentsAuthProviderButton(
+                    title: "Tiếp tục với Google",
+                    badge: .google,
+                    faceColor: WordwayColors.surfaceElevated,
+                    lipColor: WordwayColors.lipNeutral,
+                    borderColor: WordwayColors.borderCrisp,
+                    inkColor: WordwayColors.inkPrimary,
+                    enabled: !isAuthBusy
+                ) {
+                    Task { await runGoogleAuth() }
+                }
+
+                MomentsAuthProviderButton(
+                    title: "Tiếp tục bằng Email OTP",
+                    badge: .emailOtp,
+                    faceColor: showEmailOtpSection ? WordwayColors.surfaceTonal : WordwayColors.surfaceElevated,
+                    lipColor: showEmailOtpSection ? WordwayColors.borderTonal : WordwayColors.lipNeutral,
+                    borderColor: showEmailOtpSection ? WordwayColors.actionOrangePrimary : WordwayColors.borderCrisp,
+                    inkColor: WordwayColors.inkPrimary,
+                    enabled: !isAuthBusy
+                ) {
+                    Task { await toggleEmailOtpSection() }
+                }
+            }
+
+            if showEmailOtpSection {
+                emailOtpInlineSection()
+            }
+
+            if isAuthBusy {
+                Text("Đang xác thực tài khoản Moments...")
+                    .font(WordwayFonts.labelChip)
+                    .foregroundColor(WordwayColors.inkSecondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
         }
+    }
+
+    @ViewBuilder
+    private func emailOtpInlineSection() -> some View {
+        let trimmedEmail = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedCode = otpCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSixDigitCode = cleanedCode.count == 6 && cleanedCode.allSatisfy(\.isNumber)
+
+        VStack(alignment: .leading, spacing: 10) {
+            WordwayTextField(
+                label: "Địa chỉ email",
+                placeholder: "ban@example.com",
+                text: $emailInput,
+                clearable: true
+            )
+            .onChange(of: emailInput) { _, newValue in
+                let normalized = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let sentTo = otpEmailSentTo, sentTo != normalized {
+                    activeOtpChallengeId = nil
+                    otpEmailSentTo = nil
+                    otpStatusNotice = nil
+                }
+            }
+
+            if otpCooldownSeconds > 0 {
+                WordwaySecondaryButton(
+                    text: "Gửi lại mã sau \(otpCooldownSeconds)s",
+                    compact: true,
+                    enabled: false
+                ) {}
+                .monospacedDigit()
+            } else {
+                WordwaySecondaryButton(
+                    text: activeOtpChallengeId == nil ? "Gửi mã 6 số" : "Gửi lại mã 6 số",
+                    compact: true,
+                    enabled: !isAuthBusy && !trimmedEmail.isEmpty
+                ) {
+                    Task { await runRequestEmailOtp() }
+                }
+            }
+
+            if let otpStatusNotice {
+                Text(otpStatusNotice)
+                    .font(WordwayFonts.labelNav)
+                    .foregroundColor(WordwayColors.pamGoodInk)
+                    .monospacedDigit()
+            }
+
+            #if DEBUG
+            if store.endpointConfig.momentsBaseUrl == nil {
+                Text("Chế độ thử nghiệm cục bộ: mã OTP mặc định là 123456.")
+                    .font(WordwayFonts.labelNav)
+                    .foregroundColor(WordwayColors.inkSecondary)
+                    .monospacedDigit()
+            }
+            #endif
+
+            if activeOtpChallengeId != nil {
+                WordwayTextField(
+                    label: "Mã xác thực 6 số",
+                    placeholder: "123456",
+                    text: $otpCodeInput,
+                    clearable: true
+                )
+
+                if otpCooldownSeconds > 0 {
+                    Text("Bạn có thể yêu cầu mã mới sau \(otpCooldownSeconds)s.")
+                        .font(WordwayFonts.labelNav)
+                        .foregroundColor(WordwayColors.inkSecondary)
+                        .monospacedDigit()
+                }
+
+                WordwayPrimaryButton(
+                    text: authTab == .signUp ? "Xác nhận mã & tạo tài khoản" : "Xác nhận mã & đăng nhập",
+                    icon: .check,
+                    tone: .burntOrange,
+                    enabled: !isAuthBusy && isSixDigitCode
+                ) {
+                    Task { await runSubmitEmailOtp() }
+                }
+            }
+        }
+        .padding(14)
+        .background(WordwayColors.canvasCream)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+        )
+    }
+
+    @MainActor
+    private func verifySignUpEligibilityIfNeeded() async -> Bool {
+        guard authTab == .signUp else { return true }
+        let eligibility = await store.validateMomentsSignUpEligibility(
+            displayName: displayName,
+            dateOfBirth: dateOfBirth,
+            ageAttested16Plus: attested16Plus
+        )
+        switch eligibility {
+        case .eligible:
+            return true
+        case .lockedUnder16(let messageVi):
+            authErrorMessage = messageVi
+            suggestedSwitchTab = nil
+            return false
+        case .invalidInput(let messageVi):
+            authErrorMessage = messageVi
+            suggestedSwitchTab = nil
+            return false
+        }
+    }
+
+    @MainActor
+    private func toggleEmailOtpSection() async {
+        guard !isAuthBusy else { return }
+        authErrorMessage = nil
+        suggestedSwitchTab = nil
+        if showEmailOtpSection {
+            showEmailOtpSection = false
+            return
+        }
+        if authTab == .signUp {
+            guard await verifySignUpEligibilityIfNeeded() else { return }
+        }
+        showEmailOtpSection = true
+    }
+
+    @MainActor
+    private func runAppleAuth() async {
+        guard !isAuthBusy else { return }
+        authErrorMessage = nil
+        suggestedSwitchTab = nil
+        guard await verifySignUpEligibilityIfNeeded() else { return }
+
+        isAuthBusy = true
+        defer { isAuthBusy = false }
+
+        let nativeOutcome = await store.authenticateWithApple()
+        await finishNativeOAuth(provider: .apple, nativeOutcome: nativeOutcome)
+    }
+
+    @MainActor
+    private func runGoogleAuth() async {
+        guard !isAuthBusy else { return }
+        authErrorMessage = nil
+        suggestedSwitchTab = nil
+        guard await verifySignUpEligibilityIfNeeded() else { return }
+
+        isAuthBusy = true
+        defer { isAuthBusy = false }
+
+        let nativeOutcome = await store.authenticateWithGoogle()
+        await finishNativeOAuth(provider: .google, nativeOutcome: nativeOutcome)
+    }
+
+    @MainActor
+    private func finishNativeOAuth(
+        provider: MomentAuthProvider,
+        nativeOutcome: IosNativeAuthResult
+    ) async {
+        switch nativeOutcome {
+        case .success(let idToken, let rawNonce):
+            let authOutcome: MomentsAuthOutcomeResult
+            if authTab == .signUp {
+                authOutcome = await store.createMomentsAccount(
+                    provider: provider,
+                    providerToken: idToken,
+                    displayName: displayName,
+                    dateOfBirth: dateOfBirth,
+                    ageAttested16Plus: attested16Plus,
+                    providerNonce: rawNonce
+                )
+            } else {
+                authOutcome = await store.signInMomentsAccount(
+                    provider: provider,
+                    providerToken: idToken,
+                    providerNonce: rawNonce
+                )
+            }
+            handleMomentsAuthOutcome(authOutcome)
+        case .cancelled:
+            break
+        case .unavailable(let messageVi), .failed(let messageVi):
+            authErrorMessage = messageVi
+            suggestedSwitchTab = nil
+        }
+    }
+
+    @MainActor
+    private func runRequestEmailOtp() async {
+        guard !isAuthBusy else { return }
+        authErrorMessage = nil
+        suggestedSwitchTab = nil
+        guard await verifySignUpEligibilityIfNeeded() else { return }
+
+        isAuthBusy = true
+        defer { isAuthBusy = false }
+
+        let trimmedEmail = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestResult = await store.requestMomentsEmailOtp(email: trimmedEmail)
+        switch requestResult {
+        case .sent(let challengeId, _):
+            activeOtpChallengeId = challengeId
+            otpEmailSentTo = trimmedEmail
+            otpStatusNotice = "Đã gửi mã 6 số tới \(trimmedEmail)."
+            startOtpCooldown(seconds: 60)
+        case .rateLimited(let retryAfterSeconds, let messageVi):
+            authErrorMessage = messageVi
+            startOtpCooldown(seconds: max(1, retryAfterSeconds ?? 60))
+        case .failed(let messageVi):
+            authErrorMessage = messageVi
+        }
+    }
+
+    @MainActor
+    private func runSubmitEmailOtp() async {
+        guard !isAuthBusy else { return }
+        authErrorMessage = nil
+        suggestedSwitchTab = nil
+        guard await verifySignUpEligibilityIfNeeded() else { return }
+
+        let targetEmail = (otpEmailSentTo ?? emailInput).trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedCode = otpCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetEmail.isEmpty, cleanedCode.count == 6, cleanedCode.allSatisfy(\.isNumber) else {
+            authErrorMessage = "Vui lòng nhập đầy đủ mã xác thực gồm 6 chữ số."
+            return
+        }
+
+        isAuthBusy = true
+        defer { isAuthBusy = false }
+
+        let encodedOtpToken = store.encodeMomentsEmailOtpToken(
+            email: targetEmail,
+            code: cleanedCode,
+            challengeId: activeOtpChallengeId
+        )
+
+        let authOutcome: MomentsAuthOutcomeResult
+        if authTab == .signUp {
+            authOutcome = await store.createMomentsAccount(
+                provider: .emailOtp,
+                providerToken: encodedOtpToken,
+                displayName: displayName,
+                dateOfBirth: dateOfBirth,
+                ageAttested16Plus: attested16Plus,
+                providerNonce: nil
+            )
+        } else {
+            authOutcome = await store.signInMomentsAccount(
+                provider: .emailOtp,
+                providerToken: encodedOtpToken,
+                providerNonce: nil
+            )
+        }
+        handleMomentsAuthOutcome(authOutcome)
+    }
+
+    @MainActor
+    private func handleMomentsAuthOutcome(_ outcome: MomentsAuthOutcomeResult) {
+        switch outcome {
+        case .connected:
+            authErrorMessage = nil
+            suggestedSwitchTab = nil
+            otpStatusNotice = nil
+            otpCodeInput = ""
+            activeOtpChallengeId = nil
+            otpEmailSentTo = nil
+            showEmailOtpSection = false
+            otpCooldownTask?.cancel()
+            otpCooldownTask = nil
+            otpCooldownSeconds = 0
+        case .accountNotFound(let messageVi):
+            authErrorMessage = messageVi
+            suggestedSwitchTab = .signUp
+        case .accountAlreadyExists(let messageVi):
+            authErrorMessage = messageVi
+            suggestedSwitchTab = .signIn
+        case .ageGateUnder16(let messageVi):
+            authErrorMessage = messageVi
+            suggestedSwitchTab = nil
+        case .rateLimited(let retryAfterSeconds, let messageVi):
+            authErrorMessage = messageVi
+            suggestedSwitchTab = nil
+            if let seconds = retryAfterSeconds, seconds > 0 {
+                startOtpCooldown(seconds: seconds)
+            }
+        case .unauthorized(let messageVi), .failed(let messageVi):
+            authErrorMessage = messageVi
+            suggestedSwitchTab = nil
+        }
+    }
+
+    @MainActor
+    private func startOtpCooldown(seconds: Int) {
+        otpCooldownTask?.cancel()
+        otpCooldownSeconds = max(0, seconds)
+        guard otpCooldownSeconds > 0 else { return }
+        otpCooldownTask = Task { @MainActor in
+            while !Task.isCancelled && otpCooldownSeconds > 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { break }
+                if otpCooldownSeconds > 0 {
+                    otpCooldownSeconds -= 1
+                }
+            }
+        }
+    }
+}
+
+private struct MomentsAuthTabBar: View {
+    @Binding var selectedTab: MomentsAuthTab
+    let onSelect: (MomentsAuthTab) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(MomentsAuthTab.allCases, id: \.rawValue) { tab in
+                let isSelected = tab == selectedTab
+                Button {
+                    WordwayHaptics.selection()
+                    onSelect(tab)
+                } label: {
+                    ZStack(alignment: .top) {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(WordwayColors.lipNeutral)
+                                .frame(minHeight: 46)
+                                .offset(y: 2)
+                        }
+                        Text(tab.titleVi)
+                            .font(WordwayFonts.labelChip)
+                            .foregroundColor(isSelected ? WordwayColors.actionOrangePrimary : WordwayColors.inkSecondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.85)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(isSelected ? WordwayColors.surfaceElevated : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(isSelected ? WordwayColors.borderCrisp : .clear, lineWidth: 1.5)
+                            )
+                    }
+                    .frame(minHeight: 48)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(WordwayColors.surfaceTrack)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+        )
+    }
+}
+
+/// Equal-prominence stacked auth button matching Wordway Tactile Crisp 50pt + 4pt lip geometry
+/// so Sign in with Apple, Google Sign-In, and Email OTP carry identical visual weight (Apple Guideline 4.8).
+private struct MomentsAuthProviderButton: View {
+    let title: String
+    let badge: MomentsAuthProviderBadgeKind
+    let faceColor: Color
+    let lipColor: Color
+    let borderColor: Color
+    let inkColor: Color
+    var enabled: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        let resolvedFace = enabled ? faceColor : WordwayColors.surfaceMuted
+        let resolvedLip = enabled ? lipColor : WordwayColors.lipNeutral
+        let resolvedBorder = enabled ? borderColor : WordwayColors.borderCrisp
+        let resolvedInk = enabled ? inkColor : WordwayColors.inkTertiary
+
+        Button {
+            WordwayHaptics.impact(.medium)
+            action()
+        } label: {
+            HStack(spacing: 10) {
+                MomentsAuthProviderBadge(kind: badge, tint: resolvedInk)
+                Text(title)
+                    .font(WordwayFonts.labelButton)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(
+            MomentsAuthTactileButtonStyle(
+                faceColor: resolvedFace,
+                lipColor: resolvedLip,
+                borderColor: resolvedBorder,
+                inkColor: resolvedInk
+            )
+        )
+        .disabled(!enabled)
+    }
+}
+
+private struct MomentsAuthTactileButtonStyle: ButtonStyle {
+    let faceColor: Color
+    let lipColor: Color
+    let borderColor: Color
+    let inkColor: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressY: CGFloat = configuration.isPressed ? 3 : 0
+        ZStack(alignment: .top) {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(lipColor)
+                .frame(height: 50)
+                .offset(y: 4)
+            configuration.label
+                .foregroundColor(inkColor)
+                .padding(.horizontal, 14)
+                .frame(height: 50)
+                .background(faceColor)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(borderColor, lineWidth: 1.5)
+                )
+                .offset(y: pressY)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+        }
+        .frame(height: 54)
+    }
+}
+
+private struct MomentsAuthProviderBadge: View {
+    let kind: MomentsAuthProviderBadgeKind
+    let tint: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let w = size.width
+            let h = size.height
+            let stroke = StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
+
+            switch kind {
+            case .apple:
+                var fruit = Path()
+                fruit.move(to: CGPoint(x: w * 0.50, y: h * 0.34))
+                fruit.addCurve(
+                    to: CGPoint(x: w * 0.22, y: h * 0.58),
+                    control1: CGPoint(x: w * 0.34, y: h * 0.28),
+                    control2: CGPoint(x: w * 0.20, y: h * 0.42)
+                )
+                fruit.addCurve(
+                    to: CGPoint(x: w * 0.42, y: h * 0.88),
+                    control1: CGPoint(x: w * 0.22, y: h * 0.76),
+                    control2: CGPoint(x: w * 0.34, y: h * 0.88)
+                )
+                fruit.addQuadCurve(
+                    to: CGPoint(x: w * 0.58, y: h * 0.88),
+                    control: CGPoint(x: w * 0.50, y: h * 0.83)
+                )
+                fruit.addCurve(
+                    to: CGPoint(x: w * 0.78, y: h * 0.62),
+                    control1: CGPoint(x: w * 0.68, y: h * 0.88),
+                    control2: CGPoint(x: w * 0.76, y: h * 0.76)
+                )
+                fruit.addCurve(
+                    to: CGPoint(x: w * 0.76, y: h * 0.40),
+                    control1: CGPoint(x: w * 0.68, y: h * 0.56),
+                    control2: CGPoint(x: w * 0.68, y: h * 0.44)
+                )
+                fruit.addCurve(
+                    to: CGPoint(x: w * 0.50, y: h * 0.34),
+                    control1: CGPoint(x: w * 0.68, y: h * 0.30),
+                    control2: CGPoint(x: w * 0.58, y: h * 0.32)
+                )
+                fruit.closeSubpath()
+                ctx.fill(fruit, with: .color(tint))
+
+                var leaf = Path()
+                leaf.move(to: CGPoint(x: w * 0.51, y: h * 0.28))
+                leaf.addQuadCurve(
+                    to: CGPoint(x: w * 0.64, y: h * 0.12),
+                    control: CGPoint(x: w * 0.52, y: h * 0.14)
+                )
+                leaf.addQuadCurve(
+                    to: CGPoint(x: w * 0.51, y: h * 0.28),
+                    control: CGPoint(x: w * 0.64, y: h * 0.26)
+                )
+                ctx.fill(leaf, with: .color(tint))
+
+            case .google:
+                var arc = Path()
+                arc.addArc(
+                    center: CGPoint(x: w * 0.50, y: h * 0.50),
+                    radius: w * 0.34,
+                    startAngle: .degrees(320),
+                    endAngle: .degrees(0),
+                    clockwise: true
+                )
+                ctx.stroke(arc, with: .color(tint), style: stroke)
+                var bar = Path()
+                bar.move(to: CGPoint(x: w * 0.52, y: h * 0.50))
+                bar.addLine(to: CGPoint(x: w * 0.84, y: h * 0.50))
+                ctx.stroke(bar, with: .color(tint), style: stroke)
+
+            case .emailOtp:
+                let box = Path(
+                    roundedRect: CGRect(x: w * 0.12, y: h * 0.22, width: w * 0.76, height: h * 0.56),
+                    cornerRadius: w * 0.12
+                )
+                ctx.stroke(box, with: .color(tint), style: stroke)
+                var flap = Path()
+                flap.move(to: CGPoint(x: w * 0.16, y: h * 0.28))
+                flap.addLine(to: CGPoint(x: w * 0.50, y: h * 0.54))
+                flap.addLine(to: CGPoint(x: w * 0.84, y: h * 0.28))
+                ctx.stroke(flap, with: .color(tint), style: stroke)
+            }
+        }
+        .frame(width: 18, height: 18)
     }
 }
 
