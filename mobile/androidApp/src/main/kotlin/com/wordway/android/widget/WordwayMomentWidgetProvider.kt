@@ -10,6 +10,7 @@ import android.net.Uri
 import android.widget.RemoteViews
 import com.wordway.android.MainActivity
 import com.wordway.android.R
+import com.wordway.android.ui.formatSenseAndPhonetic
 import com.wordway.shared.core.moments.WidgetMomentSnapshot
 
 /**
@@ -102,11 +103,17 @@ class WordwayMomentWidgetProvider : AppWidgetProvider() {
                 if (cached != null) {
                     views.setTextViewText(R.id.widget_sender, "Từ ${cached.senderDisplayName}")
                     views.setTextViewText(R.id.widget_term, cached.term)
-                    views.setTextViewText(R.id.widget_sense, "${cached.sense} • ${cached.phonetic}")
+                    views.setTextViewText(
+                        R.id.widget_sense,
+                        formatSenseAndPhonetic(cached.sense, cached.phonetic),
+                    )
                 } else {
                     views.setTextViewText(R.id.widget_sender, "Wordway Moments")
                     views.setTextViewText(R.id.widget_term, "Chưa có Moment mới")
-                    views.setTextViewText(R.id.widget_sense, "Kết bạn trong Circle (tối đa 20 bạn) để nhận thẻ.")
+                    views.setTextViewText(
+                        R.id.widget_sense,
+                        "Kết bạn trong Vòng bạn bè (tối đa 20 bạn) để nhận thẻ.",
+                    )
                 }
 
                 val launchIntent =

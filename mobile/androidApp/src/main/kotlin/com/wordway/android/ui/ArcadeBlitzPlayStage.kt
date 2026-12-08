@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -32,13 +33,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wordway.shared.core.minigame.ArcadeBlitzState
+import com.wordway.shared.core.minigame.ArcadeBlitzStepResult
 import com.wordway.shared.core.minigame.MinigameQuestion
 import com.wordway.shared.core.minigame.MinigameRound
+import com.wordway.shared.core.minigame.MinigameRules
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-private const val ARCADE_DURATION_SECONDS = 60
-private const val ARCADE_MAX_HEARTS = 3
 
 /**
  * Pinned hero card at the top of the Play tab launching the 60-second Arcade Blitz minigame.
@@ -130,6 +132,7 @@ fun ArcadeBlitzPlayStage(
     initialRound: MinigameRound,
     initialBestScore: Int,
     onLoadNextBatch: () -> MinigameRound,
+    onStepArcadeBlitz: (ArcadeBlitzState, String, Boolean) -> ArcadeBlitzStepResult,
     onSpeakTerm: (String) -> Unit,
     onSubmitAnswer: (MinigameQuestion, Boolean) -> Unit,
     onRecordFinalScore: (Int) -> Unit,
@@ -139,49 +142,57 @@ fun ArcadeBlitzPlayStage(
     val scope = rememberCoroutineScope()
     var round by remember(initialRound) { mutableStateOf(initialRound) }
     var questionIndex by remember(initialRound) { mutableIntStateOf(0) }
-    var remainingSeconds by remember(initialRound) { mutableIntStateOf(ARCADE_DURATION_SECONDS) }
-    var hearts by remember(initialRound) { mutableIntStateOf(ARCADE_MAX_HEARTS) }
-    var score by remember(initialRound) { mutableIntStateOf(0) }
-    var streak by remember(initialRound) { mutableIntStateOf(0) }
-    var maxStreak by remember(initialRound) { mutableIntStateOf(0) }
-    var uniqueCorrectIds by remember(initialRound) { mutableStateOf<Set<String>>(emptySet()) }
+    var remainingSeconds by remember(initialRound) { mutableIntStateOf(ArcadeBlitzState.DEFAULT_DURATION_SECONDS) }
+    var blitzState by remember(initialRound) { mutableStateOf(ArcadeBlitzState()) }
     var isMuted by remember { mutableStateOf(false) }
     var selectedChoiceId by remember { mutableStateOf<String?>(null) }
     var isLocked by remember { mutableStateOf(false) }
     var hasRecordedFinal by remember(initialRound) { mutableStateOf(false) }
+    var advanceJob by remember { mutableStateOf<Job?>(null) }
 
-    val isFinished = remainingSeconds <= 0 || hearts <= 0
+    val isFinished = remainingSeconds <= 0 || blitzState.isGameOver
     val currentQuestion = round.questions.getOrNull(questionIndex)
-    val multiplier = (1 + (streak / 3)).coerceAtMost(4)
-    val liveBest = maxOf(initialBestScore, score)
+    val multiplier = blitzState.currentMultiplier
+    val liveBest = maxOf(initialBestScore, blitzState.score)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            advanceJob?.cancel()
+            advanceJob = null
+        }
+    }
 
     // 1-second live countdown while game is active (do not depend on `round` so batch reloads keep smooth cadence)
     LaunchedEffect(isFinished) {
-        while (!isFinished && remainingSeconds > 0 && hearts > 0) {
+        while (!isFinished && remainingSeconds > 0 && !blitzState.isGameOver) {
             delay(1000L)
-            if (remainingSeconds > 0 && hearts > 0) {
+            if (remainingSeconds > 0 && !blitzState.isGameOver) {
                 remainingSeconds -= 1
             }
         }
     }
 
-    // Persist best score once as soon as the round ends
+    // Cancel any pending auto-advance and persist best score once as soon as the round ends
     LaunchedEffect(isFinished) {
-        if (isFinished && !hasRecordedFinal) {
-            hasRecordedFinal = true
-            onRecordFinalScore(score)
+        if (isFinished) {
+            advanceJob?.cancel()
+            advanceJob = null
+            selectedChoiceId = null
+            isLocked = false
+            if (!hasRecordedFinal) {
+                hasRecordedFinal = true
+                onRecordFinalScore(blitzState.score)
+            }
         }
     }
 
     fun restartArcade() {
+        advanceJob?.cancel()
+        advanceJob = null
         round = onLoadNextBatch()
         questionIndex = 0
-        remainingSeconds = ARCADE_DURATION_SECONDS
-        hearts = ARCADE_MAX_HEARTS
-        score = 0
-        streak = 0
-        maxStreak = 0
-        uniqueCorrectIds = emptySet()
+        remainingSeconds = ArcadeBlitzState.DEFAULT_DURATION_SECONDS
+        blitzState = ArcadeBlitzState()
         selectedChoiceId = null
         isLocked = false
         hasRecordedFinal = false
@@ -197,35 +208,30 @@ fun ArcadeBlitzPlayStage(
         val isCorrect = choiceCardId == question.targetCardId
         onSubmitAnswer(question, isCorrect)
 
+        val stepResult = onStepArcadeBlitz(blitzState, question.targetCardId, isCorrect)
+        blitzState = stepResult.state
         if (isCorrect) {
-            val nextStreak = streak + 1
-            val mult = (1 + (streak / 3)).coerceAtMost(4)
-            score += 10 * mult
-            streak = nextStreak
-            if (nextStreak > maxStreak) maxStreak = nextStreak
-            uniqueCorrectIds = uniqueCorrectIds + question.targetCardId
             onCelebration()
             if (!isMuted) {
                 onSpeakTerm(question.targetTerm)
             }
-        } else {
-            streak = 0
-            hearts = (hearts - 1).coerceAtLeast(0)
         }
 
-        scope.launch {
-            delay(360L)
-            selectedChoiceId = null
-            isLocked = false
-            if (hearts > 0 && remainingSeconds > 0) {
-                if (questionIndex + 1 < round.questions.size) {
-                    questionIndex += 1
-                } else {
-                    round = onLoadNextBatch()
-                    questionIndex = 0
+        advanceJob?.cancel()
+        advanceJob =
+            scope.launch {
+                delay(360L)
+                selectedChoiceId = null
+                isLocked = false
+                if (!blitzState.isGameOver && remainingSeconds > 0) {
+                    if (questionIndex + 1 < round.questions.size) {
+                        questionIndex += 1
+                    } else {
+                        round = onLoadNextBatch()
+                        questionIndex = 0
+                    }
                 }
             }
-        }
     }
 
     Column(
@@ -249,11 +255,9 @@ fun ArcadeBlitzPlayStage(
                 contentDescription = "Thoát",
             )
 
-            // Live countdown pill formatted as m:ss (1:00 -> 0:59)
+            // Live countdown pill formatted as m:ss (1:00 -> 0:59) via KMP MinigameRules
             val urgent = remainingSeconds <= 10 && !isFinished
-            val minutes = remainingSeconds / 60
-            val secs = remainingSeconds % 60
-            val formattedClock = "$minutes:${secs.toString().padStart(2, '0')}"
+            val formattedClock = MinigameRules.formatCountdown(remainingSeconds)
             Box(
                 modifier =
                     Modifier
@@ -282,12 +286,13 @@ fun ArcadeBlitzPlayStage(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                repeat(ARCADE_MAX_HEARTS) { idx ->
-                    val alive = idx < hearts
+                repeat(ArcadeBlitzState.DEFAULT_HEARTS) { idx ->
+                    val alive = idx < blitzState.heartsRemaining
                     WordwayIcon(
                         glyph = WordwayIconGlyph.HEART,
                         tint = if (alive) WordwayColors.DangerInk else WordwayColors.BorderCrisp,
                         modifier = Modifier.size(22.dp),
+                        filled = alive,
                         strokeWidth = 2.4.dp,
                     )
                 }
@@ -314,13 +319,13 @@ fun ArcadeBlitzPlayStage(
         ) {
             ArcadeStatTile(
                 label = "Điểm",
-                value = "$score",
+                value = "${blitzState.score}",
                 accent = WordwayColors.ActionOrangePrimary,
                 modifier = Modifier.weight(1f),
             )
             ArcadeStatTile(
                 label = "Từ đúng",
-                value = "${uniqueCorrectIds.size}",
+                value = "${blitzState.uniqueCorrectCardIds.size}",
                 accent = WordwayColors.ActionGreenPrimary,
                 modifier = Modifier.weight(1f),
             )
@@ -340,7 +345,7 @@ fun ArcadeBlitzPlayStage(
 
         if (isFinished) {
             // 3A. End-of-Round Summary Card
-            val beatRecord = score > initialBestScore && score > 0
+            val beatRecord = blitzState.score > initialBestScore && blitzState.score > 0
             WordwayCard(
                 cornerRadius = 28.dp,
                 containerColor = WordwayColors.HeroPeachBg,
@@ -355,11 +360,11 @@ fun ArcadeBlitzPlayStage(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     WordwayMascotView(
-                        pose = if (score > 0) WordwayMascotPose.CELEBRATE else WordwayMascotPose.WAVE_BYE,
+                        pose = if (blitzState.score > 0) WordwayMascotPose.CELEBRATE else WordwayMascotPose.WAVE_BYE,
                         height = 136.dp,
                         animated = true,
                         showShadow = true,
-                        showSparkles = score > 0,
+                        showSparkles = blitzState.score > 0,
                     )
                     if (beatRecord) {
                         WordwayPillTag(
@@ -371,13 +376,15 @@ fun ArcadeBlitzPlayStage(
                         )
                     }
                     WordwayText(
-                        text = if (hearts == 0) "Hết 3 tim rồi!" else "Hết giờ 60 giây!",
+                        text = if (blitzState.heartsRemaining == 0) "Hết 3 tim rồi!" else "Hết giờ 60 giây!",
                         style = WordwayDesign.typography.headlineSmall,
                         textAlign = TextAlign.Center,
                     )
                     WordwayText(
                         text =
-                            "Bạn đạt $score điểm · ${uniqueCorrectIds.size} từ chính xác · Chuỗi dài nhất $maxStreak.",
+                            "Bạn đạt ${blitzState.score} điểm · " +
+                                "${blitzState.uniqueCorrectCardIds.size} từ chính xác · " +
+                                "Chuỗi dài nhất ${blitzState.maxStreak}.",
                         style = WordwayDesign.typography.bodyMedium,
                         color = WordwayColors.InkSecondary,
                         textAlign = TextAlign.Center,

@@ -1,8 +1,15 @@
 package com.wordway.android.platform
 
 import com.wordway.shared.core.moments.MomentVisibility
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import java.io.File
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -122,5 +129,114 @@ class AndroidPrivacyBlurProcessorTest {
         val unblurred = PrivacyBlurEngine.buildDemoFallbackPayload(cardId = "card-42", applyPrivacyBlur = false)
         assertNull(unblurred.validateFor(MomentVisibility.DIRECT))
         assertNotNull(unblurred.validateFor(MomentVisibility.PUBLIC))
+    }
+
+    @Test
+    fun `applyFailClosedBlur fails closed on ML Kit face detector error without mutating pixels`(): Unit =
+        runBlocking {
+            val width = 64
+            val height = 64
+            val original = IntArray(width * height) { idx -> 0xFF000000.toInt() or (idx and 0xFFFFFF) }
+            val working = original.copyOf()
+
+            val outcome =
+                PrivacyBlurEngine.applyFailClosedBlur(
+                    pixels = working,
+                    width = width,
+                    height = height,
+                    detectFaces = { throw IllegalStateException("ML Kit face model unavailable") },
+                )
+
+            val failed = assertIs<PixelBlurExecution.Failed>(outcome)
+            assertTrue(failed.messageVi.isNotBlank())
+            assertTrue(failed.cause is IllegalStateException)
+            assertTrue(working.contentEquals(original), "Failed blur must not leave half-mutated pixels")
+        }
+
+    @Test
+    fun `applyFailClosedBlur rethrows CancellationException instead of swallowing it`(): Unit =
+        runBlocking {
+            val pixels = IntArray(32 * 32) { 0xFFCCCCCC.toInt() }
+
+            assertFailsWith<CancellationException> {
+                PrivacyBlurEngine.applyFailClosedBlur(
+                    pixels = pixels,
+                    width = 32,
+                    height = 32,
+                    detectFaces = { throw CancellationException("User dismissed upload sheet") },
+                )
+            }
+        }
+
+    @Test
+    fun `applyFailClosedBlur expands face boxes, merges with plate boxes, and pixelates regions`(): Unit =
+        runBlocking {
+            val width = 64
+            val height = 64
+            val pixels =
+                IntArray(width * height) { idx ->
+                    val x = idx % width
+                    val y = idx / width
+                    if ((x + y) % 2 == 0) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+                }
+            val outsideCorner = pixels[0]
+
+            val outcome =
+                PrivacyBlurEngine.applyFailClosedBlur(
+                    pixels = pixels,
+                    width = width,
+                    height = height,
+                    detectFaces = { listOf(PixelRect(left = 20, top = 20, right = 40, bottom = 40)) },
+                )
+
+            val completed = assertIs<PixelBlurExecution.Completed>(outcome)
+            assertEquals(1, completed.facesDetected)
+            assertTrue(completed.totalRegionsBlurred >= 1)
+            assertEquals(outsideCorner, pixels[0])
+            assertNotEquals(0xFFFFFFFF.toInt(), pixels[25 * width + 25])
+            assertNotEquals(0xFF000000.toInt(), pixels[25 * width + 25])
+        }
+
+    @Test
+    fun `TempMediaCachePruner enforces TTL and maxFiles while preserving protected paths`() {
+        val dir = Files.createTempDirectory("wordway-blur-cache-prune").toFile()
+        try {
+            val nowMs = 10_000_000L
+            val ttlMs = 1_000_000L
+
+            val expiredFile = File(dir, "moment-blur-expired.webp").apply { writeBytes(byteArrayOf(1)) }
+            expiredFile.setLastModified(nowMs - ttlMs - 5_000L)
+
+            val oldKeptCandidate = File(dir, "moment-blur-old.webp").apply { writeBytes(byteArrayOf(2)) }
+            oldKeptCandidate.setLastModified(nowMs - 500_000L)
+
+            val newerFile = File(dir, "moment-blur-newer.webp").apply { writeBytes(byteArrayOf(3)) }
+            newerFile.setLastModified(nowMs - 200_000L)
+
+            val newestProtected = File(dir, "moment-blur-newest.webp").apply { writeBytes(byteArrayOf(4)) }
+            newestProtected.setLastModified(nowMs - 10_000L)
+
+            val unrelatedFile = File(dir, "keep-other-prefix.txt").apply { writeBytes(byteArrayOf(5)) }
+            unrelatedFile.setLastModified(nowMs - ttlMs - 99_000L)
+
+            val deleted =
+                TempMediaCachePruner.pruneDirectory(
+                    directory = dir,
+                    maxFiles = 2,
+                    maxAgeMs = ttlMs,
+                    nowMs = nowMs,
+                    prefixFilter = "moment-blur-",
+                    protectedPaths = setOf(newestProtected.canonicalPath),
+                )
+
+            assertEquals(2, deleted)
+            assertFalse(expiredFile.exists(), "Expired file past TTL must be pruned")
+            assertFalse(oldKeptCandidate.exists(), "Oldest excess file beyond maxFiles must be pruned")
+            assertTrue(newerFile.exists(), "Recent file within maxFiles cap must remain")
+            assertTrue(newestProtected.exists(), "Protected file must never be pruned")
+            assertTrue(unrelatedFile.exists(), "Non-matching prefix file must not be pruned")
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

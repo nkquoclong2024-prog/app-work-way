@@ -24,11 +24,12 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -211,11 +212,14 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
     private val stateLock = Any()
     private var closed: Boolean = false
     private var pendingClose: Boolean = false
+    private var scopeCancelled: Boolean = false
     private var initializing: Boolean = false
+    private var activeLeaseCount: Int = 0
+    private var pendingCloseTasks: Int = 0
     private var initWaiter: CompletableDeferred<Unit>? = null
     private var currentSlot: EngineSlot? = null
     private val activeConversations = mutableMapOf<String, LiteRtNativeConversation>()
-    private val cancelledAskIds = ConcurrentHashMap.newKeySet<String>()
+    private val cancelledAskIds = LinkedHashSet<String>()
     private val closeScope = CoroutineScope(SupervisorJob() + closeDispatcher)
 
     @Volatile
@@ -227,11 +231,68 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         CPU_VISION_ONLY,
     }
 
+    internal fun cancelledAskCount(): Int = synchronized(stateLock) { cancelledAskIds.size }
+
+    internal fun isCloseScopeActive(): Boolean = closeScope.isActive
+
+    private fun markAskCancelledLocked(askId: String) {
+        cancelledAskIds.remove(askId)
+        cancelledAskIds.add(askId)
+        while (cancelledAskIds.size > MAX_CANCELLED_ASK_IDS) {
+            val iterator = cancelledAskIds.iterator()
+            if (iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            } else {
+                break
+            }
+        }
+    }
+
+    private fun isAskCancelled(askId: String): Boolean = synchronized(stateLock) { askId in cancelledAskIds }
+
+    private fun consumeCancelledAsk(askId: String): Boolean = synchronized(stateLock) { cancelledAskIds.remove(askId) }
+
+    private fun claimCloseScopeForCancelLocked(): Boolean {
+        if (!scopeCancelled && closed && !initializing && activeLeaseCount == 0 && pendingCloseTasks == 0) {
+            scopeCancelled = true
+            return true
+        }
+        return false
+    }
+
+    private fun reserveCloseTaskLocked(): Boolean {
+        if (scopeCancelled) return false
+        pendingCloseTasks += 1
+        return true
+    }
+
+    private fun dispatchReservedCloseTask(block: () -> Unit) {
+        closeScope.launch {
+            try {
+                block()
+            } finally {
+                val cancelScopeNow =
+                    synchronized(stateLock) {
+                        pendingCloseTasks = (pendingCloseTasks - 1).coerceAtLeast(0)
+                        claimCloseScopeForCancelLocked()
+                    }
+                if (cancelScopeNow) {
+                    closeScope.cancel()
+                }
+            }
+        }
+    }
+
     override suspend fun prewarm(modelPath: String) {
         val prewarmId = "prewarm-${System.currentTimeMillis()}"
-        runCatching {
+        try {
             val slot = acquireEngineLease(modelFile = File(modelPath), askId = prewarmId)
             releaseEngineLease(slot)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            Unit
         }
     }
 
@@ -295,14 +356,20 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         }
 
     override fun cancel(askId: String) {
-        cancelledAskIds.add(askId)
-        val conversation =
-            synchronized(stateLock) {
-                activeConversations[askId]
+        var conversation: LiteRtNativeConversation? = null
+        var reservedTask = false
+        synchronized(stateLock) {
+            markAskCancelledLocked(askId)
+            val active = activeConversations[askId]
+            if (active != null && reserveCloseTaskLocked()) {
+                conversation = active
+                reservedTask = true
             }
-        if (conversation != null) {
-            closeScope.launch {
-                runCatching { conversation.cancelProcess() }
+        }
+        val target = conversation
+        if (target != null && reservedTask) {
+            dispatchReservedCloseTask {
+                runCatching { target.cancelProcess() }
             }
         }
     }
@@ -310,6 +377,8 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
     override fun close() {
         val conversationsToCancel: List<LiteRtNativeConversation>
         val engineToCloseImmediately: LiteRtNativeEngine?
+        val reservedTask: Boolean
+        val cancelScopeNow: Boolean
         synchronized(stateLock) {
             closed = true
             pendingClose = true
@@ -322,10 +391,13 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
             } else {
                 engineToCloseImmediately = null
             }
+            val hasWork = conversationsToCancel.isNotEmpty() || engineToCloseImmediately != null
+            reservedTask = hasWork && reserveCloseTaskLocked()
+            cancelScopeNow = if (!reservedTask) claimCloseScopeForCancelLocked() else false
         }
 
-        if (conversationsToCancel.isNotEmpty() || engineToCloseImmediately != null) {
-            closeScope.launch {
+        if (reservedTask) {
+            dispatchReservedCloseTask {
                 conversationsToCancel.forEach { conversation ->
                     runCatching { conversation.cancelProcess() }
                 }
@@ -333,6 +405,8 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                     runCatching { engineToCloseImmediately.close() }
                 }
             }
+        } else if (cancelScopeNow) {
+            closeScope.cancel()
         }
     }
 
@@ -341,8 +415,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         askId: String,
         block: suspend (LiteRtNativeConversation) -> T,
     ): T {
-        if (askId in cancelledAskIds) {
-            cancelledAskIds.remove(askId)
+        if (consumeCancelledAsk(askId)) {
             throw CancellationException("LiteRT Ask $askId cancelled before inference")
         }
 
@@ -350,7 +423,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         var conversation: LiteRtNativeConversation? = null
         var shouldEvictOnError = false
         try {
-            if (askId in cancelledAskIds) {
+            if (isAskCancelled(askId)) {
                 throw CancellationException("LiteRT Ask $askId cancelled before conversation")
             }
 
@@ -383,7 +456,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (err: Throwable) {
-            shouldEvictOnError = askId !in cancelledAskIds && !closed
+            shouldEvictOnError = synchronized(stateLock) { askId !in cancelledAskIds && !closed }
             throw err
         } finally {
             if (conversation != null) {
@@ -394,7 +467,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 }
                 runCatching { conversation.close() }
             }
-            cancelledAskIds.remove(askId)
+            consumeCancelledAsk(askId)
             if (shouldEvictOnError) {
                 evictEngineSlot(slot)
             }
@@ -405,6 +478,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
     private fun evictEngineSlot(failedSlot: EngineSlot) {
         val conversationsToCancel: List<LiteRtNativeConversation>
         val engineToCloseImmediately: LiteRtNativeEngine?
+        val reservedTask: Boolean
         synchronized(stateLock) {
             failedSlot.pendingClose = true
             if (currentSlot === failedSlot) {
@@ -414,10 +488,12 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 conversationsToCancel = emptyList()
             }
             engineToCloseImmediately = if (failedSlot.inFlightCount == 0) failedSlot.engine else null
+            val hasWork = conversationsToCancel.isNotEmpty() || engineToCloseImmediately != null
+            reservedTask = hasWork && reserveCloseTaskLocked()
         }
 
-        if (conversationsToCancel.isNotEmpty() || engineToCloseImmediately != null) {
-            closeScope.launch {
+        if (reservedTask) {
+            dispatchReservedCloseTask {
                 conversationsToCancel.forEach { conversation ->
                     runCatching { conversation.cancelProcess() }
                 }
@@ -441,6 +517,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         while (true) {
             var waiterToAwait: CompletableDeferred<Unit>? = null
             var retiredEngineToClose: LiteRtNativeEngine? = null
+            var retiredTaskReserved = false
             var shouldInitializeHere = false
 
             synchronized(stateLock) {
@@ -457,6 +534,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                     existing.engine.isInitialized()
                 ) {
                     existing.inFlightCount += 1
+                    activeLeaseCount += 1
                     return existing
                 }
                 if (initializing) {
@@ -465,8 +543,9 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                     if (existing != null) {
                         currentSlot = null
                         existing.pendingClose = true
-                        if (existing.inFlightCount == 0) {
+                        if (existing.inFlightCount == 0 && reserveCloseTaskLocked()) {
                             retiredEngineToClose = existing.engine
+                            retiredTaskReserved = true
                         }
                     }
                     initializing = true
@@ -475,9 +554,9 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 }
             }
 
-            if (retiredEngineToClose != null) {
+            if (retiredEngineToClose != null && retiredTaskReserved) {
                 val engine = retiredEngineToClose
-                closeScope.launch {
+                dispatchReservedCloseTask {
                     runCatching { engine.close() }
                 }
             }
@@ -494,17 +573,24 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                         initializeEngine(modelPath = modelFile.absolutePath, cacheDir = cacheDir)
                     } catch (err: Throwable) {
                         val waiterToComplete: CompletableDeferred<Unit>?
+                        val cancelScopeNow: Boolean
                         synchronized(stateLock) {
                             initializing = false
                             waiterToComplete = initWaiter
                             initWaiter = null
+                            cancelScopeNow = claimCloseScopeForCancelLocked()
                         }
                         waiterToComplete?.complete(Unit)
+                        if (cancelScopeNow) {
+                            closeScope.cancel()
+                        }
                         throw err
                     }
 
                 var abortClosed = false
                 var abortCancelled = false
+                var reservedAbortClose = false
+                var cancelScopeNow = false
                 val waiterToComplete: CompletableDeferred<Unit>?
                 val newSlot: EngineSlot?
                 synchronized(stateLock) {
@@ -515,13 +601,22 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                         closed || pendingClose -> {
                             abortClosed = true
                             newSlot = null
+                            reservedAbortClose = reserveCloseTaskLocked()
+                            if (!reservedAbortClose) {
+                                cancelScopeNow = claimCloseScopeForCancelLocked()
+                            }
                         }
                         askId in cancelledAskIds -> {
                             abortCancelled = true
                             newSlot = null
+                            reservedAbortClose = reserveCloseTaskLocked()
+                            if (!reservedAbortClose) {
+                                cancelScopeNow = claimCloseScopeForCancelLocked()
+                            }
                         }
                         else -> {
                             val created = EngineSlot(key = key, engine = initializedEngine, inFlightCount = 1)
+                            activeLeaseCount += 1
                             currentSlot = created
                             newSlot = created
                         }
@@ -530,8 +625,15 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 waiterToComplete?.complete(Unit)
 
                 if (abortClosed || abortCancelled) {
-                    closeScope.launch {
+                    if (reservedAbortClose) {
+                        dispatchReservedCloseTask {
+                            runCatching { initializedEngine.close() }
+                        }
+                    } else {
                         runCatching { initializedEngine.close() }
+                        if (cancelScopeNow) {
+                            closeScope.cancel()
+                        }
                     }
                     if (abortCancelled) {
                         throw CancellationException("LiteRT Ask $askId cancelled during engine initialization")
@@ -544,18 +646,31 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
     }
 
     private fun releaseEngineLease(slot: EngineSlot) {
-        val engineToClose: LiteRtNativeEngine? =
-            synchronized(stateLock) {
-                slot.inFlightCount = (slot.inFlightCount - 1).coerceAtLeast(0)
+        val engineToClose: LiteRtNativeEngine?
+        val reservedTask: Boolean
+        val cancelScopeNow: Boolean
+        synchronized(stateLock) {
+            slot.inFlightCount = (slot.inFlightCount - 1).coerceAtLeast(0)
+            activeLeaseCount = (activeLeaseCount - 1).coerceAtLeast(0)
+            engineToClose =
                 if (slot.pendingClose && slot.inFlightCount == 0) {
                     slot.engine
                 } else {
                     null
                 }
-            }
-        if (engineToClose != null) {
-            closeScope.launch {
+            reservedTask = engineToClose != null && reserveCloseTaskLocked()
+            cancelScopeNow = if (!reservedTask) claimCloseScopeForCancelLocked() else false
+        }
+        if (engineToClose != null && reservedTask) {
+            dispatchReservedCloseTask {
                 runCatching { engineToClose.close() }
+            }
+        } else {
+            if (engineToClose != null) {
+                runCatching { engineToClose.close() }
+            }
+            if (cancelScopeNow) {
+                closeScope.cancel()
             }
         }
     }
@@ -680,9 +795,15 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
             val finished = AtomicBoolean(false)
 
             cont.invokeOnCancellation {
-                cancelledAskIds.add(askId)
-                closeScope.launch {
-                    runCatching { conversation.cancelProcess() }
+                val reservedTask =
+                    synchronized(stateLock) {
+                        markAskCancelledLocked(askId)
+                        reserveCloseTaskLocked()
+                    }
+                if (reservedTask) {
+                    dispatchReservedCloseTask {
+                        runCatching { conversation.cancelProcess() }
+                    }
                 }
             }
 
@@ -695,7 +816,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                         synchronized(buffer) {
                             buffer.append(chunk)
                         }
-                        if (!finished.get() && askId !in cancelledAskIds) {
+                        if (!finished.get() && !isAskCancelled(askId)) {
                             runCatching { onChunk(chunk) }
                         }
                     },
@@ -730,6 +851,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         const val DEFAULT_TOP_P = 0.95
         const val DEFAULT_TEMPERATURE = 0.3
         const val DEFAULT_MAX_NUM_TOKENS = 1280
+        internal const val MAX_CANCELLED_ASK_IDS = 128
 
         private fun readProcessRssMb(): Int {
             val procRssKb =

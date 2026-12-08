@@ -5,12 +5,61 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.speech.TextToSpeechPort
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
+
+/**
+ * Thread-safe continuation tracker bridging [UtteranceProgressListener] callbacks (`onDone`,
+ * `onError`, and `onStop` for `QUEUE_FLUSH` interruptions) back to suspending callers cleanly.
+ */
+internal class TtsUtteranceContinuationRegistry {
+    private val pending = ConcurrentHashMap<String, CancellableContinuation<Unit>>()
+
+    fun register(
+        utteranceId: String,
+        continuation: CancellableContinuation<Unit>,
+    ) {
+        pending[utteranceId] = continuation
+    }
+
+    fun remove(utteranceId: String) {
+        pending.remove(utteranceId)
+    }
+
+    fun onDone(utteranceId: String?) {
+        complete(utteranceId)
+    }
+
+    fun onError(utteranceId: String?) {
+        complete(utteranceId)
+    }
+
+    fun onStop(
+        utteranceId: String?,
+        @Suppress("UNUSED_PARAMETER") interrupted: Boolean,
+    ) {
+        complete(utteranceId)
+    }
+
+    fun clearAndCompleteAll() {
+        val keys = pending.keys.toList()
+        keys.forEach { key -> complete(key) }
+    }
+
+    fun pendingCount(): Int = pending.size
+
+    private fun complete(utteranceId: String?) {
+        val id = utteranceId ?: return
+        val cont = pending.remove(id) ?: return
+        if (cont.isActive) {
+            cont.resume(Unit)
+        }
+    }
+}
 
 /**
  * Native Android TextToSpeech adapter satisfying KMP TextToSpeechPort (F-16..F-20, EC-09).
@@ -18,7 +67,7 @@ import kotlin.coroutines.resume
 class AndroidTextToSpeechAdapter(
     context: Context,
 ) : TextToSpeechPort {
-    private val pending = ConcurrentHashMap<String, Continuation<Unit>>()
+    private val registry = TtsUtteranceContinuationRegistry()
 
     @Volatile
     private var ready: Boolean = false
@@ -32,20 +81,28 @@ class AndroidTextToSpeechAdapter(
                     override fun onStart(utteranceId: String?) = Unit
 
                     override fun onDone(utteranceId: String?) {
-                        utteranceId?.let { id -> pending.remove(id)?.resume(Unit) }
+                        registry.onDone(utteranceId)
                     }
 
+                    override fun onStop(
+                        utteranceId: String?,
+                        interrupted: Boolean,
+                    ) {
+                        registry.onStop(utteranceId, interrupted)
+                    }
+
+                    // Required abstract method on Android UtteranceProgressListener despite API 21 deprecation.
                     @Deprecated("Deprecated in Android SDK", ReplaceWith("onError(utteranceId, errorCode)"))
                     @Suppress("OVERRIDE_DEPRECATION")
                     override fun onError(utteranceId: String?) {
-                        utteranceId?.let { id -> pending.remove(id)?.resume(Unit) }
+                        registry.onError(utteranceId)
                     }
 
                     override fun onError(
                         utteranceId: String?,
                         errorCode: Int,
                     ) {
-                        utteranceId?.let { id -> pending.remove(id)?.resume(Unit) }
+                        registry.onError(utteranceId)
                     }
                 },
             )
@@ -76,22 +133,21 @@ class AndroidTextToSpeechAdapter(
 
         val utteranceId = UUID.randomUUID().toString()
         suspendCancellableCoroutine { cont ->
-            pending[utteranceId] = cont
+            registry.register(utteranceId, cont)
             cont.invokeOnCancellation {
-                pending.remove(utteranceId)
+                registry.remove(utteranceId)
                 engine.stop()
             }
             val queued = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
             if (queued != TextToSpeech.SUCCESS) {
-                pending.remove(utteranceId)?.resume(Unit)
+                registry.onError(utteranceId)
             }
         }
     }
 
     override fun stop() {
         engine.stop()
-        val remaining = pending.keys.toList()
-        remaining.forEach { key -> pending.remove(key)?.resume(Unit) }
+        registry.clearAndCompleteAll()
     }
 
     fun shutdown() {

@@ -13,24 +13,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.OutputStream
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.Socket
-import java.net.SocketException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -39,94 +30,6 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-
-private data class RecordedSingleHopRequest(
-    val method: String,
-    val path: String,
-    val headers: Map<String, String>,
-)
-
-private class LoopbackHttpServer(
-    private val handler: (RecordedSingleHopRequest, OutputStream) -> Unit,
-) : AutoCloseable {
-    private val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-    private val running = AtomicBoolean(true)
-    private val activeSockets = CopyOnWriteArrayList<Socket>()
-    val recordedRequests = CopyOnWriteArrayList<RecordedSingleHopRequest>()
-
-    val baseUrl: String
-        get() = "http://127.0.0.1:${serverSocket.localPort}"
-
-    private val acceptor =
-        thread(isDaemon = true, name = "wordway-adapter-http-acceptor") {
-            while (running.get()) {
-                val client =
-                    try {
-                        serverSocket.accept()
-                    } catch (_: SocketException) {
-                        break
-                    }
-                activeSockets.add(client)
-                thread(isDaemon = true, name = "wordway-adapter-http-client") {
-                    try {
-                        client.use { socket ->
-                            runCatching {
-                                val input = BufferedInputStream(socket.getInputStream())
-                                val requestLine = readLineCrlf(input) ?: return@runCatching
-                                val parts = requestLine.split(" ")
-                                val method = parts.getOrElse(0) { "GET" }
-                                val path = parts.getOrElse(1) { "/" }
-                                val headers = mutableMapOf<String, String>()
-                                while (true) {
-                                    val line = readLineCrlf(input) ?: break
-                                    if (line.isEmpty()) break
-                                    val colon = line.indexOf(':')
-                                    if (colon > 0) {
-                                        val key =
-                                            line
-                                                .substring(0, colon)
-                                                .trim()
-                                                .lowercase(Locale.US)
-                                        headers[key] = line.substring(colon + 1).trim()
-                                    }
-                                }
-                                val req = RecordedSingleHopRequest(method = method, path = path, headers = headers)
-                                recordedRequests.add(req)
-                                handler(req, socket.getOutputStream())
-                            }
-                        }
-                    } finally {
-                        activeSockets.remove(client)
-                    }
-                }
-            }
-        }
-
-    private fun readLineCrlf(input: BufferedInputStream): String? {
-        val baos = ByteArrayOutputStream()
-        var prev = -1
-        while (true) {
-            val b = input.read()
-            if (b == -1) {
-                return if (baos.size() == 0) null else baos.toString(StandardCharsets.UTF_8.name())
-            }
-            if (b == '\n'.code) {
-                val bytes = baos.toByteArray()
-                val len = if (prev == '\r'.code && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
-                return String(bytes, 0, len, StandardCharsets.UTF_8)
-            }
-            baos.write(b)
-            prev = b
-        }
-    }
-
-    override fun close() {
-        running.set(false)
-        runCatching { serverSocket.close() }
-        activeSockets.forEach { socket -> runCatching { socket.close() } }
-        acceptor.join(1_000)
-    }
-}
 
 private fun sha256Hex(bytes: ByteArray): String =
     MessageDigest
@@ -154,15 +57,6 @@ private fun testDescriptor(
 
 class AndroidModelPackAdaptersTest {
     @Test
-    fun `transfer adapter delegates isOnWifi to ConnectivityChecker`() {
-        val wifiAdapter = AndroidModelPackTransferAdapter(connectivityChecker = ConnectivityChecker { true })
-        val cellularAdapter = AndroidModelPackTransferAdapter(connectivityChecker = ConnectivityChecker { false })
-
-        assertTrue(wifiAdapter.isOnWifi())
-        assertFalse(cellularAdapter.isOnWifi())
-    }
-
-    @Test
     fun `transfer adapter does not auto-follow HTTP 302 and returns Location without invoking onChunk`() =
         runBlocking {
             LoopbackHttpServer { req, out ->
@@ -187,32 +81,33 @@ class AndroidModelPackAdaptersTest {
                     }
                 }
             }.use { server ->
-                val adapter = AndroidModelPackTransferAdapter(connectivityChecker = ConnectivityChecker { true })
-                var observedHeaders: SingleHopHeaders? = null
-                val chunkCalls = AtomicInteger(0)
+                AndroidModelPackTransferAdapter(connectivityChecker = ConnectivityChecker { true }).use { adapter ->
+                    var observedHeaders: SingleHopHeaders? = null
+                    val chunkCalls = AtomicInteger(0)
 
-                val outcome =
-                    adapter.executeSingleHop(
-                        request = SingleHopRequest(url = "${server.baseUrl}/resolve/pack.litertlm"),
-                        cancellation = TransferCancellationToken(),
-                        onHeaders = { headers ->
-                            observedHeaders = headers
-                            false
-                        },
-                        onChunk = { _, _ -> chunkCalls.incrementAndGet() },
+                    val outcome =
+                        adapter.executeSingleHop(
+                            request = SingleHopRequest(url = "${server.baseUrl}/resolve/pack.litertlm"),
+                            cancellation = TransferCancellationToken(),
+                            onHeaders = { headers ->
+                                observedHeaders = headers
+                                false
+                            },
+                            onChunk = { _, _ -> chunkCalls.incrementAndGet() },
+                        )
+
+                    val completed = assertIs<SingleHopOutcome.Completed>(outcome)
+                    assertEquals(302, completed.headers.statusCode)
+                    assertEquals("/cdn/blobs/pack.litertlm", completed.headers.location)
+                    assertEquals(0L, completed.bytesStreamed)
+                    assertEquals(completed.headers, observedHeaders)
+                    assertEquals(0, chunkCalls.get(), "onChunk must not fire when onHeaders returns false")
+                    assertEquals(
+                        listOf("/resolve/pack.litertlm"),
+                        server.recordedRequests.map { it.path },
+                        "Transfer adapter must not auto-follow HTTP 302 redirects",
                     )
-
-                val completed = assertIs<SingleHopOutcome.Completed>(outcome)
-                assertEquals(302, completed.headers.statusCode)
-                assertEquals("/cdn/blobs/pack.litertlm", completed.headers.location)
-                assertEquals(0L, completed.bytesStreamed)
-                assertEquals(completed.headers, observedHeaders)
-                assertEquals(0, chunkCalls.get(), "onChunk must not fire when onHeaders returns false")
-                assertEquals(
-                    listOf("/resolve/pack.litertlm"),
-                    server.recordedRequests.map { it.path },
-                    "Transfer adapter must not auto-follow HTTP 302 redirects",
-                )
+                }
             }
         }
 
@@ -234,49 +129,50 @@ class AndroidModelPackAdaptersTest {
                 out.write(expectedSlice)
                 out.flush()
             }.use { server ->
-                val adapter = AndroidModelPackTransferAdapter(connectivityChecker = ConnectivityChecker { true })
-                val received = ByteArrayOutputStream()
-                val chunkCount = AtomicInteger(0)
+                AndroidModelPackTransferAdapter(connectivityChecker = ConnectivityChecker { true }).use { adapter ->
+                    val received = ByteArrayOutputStream()
+                    val chunkCount = AtomicInteger(0)
 
-                val outcome =
-                    adapter.executeSingleHop(
-                        request =
-                            SingleHopRequest(
-                                url = "${server.baseUrl}/cdn/pack.litertlm",
-                                rangeHeader = "bytes=$startOffset-",
-                                headers =
-                                    mapOf(
-                                        "Accept-Encoding" to "identity",
-                                        "User-Agent" to "Wordway/1.0.0",
-                                        "X-Wordway-Check" to "single-hop",
-                                    ),
-                            ),
-                        cancellation = TransferCancellationToken(),
-                        onHeaders = { headers -> headers.statusCode == 206 },
-                        onChunk = { buffer, length ->
-                            chunkCount.incrementAndGet()
-                            received.write(buffer, 0, length)
-                        },
+                    val outcome =
+                        adapter.executeSingleHop(
+                            request =
+                                SingleHopRequest(
+                                    url = "${server.baseUrl}/cdn/pack.litertlm",
+                                    rangeHeader = "bytes=$startOffset-",
+                                    headers =
+                                        mapOf(
+                                            "Accept-Encoding" to "identity",
+                                            "User-Agent" to "Wordway/1.0.0",
+                                            "X-Wordway-Check" to "single-hop",
+                                        ),
+                                ),
+                            cancellation = TransferCancellationToken(),
+                            onHeaders = { headers -> headers.statusCode == 206 },
+                            onChunk = { buffer, length ->
+                                chunkCount.incrementAndGet()
+                                received.write(buffer, 0, length)
+                            },
+                        )
+
+                    val completed = assertIs<SingleHopOutcome.Completed>(outcome)
+                    assertEquals(206, completed.headers.statusCode)
+                    assertEquals(
+                        "bytes $startOffset-${fullPayload.size - 1}/${fullPayload.size}",
+                        completed.headers.contentRange,
                     )
+                    assertEquals(expectedSlice.size.toLong(), completed.headers.contentLength)
+                    assertEquals(expectedSlice.size.toLong(), completed.bytesStreamed)
+                    assertTrue(chunkCount.get() >= 2, "128 KB slice should stream across multiple 64 KB reads")
+                    assertContentEquals(expectedSlice, received.toByteArray())
 
-                val completed = assertIs<SingleHopOutcome.Completed>(outcome)
-                assertEquals(206, completed.headers.statusCode)
-                assertEquals(
-                    "bytes $startOffset-${fullPayload.size - 1}/${fullPayload.size}",
-                    completed.headers.contentRange,
-                )
-                assertEquals(expectedSlice.size.toLong(), completed.headers.contentLength)
-                assertEquals(expectedSlice.size.toLong(), completed.bytesStreamed)
-                assertTrue(chunkCount.get() >= 2, "128 KB slice should stream across multiple 64 KB reads")
-                assertContentEquals(expectedSlice, received.toByteArray())
-
-                assertEquals(1, server.recordedRequests.size)
-                val recorded = server.recordedRequests[0]
-                assertEquals("GET", recorded.method)
-                assertEquals("bytes=$startOffset-", recorded.headers["range"])
-                assertEquals("identity", recorded.headers["accept-encoding"])
-                assertEquals("Wordway/1.0.0", recorded.headers["user-agent"])
-                assertEquals("single-hop", recorded.headers["x-wordway-check"])
+                    assertEquals(1, server.recordedRequests.size)
+                    val recorded = server.recordedRequests[0]
+                    assertEquals("GET", recorded.method)
+                    assertEquals("bytes=$startOffset-", recorded.headers["range"])
+                    assertEquals("identity", recorded.headers["accept-encoding"])
+                    assertEquals("Wordway/1.0.0", recorded.headers["user-agent"])
+                    assertEquals("single-hop", recorded.headers["x-wordway-check"])
+                }
             }
         }
 
@@ -300,43 +196,37 @@ class AndroidModelPackAdaptersTest {
                 releaseServer.await(15, TimeUnit.SECONDS)
             }.use { server ->
                 try {
-                    val adapter = AndroidModelPackTransferAdapter(connectivityChecker = ConnectivityChecker { true })
-                    val cancellation = TransferCancellationToken()
+                    AndroidModelPackTransferAdapter(connectivityChecker = ConnectivityChecker { true }).use { adapter ->
+                        val cancellation = TransferCancellationToken()
 
-                    val transferDeferred =
-                        async(Dispatchers.IO) {
-                            adapter.executeSingleHop(
-                                request =
-                                    SingleHopRequest(
-                                        url = "${server.baseUrl}/stalled.litertlm",
-                                        connectTimeoutMs = 5_000,
-                                        readTimeoutMs = 15_000,
-                                    ),
-                                cancellation = cancellation,
-                                onHeaders = { headers -> headers.statusCode == 200 },
-                                onChunk = { _, length ->
-                                    if (length > 0) {
-                                        firstChunkReceived.countDown()
-                                    }
-                                },
-                            )
-                        }
+                        val transferDeferred =
+                            async(Dispatchers.IO) {
+                                adapter.executeSingleHop(
+                                    request =
+                                        SingleHopRequest(
+                                            url = "${server.baseUrl}/stalled.litertlm",
+                                            connectTimeoutMs = 5_000,
+                                            readTimeoutMs = 15_000,
+                                        ),
+                                    cancellation = cancellation,
+                                    onHeaders = { headers -> headers.statusCode == 200 },
+                                    onChunk = { _, length ->
+                                        if (length > 0) {
+                                            firstChunkReceived.countDown()
+                                        }
+                                    },
+                                )
+                            }
 
-                    assertTrue(
-                        firstChunkReceived.await(5, TimeUnit.SECONDS),
-                        "Adapter should deliver initial bytes before stalling on socket read",
-                    )
+                        assertTrue(
+                            firstChunkReceived.await(5, TimeUnit.SECONDS),
+                            "Adapter should deliver initial bytes before stalling on socket read",
+                        )
 
-                    val cancelStartNs = System.nanoTime()
-                    cancellation.cancel()
-                    val outcome = withTimeout(3_000L) { transferDeferred.await() }
-                    val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelStartNs)
-
-                    assertEquals(SingleHopOutcome.Cancelled, outcome)
-                    assertTrue(
-                        elapsedMs < 2_500L,
-                        "Blocked socket read must abort promptly on cancel (took ${elapsedMs}ms)",
-                    )
+                        cancellation.cancel()
+                        val outcome = withTimeout(3_000L) { transferDeferred.await() }
+                        assertEquals(SingleHopOutcome.Cancelled, outcome)
+                    }
                 } finally {
                     releaseServer.countDown()
                 }

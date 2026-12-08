@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -75,20 +76,13 @@ fun HomeScreen(
             core.cards.collection(CollectionFilter()).take(6)
         }
 
-    val retentionPercent =
-        remember(snapshot.savedCardsTotal, snapshot.masteredCardsCount) {
-            if (snapshot.savedCardsTotal <= 0) {
-                0
-            } else {
-                ((snapshot.masteredCardsCount * 100f) / snapshot.savedCardsTotal.toFloat()).toInt().coerceIn(0, 100)
-            }
+    val windowMetric =
+        remember(snapshot, window) {
+            snapshot.retentionForWindow(window.days)
+                ?: core.cards.progressRetentionForWindow(window.days)
         }
-
-    val windowCells =
-        remember(snapshot.heatmapLast30Days, window) {
-            snapshot.heatmapLast30Days.takeLast(window.days)
-        }
-    val activeDaysInWindow = windowCells.count { it.isLearningDay }
+    val retentionPercent = windowMetric.retentionPercent
+    val activeDaysInWindow = windowMetric.activeLearningDays
     val weeklyBarCells = snapshot.heatmapLast30Days.takeLast(7)
     var chartVisible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { chartVisible = true }
@@ -320,7 +314,10 @@ fun HomeScreen(
                                 ) {
                                     WordwayText(
                                         text = "$animatedRetention%",
-                                        style = WordwayDesign.typography.headlineLarge,
+                                        style =
+                                            WordwayDesign.typography.headlineLarge.copy(
+                                                fontFeatureSettings = "tnum",
+                                            ),
                                         color = WordwayColors.InkPrimary,
                                     )
                                     WordwayProgressBar(
@@ -330,7 +327,7 @@ fun HomeScreen(
                                     )
                                     WordwayText(
                                         text = "$activeDaysInWindow/${window.days} ngày",
-                                        style = WordwayDesign.typography.labelNav,
+                                        style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
                                         color = WordwayColors.InkSecondary,
                                     )
                                 }
@@ -349,6 +346,7 @@ fun HomeScreen(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(WordwayColors.SurfaceWarmActive)
                                     .border(1.5.dp, WordwayColors.BorderTonal, RoundedCornerShape(14.dp))
@@ -540,7 +538,7 @@ fun HomeScreen(
                                 Spacer(Modifier.width(8.dp))
                                 WordwayText(
                                     text = "${m.currentValue}/${m.targetValue}",
-                                    style = WordwayDesign.typography.labelChip,
+                                    style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                                     fontWeight = FontWeight.Bold,
                                     color = statusColor,
                                 )

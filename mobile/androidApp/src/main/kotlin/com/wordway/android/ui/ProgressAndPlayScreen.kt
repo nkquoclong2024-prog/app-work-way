@@ -53,14 +53,17 @@ import com.wordway.shared.core.PronunciationEvaluationOutcome
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.minigame.LetterScrambleEvaluation
 import com.wordway.shared.core.minigame.MinigameKind
 import com.wordway.shared.core.minigame.MinigameQuestion
 import com.wordway.shared.core.minigame.MinigameRound
+import com.wordway.shared.core.minigame.MinigameRules
 import com.wordway.shared.core.speech.PronunciationCapability
 import com.wordway.shared.core.speech.PronunciationFeedback
 import com.wordway.shared.core.speech.TtsOrchestrator
 import com.wordway.shared.core.speech.WordCheckEvaluator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -160,6 +163,7 @@ fun ProgressAndPlayScreen(
                             initialRound = currentRound,
                             initialBestScore = learnerState.activeTrack?.arcadeBestScore ?: 0,
                             onLoadNextBatch = { core.cards.startArcadeBlitzRound(maxQuestions = 16) },
+                            onStepArcadeBlitz = core.cards::stepArcadeBlitz,
                             onSpeakTerm = { term ->
                                 val lang =
                                     learnerState.activeTrack?.targetLanguage?.isoCode?.let {
@@ -242,6 +246,8 @@ fun ProgressAndPlayScreen(
                                 }
                             },
                             onToggleHint = { showHint = !showHint },
+                            onLetterScrambleHint = core.cards::letterScramblePrefixHint,
+                            onEvaluateLetterScramble = core.cards::evaluateLetterScramble,
                             onSpeakTerm = { term, slow ->
                                 val lang =
                                     learnerState.activeTrack?.targetLanguage?.isoCode?.let {
@@ -459,6 +465,12 @@ private fun MinigameArenaStage(
     speechRecognizer: AndroidSpeechRecognizerAdapter,
     onEvaluatePronunciation: suspend (MinigameQuestion, String) -> SayWordEvalOutcome,
     onToggleHint: () -> Unit,
+    onLetterScrambleHint: (tiles: List<String>, targetTerm: String, selectedIndices: List<Int>) -> List<Int>,
+    onEvaluateLetterScramble: (
+        tiles: List<String>,
+        targetTerm: String,
+        selectedIndices: List<Int>,
+    ) -> LetterScrambleEvaluation,
     onSpeakTerm: (String, Boolean) -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
     onSkip: () -> Unit,
@@ -594,6 +606,8 @@ private fun MinigameArenaStage(
                 MinigameKind.LETTER_SCRAMBLE ->
                     LetterScrambleArena(
                         question = question,
+                        onPrefixHint = onLetterScrambleHint,
+                        onEvaluateScramble = onEvaluateLetterScramble,
                         onSpeak = { onSpeakTerm(question.targetTerm, false) },
                         onAnswer = onAnswer,
                         onSkip = onSkip,
@@ -859,11 +873,14 @@ private fun SayTheWordArena(
     var micLevel by remember(question.targetCardId) { mutableFloatStateOf(0f) }
     var feedbackNotice by remember(question.targetCardId) { mutableStateOf<String?>(null) }
     var feedbackIsError by remember(question.targetCardId) { mutableStateOf(false) }
+    var recordingTimerJob by remember(question.targetCardId) { mutableStateOf<Job?>(null) }
     val isListeningAny = isRecordingAudio || speechState.isListening
     val liveLevel = if (speechState.isListening) speechState.normalizedRmsLevel else micLevel
 
     DisposableEffect(audioRecorder, speechRecognizer, question.targetCardId) {
         onDispose {
+            recordingTimerJob?.cancel()
+            recordingTimerJob = null
             audioRecorder.cancelAndRelease()
             speechRecognizer.cancel()
         }
@@ -906,6 +923,8 @@ private fun SayTheWordArena(
             return
         }
         if (isRecordingAudio) {
+            recordingTimerJob?.cancel()
+            recordingTimerJob = null
             isRecordingAudio = false
             scope.launch {
                 val rec = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
@@ -941,32 +960,34 @@ private fun SayTheWordArena(
             isRecordingAudio = true
             feedbackIsError = false
             feedbackNotice = "Đang ghi âm giọng đọc... chạm lại để chấm ngay."
-            scope.launch {
-                delay(2400L)
-                if (isRecordingAudio) {
-                    isRecordingAudio = false
-                    val rec = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
-                    micLevel = 0f
-                    val uri = rec.audioUri
-                    if (uri.isNullOrBlank()) {
-                        feedbackIsError = true
-                        feedbackNotice = "Chưa thu được âm thanh từ micro. Hãy thử đọc lại."
-                        return@launch
-                    }
-                    when (val outcome = onEvaluatePronunciation(question, uri)) {
-                        is SayWordEvalOutcome.Passed -> {
-                            feedbackIsError = false
-                            feedbackNotice = outcome.messageVi
-                            onAnswer(question, true)
-                        }
-                        is SayWordEvalOutcome.Retry -> {
+            recordingTimerJob?.cancel()
+            recordingTimerJob =
+                scope.launch {
+                    delay(2400L)
+                    if (isRecordingAudio) {
+                        isRecordingAudio = false
+                        val rec = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
+                        micLevel = 0f
+                        val uri = rec.audioUri
+                        if (uri.isNullOrBlank()) {
                             feedbackIsError = true
-                            feedbackNotice = outcome.messageVi
+                            feedbackNotice = "Chưa thu được âm thanh từ micro. Hãy thử đọc lại."
+                            return@launch
                         }
-                        SayWordEvalOutcome.FallbackToAsr -> startAsrCheck()
+                        when (val outcome = onEvaluatePronunciation(question, uri)) {
+                            is SayWordEvalOutcome.Passed -> {
+                                feedbackIsError = false
+                                feedbackNotice = outcome.messageVi
+                                onAnswer(question, true)
+                            }
+                            is SayWordEvalOutcome.Retry -> {
+                                feedbackIsError = true
+                                feedbackNotice = outcome.messageVi
+                            }
+                            SayWordEvalOutcome.FallbackToAsr -> startAsrCheck()
+                        }
                     }
                 }
-            }
         } else {
             startAsrCheck()
         }
@@ -1098,6 +1119,8 @@ private fun SayTheWordArena(
                 selected = false,
                 unselectedBg = WordwayColors.SunGoldSoft,
                 onClick = {
+                    recordingTimerJob?.cancel()
+                    recordingTimerJob = null
                     audioRecorder.cancelAndRelease()
                     speechRecognizer.cancel()
                     isRecordingAudio = false
@@ -1119,27 +1142,27 @@ private fun SayTheWordArena(
 @Composable
 private fun LetterScrambleArena(
     question: MinigameQuestion,
+    onPrefixHint: (tiles: List<String>, targetTerm: String, selectedIndices: List<Int>) -> List<Int>,
+    onEvaluateScramble: (
+        tiles: List<String>,
+        targetTerm: String,
+        selectedIndices: List<Int>,
+    ) -> LetterScrambleEvaluation,
     onSpeak: () -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
     onSkip: () -> Unit,
 ) {
     val letters =
-        remember(question.targetCardId, question.scrambledLetters) {
-            if (question.scrambledLetters.isNotEmpty()) {
-                question.scrambledLetters
-            } else {
-                question.targetTerm.filter { !it.isWhitespace() }.map { it.toString() }
-            }
-        }
-    val expectedChars =
-        remember(question.targetTerm) {
-            question.targetTerm.filter { !it.isWhitespace() }.map { it.toString() }
+        remember(question.targetCardId, question.scrambledLetters, question.targetTerm) {
+            MinigameRules.letterScrambleTiles(question)
         }
     var selectedIndices by remember(question.targetCardId) { mutableStateOf<List<Int>>(emptyList()) }
-    var wrongShakeNotice by remember(question.targetCardId) { mutableStateOf<String?>(null) }
 
-    val assembled = selectedIndices.joinToString(separator = "") { letters[it] }
-    val isFull = selectedIndices.size == expectedChars.size && expectedChars.isNotEmpty()
+    val evaluation =
+        remember(letters, question.targetTerm, selectedIndices) {
+            onEvaluateScramble(letters, question.targetTerm, selectedIndices)
+        }
+    val expectedLength = evaluation.expectedAnswer.length
 
     WordwayCard(
         cornerRadius = 24.dp,
@@ -1173,8 +1196,8 @@ private fun LetterScrambleArena(
                 }
                 WordwayIconButton(
                     glyph = WordwayIconGlyph.SPEAKER,
-                    size = 42.dp,
-                    cornerRadius = 21.dp,
+                    size = 44.dp,
+                    cornerRadius = 22.dp,
                     faceColor = WordwayColors.HeroPeachBg,
                     borderColor = WordwayColors.BorderTonal,
                     lipColor = WordwayColors.BlobPeach,
@@ -1199,14 +1222,14 @@ private fun LetterScrambleArena(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                expectedChars.indices.forEach { slotIndex ->
+                repeat(expectedLength) { slotIndex ->
                     val pickedTileIdx = selectedIndices.getOrNull(slotIndex)
-                    val charText = pickedTileIdx?.let { letters[it].uppercase() } ?: ""
+                    val charText = pickedTileIdx?.let { letters.getOrNull(it)?.uppercase() }.orEmpty()
                     val filled = pickedTileIdx != null
                     Box(
                         modifier =
                             Modifier
-                                .size(width = 42.dp, height = 46.dp)
+                                .size(width = 44.dp, height = 46.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(
                                     if (filled) WordwayColors.HeroPeachBg else WordwayColors.CanvasCream,
@@ -1220,7 +1243,6 @@ private fun LetterScrambleArena(
                                         },
                                     shape = RoundedCornerShape(14.dp),
                                 ).clickable(enabled = filled) {
-                                    wrongShakeNotice = null
                                     selectedIndices = selectedIndices.filterIndexed { i, _ -> i != slotIndex }
                                 },
                         contentAlignment = Alignment.Center,
@@ -1233,10 +1255,6 @@ private fun LetterScrambleArena(
                         )
                     }
                 }
-            }
-
-            wrongShakeNotice?.let { msg ->
-                WordwayNoticeBanner(text = msg, isError = true)
             }
 
             // Scrambled letter tile bank (tap tile to place into next open slot)
@@ -1253,8 +1271,7 @@ private fun LetterScrambleArena(
                             Modifier
                                 .size(width = 44.dp, height = 48.dp)
                                 .alpha(if (used) 0.25f else 1f)
-                                .clickable(enabled = !used && selectedIndices.size < expectedChars.size) {
-                                    wrongShakeNotice = null
+                                .clickable(enabled = !used && selectedIndices.size < expectedLength) {
                                     selectedIndices = selectedIndices + tileIdx
                                 },
                     ) {
@@ -1297,38 +1314,13 @@ private fun LetterScrambleArena(
                     icon = WordwayIconGlyph.HINT,
                     unselectedBg = WordwayColors.SunGoldSoft,
                     onClick = {
-                        wrongShakeNotice = null
-                        // Keep only the correct prefix, then place the next right letter
-                        val correctPrefix = mutableListOf<Int>()
-                        for (pos in selectedIndices.indices) {
-                            val idx = selectedIndices[pos]
-                            if (pos < expectedChars.size &&
-                                letters[idx].equals(expectedChars[pos], ignoreCase = true)
-                            ) {
-                                correctPrefix.add(idx)
-                            } else {
-                                break
-                            }
-                        }
-                        val nextPos = correctPrefix.size
-                        if (nextPos < expectedChars.size) {
-                            val needed = expectedChars[nextPos]
-                            val matchTile =
-                                letters.indices.firstOrNull { i ->
-                                    i !in correctPrefix && letters[i].equals(needed, ignoreCase = true)
-                                }
-                            if (matchTile != null) {
-                                correctPrefix.add(matchTile)
-                            }
-                        }
-                        selectedIndices = correctPrefix
+                        selectedIndices = onPrefixHint(letters, question.targetTerm, selectedIndices)
                     },
                 )
                 WordwayTonalChip(
                     text = "Xóa 1",
                     onClick = {
                         if (selectedIndices.isNotEmpty()) {
-                            wrongShakeNotice = null
                             selectedIndices = selectedIndices.dropLast(1)
                         }
                     },
@@ -1336,7 +1328,6 @@ private fun LetterScrambleArena(
                 WordwayTonalChip(
                     text = "Xếp lại",
                     onClick = {
-                        wrongShakeNotice = null
                         selectedIndices = emptyList()
                     },
                 )
@@ -1350,17 +1341,11 @@ private fun LetterScrambleArena(
                     text = "Kiểm tra",
                     icon = WordwayIconGlyph.CHECK,
                     tone = WordwayButtonTone.SUCCESS,
-                    enabled = isFull,
+                    enabled = evaluation.isComplete,
                     compact = true,
                     modifier = Modifier.weight(1.4f),
                     onClick = {
-                        val expectedJoined = expectedChars.joinToString(separator = "")
-                        val isMatch = assembled.equals(expectedJoined, ignoreCase = true)
-                        if (isMatch) {
-                            onAnswer(question, true)
-                        } else {
-                            onAnswer(question, false)
-                        }
+                        onAnswer(question, evaluation.isCorrect)
                     },
                 )
                 WordwaySecondaryButton(

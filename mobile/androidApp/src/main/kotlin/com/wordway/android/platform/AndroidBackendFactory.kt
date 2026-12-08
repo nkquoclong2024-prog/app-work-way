@@ -30,6 +30,7 @@ object AndroidBackendFactory {
                 devAttestationSecret = devAttestationSecret,
                 isDebugBuild = isDebugBuild,
             ),
+        onTransportCreated: (AndroidHttpTransport) -> Unit = {},
     ): WordwayBackendWiringResult {
         val effectivePlatform =
             config.attestationPlatform ?: CloudEngine.ATTESTATION_PLATFORM_ANDROID
@@ -41,10 +42,10 @@ object AndroidBackendFactory {
                 AndroidHttpTransport(
                     cloudBaseUrl = cloudOrigin,
                     attestationPlatform = effectivePlatform,
-                )
+                ).also(onTransportCreated)
             },
             momentsHttpClientFactory = {
-                AndroidHttpTransport(attestationPlatform = effectivePlatform)
+                AndroidHttpTransport(attestationPlatform = effectivePlatform).also(onTransportCreated)
             },
             deviceIdProvider = deviceIdProvider,
             attestationProvider = attestationProvider,

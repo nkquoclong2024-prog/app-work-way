@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.shared.contracts.Band
+import com.wordway.shared.contracts.Mastery
 import com.wordway.shared.contracts.PhonemeAssessment
 import com.wordway.shared.contracts.RecallSource
 import com.wordway.shared.core.LanguageCode
@@ -54,6 +56,7 @@ import com.wordway.shared.core.speech.PronunciationCapability
 import com.wordway.shared.core.speech.PronunciationFeedback
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,9 +83,12 @@ fun ReviewScreen(
     var isRecordingPronunciation by remember { mutableStateOf(false) }
     var pendingRecordCardId by remember { mutableStateOf<String?>(null) }
     var micAmplitude by remember { mutableFloatStateOf(0f) }
+    var recordingTimerJob by remember { mutableStateOf<Job?>(null) }
 
     DisposableEffect(audioRecorder) {
         onDispose {
+            recordingTimerJob?.cancel()
+            recordingTimerJob = null
             audioRecorder.cancelAndRelease()
         }
     }
@@ -135,6 +141,8 @@ fun ReviewScreen(
 
     fun startOrFinishPronunciationCapture(cardId: String) {
         if (isRecordingPronunciation) {
+            recordingTimerJob?.cancel()
+            recordingTimerJob = null
             isRecordingPronunciation = false
             scope.launch {
                 val recorded = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
@@ -160,24 +168,26 @@ fun ReviewScreen(
         if (startedLive) {
             isRecordingPronunciation = true
             pronunciationNotice = "Đang ghi âm phát âm... Chạm lại để chấm ngay."
-            scope.launch {
-                delay(2400L)
-                if (isRecordingPronunciation) {
-                    isRecordingPronunciation = false
-                    val recorded = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
-                    micAmplitude = 0f
-                    val uri = recorded.audioUri
-                    if (uri.isNullOrBlank()) {
-                        pronunciationBandFeedback = null
-                        pronunciationNotice = "Chưa thu được âm thanh từ micro. Hãy thử ghi âm lại."
-                    } else {
-                        evaluateRecordedPronunciation(
-                            cardId = cardId,
-                            audioUri = uri,
-                        )
+            recordingTimerJob?.cancel()
+            recordingTimerJob =
+                scope.launch {
+                    delay(2400L)
+                    if (isRecordingPronunciation) {
+                        isRecordingPronunciation = false
+                        val recorded = withContext(Dispatchers.IO) { audioRecorder.stopRecording() }
+                        micAmplitude = 0f
+                        val uri = recorded.audioUri
+                        if (uri.isNullOrBlank()) {
+                            pronunciationBandFeedback = null
+                            pronunciationNotice = "Chưa thu được âm thanh từ micro. Hãy thử ghi âm lại."
+                        } else {
+                            evaluateRecordedPronunciation(
+                                cardId = cardId,
+                                audioUri = uri,
+                            )
+                        }
                     }
                 }
-            }
         } else {
             pronunciationBandFeedback = null
             pronunciationNotice = "Không mở được micro để ghi âm. Hãy kiểm tra quyền micro rồi thử lại."
@@ -203,6 +213,13 @@ fun ReviewScreen(
     val totalInSession = (reviewedInSession + queue.size).coerceAtLeast(1)
 
     LaunchedEffect(currentCard?.id) {
+        recordingTimerJob?.cancel()
+        recordingTimerJob = null
+        if (isRecordingPronunciation) {
+            isRecordingPronunciation = false
+            micAmplitude = 0f
+            audioRecorder.cancelAndRelease()
+        }
         revealed = false
         showOfflineWordCheck = false
         spokenWordCheck = ""
@@ -353,7 +370,7 @@ fun ReviewScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     WordwaySecondaryButton(
-                                        text = "Chơi game",
+                                        text = "Trò chơi",
                                         icon = WordwayIconGlyph.GAMEPAD,
                                         onClick = onOpenPlay,
                                         compact = true,
@@ -378,7 +395,7 @@ fun ReviewScreen(
                 ) {
                     WordwayText(
                         text = "$reviewedInSession/$totalInSession",
-                        style = WordwayDesign.typography.labelChip,
+                        style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                         color = WordwayColors.InkSecondary,
                     )
                     WordwayProgressBar(
@@ -389,7 +406,7 @@ fun ReviewScreen(
                     )
                     WordwayText(
                         text = "Còn ${queue.size}",
-                        style = WordwayDesign.typography.labelChip,
+                        style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                         color = WordwayColors.ActionOrangeInk,
                     )
                 }
@@ -430,10 +447,10 @@ fun ReviewScreen(
                                     borderColor = null,
                                 )
                                 val masteryVi =
-                                    when (currentCard.mastery.name) {
-                                        "MASTERED" -> "Đã nhớ"
-                                        "LEARNING" -> "Đang học"
-                                        else -> "Mới"
+                                    when (currentCard.mastery) {
+                                        Mastery.MASTERED -> "Đã nhớ"
+                                        Mastery.LEARNING -> "Đang học"
+                                        Mastery.NEW -> "Mới"
                                     }
                                 WordwayPillTag(
                                     text = masteryVi,
@@ -623,6 +640,7 @@ fun ReviewScreen(
                                             modifier =
                                                 Modifier
                                                     .fillMaxWidth()
+                                                    .heightIn(min = 44.dp)
                                                     .clip(RoundedCornerShape(14.dp))
                                                     .background(WordwayColors.CanvasCream)
                                                     .border(1.dp, WordwayColors.BorderCrisp, RoundedCornerShape(14.dp))
@@ -667,6 +685,7 @@ fun ReviewScreen(
                                                 modifier =
                                                     Modifier
                                                         .fillMaxWidth()
+                                                        .heightIn(min = 44.dp)
                                                         .clickable { showOfflineWordCheck = false },
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically,

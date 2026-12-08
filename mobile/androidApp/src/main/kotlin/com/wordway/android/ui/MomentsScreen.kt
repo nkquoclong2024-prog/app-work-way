@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,12 +33,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
+import com.wordway.android.platform.PrivacyBlurOutcome
 import com.wordway.shared.core.BlockSenderActionOutcome
 import com.wordway.shared.core.CircleFriendOutcome
 import com.wordway.shared.core.DeleteMomentsAccountOutcome
@@ -226,11 +230,13 @@ fun MomentsScreen(
                             Box(
                                 modifier =
                                     Modifier
+                                        .heightIn(min = 44.dp)
                                         .clip(RoundedCornerShape(20.dp))
                                         .background(WordwayColors.SurfaceElevated)
                                         .border(1.5.dp, WordwayColors.BorderCrisp, RoundedCornerShape(20.dp))
                                         .clickable { activeSheet = MomentsSheet.FRIENDS }
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -599,13 +605,24 @@ fun MomentsScreen(
                 val shouldBlur = applyPrivacyBlur || shareVisibility == MomentVisibility.PUBLIC
                 scope.launch {
                     isProcessingPrivacyBlur = true
+                    val blurOutcome =
+                        try {
+                            privacyBlurProcessor.prepareMomentPhoto(
+                                sourceUriString = sourceCard?.coverPhoto?.uri,
+                                fallbackCardId = cardId,
+                                applyPrivacyBlur = shouldBlur,
+                            )
+                        } finally {
+                            isProcessingPrivacyBlur = false
+                        }
                     val blurResult =
-                        privacyBlurProcessor.prepareMomentPhoto(
-                            sourceUriString = sourceCard?.coverPhoto?.uri,
-                            fallbackCardId = cardId,
-                            applyPrivacyBlur = shouldBlur,
-                        )
-                    isProcessingPrivacyBlur = false
+                        when (blurOutcome) {
+                            is PrivacyBlurOutcome.Failed -> {
+                                statusBanner = blurOutcome.messageVi
+                                return@launch
+                            }
+                            is PrivacyBlurOutcome.Ready -> blurOutcome
+                        }
                     if (blurResult.usedDemoFallback) {
                         statusBanner =
                             "Không tìm thấy ảnh gốc trên máy để xử lý bảo mật. Hãy chọn thẻ có ảnh chụp thật."
@@ -718,7 +735,7 @@ fun MomentsScreen(
     // SHEET C: Moments Settings, Sent History & Account Controls
     if (activeSheet == MomentsSheet.SETTINGS) {
         MomentsSettingsSheet(
-            displayName = account.displayName ?: "Hồ sơ Moments",
+            displayName = account.displayName ?: "Tài khoản Moments",
             circleCount = account.circleCount,
             circleLimit = account.circleLimit,
             discoverEnabled = account.discoverEnabled,
@@ -841,7 +858,7 @@ fun MomentsScreen(
         ) {
             WordwayText(
                 text =
-                    "Hồ sơ, vòng bạn bè và các thẻ đã gửi qua Moments sẽ bị xóa. " +
+                    "Tài khoản, Vòng bạn bè và các thẻ đã gửi qua Moments sẽ bị xóa. " +
                         "Toàn bộ thẻ từ vựng ngoại tuyến trong Bộ sưu tập của bạn không bị ảnh hưởng.",
                 style = WordwayDesign.typography.bodyMedium,
                 color = WordwayColors.InkSecondary,
@@ -998,6 +1015,7 @@ private fun MomentPhotoFeedCard(
                             .clip(CircleShape)
                             .background(WordwayColors.CameraGlass)
                             .border(1.dp, WordwayColors.CameraGlassStroke, CircleShape)
+                            .semantics { contentDescription = "Tùy chọn an toàn và báo cáo" }
                             .clickable(onClick = onOpenSafety),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1025,7 +1043,7 @@ private fun MomentPhotoFeedCard(
                         color = WordwayColors.InkOnDark,
                     )
                     WordwayText(
-                        text = "${moment.sense} · ${moment.phonetic}",
+                        text = formatSenseAndPhonetic(moment.sense, moment.phonetic),
                         style = WordwayDesign.typography.bodyMedium,
                         color = WordwayColors.InkOnDark.copy(alpha = 0.92f),
                         maxLines = 2,
@@ -1040,6 +1058,7 @@ private fun MomentPhotoFeedCard(
                             .clip(CircleShape)
                             .background(WordwayColors.BrandTangerine)
                             .border(2.dp, WordwayColors.SurfaceElevated, CircleShape)
+                            .semantics { contentDescription = "Nghe phát âm từ" }
                             .clickable(onClick = onSpeak),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1380,6 +1399,7 @@ private fun SendMomentSheet(
                 modifier =
                     Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(WordwayColors.CanvasCream)
                         .border(1.dp, WordwayColors.BorderCrisp, RoundedCornerShape(14.dp))
@@ -1540,7 +1560,7 @@ private fun MomentsSettingsSheet(
 ) {
     WordwayBottomSheet(
         title = "Cài đặt Moments",
-        subtitle = "$displayName · Vòng bạn $circleCount/$circleLimit",
+        subtitle = "$displayName · Vòng bạn bè $circleCount/$circleLimit",
         badgeIcon = WordwayIconGlyph.SETTINGS,
         headerTint = WordwayColors.SurfaceTonal,
         onDismissRequest = onDismiss,
@@ -1661,7 +1681,7 @@ private fun MomentsUnder16Card(
             )
             WordwayText(
                 text =
-                    "Bạn vẫn dùng đầy đủ Camera Hỏi đáp, Bộ sưu tập, Ôn tập và Minigames " +
+                    "Bạn vẫn dùng đầy đủ Camera Hỏi đáp, Bộ sưu tập, Ôn tập và Trò chơi " +
                         "ngoại tuyến mà không cần tài khoản.",
                 style = WordwayDesign.typography.bodyMedium,
                 color = WordwayColors.InkSecondary,
@@ -1680,7 +1700,7 @@ private fun MomentsUnder16Card(
                     modifier = Modifier.weight(1f),
                 )
                 WordwayPrimaryButton(
-                    text = "Chơi game",
+                    text = "Trò chơi",
                     icon = WordwayIconGlyph.GAMEPAD,
                     onClick = onOpenPlay,
                     tone = WordwayButtonTone.TANGERINE,
@@ -1876,6 +1896,7 @@ private fun DiscoverCardStack(
                                     .clip(CircleShape)
                                     .background(WordwayColors.CameraGlass)
                                     .border(1.dp, WordwayColors.CameraGlassStroke, CircleShape)
+                                    .semantics { contentDescription = "Làm mới Khám phá" }
                                     .clickable(onClick = onRefresh),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -1892,6 +1913,7 @@ private fun DiscoverCardStack(
                                     .clip(CircleShape)
                                     .background(WordwayColors.CameraGlass)
                                     .border(1.dp, WordwayColors.CameraGlassStroke, CircleShape)
+                                    .semantics { contentDescription = "Báo cáo thẻ" }
                                     .clickable(onClick = onReport),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -1919,7 +1941,7 @@ private fun DiscoverCardStack(
                             color = WordwayColors.InkOnDark,
                         )
                         WordwayText(
-                            text = "${item.sense} · ${item.phonetic}",
+                            text = formatSenseAndPhonetic(item.sense, item.phonetic),
                             style = WordwayDesign.typography.bodyMedium,
                             color = WordwayColors.InkOnDark.copy(alpha = 0.9f),
                         )
@@ -1932,6 +1954,7 @@ private fun DiscoverCardStack(
                                 .clip(CircleShape)
                                 .background(WordwayColors.BrandTangerine)
                                 .border(2.dp, WordwayColors.SurfaceElevated, CircleShape)
+                                .semantics { contentDescription = "Nghe phát âm từ" }
                                 .clickable(onClick = onSpeak),
                         contentAlignment = Alignment.Center,
                     ) {

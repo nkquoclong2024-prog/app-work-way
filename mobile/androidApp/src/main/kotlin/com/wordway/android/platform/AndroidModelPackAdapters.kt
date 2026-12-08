@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -79,12 +80,17 @@ class AndroidConnectivityChecker(
 class AndroidModelPackTransferAdapter(
     private val connectivityChecker: ConnectivityChecker = ConnectivityChecker { true },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) : ModelPackTransferPort {
+) : ModelPackTransferPort,
+    AutoCloseable {
     constructor(context: Context) : this(
         connectivityChecker = AndroidConnectivityChecker(context.applicationContext),
     )
 
-    private val disconnectScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val disconnectScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    override fun close() {
+        disconnectScope.cancel()
+    }
 
     override fun isOnWifi(): Boolean = connectivityChecker.isOnWifi()
 
@@ -357,9 +363,6 @@ class AndroidModelPackStorageAdapter(
 
     private fun partFile(descriptor: ModelPackDescriptor): File = File(storageDir, "${descriptor.localFileName}.part")
 
-    private fun isJavaNioMoveAvailable(): Boolean =
-        Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-
     private fun atomicMoveReplacing(
         source: File,
         target: File,
@@ -367,47 +370,25 @@ class AndroidModelPackStorageAdapter(
         if (!source.isFile) {
             throw IOException("Missing part file: ${source.absolutePath}")
         }
-        if (isJavaNioMoveAvailable()) {
-            try {
-                Files.move(
-                    source.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-                return
-            } catch (_: AtomicMoveNotSupportedException) {
-                // Fall through to non-atomic REPLACE_EXISTING move without deleting target first.
-            } catch (_: UnsupportedOperationException) {
-                // Fall through to non-atomic REPLACE_EXISTING move without deleting target first.
-            }
+        // minSdk = 26 guarantees java.nio.file.Files.move availability on all supported Android devices.
+        try {
             Files.move(
                 source.toPath(),
                 target.toPath(),
                 StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE,
             )
             return
+        } catch (_: AtomicMoveNotSupportedException) {
+            // Fall through to non-atomic REPLACE_EXISTING move without deleting target first.
+        } catch (_: UnsupportedOperationException) {
+            // Fall through to non-atomic REPLACE_EXISTING move without deleting target first.
         }
-
-        // API 24-25 fallback: POSIX renameTo overwrites target without pre-deleting; recover backup on failure.
-        if (!source.renameTo(target)) {
-            val backup = File(target.parentFile, "${target.name}.bak")
-            val backedUp = target.exists() && target.renameTo(backup)
-            try {
-                if (!source.renameTo(target)) {
-                    source.copyTo(target, overwrite = true)
-                    source.delete()
-                }
-                if (backedUp) {
-                    backup.delete()
-                }
-            } catch (ex: Exception) {
-                if (backedUp && !target.exists()) {
-                    backup.renameTo(target)
-                }
-                throw ex
-            }
-        }
+        Files.move(
+            source.toPath(),
+            target.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+        )
     }
 }
 

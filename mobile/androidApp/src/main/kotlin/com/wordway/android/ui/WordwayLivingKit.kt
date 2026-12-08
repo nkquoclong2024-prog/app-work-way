@@ -98,52 +98,69 @@ fun WordwayMascotView(
             WordwayMascotPose.WAVE_BYE -> R.drawable.mascot_wave_bye
         }
 
-    val infinite = rememberInfiniteTransition(label = "mascotLife")
-    val bobY by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 0f,
-        animationSpec =
-            infiniteRepeatable(
-                animation =
-                    keyframes {
-                        durationMillis = 3000
-                        0f at 0 using FastOutSlowInEasing
-                        (if (animated) -8f else 0f) at 1500 using FastOutSlowInEasing
-                        0f at 3000
-                    },
-            ),
-        label = "mascotBob",
-    )
-    val swayDeg by infinite.animateFloat(
-        initialValue = if (animated) -1.6f else 0f,
-        targetValue = if (animated) -1.6f else 0f,
-        animationSpec =
-            infiniteRepeatable(
-                animation =
-                    keyframes {
-                        durationMillis = 4400
-                        (if (animated) -1.6f else 0f) at 0 using FastOutSlowInEasing
-                        (if (animated) 1.6f else 0f) at 2200 using FastOutSlowInEasing
-                        (if (animated) -1.6f else 0f) at 4400
-                    },
-            ),
-        label = "mascotSway",
-    )
-    val sparklePulse by infinite.animateFloat(
-        initialValue = 0.72f,
-        targetValue = 0.72f,
-        animationSpec =
-            infiniteRepeatable(
-                animation =
-                    keyframes {
-                        durationMillis = 2400
-                        0.72f at 0 using FastOutSlowInEasing
-                        1.08f at 1200 using FastOutSlowInEasing
-                        0.72f at 2400
-                    },
-            ),
-        label = "mascotSparkle",
-    )
+    val bobY: Float
+    val swayDeg: Float
+    val sparklePulse: Float
+    if (animated) {
+        val infinite = rememberInfiniteTransition(label = "mascotLife")
+        val animatedBob by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 0f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation =
+                        keyframes {
+                            durationMillis = 3000
+                            0f at 0 using FastOutSlowInEasing
+                            -8f at 1500 using FastOutSlowInEasing
+                            0f at 3000
+                        },
+                ),
+            label = "mascotBob",
+        )
+        val animatedSway by infinite.animateFloat(
+            initialValue = -1.6f,
+            targetValue = -1.6f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation =
+                        keyframes {
+                            durationMillis = 4400
+                            -1.6f at 0 using FastOutSlowInEasing
+                            1.6f at 2200 using FastOutSlowInEasing
+                            -1.6f at 4400
+                        },
+                ),
+            label = "mascotSway",
+        )
+        bobY = animatedBob
+        swayDeg = animatedSway
+        sparklePulse =
+            if (showSparkles) {
+                val animatedSparkle by infinite.animateFloat(
+                    initialValue = 0.72f,
+                    targetValue = 0.72f,
+                    animationSpec =
+                        infiniteRepeatable(
+                            animation =
+                                keyframes {
+                                    durationMillis = 2400
+                                    0.72f at 0 using FastOutSlowInEasing
+                                    1.08f at 1200 using FastOutSlowInEasing
+                                    0.72f at 2400
+                                },
+                        ),
+                    label = "mascotSparkle",
+                )
+                animatedSparkle
+            } else {
+                0.9f
+            }
+    } else {
+        bobY = 0f
+        swayDeg = 0f
+        sparklePulse = 0.9f
+    }
 
     val shadowScale = 1f + (bobY / 42f) // shrinks slightly as Bé Cam rises
 
@@ -206,38 +223,58 @@ fun WordwaySceneryBackdrop(
     showMeadowHills: Boolean = false,
     showCornerBlobs: Boolean = true,
     showSparkles: Boolean = true,
+    animated: Boolean = true,
 ) {
-    val infinite = rememberInfiniteTransition(label = "sceneryAmbient")
-    val twinkle by infinite.animateFloat(
-        initialValue = 0.65f,
-        targetValue = 0.65f,
-        animationSpec =
-            infiniteRepeatable(
-                animation =
-                    keyframes {
-                        durationMillis = 3800
-                        0.65f at 0 using FastOutSlowInEasing
-                        1.0f at 1900 using FastOutSlowInEasing
-                        0.65f at 3800
-                    },
-            ),
-        label = "starTwinkle",
-    )
-    val sproutSway by infinite.animateFloat(
-        initialValue = -3f,
-        targetValue = -3f,
-        animationSpec =
-            infiniteRepeatable(
-                animation =
-                    keyframes {
-                        durationMillis = 4800
-                        -3f at 0 using FastOutSlowInEasing
-                        3f at 2400 using FastOutSlowInEasing
-                        -3f at 4800
-                    },
-            ),
-        label = "sproutSway",
-    )
+    val twinkle: Float
+    val sproutSway: Float
+    if (animated && (showSparkles || showMeadowHills)) {
+        val infinite = rememberInfiniteTransition(label = "sceneryAmbient")
+        twinkle =
+            if (showSparkles) {
+                val animatedTwinkle by infinite.animateFloat(
+                    initialValue = 0.65f,
+                    targetValue = 0.65f,
+                    animationSpec =
+                        infiniteRepeatable(
+                            animation =
+                                keyframes {
+                                    durationMillis = 3800
+                                    0.65f at 0 using FastOutSlowInEasing
+                                    1.0f at 1900 using FastOutSlowInEasing
+                                    0.65f at 3800
+                                },
+                        ),
+                    label = "starTwinkle",
+                )
+                animatedTwinkle
+            } else {
+                0.85f
+            }
+        sproutSway =
+            if (showMeadowHills) {
+                val animatedSprout by infinite.animateFloat(
+                    initialValue = -3f,
+                    targetValue = -3f,
+                    animationSpec =
+                        infiniteRepeatable(
+                            animation =
+                                keyframes {
+                                    durationMillis = 4800
+                                    -3f at 0 using FastOutSlowInEasing
+                                    3f at 2400 using FastOutSlowInEasing
+                                    -3f at 4800
+                                },
+                        ),
+                    label = "sproutSway",
+                )
+                animatedSprout
+            } else {
+                0f
+            }
+    } else {
+        twinkle = 0.85f
+        sproutSway = 0f
+    }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
@@ -432,22 +469,28 @@ fun WordwayPulsingOrb(
     contentDescription: String? = null,
 ) {
     val haptic = LocalHapticFeedback.current
-    val infinite = rememberInfiniteTransition(label = "orbPulse")
-    val ringScale by infinite.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 0.96f,
-        animationSpec =
-            infiniteRepeatable(
-                animation =
-                    keyframes {
-                        durationMillis = 2300
-                        0.96f at 0 using FastOutSlowInEasing
-                        (if (isPulsing) 1.14f else 1.0f) at 1150 using FastOutSlowInEasing
-                        0.96f at 2300
-                    },
-            ),
-        label = "orbRing",
-    )
+    val ringScale: Float =
+        if (isPulsing) {
+            val infinite = rememberInfiniteTransition(label = "orbPulse")
+            val animatedScale by infinite.animateFloat(
+                initialValue = 0.96f,
+                targetValue = 0.96f,
+                animationSpec =
+                    infiniteRepeatable(
+                        animation =
+                            keyframes {
+                                durationMillis = 2300
+                                0.96f at 0 using FastOutSlowInEasing
+                                1.14f at 1150 using FastOutSlowInEasing
+                                0.96f at 2300
+                            },
+                    ),
+                label = "orbRing",
+            )
+            animatedScale
+        } else {
+            1f
+        }
 
     Box(
         modifier =

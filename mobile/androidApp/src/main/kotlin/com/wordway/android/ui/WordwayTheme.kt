@@ -1,7 +1,7 @@
 package com.wordway.android.ui
 
+import android.content.Context
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.util.LruCache
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -68,7 +69,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -88,10 +91,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.wordway.android.R
+import com.wordway.android.platform.AndroidBitmapLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import kotlin.math.roundToInt
 
@@ -628,7 +632,7 @@ fun WordwayTonalChip(
             modifier =
                 Modifier
                     .padding(bottom = 2.dp)
-                    .heightIn(min = 36.dp)
+                    .heightIn(min = if (onClick != null) 44.dp else 36.dp)
                     .clip(shape)
                     .background(bg)
                     .border(1.5.dp, border, shape)
@@ -844,17 +848,29 @@ fun WordwayTextField(
                 Box(
                     modifier =
                         Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(WordwayColors.SurfaceMuted)
-                            .clickable(onClick = onClear),
+                            .size(44.dp)
+                            .semantics { contentDescription = "Xóa nội dung" }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onClear,
+                            ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    WordwayIcon(
-                        glyph = WordwayIconGlyph.CLOSE,
-                        tint = WordwayColors.InkSecondary,
-                        modifier = Modifier.size(13.dp),
-                    )
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(WordwayColors.SurfaceMuted),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WordwayIcon(
+                            glyph = WordwayIconGlyph.CLOSE,
+                            tint = WordwayColors.InkSecondary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
                 }
             }
         }
@@ -893,44 +909,53 @@ fun WordwayToggle(
     Box(
         modifier =
             modifier
-                .size(width = 54.dp, height = 32.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(trackColor)
-                .border(1.5.dp, borderColor, RoundedCornerShape(999.dp))
-                .clickable(
+                .heightIn(min = 44.dp)
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
+                    role = Role.Switch,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    enabled = enabled,
-                    onClick = {
+                    onValueChange = { next ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onCheckedChange(!checked)
+                        onCheckedChange(next)
                     },
                 ),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.Center,
     ) {
-        // Tactile circular thumb with crisp 2dp lip
         Box(
             modifier =
                 Modifier
-                    .offset(x = thumbOffset)
-                    .size(width = 25.dp, height = 26.dp),
+                    .size(width = 54.dp, height = 32.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(trackColor)
+                    .border(1.5.dp, borderColor, RoundedCornerShape(999.dp)),
+            contentAlignment = Alignment.CenterStart,
         ) {
+            // Tactile circular thumb with crisp 2dp lip
             Box(
                 modifier =
                     Modifier
-                        .size(25.dp)
-                        .align(Alignment.BottomCenter)
-                        .clip(CircleShape)
-                        .background(if (checked) WordwayColors.ActionGreenLip else WordwayColors.LipNeutral),
-            )
-            Box(
-                modifier =
-                    Modifier
-                        .size(25.dp)
-                        .align(Alignment.TopCenter)
-                        .clip(CircleShape)
-                        .background(WordwayColors.SurfaceElevated),
-            )
+                        .offset(x = thumbOffset)
+                        .size(width = 25.dp, height = 26.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(25.dp)
+                            .align(Alignment.BottomCenter)
+                            .clip(CircleShape)
+                            .background(if (checked) WordwayColors.ActionGreenLip else WordwayColors.LipNeutral),
+                )
+                Box(
+                    modifier =
+                        Modifier
+                            .size(25.dp)
+                            .align(Alignment.TopCenter)
+                            .clip(CircleShape)
+                            .background(WordwayColors.SurfaceElevated),
+                )
+            }
         }
     }
 }
@@ -952,12 +977,14 @@ fun WordwayCheckboxRow(
             modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clickable(
+                .toggleable(
+                    value = checked,
+                    role = Role.Checkbox,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = {
+                    onValueChange = { next ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onCheckedChange(!checked)
+                        onCheckedChange(next)
                     },
                 ).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1457,17 +1484,20 @@ fun WordwayDialog(
                     ) {
                         body()
                         Spacer(Modifier.height(2.dp))
-                        val hasDismiss = dismissText != null && onDismissAction != null
-                        val useHorizontal =
-                            hasDismiss && confirmText.length <= 18 && (dismissText?.length ?: 0) <= 18
-                        if (useHorizontal) {
+                        val dismissLabel = dismissText
+                        val dismissAction = onDismissAction
+                        if (dismissLabel != null &&
+                            dismissAction != null &&
+                            confirmText.length <= 18 &&
+                            dismissLabel.length <= 18
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 WordwaySecondaryButton(
-                                    text = dismissText.orEmpty(),
-                                    onClick = onDismissAction!!,
+                                    text = dismissLabel,
+                                    onClick = dismissAction,
                                     compact = true,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -1488,10 +1518,10 @@ fun WordwayDialog(
                                     compact = true,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
-                                if (hasDismiss) {
+                                if (dismissLabel != null && dismissAction != null) {
                                     WordwaySecondaryButton(
-                                        text = dismissText.orEmpty(),
-                                        onClick = onDismissAction!!,
+                                        text = dismissLabel,
+                                        onClick = dismissAction,
                                         compact = true,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
@@ -1534,7 +1564,7 @@ fun WordwaySegmentedBar(
                 modifier =
                     Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .height(44.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -1740,7 +1770,7 @@ fun WordwayPillTag(
     Row(
         modifier =
             modifier
-                .heightIn(min = if (onClick != null) 38.dp else 28.dp)
+                .heightIn(min = if (onClick != null) 44.dp else 28.dp)
                 .clip(shape)
                 .background(background)
                 .then(if (borderColor != null) Modifier.border(1.5.dp, borderColor, shape) else Modifier)
@@ -1795,7 +1825,7 @@ fun WordwayNoticeBanner(
             Box(
                 modifier =
                     Modifier
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(WordwayColors.SurfaceElevated)
                         .border(1.5.dp, ink.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
@@ -1811,6 +1841,40 @@ fun WordwayNoticeBanner(
                 )
             }
         }
+    }
+}
+
+internal object RemotePhotoUrlPolicy {
+    fun isAllowedHttpsUrl(rawUrl: String?): Boolean {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+    }
+
+    fun resolveHttpsRedirect(
+        currentUrl: String,
+        locationHeader: String?,
+    ): String? {
+        val location = locationHeader?.trim().orEmpty()
+        if (location.isEmpty()) return null
+        val base = runCatching { URI(currentUrl) }.getOrNull() ?: return null
+        val resolved = runCatching { base.resolve(location).toString() }.getOrNull() ?: return null
+        return resolved.takeIf { isAllowedHttpsUrl(it) }
+    }
+}
+
+internal fun formatSenseAndPhonetic(
+    sense: String,
+    phonetic: String?,
+    separator: String = " · ",
+): String {
+    val cleanSense = sense.trim()
+    val cleanPhonetic = phonetic?.trim().orEmpty()
+    return when {
+        cleanSense.isEmpty() -> cleanPhonetic
+        cleanPhonetic.isEmpty() -> cleanSense
+        else -> "$cleanSense$separator$cleanPhonetic"
     }
 }
 
@@ -1836,6 +1900,7 @@ fun WordwayPhotoVisual(
     containerColor: Color = WordwayColors.SurfaceTonal,
     withBottomScrim: Boolean = false,
 ) {
+    val context = LocalContext.current
     val isStarterVirtualUri = photoUri?.trim()?.startsWith("demo://", ignoreCase = true) == true
     val isStickerUri =
         com.wordway.android.platform.MagicTouchStickerCompositor
@@ -1844,7 +1909,7 @@ fun WordwayPhotoVisual(
         mutableStateOf(
             photoUri
                 ?.trim()
-                ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+                ?.takeIf { RemotePhotoUrlPolicy.isAllowedHttpsUrl(it) }
                 ?.let { WordwayRemotePhotoCache.get(it) },
         )
     }
@@ -1853,7 +1918,7 @@ fun WordwayPhotoVisual(
         if (decodedBitmap != null) return@LaunchedEffect
         decodedBitmap =
             withContext(Dispatchers.IO) {
-                decodePhotoThumbnail(photoUri)
+                decodePhotoThumbnail(context = context, photoUri = photoUri)
             }
     }
 
@@ -1924,12 +1989,18 @@ fun WordwayPhotoVisual(
 }
 
 private fun decodePhotoThumbnail(
+    context: Context,
     photoUri: String?,
     maxDimPx: Int = 512,
 ): androidx.compose.ui.graphics.ImageBitmap? {
     val raw = photoUri?.trim().orEmpty()
     if (raw.isEmpty() || raw.startsWith("demo://", ignoreCase = true)) return null
-    if (raw.startsWith("https://", ignoreCase = true) || raw.startsWith("http://", ignoreCase = true)) {
+    if (raw.startsWith("http://", ignoreCase = true)) {
+        // Cleartext HTTP remote photos are strictly rejected (HTTPS-only policy).
+        return null
+    }
+    if (raw.startsWith("https://", ignoreCase = true)) {
+        if (!RemotePhotoUrlPolicy.isAllowedHttpsUrl(raw)) return null
         WordwayRemotePhotoCache.get(raw)?.let { return it }
         val loaded = decodeRemotePhotoThumbnail(raw, maxDimPx)
         if (loaded != null) {
@@ -1937,65 +2008,73 @@ private fun decodePhotoThumbnail(
         }
         return loaded
     }
-    val path =
-        when {
-            raw.startsWith("file:", ignoreCase = true) -> Uri.parse(raw).path
-            else -> raw
-        } ?: return null
-    val file = File(path)
-    if (!file.isFile || !file.canRead()) return null
-    return runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        var sampleSize = 1
-        val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
-        while (longEdge / (sampleSize * 2) >= maxDimPx) {
-            sampleSize *= 2
-        }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
-    }.getOrNull()
+    return AndroidBitmapLoader
+        .decodeDownsampledUpright(
+            context = context,
+            sourceUriString = raw,
+            maxLongEdgePx = maxDimPx,
+        )?.asImageBitmap()
 }
+
+private const val MAX_REMOTE_PHOTO_REDIRECTS = 3
 
 private fun decodeRemotePhotoThumbnail(
     urlString: String,
     maxDimPx: Int,
 ): androidx.compose.ui.graphics.ImageBitmap? =
     runCatching {
-        val conn = (URL(urlString).openConnection() as? HttpURLConnection) ?: return null
-        try {
-            conn.connectTimeout = 6_000
-            conn.readTimeout = 6_000
-            conn.instanceFollowRedirects = true
-            if (conn.responseCode !in 200..299) return null
-            val bytes =
-                conn.inputStream.use { stream ->
-                    val maxBytes = 5 * 1024 * 1024
-                    val buffer = java.io.ByteArrayOutputStream()
-                    val chunk = ByteArray(8_192)
-                    var total = 0
-                    while (true) {
-                        val read = stream.read(chunk)
-                        if (read <= 0) break
-                        total += read
-                        if (total > maxBytes) return null
-                        buffer.write(chunk, 0, read)
-                    }
-                    buffer.toByteArray()
+        var currentUrl = urlString
+        var redirects = 0
+        while (redirects <= MAX_REMOTE_PHOTO_REDIRECTS) {
+            if (!RemotePhotoUrlPolicy.isAllowedHttpsUrl(currentUrl)) return null
+            val conn = (URL(currentUrl).openConnection() as? HttpURLConnection) ?: return null
+            try {
+                conn.connectTimeout = 6_000
+                conn.readTimeout = 6_000
+                conn.instanceFollowRedirects = false
+                val statusCode = conn.responseCode
+                if (statusCode in listOf(301, 302, 303, 307, 308)) {
+                    val nextUrl =
+                        RemotePhotoUrlPolicy.resolveHttpsRedirect(
+                            currentUrl = currentUrl,
+                            locationHeader = conn.getHeaderField("Location"),
+                        ) ?: return null
+                    currentUrl = nextUrl
+                    redirects += 1
+                    continue
                 }
-            if (bytes.isEmpty()) return null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            var sampleSize = 1
-            val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
-            while (longEdge / (sampleSize * 2) >= maxDimPx) {
-                sampleSize *= 2
+                if (statusCode !in 200..299) return null
+                val bytes =
+                    conn.inputStream.use { stream ->
+                        val maxBytes = 5 * 1024 * 1024
+                        val buffer = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(8_192)
+                        var total = 0
+                        while (true) {
+                            val read = stream.read(chunk)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxBytes) return null
+                            buffer.write(chunk, 0, read)
+                        }
+                        buffer.toByteArray()
+                    }
+                if (bytes.isEmpty()) return null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                var sampleSize = 1
+                val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
+                while (longEdge / (sampleSize * 2) >= maxDimPx) {
+                    sampleSize *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+            } finally {
+                conn.disconnect()
             }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
-        } finally {
-            conn.disconnect()
         }
+        null
     }.getOrNull()
 
 /**
@@ -2140,6 +2219,7 @@ fun WordwayPillBottomBar(
                     .background(WordwayColors.SurfaceElevated)
                     .border(1.8.dp, WordwayColors.BorderCrisp, CircleShape)
                     .padding(4.dp)
+                    .semantics { contentDescription = WordwayNavTab.CAMERA.shortLabel }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,

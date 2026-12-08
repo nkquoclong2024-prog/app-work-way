@@ -164,6 +164,7 @@ class AndroidAudioRecorder(
 
     fun isRecording(): Boolean = recordingFlag.get()
 
+    // Guarded by hasAudioPermission() check at line 169; Android Lint cannot trace permission helpers.
     @SuppressLint("MissingPermission")
     fun startRecording(onAmplitudeLevel: (Float) -> Unit = {}): Boolean {
         if (!hasAudioPermission() || !hasMicrophoneHardware()) {
@@ -306,13 +307,21 @@ class AndroidAudioRecorder(
         }
 
         return runCatching {
-            val dir = File(context.cacheDir, "audio_captures").apply { mkdirs() }
-            val wavFile = File(dir, "voice-${UUID.randomUUID()}.wav")
+            val dir = File(context.cacheDir, AUDIO_CACHE_DIR_NAME).apply { mkdirs() }
+            val wavFile = File(dir, "$AUDIO_FILE_PREFIX${UUID.randomUUID()}.wav")
             val header = WavPcmEncoder.buildWavHeader(pcmDataSizeBytes = pcmBytes.size)
             FileOutputStream(wavFile).use { out ->
                 out.write(header)
                 out.write(pcmBytes)
             }
+            val wavCanonical = runCatching { wavFile.canonicalPath }.getOrDefault(wavFile.absolutePath)
+            TempMediaCachePruner.pruneDirectory(
+                directory = dir,
+                maxFiles = MAX_AUDIO_CACHE_FILES,
+                maxAgeMs = AUDIO_CACHE_TTL_MS,
+                prefixFilter = AUDIO_FILE_PREFIX,
+                protectedPaths = setOf(wavCanonical),
+            )
             AudioRecordingResult(
                 audioUri = wavFile.toURI().toString(),
                 durationMs = elapsedMs,
@@ -343,6 +352,16 @@ class AndroidAudioRecorder(
         }
     }
 
+    fun pruneStaleCaptures() {
+        TempMediaCachePruner.pruneDirectory(
+            directory = File(context.cacheDir, AUDIO_CACHE_DIR_NAME),
+            maxFiles = MAX_AUDIO_CACHE_FILES,
+            maxAgeMs = AUDIO_CACHE_TTL_MS,
+            prefixFilter = AUDIO_FILE_PREFIX,
+        )
+    }
+
+    // Only invoked by startRecording() immediately after hasAudioPermission() verifies RECORD_AUDIO.
     @SuppressLint("MissingPermission")
     private fun createAudioRecordSafe(
         audioSource: Int,
@@ -364,4 +383,11 @@ class AndroidAudioRecorder(
                 null
             }
         }.getOrNull()
+
+    companion object {
+        private const val AUDIO_CACHE_DIR_NAME = "audio_captures"
+        private const val AUDIO_FILE_PREFIX = "voice-"
+        private const val MAX_AUDIO_CACHE_FILES = 16
+        private const val AUDIO_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
+    }
 }

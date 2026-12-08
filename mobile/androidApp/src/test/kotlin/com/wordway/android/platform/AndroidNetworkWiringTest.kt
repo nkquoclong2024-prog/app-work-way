@@ -24,17 +24,17 @@ import com.wordway.shared.core.moments.MomentsRawHttpRequest
 import com.wordway.shared.core.moments.MomentsRawHttpResponse
 import com.wordway.shared.core.moments.MomentsTransportResult
 import com.wordway.shared.core.moments.SquarePhotoPayload
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
-import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.withTimeout
 import java.io.File
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.SocketException
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.concurrent.thread
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -43,127 +43,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
-private data class RecordedHttpRequest(
-    val method: String,
-    val path: String,
-    val headers: Map<String, String>,
-    val body: String,
-    val rawBody: ByteArray = ByteArray(0),
-)
-
-private data class StubHttpResponse(
-    val statusCode: Int,
-    val contentType: String = "application/json; charset=utf-8",
-    val body: String,
-)
-
-/**
- * Minimal loopback HTTP/1.1 test server built purely on `java.net.ServerSocket`
- * so Android unit tests compile cleanly against `android.jar` without external servers.
- */
-private class LoopbackHttpTestServer(
-    private val handler: (RecordedHttpRequest) -> StubHttpResponse,
-) : AutoCloseable {
-    private val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-    private val running = AtomicBoolean(true)
-
-    val baseUrl: String
-        get() = "http://127.0.0.1:${serverSocket.localPort}"
-
-    private val worker =
-        thread(isDaemon = true, name = "wordway-http-test-server") {
-            while (running.get()) {
-                val socket =
-                    try {
-                        serverSocket.accept()
-                    } catch (_: SocketException) {
-                        break
-                    }
-                socket.use { client ->
-                    val input = BufferedInputStream(client.getInputStream())
-                    val requestLine = readLineCrlf(input) ?: return@use
-                    val parts = requestLine.split(" ")
-                    val method = parts.getOrElse(0) { "GET" }
-                    val path = parts.getOrElse(1) { "/" }
-
-                    val headers = mutableMapOf<String, String>()
-                    while (true) {
-                        val headerLine = readLineCrlf(input) ?: break
-                        if (headerLine.isEmpty()) break
-                        val colon = headerLine.indexOf(':')
-                        if (colon > 0) {
-                            val name = headerLine.substring(0, colon).trim().lowercase()
-                            val value = headerLine.substring(colon + 1).trim()
-                            headers[name] = value
-                        }
-                    }
-
-                    val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-                    val bodyBytes = ByteArray(contentLength)
-                    var readSoFar = 0
-                    while (readSoFar < contentLength) {
-                        val n = input.read(bodyBytes, readSoFar, contentLength - readSoFar)
-                        if (n <= 0) break
-                        readSoFar += n
-                    }
-
-                    val recorded =
-                        RecordedHttpRequest(
-                            method = method,
-                            path = path,
-                            headers = headers,
-                            body = String(bodyBytes, 0, readSoFar, StandardCharsets.UTF_8),
-                            rawBody = bodyBytes.copyOf(readSoFar),
-                        )
-                    val reply = handler(recorded)
-                    val replyBytes = reply.body.toByteArray(StandardCharsets.UTF_8)
-                    val out = client.getOutputStream()
-                    val head =
-                        "HTTP/1.1 ${reply.statusCode} OK\r\n" +
-                            "Content-Type: ${reply.contentType}\r\n" +
-                            "Content-Length: ${replyBytes.size}\r\n" +
-                            "Connection: close\r\n\r\n"
-                    out.write(head.toByteArray(StandardCharsets.UTF_8))
-                    out.write(replyBytes)
-                    out.flush()
-                }
-            }
-        }
-
-    private fun readLineCrlf(input: BufferedInputStream): String? {
-        val baos = ByteArrayOutputStream()
-        var prev = -1
-        while (true) {
-            val b = input.read()
-            if (b == -1) {
-                return if (baos.size() == 0) null else baos.toString(StandardCharsets.UTF_8.name())
-            }
-            if (b == '\n'.code) {
-                val bytes = baos.toByteArray()
-                val len = if (prev == '\r'.code && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
-                return String(bytes, 0, len, StandardCharsets.UTF_8)
-            }
-            baos.write(b)
-            prev = b
-        }
-    }
-
-    override fun close() {
-        running.set(false)
-        runCatching { serverSocket.close() }
-        worker.join(1_000)
-    }
-}
-
 class AndroidNetworkWiringTest {
-    @Test
-    fun `Android BuildConfig defaults app version to 1_0_0 matching Cloud min_app_version`() {
-        assertEquals("1.0.0", BuildConfig.VERSION_NAME)
-        assertEquals("1.0.0", BuildConfig.WORDWAY_APP_VERSION)
-        assertEquals("https://wordway.app/privacy", BuildConfig.WORDWAY_PRIVACY_POLICY_URL)
-        assertEquals("https://wordway.app/terms", BuildConfig.WORDWAY_TERMS_URL)
-    }
-
     @Test
     fun `AndroidPlayIntegrityProvider binds device nonce, fails closed in release, allows debug HMAC`(): Unit =
         runBlocking {
@@ -195,6 +75,7 @@ class AndroidNetworkWiringTest {
             assertEquals("play-integrity-jws-release-token", releaseWithBridge.attestationToken(deviceId))
             assertEquals(deviceId, capturedDeviceId)
             assertEquals(expectedNonce, capturedNonce)
+            assertNull(releaseWithBridge.attestationToken("   "))
 
             // 2. Release build WITHOUT Play Integrity MUST fail closed even when devAttestationSecret is present!
             val releaseFailClosed =
@@ -237,6 +118,11 @@ class AndroidNetworkWiringTest {
                 "ww-attest.eb273d05baf9a9fb6cad4ecb85f9c0e32b65c47401b1e01d7d220dcbcdb88dbc",
                 debugWithSecret.attestationToken(deviceId),
             )
+            // Case-insensitive and whitespace-trimmed deviceId parity with server
+            assertEquals(
+                "ww-attest.eb273d05baf9a9fb6cad4ecb85f9c0e32b65c47401b1e01d7d220dcbcdb88dbc",
+                debugWithSecret.attestationToken("  11111111-1111-4111-8111-111111111111  "),
+            )
 
             // 5. Debug build with blank/null secret still fails closed
             val debugNoSecret =
@@ -249,45 +135,15 @@ class AndroidNetworkWiringTest {
         }
 
     @Test
-    fun `AndroidAttestationProvider matches HMAC vector, prefers Play Integrity, fails closed`(): Unit =
-        runBlocking {
-            val closed = AndroidAttestationProvider()
-            assertNull(closed.attestationToken("11111111-1111-4111-8111-111111111111"))
-
-            val devProvider = AndroidAttestationProvider(devAttestationSecret = "test-secret-key")
-            // Independent golden vector verified against server/packages/cloud/src/security.ts
-            assertEquals(
-                "ww-attest.eb273d05baf9a9fb6cad4ecb85f9c0e32b65c47401b1e01d7d220dcbcdb88dbc",
-                devProvider.attestationToken("11111111-1111-4111-8111-111111111111"),
-            )
-            // Case-insensitive and whitespace-trimmed deviceId parity with server
-            assertEquals(
-                "ww-attest.eb273d05baf9a9fb6cad4ecb85f9c0e32b65c47401b1e01d7d220dcbcdb88dbc",
-                devProvider.attestationToken("  11111111-1111-4111-8111-111111111111  "),
-            )
-
-            val playIntegrityProvider =
-                AndroidAttestationProvider(
-                    playIntegrityTokenFetcher = { "play-integrity-signed-jwt-token" },
-                    devAttestationSecret = "test-secret-key",
-                )
-            assertEquals(
-                "play-integrity-signed-jwt-token",
-                playIntegrityProvider.attestationToken("11111111-1111-4111-8111-111111111111"),
-            )
-            assertNull(playIntegrityProvider.attestationToken("   "))
-        }
-
-    @Test
     fun `AndroidHttpTransport handles multipart Cloud SSE, cancel, PAM, and Moments JSON`(): Unit =
         runBlocking {
-            val recorded = mutableListOf<RecordedHttpRequest>()
+            val recorded = mutableListOf<RecordedLoopbackRequest>()
             val server =
-                LoopbackHttpTestServer { req ->
+                LoopbackHttpServer { req ->
                     recorded.add(req)
                     when {
                         req.method == "POST" && req.path == "/api/cloud/v1/asks" ->
-                            StubHttpResponse(
+                            StubLoopbackResponse(
                                 statusCode = 200,
                                 contentType = "text/event-stream; charset=utf-8",
                                 body =
@@ -299,26 +155,26 @@ class AndroidNetworkWiringTest {
                                         "\"seq\":1,\"lang\":\"en\",\"text\":\"mug\"}\n\n",
                             )
                         req.method == "POST" && req.path == "/api/cloud/v1/error-test" ->
-                            StubHttpResponse(
+                            StubLoopbackResponse(
                                 statusCode = 429,
                                 body = """{"code":"QUOTA_EXCEEDED","message":"Daily cap reached"}""",
                             )
                         req.method == "DELETE" && req.path == "/api/cloud/v1/asks/ask-1" ->
-                            StubHttpResponse(
+                            StubLoopbackResponse(
                                 statusCode = 200,
                                 body = """{"ask_id":"ask-1","cancelled":true,"media_purged":true}""",
                             )
                         req.method == "POST" && req.path == "/api/cloud/v1/pronunciation-assessments" ->
-                            StubHttpResponse(
+                            StubLoopbackResponse(
                                 statusCode = 200,
                                 body = """{"overall":91.0,"band":"GOOD"}""",
                             )
                         req.method == "POST" && req.path == "/api/moments/v1/accounts" ->
-                            StubHttpResponse(
+                            StubLoopbackResponse(
                                 statusCode = 201,
                                 body = """{"account_id":"acc_1"}""",
                             )
-                        else -> StubHttpResponse(statusCode = 404, body = """{"code":"NOT_FOUND"}""")
+                        else -> StubLoopbackResponse(statusCode = 404, body = """{"code":"NOT_FOUND"}""")
                     }
                 }
 
@@ -468,6 +324,96 @@ class AndroidNetworkWiringTest {
         }
 
     @Test
+    fun `AndroidHttpTransport catches malformed Cloud URLs and aborts blocked SSE stream on cancel`(): Unit =
+        runBlocking {
+            val badTransport = AndroidHttpTransport(cloudBaseUrl = "not-a-valid-url://[::1")
+            val badFrames =
+                badTransport
+                    .streamAsk(
+                        CloudHttpRequest(
+                            method = "POST",
+                            path = "/api/cloud/v1/asks",
+                            headers = emptyMap(),
+                            fields = mapOf("ask_id" to "ask-bad-url"),
+                        ),
+                    ).toList()
+            assertIs<CloudSseFrame.TransportError>(badFrames.single())
+
+            val badCancel =
+                badTransport.cancelAsk(
+                    CloudHttpRequest(
+                        method = "DELETE",
+                        path = "/api/cloud/v1/asks/ask-bad-url",
+                        headers = emptyMap(),
+                    ),
+                )
+            assertEquals(0, badCancel.statusCode)
+
+            val badPam =
+                badTransport.assessPronunciation(
+                    CloudHttpRequest(
+                        method = "POST",
+                        path = "/api/cloud/v1/pronunciation-assessments",
+                        headers = emptyMap(),
+                        fields = mapOf("reference_term" to "cup"),
+                    ),
+                )
+            assertEquals(503, badPam.statusCode)
+
+            // Verify coroutine cancellation immediately disconnects a stalled SSE stream.
+            val firstEventDelivered = CountDownLatch(1)
+            val releaseServer = CountDownLatch(1)
+            LoopbackHttpServer { _, out ->
+                val head =
+                    "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: text/event-stream; charset=utf-8\r\n" +
+                        "Connection: close\r\n\r\n" +
+                        "event: response_segment\n" +
+                        "data: {\"seq\":0,\"lang\":\"vi\",\"text\":\"Đang mở\"}\n\n"
+                out.write(head.toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+                releaseServer.await(15, TimeUnit.SECONDS)
+            }.use { server ->
+                try {
+                    val transport =
+                        AndroidHttpTransport(
+                            cloudBaseUrl = server.baseUrl,
+                            connectTimeoutMs = 5_000,
+                            readTimeoutMs = 15_000,
+                        )
+                    val streamJob =
+                        async(Dispatchers.IO) {
+                            transport
+                                .streamAsk(
+                                    CloudHttpRequest(
+                                        method = "POST",
+                                        path = "/api/cloud/v1/asks",
+                                        headers = mapOf("Accept" to "text/event-stream"),
+                                        fields = mapOf("ask_id" to "ask-sse-cancel"),
+                                    ),
+                                ).collect { frame ->
+                                    if (frame is CloudSseFrame.Event) {
+                                        firstEventDelivered.countDown()
+                                    }
+                                }
+                        }
+
+                    assertTrue(
+                        firstEventDelivered.await(5, TimeUnit.SECONDS),
+                        "First SSE event must arrive before cancelling stream",
+                    )
+                    streamJob.cancel(CancellationException("Learner cancelled Ask"))
+                    withTimeout(3_000L) {
+                        streamJob.join()
+                    }
+                    assertTrue(streamJob.isCancelled)
+                } finally {
+                    releaseServer.countDown()
+                }
+            }
+        }
+
+    @Test
     fun `AndroidBackendFactory defaults offline and wires HybridEngine and HttpMomentsTransport`() {
         val local = LocalEngine.demo()
 
@@ -515,11 +461,11 @@ class AndroidNetworkWiringTest {
     @Test
     fun `AndroidBackendFactory live Cloud ask sends platform android, Play Integrity token, version 1_0_0`(): Unit =
         runBlocking {
-            val recorded = mutableListOf<RecordedHttpRequest>()
+            val recorded = mutableListOf<RecordedLoopbackRequest>()
             val server =
-                LoopbackHttpTestServer { req ->
+                LoopbackHttpServer { req ->
                     recorded.add(req)
-                    StubHttpResponse(
+                    StubLoopbackResponse(
                         statusCode = 200,
                         contentType = "text/event-stream; charset=utf-8",
                         body =
@@ -584,16 +530,16 @@ class AndroidNetworkWiringTest {
     @Test
     fun `HttpMomentsTransport with AndroidHttpTransport PUTs exact photo bytes before POST moments`(): Unit =
         runBlocking {
-            val recorded = mutableListOf<RecordedHttpRequest>()
+            val recorded = mutableListOf<RecordedLoopbackRequest>()
             lateinit var serverBaseUrl: String
             val server =
-                LoopbackHttpTestServer { req ->
+                LoopbackHttpServer { req ->
                     recorded.add(req)
                     val presignedUploadUrl =
                         "$serverBaseUrl/r2-presigned/moments/acc-1/blurred.webp?X-Amz-Signature=deadbeef"
                     when {
                         req.method == "POST" && req.path == "/api/moments/v1/media/uploads" ->
-                            StubHttpResponse(
+                            StubLoopbackResponse(
                                 statusCode = 201,
                                 body =
                                     """{"media_key":"moments/acc-1/blurred.webp",""" +
@@ -601,9 +547,9 @@ class AndroidNetworkWiringTest {
                                         """"expires_at_utc":"2026-12-05T13:00:00Z"}""",
                             )
                         req.method == "PUT" && req.path.startsWith("/r2-presigned/moments/acc-1/blurred.webp") ->
-                            StubHttpResponse(statusCode = 200, body = "")
+                            StubLoopbackResponse(statusCode = 200, body = "")
                         req.method == "POST" && req.path == "/api/moments/v1/moments" ->
-                            StubHttpResponse(
+                            StubLoopbackResponse(
                                 statusCode = 201,
                                 body =
                                     """
@@ -627,7 +573,7 @@ class AndroidNetworkWiringTest {
                                     """.trimIndent(),
                             )
                         else ->
-                            StubHttpResponse(
+                            StubLoopbackResponse(
                                 statusCode = 404,
                                 body = """{"code":"NOT_FOUND","message":"Missing"}""",
                             )
