@@ -1,9 +1,15 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { MomentsService } from "./service.js";
 import type { ModerationCaseStatus, MomentsErrorResponse, ServiceResult } from "./types.js";
 
 const API_PREFIX = "/api/moments/v1";
 const MAX_JSON_BYTES = 128 * 1024;
+
+export interface MomentsHttpServerOptions {
+  readonly trustProxy?: boolean;
+  readonly trustedProxyHops?: number;
+}
 
 function headerValue(req: IncomingMessage, name: string): string | undefined {
   const raw = req.headers[name.toLowerCase()];
@@ -11,6 +17,34 @@ function headerValue(req: IncomingMessage, name: string): string | undefined {
     return raw[0];
   }
   return typeof raw === "string" ? raw : undefined;
+}
+
+function extractClientIp(
+  req: IncomingMessage,
+  options: MomentsHttpServerOptions,
+): string | undefined {
+  if (options.trustProxy) {
+    const forwarded = headerValue(req, "x-forwarded-for");
+    if (forwarded) {
+      const parts = forwarded
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      if (parts.length > 0) {
+        const hops =
+          options.trustedProxyHops !== undefined &&
+          Number.isInteger(options.trustedProxyHops) &&
+          options.trustedProxyHops > 0
+            ? options.trustedProxyHops
+            : 1;
+        const idx = Math.max(0, parts.length - hops);
+        const selected = parts[idx];
+        if (selected) return selected;
+      }
+    }
+  }
+  const remote = req.socket.remoteAddress?.trim();
+  return remote || undefined;
 }
 
 async function readJsonBody(
@@ -47,14 +81,18 @@ async function readJsonBody(
 }
 
 function sendResult<T>(res: ServerResponse, result: ServiceResult<T>): void {
+  const headers: Record<string, string> = {
+    "cache-control": "no-store",
+    ...(result.headers ?? {}),
+  };
   if (result.statusCode === 204) {
-    res.writeHead(204, { "cache-control": "no-store" });
+    res.writeHead(204, headers);
     res.end();
     return;
   }
   res.writeHead(result.statusCode, {
     "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
+    ...headers,
   });
   res.end(JSON.stringify(result.body));
 }
@@ -70,7 +108,10 @@ function parseOptionalInt(value: string | null): number | undefined {
 /**
  * Node HTTP server serving `/api/moments/v1/*` per `contracts/openapi/moments-v1.yaml` (ADR-0004).
  */
-export function createMomentsHttpServer(service: MomentsService): Server {
+export function createMomentsHttpServer(
+  service: MomentsService,
+  options: MomentsHttpServerOptions = {},
+): Server {
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
       try {
@@ -79,17 +120,42 @@ export function createMomentsHttpServer(service: MomentsService): Server {
         const method = rawMethod === "POST" && methodOverride === "PATCH" ? "PATCH" : rawMethod;
         const url = new URL(req.url ?? "/", "http://localhost");
         const auth = headerValue(req, "authorization");
+        const clientIp = extractClientIp(req, options);
 
-        if (method === "GET" && (url.pathname === "/healthz" || url.pathname === "/readyz")) {
+        if (method === "GET" && url.pathname === "/healthz") {
           res.writeHead(200, {
             "content-type": "application/json; charset=utf-8",
             "cache-control": "no-store",
           });
           res.end(
             JSON.stringify({
-              status: url.pathname === "/healthz" ? "ok" : "ready",
+              status: "ok",
               service: "wordway-moments",
               api_prefix: API_PREFIX,
+            }),
+          );
+          return;
+        }
+
+        if (method === "GET" && url.pathname === "/readyz") {
+          const [postgresOk, redisOk] = await Promise.all([
+            service.pingRepository(),
+            service.pingRateLimiter(),
+          ]);
+          const ready = postgresOk && redisOk;
+          res.writeHead(ready ? 200 : 503, {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          res.end(
+            JSON.stringify({
+              status: ready ? "ready" : "not_ready",
+              service: "wordway-moments",
+              api_prefix: API_PREFIX,
+              checks: {
+                postgres: postgresOk,
+                redis: redisOk,
+              },
             }),
           );
           return;
@@ -106,6 +172,11 @@ export function createMomentsHttpServer(service: MomentsService): Server {
         const subPath = url.pathname.slice(API_PREFIX.length) || "/";
 
         if (method === "POST" && subPath === "/auth/email-otp") {
+          const limited = await service.checkEndpointRateLimit("email_otp", clientIp);
+          if (limited) {
+            sendResult(res, limited);
+            return;
+          }
           const parsed = await readJsonBody(req);
           if (!parsed.ok) {
             sendResult(res, { statusCode: 400, body: parsed.error });
@@ -116,6 +187,11 @@ export function createMomentsHttpServer(service: MomentsService): Server {
         }
 
         if (method === "POST" && subPath === "/accounts") {
+          const limited = await service.checkEndpointRateLimit("accounts", clientIp);
+          if (limited) {
+            sendResult(res, limited);
+            return;
+          }
           const parsed = await readJsonBody(req);
           if (!parsed.ok) {
             sendResult(res, { statusCode: 400, body: parsed.error });
@@ -131,6 +207,11 @@ export function createMomentsHttpServer(service: MomentsService): Server {
         }
 
         if (method === "POST" && subPath === "/sessions") {
+          const limited = await service.checkEndpointRateLimit("sessions", clientIp);
+          if (limited) {
+            sendResult(res, limited);
+            return;
+          }
           const parsed = await readJsonBody(req);
           if (!parsed.ok) {
             sendResult(res, { statusCode: 400, body: parsed.error });
@@ -152,6 +233,11 @@ export function createMomentsHttpServer(service: MomentsService): Server {
 
         const acceptInviteMatch = /^\/friends\/invites\/([^/]+)\/accept$/.exec(subPath);
         if (method === "POST" && acceptInviteMatch?.[1]) {
+          const limited = await service.checkEndpointRateLimit("invite_accept", clientIp);
+          if (limited) {
+            sendResult(res, limited);
+            return;
+          }
           sendResult(
             res,
             await service.acceptFriendInvite(auth, decodeURIComponent(acceptInviteMatch[1])),
@@ -353,16 +439,17 @@ export function createMomentsHttpServer(service: MomentsService): Server {
         });
       } catch (err: unknown) {
         if (!res.headersSent) {
-          res.writeHead(500, {
-            "content-type": "application/json; charset=utf-8",
-            "cache-control": "no-store",
+          if (err instanceof URIError) {
+            sendResult(res, {
+              statusCode: 400,
+              body: { code: "BAD_REQUEST", message: "Malformed URL path encoding" },
+            });
+            return;
+          }
+          sendResult(res, {
+            statusCode: 500,
+            body: { code: "INTERNAL_ERROR", message: "Internal server error" },
           });
-          res.end(
-            JSON.stringify({
-              code: "BAD_REQUEST",
-              message: err instanceof Error ? err.message : "Internal Moments server error",
-            }),
-          );
         }
       }
     })();

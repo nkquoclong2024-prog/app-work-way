@@ -14,14 +14,16 @@ import {
   createMomentsHttpServer,
   parseMomentsEnv,
   runMomentsMigrations,
-  type AuthSessionResponse,
-  type DiscoverBatchResponse,
-  type FriendInviteResponse,
-  type FriendListResponse,
-  type MediaUploadResponse,
-  type ModerationCaseListResponse,
-  type MomentSummary,
-  type SentMomentFeedResponse,
+} from "../src/index.js";
+import type {
+  AuthSessionResponse,
+  DiscoverBatchResponse,
+  FriendInviteResponse,
+  FriendListResponse,
+  MediaUploadResponse,
+  ModerationCaseListResponse,
+  MomentSummary,
+  SentMomentFeedResponse,
 } from "../src/index.js";
 import { createInMemoryPostgresExecutor } from "./helpers/in-memory-postgres-executor.js";
 
@@ -241,25 +243,29 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
       body: JSON.stringify({ discover_enabled: true }),
     });
 
-    const uploadRes = await fetch(`${baseUrlA}/media/uploads`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${lan.access_token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        content_type: "image/webp",
-        width_px: 1080,
-        height_px: 1080,
-        is_square: true,
-        byte_size: 42000,
-        sha256: SAMPLE_SHA,
-        exif_stripped: true,
-        face_plate_blur_applied: true,
-      }),
-    });
-    expect(uploadRes.status).toBe(201);
-    const upload = (await uploadRes.json()) as MediaUploadResponse;
+    const uploadLanSquarePhoto = async (): Promise<MediaUploadResponse> => {
+      const res = await fetch(`${baseUrlA}/media/uploads`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${lan.access_token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          content_type: "image/webp",
+          width_px: 1080,
+          height_px: 1080,
+          is_square: true,
+          byte_size: 42000,
+          sha256: SAMPLE_SHA,
+          exif_stripped: true,
+          face_plate_blur_applied: true,
+        }),
+      });
+      expect(res.status).toBe(201);
+      return (await res.json()) as MediaUploadResponse;
+    };
+    const pubUpload = await uploadLanSquarePhoto();
+    const directUpload = await uploadLanSquarePhoto();
 
     const pubRes = await fetch(`${baseUrlA}/moments`, {
       method: "POST",
@@ -279,7 +285,7 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
         difficulty: "A1",
         target_language: "en",
         native_language: "vi",
-        media_key: upload.media_key,
+        media_key: pubUpload.media_key,
       }),
     });
     expect(pubRes.status).toBe(201);
@@ -303,7 +309,7 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
         difficulty: "A2",
         target_language: "en",
         native_language: "vi",
-        media_key: upload.media_key,
+        media_key: directUpload.media_key,
         recipient_account_ids: [minh.account.account_id],
       }),
     });
@@ -437,8 +443,15 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
       "apns-device-token-0123456789abcdef",
     );
     expect(
-      (await serviceB.getScheduledMediaHardDeletes()).some((e) => e.media_key === upload.media_key),
+      (await serviceB.getScheduledMediaHardDeletes()).some(
+        (e) => e.media_key === directUpload.media_key,
+      ),
     ).toBe(true);
+    expect(
+      (await serviceB.getScheduledMediaHardDeletes()).some(
+        (e) => e.media_key === pubUpload.media_key,
+      ),
+    ).toBe(false);
 
     // Sign in again via POST /sessions with real Google RS256 token after restart
     const minhReloginRes = await fetch(`${baseUrlB}/sessions`, {
@@ -504,11 +517,13 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
       NODE_ENV: "production",
       PORT: "8082",
       DATABASE_URL: "postgresql://wordway_app:s3cur3P@ss@db.wordway.internal:5432/wordway_moments",
+      REDIS_URL: "redis://:r3disS3cur3@redis.wordway.internal:6379",
       WORDWAY_MODERATOR_SSO_TOKEN: "prod-mod-sso-token-9f8e7d6c5b4a3210",
       WORDWAY_GOOGLE_CLIENT_IDS: "123456-android.apps.googleusercontent.com,123456-ios.apps.googleusercontent.com",
       WORDWAY_APPLE_BUNDLE_ID: "com.wordway.app",
       WORDWAY_RESEND_API_KEY: "re_live_production_key_987654321",
       WORDWAY_EMAIL_FROM: "no-reply@wordway.app",
+      WORDWAY_EMAIL_OTP_PEPPER: "prod-otp-pepper-9f8e7d6c5b4a3210",
       WORDWAY_S3_ENDPOINT: "https://acct123.r2.cloudflarestorage.com",
       WORDWAY_S3_BUCKET: "wordway-moments-prod",
       WORDWAY_S3_ACCESS_KEY_ID: "r2_live_access_key_123456",
@@ -520,6 +535,7 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
     expect(() => assertProductionMomentsEnv(validProdEnv)).not.toThrow();
     const parsed = parseMomentsEnv(validProdEnv);
     expect(parsed.databaseUrl).toBe(validProdEnv["DATABASE_URL"]);
+    expect(parsed.redisUrl).toBe(validProdEnv["REDIS_URL"]);
     expect(parsed.googleClientIds).toEqual([
       "123456-android.apps.googleusercontent.com",
       "123456-ios.apps.googleusercontent.com",
@@ -530,6 +546,7 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
     const validSmtpOidcEnv: NodeJS.ProcessEnv = {
       NODE_ENV: "production",
       DATABASE_URL: "postgres://wordway_app:s3cur3@pg.internal:5432/moments",
+      REDIS_URL: "rediss://:r3disS3cur3@redis.internal:6380",
       WORDWAY_MODERATOR_OIDC_JWKS_URL: "https://sso.wordway.app/.well-known/jwks.json",
       WORDWAY_MODERATOR_OIDC_ISSUER: "https://sso.wordway.app",
       WORDWAY_MODERATOR_OIDC_AUDIENCE: "wordway-moderation",
@@ -540,6 +557,7 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
       WORDWAY_SMTP_USER: "pm-server-user",
       WORDWAY_SMTP_PASS: "pm-server-secret-token",
       WORDWAY_EMAIL_FROM: "auth@wordway.app",
+      WORDWAY_EMAIL_OTP_PEPPER: "prod-smtp-otp-pepper-abcdef0123456789",
       WORDWAY_S3_ENDPOINT: "https://acct123.r2.cloudflarestorage.com",
       WORDWAY_S3_BUCKET: "wordway-moments-prod",
       WORDWAY_S3_ACCESS_KEY_ID: "r2_live_access_key_123456",
@@ -649,5 +667,28 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
         WORDWAY_MODERATOR_SSO_TOKEN: "wordway-local-moderator-token-1234",
       }),
     ).toThrow(/WORDWAY_MODERATOR_SSO_TOKEN/);
+
+    // Production requires non-placeholder WORDWAY_EMAIL_OTP_PEPPER (>= 16 chars) and REDIS_URL
+    expect(() =>
+      assertProductionMomentsEnv({ ...validProdEnv, WORDWAY_EMAIL_OTP_PEPPER: "" }),
+    ).toThrow(/WORDWAY_EMAIL_OTP_PEPPER/);
+    expect(() =>
+      assertProductionMomentsEnv({ ...validProdEnv, WORDWAY_EMAIL_OTP_PEPPER: "too-short" }),
+    ).toThrow(/WORDWAY_EMAIL_OTP_PEPPER/);
+    expect(() =>
+      assertProductionMomentsEnv({
+        ...validProdEnv,
+        WORDWAY_EMAIL_OTP_PEPPER: "dev-otp-pepper-placeholder-12345",
+      }),
+    ).toThrow(/WORDWAY_EMAIL_OTP_PEPPER/);
+    expect(() =>
+      assertProductionMomentsEnv({ ...validProdEnv, REDIS_URL: "" }),
+    ).toThrow(/REDIS_URL/);
+    expect(() =>
+      assertProductionMomentsEnv({
+        ...validProdEnv,
+        REDIS_URL: "redis://:replace-with-redis-pass@redis:6379",
+      }),
+    ).toThrow(/REDIS_URL/);
   });
 });

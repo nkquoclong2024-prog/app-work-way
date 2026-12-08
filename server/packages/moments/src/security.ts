@@ -5,9 +5,8 @@ import {
   randomInt,
   randomUUID,
   verify as cryptoVerify,
-  type JsonWebKey,
-  type KeyObject,
 } from "node:crypto";
+import type { JsonWebKey, KeyObject } from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
 import {
@@ -15,14 +14,13 @@ import {
   decodeBase64UrlJson,
   isValidUuid,
   parseBearerToken,
-  type FetchLike,
-  type StaffAuthVerifier,
-  type StaffPrincipal,
 } from "@wordway/server-auth";
+import type { FetchLike, StaffAuthVerifier, StaffPrincipal } from "@wordway/server-auth";
 import type { EmailOtpChallengeStore } from "./repository.js";
 import type { AuthProvider } from "./types.js";
 
-export { isValidUuid, parseBearerToken, type FetchLike };
+export { isValidUuid, parseBearerToken };
+export type { FetchLike };
 export type ModeratorPrincipal = StaffPrincipal;
 export type ModeratorAuthVerifier = StaffAuthVerifier;
 
@@ -72,9 +70,25 @@ const SIX_DIGIT_OTP_REGEX = /^\d{6}$/;
 
 const DEFAULT_EMAIL_OTP_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_EMAIL_OTP_MAX_ATTEMPTS = 5;
+const DEFAULT_RESEND_TIMEOUT_MS = 5_000;
 const DEFAULT_JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_JWKS_FETCH_TIMEOUT_MS = 5_000;
+const DEFAULT_JWKS_REFRESH_COOLDOWN_MS = 30_000;
+const MIN_PROD_OTP_PEPPER_LEN = 16;
 const GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 const APPLE_JWKS_URL = "https://appleid.apple.com/auth/keys";
+
+function isProductionMode(nodeEnv?: string, wordwayEnv?: string): boolean {
+  const resolvedNodeEnv = (nodeEnv ?? process.env["NODE_ENV"] ?? "").trim().toLowerCase();
+  const resolvedWordwayEnv = (
+    wordwayEnv ??
+    (nodeEnv === undefined ? process.env["WORDWAY_ENV"] : undefined) ??
+    ""
+  )
+    .trim()
+    .toLowerCase();
+  return resolvedNodeEnv === "production" || resolvedWordwayEnv === "production";
+}
 
 export function isValidSha256Hex(value: string): boolean {
   return SHA256_REGEX.test(value);
@@ -141,7 +155,7 @@ export function calculateAgeYears(dateOfBirth: string, now: Date): number | null
   return age;
 }
 
-export interface DefaultProviderTokenVerifierOptions {
+export interface DefaultTokenVerifierOptions {
   readonly nodeEnv?: string | undefined;
   readonly wordwayEnv?: string | undefined;
 }
@@ -151,17 +165,9 @@ export interface DefaultProviderTokenVerifierOptions {
  * Unconditionally rejects all tokens whenever `NODE_ENV=production` or `WORDWAY_ENV=production`.
  */
 export function createDefaultProviderTokenVerifier(
-  options: DefaultProviderTokenVerifierOptions = {},
+  options: DefaultTokenVerifierOptions = {},
 ): ProviderTokenVerifier {
-  const nodeEnv = (options.nodeEnv ?? process.env["NODE_ENV"] ?? "").trim().toLowerCase();
-  const wordwayEnv = (
-    options.wordwayEnv ??
-    (options.nodeEnv === undefined ? process.env["WORDWAY_ENV"] : undefined) ??
-    ""
-  )
-    .trim()
-    .toLowerCase();
-  const isProduction = nodeEnv === "production" || wordwayEnv === "production";
+  const isProduction = isProductionMode(options.nodeEnv, options.wordwayEnv);
   return {
     verify(provider: AuthProvider, token: string): VerifiedProviderIdentity | null {
       if (isProduction) {
@@ -178,8 +184,6 @@ export function createDefaultProviderTokenVerifier(
     },
   };
 }
-
-// --- Email OTP Delivery (Resend & SMTP) & Verification ---
 
 function formatOtpEmail(payload: EmailOtpDeliveryPayload): {
   readonly subject: string;
@@ -201,6 +205,7 @@ export interface ResendEmailOtpSenderOptions {
   readonly fromAddress: string;
   readonly apiBaseUrl?: string;
   readonly fetchFn?: FetchLike;
+  readonly timeoutMs?: number;
 }
 
 export class ResendEmailOtpSender implements EmailOtpSender {
@@ -208,12 +213,14 @@ export class ResendEmailOtpSender implements EmailOtpSender {
   private readonly fromAddress: string;
   private readonly apiBaseUrl: string;
   private readonly fetchFn: FetchLike;
+  private readonly timeoutMs: number;
 
   constructor(options: ResendEmailOtpSenderOptions) {
     this.apiKey = options.apiKey.trim();
     this.fromAddress = options.fromAddress.trim();
     this.apiBaseUrl = (options.apiBaseUrl ?? "https://api.resend.com").replace(/\/+$/, "");
     this.fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_RESEND_TIMEOUT_MS;
   }
 
   async sendOtp(payload: EmailOtpDeliveryPayload): Promise<void> {
@@ -231,6 +238,7 @@ export class ResendEmailOtpSender implements EmailOtpSender {
         text: content.text,
         html: content.html,
       }),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!response.ok) {
       throw new Error(`Resend Email OTP delivery failed with HTTP ${response.status}`);
@@ -474,6 +482,8 @@ export interface EmailOtpProviderOptions {
   readonly ttlMs?: number;
   readonly maxAttempts?: number;
   readonly pepper?: string;
+  readonly nodeEnv?: string | undefined;
+  readonly wordwayEnv?: string | undefined;
 }
 
 function parseEmailOtpToken(token: string): { readonly email: string; readonly code: string } | null {
@@ -528,7 +538,17 @@ export class EmailOtpProvider {
     this.clock = options.clock ?? (() => new Date());
     this.ttlMs = options.ttlMs ?? DEFAULT_EMAIL_OTP_TTL_MS;
     this.maxAttempts = options.maxAttempts ?? DEFAULT_EMAIL_OTP_MAX_ATTEMPTS;
-    this.pepper = options.pepper ?? "wordway-email-otp";
+    const trimmedPepper = options.pepper?.trim() ?? "";
+    if (isProductionMode(options.nodeEnv, options.wordwayEnv)) {
+      if (trimmedPepper.length < MIN_PROD_OTP_PEPPER_LEN) {
+        throw new Error(
+          `WORDWAY_EMAIL_OTP_PEPPER must be at least ${MIN_PROD_OTP_PEPPER_LEN} characters in production`,
+        );
+      }
+      this.pepper = trimmedPepper;
+    } else {
+      this.pepper = trimmedPepper.length > 0 ? trimmedPepper : "wordway-email-otp";
+    }
   }
 
   async requestOtp(rawEmail: string): Promise<EmailOtpRequestResponse> {
@@ -585,19 +605,24 @@ export class EmailOtpProvider {
 
     const expectedHash = hashOtpCode(parsed.email, parsed.code, challenge.salt, this.pepper);
     if (!constantTimeHexEqual(expectedHash, challenge.otpHash)) {
-      await this.store.incrementEmailOtpAttempts(challenge.challengeId);
+      await this.store.incrementEmailOtpAttempts(challenge.challengeId, nowMs, this.maxAttempts);
       return null;
     }
 
-    await this.store.consumeEmailOtpChallenge(challenge.challengeId, nowMs);
+    const consumed = await this.store.consumeEmailOtpChallenge(
+      challenge.challengeId,
+      nowMs,
+      this.maxAttempts,
+    );
+    if (!consumed) {
+      return null;
+    }
     return {
       provider: "EMAIL_OTP",
       subject: `email:${parsed.email}`,
     };
   }
 }
-
-// --- RS256 JWKS ID-Token Verification (Google & Apple) ---
 
 interface JwtHeader {
   readonly alg?: unknown;
@@ -633,9 +658,12 @@ class Rs256JwksVerifier {
   private readonly clock: () => Date;
   private readonly cacheTtlMs: number;
   private readonly clockSkewMs: number;
+  private readonly fetchTimeoutMs: number;
+  private readonly refreshCooldownMs: number;
 
   private cachedKeys = new Map<string, KeyObject>();
   private cacheExpiresAtMs = 0;
+  private lastForceRefreshAtMs = Number.NEGATIVE_INFINITY;
 
   constructor(options: {
     readonly jwksUrl: string;
@@ -643,18 +671,23 @@ class Rs256JwksVerifier {
     readonly clock?: () => Date;
     readonly cacheTtlMs?: number;
     readonly clockSkewMs?: number;
+    readonly fetchTimeoutMs?: number;
+    readonly refreshCooldownMs?: number;
   }) {
     this.jwksUrl = options.jwksUrl;
     this.fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
     this.clock = options.clock ?? (() => new Date());
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_JWKS_CACHE_TTL_MS;
     this.clockSkewMs = options.clockSkewMs ?? 0;
+    this.fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_JWKS_FETCH_TIMEOUT_MS;
+    this.refreshCooldownMs = options.refreshCooldownMs ?? DEFAULT_JWKS_REFRESH_COOLDOWN_MS;
   }
 
   private async refreshJwks(): Promise<void> {
     const response = await this.fetchFn(this.jwksUrl, {
       method: "GET",
       headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(this.fetchTimeoutMs),
     });
     if (!response.ok) {
       throw new Error(`Failed to fetch JWKS from ${this.jwksUrl}: HTTP ${response.status}`);
@@ -666,17 +699,30 @@ class Rs256JwksVerifier {
         const kid = rawKey["kid"];
         const kty = rawKey["kty"];
         const use = rawKey["use"];
-        if (typeof kid !== "string" || kid.length === 0 || kty !== "RSA") {
+        const n = rawKey["n"];
+        const e = rawKey["e"];
+        if (
+          typeof kid !== "string" ||
+          kid.length === 0 ||
+          kty !== "RSA" ||
+          typeof n !== "string" ||
+          n.length === 0 ||
+          typeof e !== "string" ||
+          e.length === 0
+        ) {
           continue;
         }
         if (use !== undefined && use !== "sig") {
           continue;
         }
         try {
-          const publicKey = createPublicKey({
-            key: rawKey as unknown as JsonWebKey,
-            format: "jwk",
-          });
+          const jwk: JsonWebKey = {
+            kty: "RSA",
+            n,
+            e,
+            ...(typeof rawKey["alg"] === "string" ? { alg: rawKey["alg"] } : {}),
+          };
+          const publicKey = createPublicKey({ key: jwk, format: "jwk" });
           keys.set(kid, publicKey);
         } catch {
           // Ignore malformed JWK entry while retaining valid keys
@@ -689,14 +735,19 @@ class Rs256JwksVerifier {
 
   private async resolveKey(kid: string): Promise<KeyObject | null> {
     const nowMs = this.clock().getTime();
+    let refreshedNow = false;
     if (this.cacheExpiresAtMs <= nowMs || this.cachedKeys.size === 0) {
       await this.refreshJwks();
+      refreshedNow = true;
     }
     const found = this.cachedKeys.get(kid);
     if (found) {
       return found;
     }
-    // Single JWKS refresh attempt on key rotation (unknown kid)
+    if (refreshedNow || nowMs - this.lastForceRefreshAtMs < this.refreshCooldownMs) {
+      return null;
+    }
+    this.lastForceRefreshAtMs = nowMs;
     await this.refreshJwks();
     return this.cachedKeys.get(kid) ?? null;
   }
@@ -786,6 +837,8 @@ export interface GoogleIdTokenVerifierOptions {
   readonly fetchFn?: FetchLike;
   readonly clock?: () => Date;
   readonly cacheTtlMs?: number;
+  readonly fetchTimeoutMs?: number;
+  readonly refreshCooldownMs?: number;
 }
 
 const GOOGLE_ALLOWED_ISSUERS: ReadonlySet<string> = new Set([
@@ -810,6 +863,10 @@ export class GoogleIdTokenVerifier {
       ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
       ...(options.clock ? { clock: options.clock } : {}),
       ...(options.cacheTtlMs !== undefined ? { cacheTtlMs: options.cacheTtlMs } : {}),
+      ...(options.fetchTimeoutMs !== undefined ? { fetchTimeoutMs: options.fetchTimeoutMs } : {}),
+      ...(options.refreshCooldownMs !== undefined
+        ? { refreshCooldownMs: options.refreshCooldownMs }
+        : {}),
     });
   }
 
@@ -835,6 +892,8 @@ export interface AppleIdTokenVerifierOptions {
   readonly fetchFn?: FetchLike;
   readonly clock?: () => Date;
   readonly cacheTtlMs?: number;
+  readonly fetchTimeoutMs?: number;
+  readonly refreshCooldownMs?: number;
 }
 
 const APPLE_ALLOWED_ISSUERS: ReadonlySet<string> = new Set(["https://appleid.apple.com"]);
@@ -855,6 +914,10 @@ export class AppleIdTokenVerifier {
       ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
       ...(options.clock ? { clock: options.clock } : {}),
       ...(options.cacheTtlMs !== undefined ? { cacheTtlMs: options.cacheTtlMs } : {}),
+      ...(options.fetchTimeoutMs !== undefined ? { fetchTimeoutMs: options.fetchTimeoutMs } : {}),
+      ...(options.refreshCooldownMs !== undefined
+        ? { refreshCooldownMs: options.refreshCooldownMs }
+        : {}),
     });
   }
 
@@ -874,7 +937,7 @@ export class AppleIdTokenVerifier {
   }
 }
 
-export interface ProductionProviderTokenVerifierOptions {
+export interface ProductionTokenVerifierOptions {
   readonly emailOtpProvider?: EmailOtpProvider;
   readonly googleVerifier?: GoogleIdTokenVerifier;
   readonly appleVerifier?: AppleIdTokenVerifier;
@@ -892,19 +955,11 @@ export class ProductionProviderTokenVerifier implements ProviderTokenVerifier {
   private readonly appleVerifier: AppleIdTokenVerifier | undefined;
   private readonly isProduction: boolean;
 
-  constructor(options: ProductionProviderTokenVerifierOptions) {
+  constructor(options: ProductionTokenVerifierOptions) {
     this.emailOtpProvider = options.emailOtpProvider;
     this.googleVerifier = options.googleVerifier;
     this.appleVerifier = options.appleVerifier;
-    const nodeEnv = (options.nodeEnv ?? process.env["NODE_ENV"] ?? "").trim().toLowerCase();
-    const wordwayEnv = (
-      options.wordwayEnv ??
-      (options.nodeEnv === undefined ? process.env["WORDWAY_ENV"] : undefined) ??
-      ""
-    )
-      .trim()
-      .toLowerCase();
-    this.isProduction = nodeEnv === "production" || wordwayEnv === "production";
+    this.isProduction = isProductionMode(options.nodeEnv, options.wordwayEnv);
   }
 
   async verify(provider: AuthProvider, token: string): Promise<VerifiedProviderIdentity | null> {

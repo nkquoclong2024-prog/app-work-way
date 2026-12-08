@@ -5,11 +5,16 @@ import {
   PostgresMomentsRepository,
   loadMomentsMigrations,
   runMomentsMigrations,
-  type MomentsRepository,
-  type SqlExecutor,
-  type SqlQueryResult,
 } from "../src/index.js";
+import type { MomentsRepository, SqlExecutor, SqlQueryResult } from "../src/index.js";
 import { createInMemoryPostgresExecutor } from "./helpers/in-memory-postgres-executor.js";
+
+function mockSqlResult<Row extends Record<string, unknown>>(
+  rows: readonly Record<string, unknown>[],
+  rowCount: number = rows.length,
+): SqlQueryResult<Row> {
+  return { rows: rows as Row[], rowCount };
+}
 
 function createMigrationTrackingExecutor(): {
   sql: SqlExecutor;
@@ -28,13 +33,12 @@ function createMigrationTrackingExecutor(): {
       executedStatements.push(normalized);
 
       if (/^SELECT\s+version,\s*checksum\s+FROM\s+schema_migrations/i.test(normalized)) {
-        return {
-          rows: [...appliedRows.values()].map((r) => ({
+        return mockSqlResult<Row>(
+          [...appliedRows.values()].map((r) => ({
             version: r.version,
             checksum: r.checksum,
-          })) as unknown as Row[],
-          rowCount: appliedRows.size,
-        };
+          })),
+        );
       }
 
       if (/^INSERT\s+INTO\s+schema_migrations/i.test(normalized)) {
@@ -43,7 +47,7 @@ function createMigrationTrackingExecutor(): {
         appliedRows.set(version, {
           version,
           checksum,
-          applied_at: new Date().toISOString(),
+          applied_at: "2026-12-05T10:00:00.000Z",
         });
         return { rows: [], rowCount: 1 };
       }
@@ -114,26 +118,92 @@ describe("Seam A: Moments PostgreSQL SQL migrations & schema invariants", () => 
 
     // Hard-delete queue indexed on delete_after_at
     expect(ddl).toMatch(/CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+\w+\s+ON\s+media_hard_delete_queue\s*\(\s*delete_after_at\s*\)/i);
+
+    // 002_moments_hardening.sql forward-only hardening migration
+    expect(migrations.map((m) => m.version)).toEqual([
+      "001_moments_init",
+      "002_moments_hardening",
+    ]);
+    const hardening = migrations.find((m) => m.version === "002_moments_hardening");
+    expect(hardening).toBeDefined();
+    const hardeningSql = hardening?.sql ?? "";
+    expect(hardeningSql).toMatch(/DROP\s+INDEX\s+IF\s+EXISTS\s+idx_moderation_cases_open_moment/i);
+    expect(hardeningSql).toMatch(
+      /CREATE\s+UNIQUE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?idx_moderation_cases_open_moment\s+ON\s+moderation_cases\s*\(\s*moment_id\s*\)\s+WHERE\s+status\s*=\s*'OPEN'/i,
+    );
+    expect(hardeningSql).toMatch(/ALTER\s+TABLE\s+blocks\s+DROP\s+CONSTRAINT\s+IF\s+EXISTS\s+blocks_unique_pair/i);
+    expect(hardeningSql).toMatch(/CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+\w+\s+ON\s+moments\s*\(\s*media_key\s*\)/i);
+    expect(hardeningSql).toMatch(/CREATE\s+UNIQUE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_moments_active_media_key\s+ON\s+moments\s*\(\s*media_key\s*\)\s+WHERE\s+withdrawn_at\s+IS\s+NULL/i);
+    expect(hardeningSql).toMatch(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+moment_reports\b/i);
   });
 
-  it("applies migrations idempotently and fails fast on checksum drift", async () => {
-    const { sql, appliedRows } = createMigrationTrackingExecutor();
+  it("applies migrations idempotently under a PostgreSQL advisory lock and unlocks in finally even on checksum drift", async () => {
+    const { sql, appliedRows, executedStatements } = createMigrationTrackingExecutor();
 
     const firstRun = await runMomentsMigrations(sql);
-    expect(firstRun.applied).toEqual(["001_moments_init"]);
+    expect(firstRun.applied).toEqual(["001_moments_init", "002_moments_hardening"]);
     expect(firstRun.skipped).toEqual([]);
     expect(appliedRows.has("001_moments_init")).toBe(true);
+    expect(appliedRows.has("002_moments_hardening")).toBe(true);
+
+    const firstLockIdx = executedStatements.findIndex((s) => /pg_advisory_lock\(/i.test(s));
+    const firstSelectIdx = executedStatements.findIndex((s) => /FROM\s+schema_migrations/i.test(s));
+    const firstUnlockIdx = executedStatements.findIndex((s) => /pg_advisory_unlock\(/i.test(s));
+    expect(firstLockIdx).toBeGreaterThanOrEqual(0);
+    expect(firstSelectIdx).toBeGreaterThan(firstLockIdx);
+    expect(firstUnlockIdx).toBeGreaterThan(firstSelectIdx);
 
     const secondRun = await runMomentsMigrations(sql);
     expect(secondRun.applied).toEqual([]);
-    expect(secondRun.skipped).toEqual(["001_moments_init"]);
+    expect(secondRun.skipped).toEqual(["001_moments_init", "002_moments_hardening"]);
 
-    // Tamper stored checksum -> must throw checksum mismatch error
+    const locksBeforeFailure = executedStatements.filter((s) => /pg_advisory_lock\(/i.test(s)).length;
+    const unlocksBeforeFailure = executedStatements.filter((s) => /pg_advisory_unlock\(/i.test(s)).length;
+    expect(locksBeforeFailure).toBe(2);
+    expect(unlocksBeforeFailure).toBe(2);
+
+    // Tamper stored checksum -> must throw checksum mismatch AND still release advisory lock
     const tampered = appliedRows.get("001_moments_init");
     if (tampered) {
       appliedRows.set("001_moments_init", { ...tampered, checksum: "0".repeat(64) });
     }
     await expect(runMomentsMigrations(sql)).rejects.toThrow(/checksum mismatch/i);
+    const locksAfterFailure = executedStatements.filter((s) => /pg_advisory_lock\(/i.test(s)).length;
+    const unlocksAfterFailure = executedStatements.filter((s) => /pg_advisory_unlock\(/i.test(s)).length;
+    expect(locksAfterFailure).toBe(3);
+    expect(unlocksAfterFailure).toBe(3);
+  });
+
+  it("preserves exact YYYY-MM-DD date_of_birth for Asia/Ho_Chi_Minh (UTC+7) pg Date instances without -1 day shift", async () => {
+    // 2001-03-10 00:00:00+07:00 equals 2001-03-09T17:00:00.000Z; naive toISOString().slice(0, 10) shifts to 2001-03-09.
+    const ictLocalMidnightDate = new Date("2001-03-09T17:00:00.000Z");
+    const accountId = "11111111-1111-4111-8111-111111111111";
+    const fakeSql: SqlExecutor = {
+      async query<Row extends Record<string, unknown> = Record<string, unknown>>(): Promise<
+        SqlQueryResult<Row>
+      > {
+        return mockSqlResult<Row>([
+          {
+            account_id: accountId,
+            provider: "EMAIL_OTP",
+            provider_subject: "email:ict@wordway.app",
+            display_name: "Linh ICT",
+            date_of_birth: ictLocalMidnightDate,
+            discover_enabled: false,
+            status: "ACTIVE",
+            warning_count: 0,
+            public_posting_suspended_until: null,
+            recent_rejection_timestamps_ms: [],
+            created_at: "2026-12-05T10:00:00.000Z",
+            updated_at: "2026-12-05T10:00:00.000Z",
+            deleted_at: null,
+          },
+        ]);
+      },
+    };
+    const repo = new PostgresMomentsRepository(fakeSql);
+    const account = await repo.findAccountById(accountId);
+    expect(account?.dateOfBirth).toBe("2001-03-10");
   });
 });
 
@@ -461,7 +531,7 @@ function runRepositoryContractSuite(
       // Atomic withdrawal queues 24h media hard-delete
       const queueId = randomUUID();
       expect(
-        await repo.withdrawMomentAndScheduleMediaDelete({
+        await repo.withdrawMomentAndQueueDelete({
           momentId,
           senderAccountId: senderId,
           nowMs: nowMs + 60_000,
@@ -476,15 +546,29 @@ function runRepositoryContractSuite(
       expect(await repo.listDueMediaHardDeletes(nowMs + 60_000 + 24 * 3600_000)).toEqual([]);
       expect(await repo.listPendingMediaHardDeletes()).toEqual([]);
 
-      // Atomic moderation case open + resolve with audit trail
+      // Atomic moderation case open + reporter deduplication + single-resolution guard
       const caseId = randomUUID();
       const opened = await repo.openOrIncrementModerationCase({
         caseId,
         momentId,
         senderAccountId: senderId,
+        reporterAccountId: friendId,
+        reasonCode: "OTHER",
         nowMs: nowMs + 70_000,
       });
       expect(opened.reportCount).toBe(1);
+      // Duplicate report from same reporter does NOT inflate report_count
+      const deduped = await repo.openOrIncrementModerationCase({
+        caseId: randomUUID(),
+        momentId,
+        senderAccountId: senderId,
+        reporterAccountId: friendId,
+        reasonCode: "SPAM_OR_SCAM",
+        nowMs: nowMs + 70_500,
+      });
+      expect(deduped.caseId).toBe(caseId);
+      expect(deduped.reportCount).toBe(1);
+      // Distinct system/reporter report increments atomically
       const incremented = await repo.openOrIncrementModerationCase({
         caseId: randomUUID(),
         momentId,
@@ -511,12 +595,235 @@ function runRepositoryContractSuite(
           recorded_at_utc: new Date(nowMs + 75_000).toISOString(),
         },
       });
-      expect(resolved?.status).toBe("RESOLVED");
+      expect(resolved.status).toBe("OK");
+      if (resolved.status === "OK") {
+        expect(resolved.record.status).toBe("RESOLVED");
+      }
+      // Re-resolving an already-RESOLVED case is rejected without double-warning
+      const reResolved = await repo.resolveModerationCaseAtomic({
+        caseId,
+        decision: "WARN_ACCOUNT",
+        publicReason: null,
+        nowMs: nowMs + 76_000,
+        hardDeleteWindowMs: 24 * 3600_000,
+        queueId: randomUUID(),
+        auditEntry: {
+          audit_id: randomUUID(),
+          moderator_subject: "mod@wordway.app",
+          action: "MODERATION_DECISION",
+          target_id: caseId,
+          detail: "WARN_ACCOUNT",
+          audit_notes: "Duplicate warning",
+          recorded_at_utc: new Date(nowMs + 76_000).toISOString(),
+        },
+      });
+      expect(reResolved.status).toBe("ALREADY_RESOLVED");
       expect((await repo.findAccountById(senderId))?.warningCount).toBe(1);
       expect((await repo.listModerationAuditLog())[0]?.audit_notes).toBe("First warning");
+      expect(await repo.ping()).toBe(true);
+    });
+
+    it("enforces single-Moment active media_key ownership, bounded audit log LIMIT, and Postgres lock/23505 hardening", async () => {
+      const { repo, inspectPg } = await createRepo();
+      const nowMs = Date.parse("2026-12-05T11:00:00Z");
+      const senderId = randomUUID();
+      await repo.createAccountWithSession(
+        {
+          accountId: senderId,
+          provider: "EMAIL_OTP",
+          providerSubject: "email:owner@wordway.app",
+          displayName: "Owner",
+          dateOfBirth: "2000-01-01",
+          discoverEnabled: true,
+          status: "ACTIVE",
+          warningCount: 0,
+          publicPostingSuspendedUntilMs: null,
+          rejectionTimestampsMs: [],
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+          deletedAtMs: null,
+        },
+        {
+          sessionId: randomUUID(),
+          accountId: senderId,
+          accessTokenHash: "a".repeat(64),
+          refreshTokenHash: "b".repeat(64),
+          expiresAtMs: nowMs + 86_400_000,
+          createdAtMs: nowMs,
+          revokedAtMs: null,
+        },
+      );
+      const mediaKey = `moments/${senderId}/unique-1.webp`;
+      await repo.saveMediaUpload({
+        uploadId: randomUUID(),
+        mediaKey,
+        ownerAccountId: senderId,
+        contentType: "image/webp",
+        widthPx: 512,
+        heightPx: 512,
+        byteSize: 20_000,
+        sha256: "e".repeat(64),
+        exifStripped: true,
+        facePlateBlurApplied: true,
+        photoUrl: `https://cdn.wordway.app/${mediaKey}`,
+        scheduledForDeletion: false,
+        createdAtMs: nowMs,
+      });
+
+      const baseMoment = {
+        senderAccountId: senderId,
+        senderDisplayName: "Owner",
+        visibility: "PUBLIC" as const,
+        cardOrigin: "AI" as const,
+        isLearnerEdited: false,
+        term: "coffee",
+        sense: "cà phê",
+        partOfSpeech: "noun" as const,
+        phonetic: "/ˈkɒfi/",
+        topic: "cafe",
+        difficulty: "A1" as const,
+        targetLanguage: "en" as const,
+        nativeLanguage: "vi" as const,
+        mediaKey,
+        photoUrl: `https://cdn.wordway.app/${mediaKey}`,
+        recipientAccountIds: [] as readonly string[],
+        isOfficialSeed: false,
+        createdAtMs: nowMs,
+        expiresAtMs: null,
+        approvedAtMs: nowMs,
+        lastActivityAtMs: nowMs,
+        moderationStatus: "APPROVED" as const,
+        rejectionReason: null,
+        withdrawnAtMs: null,
+        savesByAccount: {},
+      };
+
+      const first = await repo.createMomentWithModerationOutcome({
+        moment: { ...baseMoment, momentId: randomUUID() },
+      });
+      expect(first).toEqual({ ok: true });
+      expect(await repo.hasActiveMomentWithMediaKey(mediaKey)).toBe(true);
+
+      const duplicateMedia = await repo.createMomentWithModerationOutcome({
+        moment: { ...baseMoment, momentId: randomUUID() },
+      });
+      expect(duplicateMedia).toEqual({ ok: false, reason: "MEDIA_KEY_ALREADY_USED" });
+
+      if (inspectPg) {
+        await repo.listModerationAuditLog();
+        const auditSelect = [...inspectPg().executedQueries]
+          .reverse()
+          .find((q) => /^SELECT .+ FROM moderation_audit\b/i.test(q));
+        expect(auditSelect).toMatch(/LIMIT \$1/i);
+      }
     });
   });
 }
+
+describe("Seam B2: PostgresMomentsRepository 23505 mapping, FOR UPDATE ordering & ping failure", () => {
+  it("maps PostgreSQL 23505 unique race in createAccountWithSession to DUPLICATE_PROVIDER_IDENTITY and returns false on ping error", async () => {
+    const raceSql: SqlExecutor = {
+      async query<Row extends Record<string, unknown> = Record<string, unknown>>(
+        text: string,
+      ): Promise<SqlQueryResult<Row>> {
+        if (/^SELECT\s+1$/i.test(text.trim())) {
+          throw new Error("ECONNREFUSED");
+        }
+        if (/^SELECT\s+account_id\s+FROM\s+accounts/i.test(text.trim())) {
+          return { rows: [], rowCount: 0 };
+        }
+        if (/^INSERT\s+INTO\s+accounts\b/i.test(text.trim())) {
+          throw Object.assign(new Error("duplicate key value violates unique constraint"), {
+            code: "23505",
+            constraint: "idx_accounts_active_provider_subject",
+          });
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      async transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
+        return fn(raceSql);
+      },
+    };
+    const repo = new PostgresMomentsRepository(raceSql);
+    const nowMs = Date.parse("2026-12-05T10:00:00Z");
+    const accId = randomUUID();
+    const res = await repo.createAccountWithSession(
+      {
+        accountId: accId,
+        provider: "GOOGLE",
+        providerSubject: "google:race-sub",
+        displayName: "Race",
+        dateOfBirth: "2000-01-01",
+        discoverEnabled: false,
+        status: "ACTIVE",
+        warningCount: 0,
+        publicPostingSuspendedUntilMs: null,
+        rejectionTimestampsMs: [],
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+        deletedAtMs: null,
+      },
+      {
+        sessionId: randomUUID(),
+        accountId: accId,
+        accessTokenHash: "1".repeat(64),
+        refreshTokenHash: "2".repeat(64),
+        expiresAtMs: nowMs + 86_400_000,
+        createdAtMs: nowMs,
+        revokedAtMs: null,
+      },
+    );
+    expect(res).toEqual({ ok: false, reason: "DUPLICATE_PROVIDER_IDENTITY" });
+    expect(await repo.ping()).toBe(false);
+  });
+
+  it("InMemoryMomentsRepository bounds collection growth with maxEntries eviction", async () => {
+    const repo = new InMemoryMomentsRepository({ maxEntries: 2 });
+    const nowMs = Date.parse("2026-12-05T10:00:00Z");
+    const accId = randomUUID();
+    await repo.createAccountWithSession(
+      {
+        accountId: accId,
+        provider: "EMAIL_OTP",
+        providerSubject: "email:bounded@wordway.app",
+        displayName: "Bounded",
+        dateOfBirth: "2000-01-01",
+        discoverEnabled: false,
+        status: "ACTIVE",
+        warningCount: 0,
+        publicPostingSuspendedUntilMs: null,
+        rejectionTimestampsMs: [],
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+        deletedAtMs: null,
+      },
+      {
+        sessionId: randomUUID(),
+        accountId: accId,
+        accessTokenHash: "0".repeat(64),
+        refreshTokenHash: "5".repeat(64),
+        expiresAtMs: nowMs + 60_000,
+        createdAtMs: nowMs,
+        revokedAtMs: null,
+      },
+    );
+    for (let i = 1; i < 4; i += 1) {
+      await repo.saveSession({
+        sessionId: randomUUID(),
+        accountId: accId,
+        accessTokenHash: String(i).repeat(64),
+        refreshTokenHash: String(i + 5).repeat(64),
+        expiresAtMs: nowMs + 60_000,
+        createdAtMs: nowMs,
+        revokedAtMs: null,
+      });
+    }
+    expect(await repo.findActiveSessionWithAccount("0".repeat(64), nowMs)).toBeNull();
+    expect(await repo.findActiveSessionWithAccount("1".repeat(64), nowMs)).toBeNull();
+    expect((await repo.findActiveSessionWithAccount("2".repeat(64), nowMs))?.account.accountId).toBe(accId);
+    expect((await repo.findActiveSessionWithAccount("3".repeat(64), nowMs))?.account.accountId).toBe(accId);
+  });
+});
 
 runRepositoryContractSuite("InMemoryMomentsRepository", async () => ({
   repo: new InMemoryMomentsRepository(),

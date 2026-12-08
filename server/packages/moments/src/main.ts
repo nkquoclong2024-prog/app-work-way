@@ -2,28 +2,34 @@ import type { Server } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  createPgSqlExecutor,
-  runMomentsMigrations,
-  type SqlExecutor,
-} from "./migrations.js";
+  createStaticStaffBearerVerifier,
+  OidcJwksStaffAuthVerifier,
+  parseJwksJson,
+} from "@wordway/server-auth";
+import type { JsonWebKeySet, StaffAuthVerifier } from "@wordway/server-auth";
+import { createPgSqlExecutor, runMomentsMigrations } from "./migrations.js";
+import type { SqlExecutor } from "./migrations.js";
 import {
   ExternalSafetyModerationProvider,
   createDefaultAutomatedModerator,
   createLayeredAutomatedModerator,
-  type AutomatedModerator,
 } from "./moderation.js";
+import type { AutomatedModerator } from "./moderation.js";
 import {
-  InMemoryMomentsRepository,
-  PostgresMomentsRepository,
-  type MomentsRepository,
-} from "./repository.js";
+  ApnsPushDispatcher,
+  CompositePushDispatcher,
+  FcmPushDispatcher,
+  NoopPushDispatcher,
+} from "./push.js";
+import type { PushDispatcher } from "./push.js";
 import {
-  createStaticStaffBearerVerifier,
-  OidcJwksStaffAuthVerifier,
-  parseJwksJson,
-  type JsonWebKeySet,
-  type StaffAuthVerifier,
-} from "@wordway/server-auth";
+  createIoRedisRateLimitClient,
+  InMemoryMomentsRateLimiter,
+  RedisMomentsRateLimiter,
+} from "./rate-limiter.js";
+import type { MomentsRateLimiter } from "./rate-limiter.js";
+import { InMemoryMomentsRepository, PostgresMomentsRepository } from "./repository.js";
+import type { MomentsRepository } from "./repository.js";
 import {
   AppleIdTokenVerifier,
   EmailOtpProvider,
@@ -33,28 +39,19 @@ import {
   SmtpEmailOtpSender,
   createDefaultProviderTokenVerifier,
   isValidEmailAddress,
-  type EmailOtpSender,
-  type ProviderTokenVerifier,
 } from "./security.js";
+import type { EmailOtpSender, ProviderTokenVerifier } from "./security.js";
 import { createMomentsHttpServer } from "./server.js";
 import { MomentsService } from "./service.js";
-import {
-  ApnsPushDispatcher,
-  CompositePushDispatcher,
-  FcmPushDispatcher,
-  NoopPushDispatcher,
-  type PushDispatcher,
-} from "./push.js";
-import {
-  LocalFallbackObjectStorage,
-  S3CompatibleObjectStorage,
-  type ObjectStorageAdapter,
-} from "./storage.js";
+import { LocalFallbackObjectStorage, S3CompatibleObjectStorage } from "./storage.js";
+import type { ObjectStorageAdapter } from "./storage.js";
 
 export interface MomentsEnvConfig {
   readonly nodeEnv: string;
   readonly port: number;
   readonly host: string;
+  readonly trustProxy: boolean;
+  readonly trustedProxyHops: number;
   readonly moderatorToken: string | undefined;
   readonly moderatorOidcJwksUrl: string | undefined;
   readonly moderatorOidcStaticJwks: JsonWebKeySet | undefined;
@@ -64,6 +61,7 @@ export interface MomentsEnvConfig {
   readonly moderatorOidcAdminRoles: readonly string[] | undefined;
   readonly moderatorOidcModeratorRoles: readonly string[] | undefined;
   readonly databaseUrl: string | undefined;
+  readonly redisUrl: string | undefined;
   readonly googleClientIds: readonly string[];
   readonly appleBundleId: string | undefined;
   readonly resendApiKey: string | undefined;
@@ -93,6 +91,8 @@ export interface MomentsEnvConfig {
   readonly publicBaseUrl: string;
   readonly includeOfficialSeeds: boolean;
 }
+
+const MIN_PROD_OTP_PEPPER_LEN = 16;
 
 function isProductionEnv(env: NodeJS.ProcessEnv): boolean {
   return (
@@ -163,14 +163,41 @@ function validateProductionDatabaseUrl(databaseUrl: string | undefined): string 
   return null;
 }
 
+function validateProductionRedisUrl(redisUrl: string | undefined): string | null {
+  const trimmed = redisUrl?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return "REDIS_URL is required when NODE_ENV=production";
+  }
+  if (!/^rediss?:\/\//i.test(trimmed)) {
+    return "REDIS_URL must be a valid redis:// or rediss:// connection string";
+  }
+  if (isDevPlaceholderValue(trimmed)) {
+    return "REDIS_URL must not use dev-... placeholder values in production";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.username && isDevPlaceholderValue(parsed.username)) ||
+      (parsed.password && isDevPlaceholderValue(parsed.password)) ||
+      isDevPlaceholderValue(parsed.hostname)
+    ) {
+      return "REDIS_URL credentials and host must not use placeholder values in production";
+    }
+  } catch {
+    return "REDIS_URL is not a valid Redis URL";
+  }
+  return null;
+}
+
 export interface AssertProductionMomentsEnvOptions {
   readonly skipLearnerAuthCheck?: boolean;
 }
 
 /**
  * Fail-fast production boot guard for `@wordway/moments`.
- * When `NODE_ENV=production`, refuses startup if `DATABASE_URL`, Google/Apple/Email OTP auth
- * config, or Moderator OIDC/SSO credentials are missing or still use `dev-...` values.
+ * When `NODE_ENV=production`, refuses startup if `DATABASE_URL`, `REDIS_URL`, Google/Apple/Email OTP
+ * config (including strong `WORDWAY_EMAIL_OTP_PEPPER`), S3/R2 storage, or Moderator OIDC/SSO
+ * credentials are missing or still use `dev-...` values.
  */
 export function assertProductionMomentsEnv(
   env: NodeJS.ProcessEnv = process.env,
@@ -187,7 +214,11 @@ export function assertProductionMomentsEnv(
     errors.push(dbError);
   }
 
-  // Moderator OIDC or non-dev SSO token
+  const redisError = validateProductionRedisUrl(env["REDIS_URL"]);
+  if (redisError) {
+    errors.push(redisError);
+  }
+
   const modToken = env["WORDWAY_MODERATOR_SSO_TOKEN"]?.trim() ?? "";
   const oidcJwksUrl =
     env["WORDWAY_MODERATOR_OIDC_JWKS_URL"]?.trim() || env["WORDWAY_OIDC_JWKS_URL"]?.trim() || "";
@@ -228,7 +259,6 @@ export function assertProductionMomentsEnv(
   }
 
   if (!options.skipLearnerAuthCheck) {
-    // Google OAuth Client IDs
     const googleClientIds = (env["WORDWAY_GOOGLE_CLIENT_IDS"] ?? "")
       .split(",")
       .map((id) => id.trim())
@@ -239,7 +269,6 @@ export function assertProductionMomentsEnv(
       errors.push("WORDWAY_GOOGLE_CLIENT_IDS must not contain dev-... values in production");
     }
 
-    // Apple Sign-In Bundle ID
     const appleBundleId = env["WORDWAY_APPLE_BUNDLE_ID"]?.trim() ?? "";
     if (appleBundleId.length === 0) {
       errors.push("WORDWAY_APPLE_BUNDLE_ID is required when NODE_ENV=production");
@@ -247,7 +276,6 @@ export function assertProductionMomentsEnv(
       errors.push("WORDWAY_APPLE_BUNDLE_ID must not use dev-... values in production");
     }
 
-    // Email OTP (Resend OR SMTP) + sender address
     const emailFrom = env["WORDWAY_EMAIL_FROM"]?.trim() ?? "";
     const resendApiKey = env["WORDWAY_RESEND_API_KEY"]?.trim() ?? "";
     const smtpHost = env["WORDWAY_SMTP_HOST"]?.trim() ?? "";
@@ -256,7 +284,9 @@ export function assertProductionMomentsEnv(
     const smtpPass = env["WORDWAY_SMTP_PASS"]?.trim() ?? "";
 
     if (!isValidEmailAddress(emailFrom) || isDevPlaceholderValue(emailFrom)) {
-      errors.push("WORDWAY_EMAIL_FROM must be a valid sender email address for Email OTP in production");
+      errors.push(
+        "WORDWAY_EMAIL_FROM must be a valid sender email address for Email OTP in production",
+      );
     }
 
     const hasResend = resendApiKey.length > 0;
@@ -287,13 +317,14 @@ export function assertProductionMomentsEnv(
       );
     }
 
-    const otpPepper = env["WORDWAY_EMAIL_OTP_PEPPER"]?.trim();
-    if (otpPepper && isDevPlaceholderValue(otpPepper)) {
-      errors.push("WORDWAY_EMAIL_OTP_PEPPER must not use dev-... values in production");
+    const otpPepper = env["WORDWAY_EMAIL_OTP_PEPPER"]?.trim() ?? "";
+    if (otpPepper.length < MIN_PROD_OTP_PEPPER_LEN || isDevPlaceholderValue(otpPepper)) {
+      errors.push(
+        `WORDWAY_EMAIL_OTP_PEPPER is required (minimum ${MIN_PROD_OTP_PEPPER_LEN} chars, non-placeholder) in production`,
+      );
     }
   }
 
-  // S3 / Cloudflare R2 Object Storage & Public CDN Base URL (ADR-0006)
   const s3Endpoint = env["WORDWAY_S3_ENDPOINT"]?.trim() ?? "";
   if (!s3Endpoint || isDevPlaceholderValue(s3Endpoint) || !isValidHttpUrl(s3Endpoint)) {
     errors.push(
@@ -351,7 +382,9 @@ export function parseMomentsEnv(
       env["WORDWAY_MODERATOR_OIDC_JWKS_JSON"]?.trim() || env["WORDWAY_OIDC_JWKS_JSON"]?.trim(),
     ) ?? undefined;
   const moderatorOidcIssuer =
-    env["WORDWAY_MODERATOR_OIDC_ISSUER"]?.trim() || env["WORDWAY_OIDC_ISSUER"]?.trim() || undefined;
+    env["WORDWAY_MODERATOR_OIDC_ISSUER"]?.trim() ||
+    env["WORDWAY_OIDC_ISSUER"]?.trim() ||
+    undefined;
   const moderatorOidcAudience = parseCsvList(
     env["WORDWAY_MODERATOR_OIDC_AUDIENCE"]?.trim() || env["WORDWAY_OIDC_AUDIENCE"]?.trim(),
   );
@@ -386,10 +419,19 @@ export function parseMomentsEnv(
       ? moderationTimeoutParsed
       : undefined;
 
+  const trustProxy = (env["WORDWAY_TRUST_PROXY"] ?? "false").trim().toLowerCase() === "true";
+  const trustedProxyHopsParsed = Number.parseInt(env["WORDWAY_TRUSTED_PROXY_HOPS"] ?? "1", 10);
+  const trustedProxyHops =
+    Number.isInteger(trustedProxyHopsParsed) && trustedProxyHopsParsed > 0
+      ? trustedProxyHopsParsed
+      : 1;
+
   return {
     nodeEnv,
     port,
     host: env["HOST"]?.trim() || "0.0.0.0",
+    trustProxy,
+    trustedProxyHops,
     moderatorToken,
     moderatorOidcJwksUrl,
     moderatorOidcStaticJwks,
@@ -399,6 +441,7 @@ export function parseMomentsEnv(
     moderatorOidcAdminRoles,
     moderatorOidcModeratorRoles,
     databaseUrl: env["DATABASE_URL"]?.trim() || undefined,
+    redisUrl: env["REDIS_URL"]?.trim() || undefined,
     googleClientIds,
     appleBundleId: env["WORDWAY_APPLE_BUNDLE_ID"]?.trim() || undefined,
     resendApiKey: env["WORDWAY_RESEND_API_KEY"]?.trim() || undefined,
@@ -489,6 +532,8 @@ function buildPushDispatcherFromConfig(cfg: MomentsEnvConfig): PushDispatcher {
 export interface InitializeMomentsServiceOptions extends AssertProductionMomentsEnvOptions {
   readonly moderatorAuthVerifier?: StaffAuthVerifier;
   readonly sqlExecutor?: SqlExecutor;
+  readonly rateLimiter?: MomentsRateLimiter;
+  readonly clock?: () => Date;
 }
 
 function buildMomentsRuntimeFromConfig(
@@ -510,22 +555,36 @@ function buildMomentsRuntimeFromConfig(
     repository = new InMemoryMomentsRepository();
   }
 
+  const rateLimiter: MomentsRateLimiter =
+    overrides.rateLimiter ??
+    (cfg.redisUrl
+      ? new RedisMomentsRateLimiter(createIoRedisRateLimitClient(cfg.redisUrl))
+      : new InMemoryMomentsRateLimiter());
+
   const emailSender = buildEmailOtpSenderFromConfig(cfg);
   const emailOtpProvider = emailSender
     ? new EmailOtpProvider({
         sender: emailSender,
         store: repository,
+        nodeEnv: cfg.nodeEnv,
         ...(cfg.emailOtpPepper ? { pepper: cfg.emailOtpPepper } : {}),
+        ...(overrides.clock ? { clock: overrides.clock } : {}),
       })
     : undefined;
 
   const googleVerifier =
     cfg.googleClientIds.length > 0
-      ? new GoogleIdTokenVerifier({ clientIds: cfg.googleClientIds })
+      ? new GoogleIdTokenVerifier({
+          clientIds: cfg.googleClientIds,
+          ...(overrides.clock ? { clock: overrides.clock } : {}),
+        })
       : undefined;
 
   const appleVerifier = cfg.appleBundleId
-    ? new AppleIdTokenVerifier({ bundleId: cfg.appleBundleId })
+    ? new AppleIdTokenVerifier({
+        bundleId: cfg.appleBundleId,
+        ...(overrides.clock ? { clock: overrides.clock } : {}),
+      })
     : undefined;
 
   const useProductionAuth =
@@ -559,6 +618,7 @@ function buildMomentsRuntimeFromConfig(
       ...(cfg.moderatorOidcModeratorRoles
         ? { moderatorRoles: cfg.moderatorOidcModeratorRoles }
         : {}),
+      ...(overrides.clock ? { clock: overrides.clock } : {}),
     });
   } else if (cfg.moderatorToken) {
     moderatorAuthVerifier = createStaticStaffBearerVerifier({
@@ -579,9 +639,11 @@ function buildMomentsRuntimeFromConfig(
           accessKeyId: cfg.s3AccessKeyId,
           secretAccessKey: cfg.s3SecretAccessKey,
           publicBaseUrl: cfg.publicBaseUrl,
+          ...(overrides.clock ? { clock: overrides.clock } : {}),
         })
       : new LocalFallbackObjectStorage({
           publicBaseUrl: cfg.publicBaseUrl,
+          ...(overrides.clock ? { clock: overrides.clock } : {}),
         });
 
   const baseModerator = createDefaultAutomatedModerator();
@@ -606,11 +668,13 @@ function buildMomentsRuntimeFromConfig(
     objectStorage,
     pushDispatcher,
     automatedModerator,
+    rateLimiter,
     ...(emailOtpProvider ? { emailOtpProvider } : {}),
     providerTokenVerifier,
     moderatorAuthVerifier,
     publicBaseUrl: cfg.publicBaseUrl,
     includeOfficialSeeds: cfg.includeOfficialSeeds,
+    ...(overrides.clock ? { clock: overrides.clock } : {}),
   });
 
   return { service, sql };
@@ -641,9 +705,7 @@ export async function initializeMomentsServiceFromEnv(
     config,
     service,
     close: async () => {
-      if (sql?.close) {
-        await sql.close();
-      }
+      await Promise.allSettled([service.close(), sql?.close ? sql.close() : Promise.resolve()]);
     },
   };
 }
@@ -701,16 +763,6 @@ function listenServer(server: Server, port: number, host: string): Promise<void>
   });
 }
 
-export async function startMomentsServerFromEnv(
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<Server> {
-  const cfg = parseMomentsEnv(env);
-  const service = buildMomentsServiceFromEnv(env);
-  const server = createMomentsHttpServer(service);
-  await listenServer(server, cfg.port, cfg.host);
-  return server;
-}
-
 const isDirectRun =
   typeof process.argv[1] === "string" &&
   import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
@@ -718,7 +770,10 @@ const isDirectRun =
 if (isDirectRun) {
   void (async () => {
     const { config, service, close } = await initializeMomentsServiceFromEnv(process.env);
-    const server = createMomentsHttpServer(service);
+    const server = createMomentsHttpServer(service, {
+      trustProxy: config.trustProxy,
+      trustedProxyHops: config.trustedProxyHops,
+    });
     try {
       await listenServer(server, config.port, config.host);
     } catch (err: unknown) {

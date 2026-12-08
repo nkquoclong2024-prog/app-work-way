@@ -21,7 +21,7 @@
     },
     "band": {
       "$ref": "#/$defs/Band",
-      "description": "Learner-facing qualitative Band outcome: GOOD (Tot), CLOSE (Gan dung), or NEEDS_PRACTICE (Can luyen)."
+      "description": "Learner-facing qualitative Band outcome: GOOD (Tốt), CLOSE (Gần đúng), or NEEDS_PRACTICE (Cần luyện)."
     },
     "confidence": {
       "type": "number",
