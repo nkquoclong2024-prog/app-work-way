@@ -16,7 +16,7 @@ This protocol measures real-world hardware behavior across the **5–8 device Vi
 | 5 | iOS | 6 GB RAM (Tight Jetsam) | iPhone 13 Pro / iPhone 14 / iPhone 15 | **iOS Jetsam per-process memory ceiling** |
 | 6 | iOS | 8 GB RAM (Tier-A) | iPhone 15 Pro / iPhone 16 | Concurrent VLM + ASR + TTS (+ optional PAM) headroom |
 
-*(Add 1–2 additional devices if available to cover older iOS 16 or Dimensity mid-range Android SoCs.)*
+*(Add 1–2 additional devices if available to cover iOS 17+ entry devices or Dimensity mid-range Android SoCs.)*
 
 ## 2. Six Required Measurements (Matching Issue #7)
 

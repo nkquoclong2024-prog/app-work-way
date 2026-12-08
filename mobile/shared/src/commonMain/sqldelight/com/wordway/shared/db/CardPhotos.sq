@@ -28,6 +28,12 @@ FROM card_photos
 WHERE card_id = ?
 ORDER BY captured_at_utc_ms ASC, id ASC;
 
+selectPhotosByCardIds:
+SELECT *
+FROM card_photos
+WHERE card_id IN ?
+ORDER BY captured_at_utc_ms ASC, id ASC;
+
 selectPhotoByIdAndCardId:
 SELECT *
 FROM card_photos

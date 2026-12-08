@@ -19,6 +19,8 @@ export type MomentsErrorCode =
   | "UNAUTHORIZED"
   | "FORBIDDEN"
   | "NOT_FOUND"
+  | "ACCOUNT_NOT_FOUND"
+  | "ACCOUNT_ALREADY_EXISTS"
   | "AGE_GATE_UNDER_16"
   | "ACCOUNT_SUSPENDED"
   | "CIRCLE_LIMIT_REACHED"
@@ -27,7 +29,9 @@ export type MomentsErrorCode =
   | "DISCOVER_NOT_ENABLED"
   | "MOMENT_GONE"
   | "INVALID_MEDIA_DIMENSIONS"
-  | "UNSUPPORTED_MEDIA_TYPE";
+  | "UNSUPPORTED_MEDIA_TYPE"
+  | "RATE_LIMITED"
+  | "INTERNAL_ERROR";
 
 export interface MomentsErrorResponse {
   readonly code: MomentsErrorCode;
@@ -37,6 +41,7 @@ export interface MomentsErrorResponse {
 export interface CreateAccountRequest {
   readonly auth_provider: AuthProvider;
   readonly provider_token: string;
+  readonly provider_nonce?: string;
   readonly display_name: string;
   readonly date_of_birth: string;
   readonly age_attested_16_plus: true;
@@ -45,6 +50,15 @@ export interface CreateAccountRequest {
 export interface CreateSessionRequest {
   readonly auth_provider: AuthProvider;
   readonly provider_token: string;
+  readonly provider_nonce?: string;
+}
+
+export interface RefreshSessionRequest {
+  readonly refresh_token: string;
+}
+
+export interface SignOutSessionResponse {
+  readonly signed_out: true;
 }
 
 export interface AccountSummary {
@@ -303,7 +317,22 @@ export interface MediaHardDeleteEntry {
     | "PUBLIC_INACTIVE_90D";
 }
 
+export interface MediaHardDeleteDrainFailure {
+  readonly queue_id: string;
+  readonly media_key: string;
+  readonly error: string;
+}
+
+export interface MediaHardDeleteDrainResult {
+  readonly checked: number;
+  readonly deleted: number;
+  readonly failed: number;
+  readonly deleted_keys: readonly string[];
+  readonly failures: readonly MediaHardDeleteDrainFailure[];
+}
+
 export interface ServiceResult<T> {
   readonly statusCode: number;
   readonly body: T | MomentsErrorResponse;
+  readonly headers?: Readonly<Record<string, string>>;
 }

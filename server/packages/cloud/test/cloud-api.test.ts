@@ -1,16 +1,24 @@
+import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { createContractValidator } from "@wordway/contracts";
+import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
 import {
+  CloudInferenceError,
   CloudService,
   createCloudHttpServer,
+  createDeterministicBackend,
   createHmacAttestationVerifier,
-  createStaticAdminBearerVerifier,
+  createHttpWorkerBackend,
+  parseCloudEnv,
   signTestAttestationToken,
-  type AdminMetricsResponse,
-  type AdminRuntimeConfigResponse,
-  type CloudConfigResponse,
-  type CloudErrorResponse,
+} from "../src/index.js";
+import type {
+  AdminMetricsResponse,
+  AdminRuntimeConfigResponse,
+  CloudConfigResponse,
+  CloudErrorResponse,
+  CloudInferenceBackend,
 } from "../src/index.js";
 
 const ATTEST_SECRET = "unit-test-attest-secret";
@@ -58,7 +66,7 @@ describe("@wordway/cloud stateless /api/cloud/v1 HTTP server", () => {
   function makeService(now = new Date("2026-12-05T08:00:00Z")): CloudService {
     return new CloudService({
       attestationVerifier: createHmacAttestationVerifier(ATTEST_SECRET),
-      adminAuthVerifier: createStaticAdminBearerVerifier({
+      adminAuthVerifier: createStaticStaffBearerVerifier({
         [ADMIN_TOKEN]: { subject: "admin@wordway.app", role: "ADMIN" },
         [MOD_TOKEN]: { subject: "mod@wordway.app", role: "MODERATOR" },
       }),
@@ -342,5 +350,634 @@ describe("@wordway/cloud stateless /api/cloud/v1 HTTP server", () => {
     expect(metrics.buckets.length).toBeGreaterThan(0);
     // Verify strictly anonymous buckets contain zero question_text or media fields.
     expect(JSON.stringify(metrics)).not.toContain("First ask");
+  });
+
+  it("fails closed when CloudService omits attestationVerifier or adminAuthVerifier (no hardcoded dev secrets)", async () => {
+    const baseUrl = await startTestServer(new CloudService());
+
+    const devAttestRes = await fetch(`${baseUrl}/api/cloud/v1/config`, {
+      headers: {
+        "x-device-id": DEVICE_A,
+        "x-app-version": "1.0.0",
+        "x-app-attestation": signTestAttestationToken(DEVICE_A, "wordway-dev-attestation-secret"),
+      },
+    });
+    expect(devAttestRes.status).toBe(403);
+    expect(((await devAttestRes.json()) as CloudErrorResponse).code).toBe("ATTESTATION_INVALID");
+
+    const devAdminRes = await fetch(
+      `${baseUrl}/api/cloud/v1/admin/metrics?from_date=2026-12-01&to_date=2026-12-10`,
+      { headers: { authorization: "Bearer admin-dev-token" } },
+    );
+    expect(devAdminRes.status).toBe(401);
+  });
+
+  it("enforces bounded AbortSignal timeout combined with caller signal in createHttpWorkerBackend and purges media buffers", async () => {
+    const seenSignals: Array<AbortSignal | null | undefined> = [];
+    const hangingFetch: typeof fetch = (_input, init) => {
+      seenSignals.push(init?.signal);
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(init.signal?.reason ?? new Error("aborted"));
+        });
+      });
+    };
+
+    const backend = createHttpWorkerBackend("http://worker.internal:8090", undefined, {
+      timeoutMs: 30,
+      fetchImpl: hangingFetch,
+    });
+
+    const photo = Buffer.from("SECRET-PHOTO-BYTES");
+    await expect(
+      backend.runAsk({
+        askId: "ask-timeout-1",
+        nativeLanguage: "vi",
+        targetLanguage: "en",
+        level: "A2",
+        questionText: "What is this?",
+        batterySaver: false,
+        photoBuffer: photo,
+      }),
+    ).rejects.toThrow();
+    expect(seenSignals[0]).toBeInstanceOf(AbortSignal);
+    expect(photo.every((b) => b === 0)).toBe(true);
+
+    // Caller AbortController aborts immediately even with a long timeoutMs.
+    const slowTimeoutBackend = createHttpWorkerBackend("http://worker.internal:8090", undefined, {
+      timeoutMs: 10_000,
+      fetchImpl: hangingFetch,
+    });
+    const callerAbort = new AbortController();
+    const audio = Buffer.from("SECRET-AUDIO-BYTES-0123456789");
+    const pamPromise = slowTimeoutBackend.runPronunciationAssessment({
+      referenceTerm: "cup",
+      targetLanguage: "en",
+      nativeLanguage: "vi",
+      audioBuffer: audio,
+      signal: callerAbort.signal,
+    });
+    callerAbort.abort(new Error("client cancelled"));
+    await expect(pamPromise).rejects.toThrow();
+    expect(seenSignals[1]).toBeInstanceOf(AbortSignal);
+    expect(seenSignals[1]?.aborted).toBe(true);
+    expect(audio.every((b) => b === 0)).toBe(true);
+  });
+
+  it("validates /feedback and /admin/config against canonical contract shapes and persists Idempotency-Key deduplication", async () => {
+    let nowMs = Date.parse("2026-12-05T08:00:00Z");
+    const service = new CloudService({
+      attestationVerifier: createHmacAttestationVerifier(ATTEST_SECRET),
+      adminAuthVerifier: createStaticStaffBearerVerifier({
+        [ADMIN_TOKEN]: { subject: "admin@wordway.app", role: "ADMIN" },
+      }),
+      clock: () => new Date(nowMs),
+    });
+    const baseUrl = await startTestServer(service);
+
+    // Invalid feedback payloads -> 400 BAD_REQUEST.
+    const invalidFeedbackPayloads = [
+      {
+        feedback_type: "UNKNOWN_TYPE",
+        model_version: "gemma4-cloud-1.0.0",
+        target_language: "en",
+        processing_mode: "CLOUD",
+        include_content_consent: false,
+      },
+      {
+        feedback_type: "RESPONSE_HELPFUL",
+        model_version: "gemma4-cloud-1.0.0",
+        target_language: "vi",
+        processing_mode: "CLOUD",
+        include_content_consent: false,
+      },
+      {
+        feedback_type: "RESPONSE_HELPFUL",
+        model_version: "gemma4-cloud-1.0.0",
+        target_language: "en",
+        processing_mode: "INVALID_MODE",
+        include_content_consent: false,
+      },
+      {
+        feedback_type: "RESPONSE_HELPFUL",
+        model_version: "gemma4-cloud-1.0.0",
+        target_language: "en",
+        processing_mode: "CLOUD",
+        include_content_consent: true,
+        optional_comment: "a".repeat(501),
+      },
+      {
+        feedback_type: "RESPONSE_HELPFUL",
+        model_version: "gemma4-cloud-1.0.0",
+        target_language: "en",
+        processing_mode: "CLOUD",
+        include_content_consent: false,
+        extra_unexpected_field: "nope",
+      },
+    ];
+    for (let i = 0; i < invalidFeedbackPayloads.length; i += 1) {
+      const res = await fetch(`${baseUrl}/api/cloud/v1/feedback`, {
+        method: "POST",
+        headers: {
+          ...deviceHeaders(DEVICE_A, "1.0.0", `idem-bad-fb-${i}`),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(invalidFeedbackPayloads[i]),
+      });
+      expect(res.status, `Expected 400 for invalid feedback #${i}`).toBe(400);
+    }
+
+    // Valid feedback with Idempotency-Key deduplicates retries without creating duplicate rows.
+    const validFeedback = {
+      feedback_type: "RESPONSE_HELPFUL",
+      helpful: true,
+      model_version: "gemma4-cloud-1.0.0",
+      target_language: "en",
+      processing_mode: "CLOUD",
+      include_content_consent: false,
+    };
+    const fb1 = await fetch(`${baseUrl}/api/cloud/v1/feedback`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-valid-fb-001"),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(validFeedback),
+    });
+    expect(fb1.status).toBe(202);
+    const fb1Body = (await fb1.json()) as { feedback_id: string; accepted: boolean };
+
+    const fb2 = await fetch(`${baseUrl}/api/cloud/v1/feedback`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-valid-fb-001"),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(validFeedback),
+    });
+    expect(fb2.status).toBe(202);
+    const fb2Body = (await fb2.json()) as { feedback_id: string; accepted: boolean };
+    expect(fb2Body.feedback_id).toBe(fb1Body.feedback_id);
+    expect(service.getStoredFeedbackSnapshot()).toHaveLength(1);
+
+    // Invalid /admin/config payloads -> 400 BAD_REQUEST.
+    const baseCfg = service.getCurrentRuntimeConfig().config;
+    const invalidConfigs = [
+      { ...baseCfg, default_daily_asks: 1.5 },
+      {
+        ...baseCfg,
+        device_tier_thresholds: {
+          ...baseCfg.device_tier_thresholds,
+          android: { tier_a_min_ram_gb: 0, tier_b_min_ram_gb: 6, min_free_storage_mb: 4096 },
+        },
+      },
+      {
+        ...baseCfg,
+        device_tier_thresholds: {
+          ...baseCfg.device_tier_thresholds,
+          ios: { tier_a_min_ram_gb: 8, tier_b_min_ram_gb: 6, min_free_storage_mb: 256 },
+        },
+      },
+      {
+        ...baseCfg,
+        model_packs: [
+          {
+            id: "bad-pack",
+            tier: "UNKNOWN_TIER",
+            target_language: null,
+            version: "1.0.0",
+            size_bytes: 1000,
+            checksum_sha256: "a".repeat(64),
+            download_url: "https://cdn.wordway.app/pack.litertlm",
+          },
+        ],
+      },
+      {
+        ...baseCfg,
+        model_packs: [
+          {
+            id: "bad-hash",
+            tier: "CORE_OFFLINE",
+            target_language: null,
+            version: "1.0.0",
+            size_bytes: 1000,
+            checksum_sha256: "not-a-sha256",
+            download_url: "https://cdn.wordway.app/pack.litertlm",
+          },
+        ],
+      },
+      {
+        ...baseCfg,
+        model_packs: [
+          {
+            id: "bad-url",
+            tier: "CORE_OFFLINE",
+            target_language: null,
+            version: "1.0.0",
+            size_bytes: 1000,
+            checksum_sha256: "a".repeat(64),
+            download_url: "javascript:alert(1)",
+          },
+        ],
+      },
+      { ...baseCfg, unexpected_field: true },
+    ];
+    for (let i = 0; i < invalidConfigs.length; i += 1) {
+      const res = await fetch(`${baseUrl}/api/cloud/v1/admin/config`, {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${ADMIN_TOKEN}`,
+          "idempotency-key": `idem-bad-cfg-${i}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(invalidConfigs[i]),
+      });
+      expect(res.status, `Expected 400 for invalid config #${i}`).toBe(400);
+    }
+
+    // Valid PUT /admin/config deduplicates retries by Idempotency-Key (preserves original updated_at_utc & config).
+    const cfg1Res = await fetch(`${baseUrl}/api/cloud/v1/admin/config`, {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${ADMIN_TOKEN}`,
+        "idempotency-key": "idem-cfg-dedup-001",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ ...baseCfg, default_daily_asks: 55 }),
+    });
+    expect(cfg1Res.status).toBe(200);
+    const cfg1 = (await cfg1Res.json()) as AdminRuntimeConfigResponse;
+
+    nowMs += 60_000;
+    const cfg2Res = await fetch(`${baseUrl}/api/cloud/v1/admin/config`, {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${ADMIN_TOKEN}`,
+        "idempotency-key": "idem-cfg-dedup-001",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ ...baseCfg, default_daily_asks: 99 }),
+    });
+    expect(cfg2Res.status).toBe(200);
+    const cfg2 = (await cfg2Res.json()) as AdminRuntimeConfigResponse;
+    expect(cfg2.updated_at_utc).toBe(cfg1.updated_at_utc);
+    expect(cfg2.config.default_daily_asks).toBe(55);
+    expect(service.getCurrentRuntimeConfig().config.default_daily_asks).toBe(55);
+  });
+
+  it("enforces device ownership on DELETE /asks/{askId}, aborts SSE inference on client disconnect, and validates attestation/rate-limits before reading media bodies", async () => {
+    const defaultBackend = createDeterministicBackend();
+    let resolveStarted!: () => void;
+    let resolveAborted!: () => void;
+    let askStartedPromise = new Promise<void>((r) => {
+      resolveStarted = r;
+    });
+    let askAbortedPromise = new Promise<void>((r) => {
+      resolveAborted = r;
+    });
+    let abortedCount = 0;
+
+    const slowBackend: CloudInferenceBackend = {
+      runAsk(input) {
+        return new Promise((resolve, reject) => {
+          resolveStarted();
+          const onAbort = (): void => {
+            abortedCount += 1;
+            resolveAborted();
+            reject(new CloudInferenceError(499, "SERVICE_UNAVAILABLE", "Ask cancelled"));
+          };
+          if (input.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          input.signal?.addEventListener("abort", onAbort, { once: true });
+          setTimeout(() => {
+            input.signal?.removeEventListener("abort", onAbort);
+            void defaultBackend.runAsk(input).then(resolve, reject);
+          }, 5_000);
+        });
+      },
+      runPronunciationAssessment(input) {
+        return defaultBackend.runPronunciationAssessment(input);
+      },
+    };
+
+    const service = new CloudService({
+      attestationVerifier: createHmacAttestationVerifier(ATTEST_SECRET),
+      adminAuthVerifier: createStaticStaffBearerVerifier({
+        [ADMIN_TOKEN]: { subject: "admin@wordway.app", role: "ADMIN" },
+      }),
+      backend: slowBackend,
+      clock: () => new Date("2026-12-05T08:00:00Z"),
+    });
+    const baseUrl = await startTestServer(service);
+    const port = Number(new URL(baseUrl).port);
+
+    // 1. Cross-device DELETE /asks/{askId} returns 404 and does NOT abort Device A's in-flight Ask.
+    const askId = "55555555-5555-4555-8555-555555555555";
+    const askReqPromise = fetch(`${baseUrl}/api/cloud/v1/asks`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-cross-cancel-001"),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ask_id: askId,
+        native_language: "vi",
+        target_language: "en",
+        level: "A2",
+        question_text: "Cái này là gì?",
+      }),
+    });
+    await askStartedPromise;
+
+    const crossDeviceCancel = await fetch(`${baseUrl}/api/cloud/v1/asks/${askId}`, {
+      method: "DELETE",
+      headers: deviceHeaders(DEVICE_B, "1.0.0", "idem-cross-cancel-b"),
+    });
+    expect(crossDeviceCancel.status).toBe(404);
+    expect(abortedCount).toBe(0);
+
+    // Owner Device A cancels its own in-flight Ask -> 200 cancelled=true and aborts backend signal.
+    const ownerCancel = await fetch(`${baseUrl}/api/cloud/v1/asks/${askId}`, {
+      method: "DELETE",
+      headers: deviceHeaders(DEVICE_A, "1.0.0", "idem-cross-cancel-a"),
+    });
+    expect(ownerCancel.status).toBe(200);
+    const ownerCancelBody = (await ownerCancel.json()) as {
+      cancelled: boolean;
+      media_purged: boolean;
+    };
+    expect(ownerCancelBody.cancelled).toBe(true);
+    expect(ownerCancelBody.media_purged).toBe(true);
+    await askAbortedPromise;
+    expect(abortedCount).toBe(1);
+    const cancelledAskResp = await askReqPromise;
+    expect(cancelledAskResp.status).toBe(499);
+
+    // 2. Client disconnect during SSE POST /asks aborts backend GPU inference via res.once("close") and refunds quota.
+    askStartedPromise = new Promise<void>((r) => {
+      resolveStarted = r;
+    });
+    askAbortedPromise = new Promise<void>((r) => {
+      resolveAborted = r;
+    });
+    const clientAbort = new AbortController();
+    const disconnectedFetch = fetch(`${baseUrl}/api/cloud/v1/asks`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-sse-disconnect-001"),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ask_id: "66666666-6666-4666-8666-666666666666",
+        native_language: "vi",
+        target_language: "en",
+        level: "A2",
+        question_text: "Disconnect test",
+      }),
+      signal: clientAbort.signal,
+    }).catch(() => null);
+
+    await askStartedPromise;
+    clientAbort.abort();
+    await askAbortedPromise;
+    await disconnectedFetch;
+    expect(abortedCount).toBe(2);
+
+    // Quota was refunded on both cancellations (full 50/50 remains).
+    const cfgAfterCancels = (await (
+      await fetch(`${baseUrl}/api/cloud/v1/config`, { headers: deviceHeaders(DEVICE_A) })
+    ).json()) as CloudConfigResponse;
+    expect(cfgAfterCancels.daily_quota.asks_remaining).toBe(50);
+
+    // 3. Pre-body attestation check: unattested POST /asks and /pronunciation-assessments reject
+    // with 401 IMMEDIATELY before the client finishes sending the multipart body stream.
+    for (const route of ["/api/cloud/v1/asks", "/api/cloud/v1/pronunciation-assessments"]) {
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port,
+            method: "POST",
+            path: route,
+            headers: {
+              "content-type": "multipart/form-data; boundary=---test",
+              "transfer-encoding": "chunked",
+            },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+            req.destroy();
+          },
+        );
+        req.on("error", (err) => {
+          if ((err as NodeJS.ErrnoException).code !== "ECONNRESET") {
+            reject(err);
+          }
+        });
+        req.flushHeaders();
+      });
+      expect(status, `Expected immediate pre-body 401 on ${route}`).toBe(401);
+    }
+  });
+
+  it("aborts overflowing body streams with 413 on ALL routes, maps malformed multipart to 400, and gates X-Forwarded-For behind trustProxy", async () => {
+    const service = new CloudService({
+      attestationVerifier: createHmacAttestationVerifier(ATTEST_SECRET),
+      adminAuthVerifier: createStaticStaffBearerVerifier({
+        [ADMIN_TOKEN]: { subject: "admin@wordway.app", role: "ADMIN" },
+      }),
+      initialConfig: {
+        ...makeService().getCurrentRuntimeConfig().config,
+        max_request_bytes: 2048,
+      },
+      rateLimits: {
+        perIpLimit: 2,
+        perDeviceLimit: 10,
+        windowMs: 60_000,
+      },
+      clock: () => new Date("2026-12-05T08:00:00Z"),
+    });
+
+    // Default server (trustProxy = false) ignores spoofed X-Forwarded-For headers!
+    const untrustedBaseUrl = await startTestServer(service);
+    expect(
+      (
+        await fetch(`${untrustedBaseUrl}/api/cloud/v1/config`, {
+          headers: { ...deviceHeaders(DEVICE_A), "x-forwarded-for": "198.51.100.1" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await fetch(`${untrustedBaseUrl}/api/cloud/v1/config`, {
+          headers: { ...deviceHeaders(DEVICE_A), "x-forwarded-for": "198.51.100.2" },
+        })
+      ).status,
+    ).toBe(200);
+    // 3rd request rotates X-Forwarded-For, yet still hits 429 on real 127.0.0.1 socket address!
+    const spoofedThird = await fetch(`${untrustedBaseUrl}/api/cloud/v1/config`, {
+      headers: { ...deviceHeaders(DEVICE_A), "x-forwarded-for": "198.51.100.3" },
+    });
+    expect(spoofedThird.status).toBe(429);
+
+    // Trusted proxy server honors rightmost trusted hop and ignores spoofed leftmost entries.
+    const trustedService = new CloudService({
+      attestationVerifier: createHmacAttestationVerifier(ATTEST_SECRET),
+      adminAuthVerifier: createStaticStaffBearerVerifier({
+        [ADMIN_TOKEN]: { subject: "admin@wordway.app", role: "ADMIN" },
+      }),
+      initialConfig: {
+        ...makeService().getCurrentRuntimeConfig().config,
+        max_request_bytes: 2048,
+      },
+      rateLimits: {
+        perIpLimit: 1,
+        perDeviceLimit: 10,
+        windowMs: 60_000,
+      },
+      clock: () => new Date("2026-12-05T08:00:00Z"),
+    });
+    const trustedServer = createCloudHttpServer(trustedService, { trustProxy: true, trustedProxyHops: 1 });
+    await new Promise<void>((resolve) => trustedServer.listen(0, "127.0.0.1", resolve));
+    const trustedAddr = trustedServer.address() as AddressInfo;
+    openServers.push({
+      close: () =>
+        new Promise<void>((resolve, reject) =>
+          trustedServer.close((e) => (e ? reject(e) : resolve())),
+        ),
+    });
+    const trustedBaseUrl = `http://127.0.0.1:${trustedAddr.port}`;
+
+    // Spoofing leftmost IP while proxy appends same real client IP 203.0.113.9 still hits per-IP limit=1!
+    expect(
+      (
+        await fetch(`${trustedBaseUrl}/api/cloud/v1/config`, {
+          headers: { ...deviceHeaders(DEVICE_A), "x-forwarded-for": "1.1.1.1, 203.0.113.9" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await fetch(`${trustedBaseUrl}/api/cloud/v1/config`, {
+          headers: { ...deviceHeaders(DEVICE_A), "x-forwarded-for": "2.2.2.2, 203.0.113.9" },
+        })
+      ).status,
+    ).toBe(429);
+    // Different rightmost proxy-appended IP 203.0.113.10 is allowed.
+    expect(
+      (
+        await fetch(`${trustedBaseUrl}/api/cloud/v1/config`, {
+          headers: { ...deviceHeaders(DEVICE_A), "x-forwarded-for": "203.0.113.10" },
+        })
+      ).status,
+    ).toBe(200);
+
+    // parseCloudEnv reads WORDWAY_TRUST_PROXY=true.
+    expect(
+      parseCloudEnv({
+        WORDWAY_ATTESTATION_SECRET: ATTEST_SECRET,
+        WORDWAY_ADMIN_SSO_TOKEN: ADMIN_TOKEN,
+      }).trustProxy,
+    ).toBe(false);
+    expect(
+      parseCloudEnv({
+        WORDWAY_ATTESTATION_SECRET: ATTEST_SECRET,
+        WORDWAY_ADMIN_SSO_TOKEN: ADMIN_TOKEN,
+        WORDWAY_TRUST_PROXY: "true",
+      }).trustProxy,
+    ).toBe(true);
+
+    // Body size limits (413) on ALL 4 body routes + malformed multipart -> 400.
+    const bodyService = new CloudService({
+      attestationVerifier: createHmacAttestationVerifier(ATTEST_SECRET),
+      adminAuthVerifier: createStaticStaffBearerVerifier({
+        [ADMIN_TOKEN]: { subject: "admin@wordway.app", role: "ADMIN" },
+      }),
+      initialConfig: {
+        ...makeService().getCurrentRuntimeConfig().config,
+        max_request_bytes: 2048,
+      },
+      clock: () => new Date("2026-12-05T08:00:00Z"),
+    });
+    const bodyUrl = await startTestServer(bodyService);
+
+    // Oversized /asks (chunked stream) -> 413 PAYLOAD_TOO_LARGE
+    const bigAskStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("x".repeat(4096)));
+        controller.close();
+      },
+    });
+    const bigAskRes = await fetch(`${bodyUrl}/api/cloud/v1/asks`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-big-ask-001"),
+        "content-type": "application/json",
+      },
+      body: bigAskStream,
+      duplex: "half",
+    } as RequestInit);
+    expect(bigAskRes.status).toBe(413);
+    expect(((await bigAskRes.json()) as CloudErrorResponse).code).toBe("PAYLOAD_TOO_LARGE");
+
+    // Oversized /pronunciation-assessments -> 413 PAYLOAD_TOO_LARGE
+    const bigPamRes = await fetch(`${bodyUrl}/api/cloud/v1/pronunciation-assessments`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-big-pam-001"),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ pad: "z".repeat(4096) }),
+    });
+    expect(bigPamRes.status).toBe(413);
+
+    // Oversized /feedback (> 64 KiB) -> 413 PAYLOAD_TOO_LARGE
+    const bigFbRes = await fetch(`${bodyUrl}/api/cloud/v1/feedback`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-big-fb-001"),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ pad: "f".repeat(70 * 1024) }),
+    });
+    expect(bigFbRes.status).toBe(413);
+
+    // Oversized /admin/config (> 256 KiB) -> 413 PAYLOAD_TOO_LARGE
+    const bigCfgRes = await fetch(`${bodyUrl}/api/cloud/v1/admin/config`, {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${ADMIN_TOKEN}`,
+        "idempotency-key": "idem-big-cfg-001",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ pad: "c".repeat(260 * 1024) }),
+    });
+    expect(bigCfgRes.status).toBe(413);
+
+    // Malformed multipart/form-data (missing boundary) on /asks and /pronunciation-assessments -> 400 BAD_REQUEST (not 503).
+    const malformedAsk = await fetch(`${bodyUrl}/api/cloud/v1/asks`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-malformed-mp-1"),
+        "content-type": "multipart/form-data",
+      },
+      body: "not-a-valid-multipart-payload",
+    });
+    expect(malformedAsk.status).toBe(400);
+    expect(((await malformedAsk.json()) as CloudErrorResponse).code).toBe("BAD_REQUEST");
+
+    const malformedPam = await fetch(`${bodyUrl}/api/cloud/v1/pronunciation-assessments`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-malformed-mp-2"),
+        "content-type": "multipart/form-data; boundary=broken",
+      },
+      body: "--wrong-boundary\r\n",
+    });
+    expect(malformedPam.status).toBe(400);
+    expect(((await malformedPam.json()) as CloudErrorResponse).code).toBe("BAD_REQUEST");
   });
 });

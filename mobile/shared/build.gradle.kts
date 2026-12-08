@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
@@ -23,6 +24,7 @@ kotlin {
         }
     }
 
+    val xcf = XCFramework("WordwayShared")
     listOf(
         iosArm64(),
         iosSimulatorArm64(),
@@ -30,6 +32,7 @@ kotlin {
         iosTarget.binaries.framework {
             baseName = "WordwayShared"
             isStatic = true
+            xcf.add(this)
         }
     }
 
@@ -88,6 +91,12 @@ skie {
     // SKIE runs during Apple framework generation on macOS with Xcode;
     // disabling on non-macOS hosts keeps Linux CI JVM checks clean.
     isEnabled.set(System.getProperty("os.name").lowercase().contains("mac"))
+    features {
+        group {
+            co.touchlab.skie.configuration.DefaultArgumentInterop
+                .Enabled(true)
+        }
+    }
 }
 
 tasks.named("jvmTest") {

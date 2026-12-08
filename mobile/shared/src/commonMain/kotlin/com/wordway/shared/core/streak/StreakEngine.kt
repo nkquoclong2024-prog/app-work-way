@@ -26,8 +26,7 @@ internal sealed interface StreakTransition {
 }
 
 /**
- * Pure timezone-safe Streak & clock-rollback state machine ported verbatim from the
- * validated prototype `prototype/fsrs-streak-sim` (`recordLearningActivity`, Ticket #6 / EC-28 / AC-04.3).
+ * Pure timezone-safe Streak and clock-rollback state machine (EC-28, AC-04.3).
  */
 internal object StreakEngine {
     const val TIMEZONE_GRACE_HOURS: Int = 36

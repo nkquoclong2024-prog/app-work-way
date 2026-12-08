@@ -88,9 +88,13 @@ describe("Seam 2: Canonical OpenAPI 3.1 Specifications (TypeScript)", () => {
 
     const paths = asRecord(doc["paths"]);
     const expectedPaths = [
+      "/auth/email-otp",
       "/accounts",
       "/sessions",
+      "/sessions/refresh",
+      "/sessions/me",
       "/accounts/me",
+      "/friends",
       "/friends/invites",
       "/friends/invites/{code}/accept",
       "/friends/{accountId}",
@@ -148,5 +152,73 @@ describe("Seam 2: Canonical OpenAPI 3.1 Specifications (TypeScript)", () => {
     const createMomentProps = asRecord(createMomentSchema["properties"]);
     expect(createMomentProps["is_learner_edited"]).toBeDefined();
     expect(createMomentProps["is_user_edited"]).toBeUndefined();
+    expect(asRecord(createMomentProps["term"])["maxLength"]).toBe(120);
+    expect(asRecord(createMomentProps["sense"])["maxLength"]).toBe(300);
+    expect(asRecord(createMomentProps["phonetic"])["maxLength"]).toBe(120);
+    expect(asRecord(createMomentProps["topic"])["maxLength"]).toBe(120);
+
+    const friendsGet = asRecord(asRecord(paths["/friends"])["get"]);
+    expect(friendsGet["operationId"]).toBe("listFriends");
+    expect(schemas["FriendListItem"]).toBeDefined();
+    expect(schemas["FriendListResponse"]).toBeDefined();
+
+    // Spec #92 / ADR-0009: Rotating sessions, single-session logout, provider_nonce, distinct auth error codes & opaque bearer format
+    const securitySchemes = asRecord(components["securitySchemes"]);
+    const accountSessionAuth = asRecord(securitySchemes["AccountSessionAuth"]);
+    expect(accountSessionAuth["bearerFormat"]).toBe("opaque");
+    expect(String(accountSessionAuth["description"])).toContain("ww_acc_");
+
+    const createAccountProps = asRecord(asRecord(schemas["CreateAccountRequest"])["properties"]);
+    expect(createAccountProps["provider_nonce"]).toBeDefined();
+    expect(String(asRecord(createAccountProps["provider_token"])["description"])).toContain(
+      "challenge_id",
+    );
+
+    const createSessionProps = asRecord(asRecord(schemas["CreateSessionRequest"])["properties"]);
+    expect(createSessionProps["provider_nonce"]).toBeDefined();
+
+    expect(schemas["RefreshSessionRequest"]).toBeDefined();
+    expect(schemas["SignOutSessionResponse"]).toBeDefined();
+
+    const refreshPost = asRecord(asRecord(paths["/sessions/refresh"])["post"]);
+    expect(refreshPost["operationId"]).toBe("refreshMomentsSession");
+    const refreshResponses = asRecord(refreshPost["responses"]);
+    expect(refreshResponses["200"]).toBeDefined();
+    expect(refreshResponses["400"]).toBeDefined();
+    expect(refreshResponses["401"]).toBeDefined();
+    expect(refreshResponses["403"]).toBeDefined();
+    expect(refreshResponses["429"]).toBeDefined();
+
+    const signOutDelete = asRecord(asRecord(paths["/sessions/me"])["delete"]);
+    expect(signOutDelete["operationId"]).toBe("signOutMomentsSession");
+    const signOutResponses = asRecord(signOutDelete["responses"]);
+    expect(signOutResponses["200"]).toBeDefined();
+    expect(signOutResponses["401"]).toBeDefined();
+    expect(signOutResponses["403"]).toBeDefined();
+
+    const sessionsPostResponses = asRecord(asRecord(asRecord(paths["/sessions"])["post"])["responses"]);
+    expect(sessionsPostResponses["400"]).toBeDefined();
+    expect(sessionsPostResponses["404"]).toBeDefined();
+    expect(sessionsPostResponses["429"]).toBeDefined();
+
+    const accountsPostResponses = asRecord(asRecord(asRecord(paths["/accounts"])["post"])["responses"]);
+    expect(accountsPostResponses["401"]).toBeDefined();
+    expect(accountsPostResponses["409"]).toBeDefined();
+    expect(accountsPostResponses["429"]).toBeDefined();
+
+    const emailOtpPostResponses = asRecord(
+      asRecord(asRecord(paths["/auth/email-otp"])["post"])["responses"],
+    );
+    expect(emailOtpPostResponses["429"]).toBeDefined();
+
+    const errorCodeSchema = asRecord(asRecord(asRecord(schemas["MomentsErrorResponse"])["properties"])["code"]);
+    expect(errorCodeSchema["enum"]).toEqual(
+      expect.arrayContaining([
+        "ACCOUNT_NOT_FOUND",
+        "ACCOUNT_ALREADY_EXISTS",
+        "RATE_LIMITED",
+        "INTERNAL_ERROR",
+      ]),
+    );
   });
 });

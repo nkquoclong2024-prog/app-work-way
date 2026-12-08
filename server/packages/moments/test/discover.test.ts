@@ -5,12 +5,14 @@ import {
   MomentsService,
   OFFICIAL_DISCOVER_SEEDS,
   OFFICIAL_SEED_SENDER_NAME,
-  type AuthSessionResponse,
-  type AutomatedModerator,
-  type DiscoverBatchResponse,
-  type MediaUploadResponse,
-  type MomentSummary,
-  type SentMomentFeedResponse,
+} from "../src/index.js";
+import type {
+  AuthSessionResponse,
+  AutomatedModerator,
+  DiscoverBatchResponse,
+  MediaUploadResponse,
+  MomentSummary,
+  SentMomentFeedResponse,
 } from "../src/index.js";
 
 const SAMPLE_SHA = "c".repeat(64);
@@ -176,6 +178,7 @@ describe("@wordway/moments M5 Discover, Official Seeds & PublicMoments (EPIC-08)
     });
     expect(unblurredRes.status).toBe(422);
 
+    const blurredWrongLang = await uploadSquarePhoto(baseUrl, chi.access_token, true);
     const blurred = await uploadSquarePhoto(baseUrl, chi.access_token, true);
 
     // Learner-edited Japanese PublicMoment with non-Japanese text fails F-91 script verification
@@ -197,7 +200,7 @@ describe("@wordway/moments M5 Discover, Official Seeds & PublicMoments (EPIC-08)
         difficulty: "A1",
         target_language: "ja",
         native_language: "vi",
-        media_key: blurred.media_key,
+        media_key: blurredWrongLang.media_key,
       }),
     });
     expect(wrongLangRes.status).toBe(201);
@@ -271,14 +274,14 @@ describe("@wordway/moments M5 Discover, Official Seeds & PublicMoments (EPIC-08)
 
     // Still active at day 100 (only 40 days since last save), then purged after 90 more inactive days (F-92)
     advanceDays(40);
-    expect(service.purgeInactivePublicMoments()).toBe(0);
+    expect(await service.purgeInactivePublicMoments()).toBe(0);
 
     advanceDays(91);
-    expect(service.purgeInactivePublicMoments()).toBe(1);
+    expect(await service.purgeInactivePublicMoments()).toBe(1);
     expect(
-      service
-        .getScheduledMediaHardDeletes()
-        .some((entry) => entry.media_key === blurred.media_key && entry.reason === "PUBLIC_INACTIVE_90D"),
+      (await service.getScheduledMediaHardDeletes()).some(
+        (entry) => entry.media_key === blurred.media_key && entry.reason === "PUBLIC_INACTIVE_90D",
+      ),
     ).toBe(true);
 
     // Subsequent save attempt with fresh session returns 410 MOMENT_GONE (EC-42)

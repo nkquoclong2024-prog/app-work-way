@@ -1,0 +1,23 @@
+# Default repository owner
+* @phantatdung233
+
+# Mobile (KMP shared core, Android Compose, iOS SwiftUI)
+/mobile/shared/ @phantatdung233
+/mobile/androidApp/ @phantatdung233
+/mobile/iosApp/ @phantatdung233
+
+# TypeScript modular monolith server packages
+/server/packages/contracts/ @phantatdung233
+/server/packages/server-auth/ @phantatdung233
+/server/packages/cloud/ @phantatdung233
+/server/packages/moments/ @phantatdung233
+/server/packages/admin-web/ @phantatdung233
+
+# Python inference worker
+/inference/ @phantatdung233
+
+# Cross-stack contracts, infrastructure, CI & verification scripts
+/contracts/ @phantatdung233
+/infra/ @phantatdung233
+/.github/ @phantatdung233
+/scripts/ @phantatdung233

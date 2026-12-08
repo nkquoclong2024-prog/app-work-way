@@ -1,0 +1,53 @@
+# Git & VCS metadata
+.git
+.gitignore
+.githooks/
+.github/
+
+# Environment secrets (keep .env.example for parity checks only)
+.env
+.env.*
+!.env.example
+
+# Mobile apps & build outputs
+mobile/
+
+# Dependencies & virtualenvs
+**/node_modules/
+**/.venv/
+.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+
+# Build & test outputs
+**/build/
+**/dist/
+**/coverage/
+*.tsbuildinfo
+
+# Documentation & agent metadata
+docs/
+.agents/
+
+# Mobile signing keys & certificates
+*.jks
+*.keystore
+*.p8
+*.p12
+**/*.jks
+**/*.keystore
+**/*.p8
+**/*.p12
+
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

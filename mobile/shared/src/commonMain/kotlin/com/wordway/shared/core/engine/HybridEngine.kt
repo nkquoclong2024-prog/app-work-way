@@ -1,8 +1,10 @@
 package com.wordway.shared.core.engine
 
 import com.wordway.shared.core.ProcessingMode
+import com.wordway.shared.core.ask.SessionLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
 
 /**
  * Strict ProcessingMode router pairing LocalEngine (100% pure Offline) and CloudEngine
@@ -12,27 +14,40 @@ class HybridEngine(
     private val localEngine: StreamingEngine,
     private val cloudEngine: StreamingEngine,
 ) : StreamingEngine {
+    private val routeLock = SessionLock()
     private val activeRequestRoutes = mutableMapOf<String, ProcessingMode>()
 
     override fun streamAsk(request: EngineAskRequest): Flow<EngineAskEvent> {
-        activeRequestRoutes[request.askId] = request.processingMode
         val target = engineFor(request.processingMode)
-        return target.streamAsk(request).onCompletion {
-            activeRequestRoutes.remove(request.askId)
-        }
+        return target
+            .streamAsk(request)
+            .onStart {
+                routeLock.withLock {
+                    activeRequestRoutes[request.askId] = request.processingMode
+                }
+            }.onCompletion {
+                routeLock.withLock {
+                    activeRequestRoutes.remove(request.askId)
+                }
+            }
     }
 
     override suspend fun submitAsk(request: EngineAskRequest): EngineAskResult {
-        activeRequestRoutes[request.askId] = request.processingMode
+        routeLock.withLock {
+            activeRequestRoutes[request.askId] = request.processingMode
+        }
         return try {
             engineFor(request.processingMode).submitAsk(request)
         } finally {
-            activeRequestRoutes.remove(request.askId)
+            routeLock.withLock {
+                activeRequestRoutes.remove(request.askId)
+            }
         }
     }
 
     override suspend fun cancelAsk(askId: String) {
-        when (activeRequestRoutes.remove(askId)) {
+        val routed = routeLock.withLock { activeRequestRoutes.remove(askId) }
+        when (routed) {
             ProcessingMode.OFFLINE -> localEngine.cancelAsk(askId)
             ProcessingMode.CLOUD -> cloudEngine.cancelAsk(askId)
             null -> {
@@ -43,16 +58,21 @@ class HybridEngine(
     }
 
     override suspend fun assessPronunciation(request: EnginePronunciationRequest): EnginePronunciationResult {
-        activeRequestRoutes[request.attemptId] = request.processingMode
+        routeLock.withLock {
+            activeRequestRoutes[request.attemptId] = request.processingMode
+        }
         return try {
             engineFor(request.processingMode).assessPronunciation(request)
         } finally {
-            activeRequestRoutes.remove(request.attemptId)
+            routeLock.withLock {
+                activeRequestRoutes.remove(request.attemptId)
+            }
         }
     }
 
     override suspend fun cancelPronunciation(attemptId: String) {
-        when (activeRequestRoutes.remove(attemptId)) {
+        val routed = routeLock.withLock { activeRequestRoutes.remove(attemptId) }
+        when (routed) {
             ProcessingMode.OFFLINE -> localEngine.cancelPronunciation(attemptId)
             ProcessingMode.CLOUD -> cloudEngine.cancelPronunciation(attemptId)
             null -> {
@@ -60,6 +80,11 @@ class HybridEngine(
                 cloudEngine.cancelPronunciation(attemptId)
             }
         }
+    }
+
+    override fun resetFollowUpSessions() {
+        localEngine.resetFollowUpSessions()
+        cloudEngine.resetFollowUpSessions()
     }
 
     private fun engineFor(processingMode: ProcessingMode): StreamingEngine =

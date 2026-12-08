@@ -49,7 +49,3 @@ UPDATE scenario_sessions
 SET status = ?,
     updated_at_utc_ms = ?
 WHERE id = ?;
-
-deleteScenarioSessionById:
-DELETE FROM scenario_sessions
-WHERE id = ?;

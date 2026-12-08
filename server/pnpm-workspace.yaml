@@ -1,2 +1,18 @@
 packages:
   - "packages/*"
+allowBuilds:
+  esbuild: true
+strictDepBuilds: false
+minimumReleaseAge: 10080
+minimumReleaseAgeExclude:
+  - "@scalar/helpers@0.21.1"
+  - "@scalar/json-magic@0.24.1"
+  - "@scalar/json-schema-validator@0.1.29"
+  - "@scalar/openapi-parser@0.29.32"
+  - "@scalar/openapi-upgrader@0.5.5"
+  - "@scalar/openapi-validator@0.1.30"
+  - "@scalar/types@0.34.2"
+  - "flatted@3.5.1"
+  - "ioredis@6.1.1"
+  - "vite@8.4.1"
+minimumReleaseAgeExcludePrune: true

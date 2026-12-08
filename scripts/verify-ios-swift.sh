@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OS_NAME="$(uname -s)"
+
+if command -v swiftc >/dev/null 2>&1; then
+  swiftc -parse "$ROOT_DIR"/mobile/iosApp/WordwayApp/*.swift
+elif [[ "$OS_NAME" == "Darwin" ]]; then
+  echo "ERROR: Darwin host requires swiftc for iOS Swift verification (fail-closed)." >&2
+  exit 1
+else
+  echo "NOTE: swiftc not installed on $OS_NAME; iOS Swift checks run on macOS CI job."
+  exit 0
+fi
+
+if [[ "$OS_NAME" != "Darwin" ]]; then
+  echo "NOTE: Apple CryptoKit/Security Swift typecheck and crypto suite run on macOS CI job (skipping on $OS_NAME)."
+  exit 0
+fi
+
+swiftc -typecheck "$ROOT_DIR/mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift"
+SWIFT_TEST_BIN="$(mktemp "${TMPDIR:-/tmp}/wordway-ios-auth-crypto.XXXXXX")"
+trap 'rm -f "$SWIFT_TEST_BIN"' EXIT INT TERM
+swiftc -parse-as-library \
+  "$ROOT_DIR/mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift" \
+  "$ROOT_DIR/scripts/verify-ios-auth-crypto.swift" \
+  -o "$SWIFT_TEST_BIN"
+"$SWIFT_TEST_BIN"

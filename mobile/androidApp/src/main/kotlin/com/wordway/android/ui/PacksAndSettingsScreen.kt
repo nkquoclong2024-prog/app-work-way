@@ -1,25 +1,25 @@
 package com.wordway.android.ui
 
-import androidx.compose.foundation.horizontalScroll
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -29,254 +29,783 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.wordway.shared.core.ConsentDecision
-import com.wordway.shared.core.ConsentType
+import com.wordway.android.BuildConfig
+import com.wordway.shared.contracts.ModelPackTier
+import com.wordway.shared.core.CorePackActivationOutcome
+import com.wordway.shared.core.LearnerMutationOutcome
 import com.wordway.shared.core.Level
-import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
-import com.wordway.shared.core.WordwayUiState
-import com.wordway.shared.core.WordwayViewModel
-import com.wordway.shared.core.packs.NetworkPolicy
+import com.wordway.shared.core.TrackMutationOutcome
+import com.wordway.shared.core.WordwayCore
+import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.packs.BenchmarkTriggerOutcome
+import com.wordway.shared.core.packs.BenchmarkUiState
+import com.wordway.shared.core.packs.ModelPackCatalog
+import com.wordway.shared.core.packs.PackDownloadOutcome
+import com.wordway.shared.core.packs.PackPrompt
+import com.wordway.shared.core.packs.PackPromptChoice
+import com.wordway.shared.core.packs.PackRemoveOutcome
+import com.wordway.shared.core.packs.PackStage
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.launch
+import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PacksAndSettingsScreen(
-    uiState: WordwayUiState,
-    viewModel: WordwayViewModel,
+    core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
-    freeStorageBytesProvider: () -> Long,
+    isCloudConfigured: Boolean = false,
+    showBackButton: Boolean = true,
+    onShowError: (String) -> Unit = {},
+    onNavigateBack: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val learnerState by core.learner.state.collectAsState()
+    val modelPacksState by core.modelPacks.state.collectAsState()
     val ttsPrefs by ttsOrchestrator.preferences.collectAsState()
     var showCloudConsentDialog by remember { mutableStateOf(false) }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Text("Thiết bị, Gói mô hình & Cài đặt", style = MaterialTheme.typography.titleLarge)
-        }
-
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val assessment = uiState.deviceAssessment
-                    val tierLabel = uiState.deviceTier?.name ?: "Chưa đo"
-                    Text(
-                        text = "Nhóm thiết bị: $tierLabel • Đề xuất: ${uiState.recommendedProcessingMode.name}",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    if (assessment != null) {
-                        val caps = assessment.capabilities
-                        Text(
-                            text =
-                                "RAM: ${caps.totalRamMb} MB • Trống: ${caps.freeStorageMb} MB " +
-                                    "• NPU: ${caps.hasNpuOrNeuralEngine}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        if (assessment.limitations.isNotEmpty()) {
-                            Text(
-                                text = "Lưu ý cấu hình (F-28): ${assessment.limitations.joinToString()}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                }
+    var showOssLicensesSheet by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
+    var legalLinkNotice by remember { mutableStateOf<String?>(null) }
+    val activeCoreDescriptor = modelPacksState.activeCorePackDescriptor
+    val ossNoticeText =
+        remember(context) {
+            runCatching {
+                context.assets
+                    .open("THIRD_PARTY_NOTICE.txt")
+                    .bufferedReader()
+                    .use { it.readText() }
+            }.getOrElse {
+                "Wordway sử dụng Gemma 4 (Apache 2.0), Google AI Edge LiteRT-LM (Apache 2.0), " +
+                    "Kotlin Multiplatform, Jetpack Compose, SQLDelight, Nunito & Be Vietnam Pro (SIL OFL 1.1)."
             }
         }
 
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Track đang học (F-29)", style = MaterialTheme.typography.titleMedium)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+    fun openExternalUrl(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return
+        val opened =
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+        if (!opened) {
+            legalLinkNotice = "Không mở được trình duyệt cho liên kết $trimmed."
+        } else {
+            legalLinkNotice = null
+        }
+    }
+
+    fun startPackDownload(packId: String) {
+        when (val res = core.modelPacks.downloadPack(packId)) {
+            is PackDownloadOutcome.Failed -> onShowError(res.messageVi)
+            is PackDownloadOutcome.Started,
+            is PackDownloadOutcome.AlreadyInstalled,
+            is PackDownloadOutcome.AlreadyDownloading,
+            is PackDownloadOutcome.PromptRequired,
+            -> Unit
+        }
+    }
+
+    fun removePack(packId: String) {
+        when (val res = core.modelPacks.removePack(packId)) {
+            is PackRemoveOutcome.Removed -> Unit
+            is PackRemoveOutcome.Failed -> onShowError(res.messageVi)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(WordwayColors.CanvasCream)) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding =
+                PaddingValues(
+                    start = 16.dp,
+                    top = 16.dp,
+                    end = 16.dp,
+                    bottom = if (showBackButton) 24.dp else 110.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (showBackButton) {
+                        WordwayTonalChip(
+                            text = "Quay lại",
+                            icon = WordwayIconGlyph.BACK,
+                            onClick = onNavigateBack,
+                        )
+                    }
+                    WordwayText(
+                        text = "Cài đặt",
+                        style = WordwayDesign.typography.headlineLarge,
+                        color = WordwayColors.InkPrimary,
+                    )
+                }
+            }
+
+            item {
+                WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp)) {
+                    WordwayText(
+                        text = "Ngôn ngữ đang học",
+                        style = WordwayDesign.typography.titleMedium,
+                    )
+                    WordwayText(
+                        text = "Ngôn ngữ gốc: Tiếng Việt",
+                        style = WordwayDesign.typography.bodySmall,
+                        color = WordwayColors.InkSecondary,
+                    )
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TargetLanguage.entries.forEach { lang ->
-                            val existing = uiState.tracks.firstOrNull { it.targetLanguage == lang }
-                            FilterChip(
-                                selected = uiState.activeTrack?.targetLanguage == lang,
+                            val existing = learnerState.tracks.firstOrNull { it.targetLanguage == lang }
+                            WordwayTonalChip(
+                                text = WordwayDisplayLabels.targetLanguageNameVi(lang),
+                                selected = learnerState.activeTrack?.targetLanguage == lang,
                                 onClick = {
-                                    if (existing != null) {
-                                        viewModel.switchActiveTrack(existing.id)
-                                    } else {
-                                        viewModel.createTrack(targetLanguage = lang, level = Level.A2)
+                                    val outcome =
+                                        if (existing != null) {
+                                            core.learner.switchActiveTrack(existing.id)
+                                        } else {
+                                            core.learner.createTrack(targetLanguage = lang, level = Level.A2)
+                                        }
+                                    when (outcome) {
+                                        is TrackMutationOutcome.Succeeded -> Unit
+                                        is TrackMutationOutcome.Failed -> onShowError(outcome.messageVi)
                                     }
                                 },
-                                label = { Text(lang.isoCode.uppercase()) },
                             )
                         }
                     }
                 }
             }
-        }
 
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Chế độ xử lý (ProcessingMode — F-33/F-34)", style = MaterialTheme.typography.titleMedium)
+            item {
+                WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp)) {
+                    WordwayText(
+                        text = "Chế độ xử lý AI",
+                        style = WordwayDesign.typography.titleMedium,
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = uiState.processingMode == ProcessingMode.OFFLINE,
-                            onClick = { viewModel.selectProcessingMode(ProcessingMode.OFFLINE) },
-                            label = { Text("OFFLINE (100% trên máy)") },
-                        )
-                        FilterChip(
-                            selected = uiState.processingMode == ProcessingMode.CLOUD,
+                        WordwayTonalChip(
+                            text = "Ngoại tuyến (trên máy)",
+                            selected = learnerState.processingMode == ProcessingMode.OFFLINE || !isCloudConfigured,
+                            selectedBg = WordwayColors.ActionGreenSoft,
+                            selectedInk = WordwayColors.PamGoodInk,
                             onClick = {
-                                if (uiState.isCloudConsentActive) {
-                                    viewModel.selectProcessingMode(ProcessingMode.CLOUD)
-                                } else {
-                                    showCloudConsentDialog = true
+                                when (val res = core.learner.setProcessingMode(ProcessingMode.OFFLINE)) {
+                                    is LearnerMutationOutcome.Succeeded -> Unit
+                                    is LearnerMutationOutcome.Failed -> onShowError(res.messageVi)
                                 }
                             },
-                            label = { Text("CLOUD (cần đồng ý)") },
                         )
-                    }
-                    if (uiState.isCloudConsentActive) {
-                        TextButton(
-                            onClick = {
-                                scope.launch { viewModel.withdrawCloudConsent() }
-                            },
-                        ) {
-                            Text("Rút đồng ý Cloud & quay về Offline (EC-27)")
+                        if (isCloudConfigured) {
+                            WordwayTonalChip(
+                                text = "AI đám mây",
+                                selected = learnerState.processingMode == ProcessingMode.CLOUD,
+                                onClick = {
+                                    if (CloudConsentGate.requestCloudProcessing(core = core, onError = onShowError) ==
+                                        CloudFallbackRequestOutcome.SHOW_DISCLOSURE_DIALOG
+                                    ) {
+                                        showCloudConsentDialog = true
+                                    }
+                                },
+                            )
                         }
+                    }
+                    if (!isCloudConfigured) {
+                        WordwayText(
+                            text =
+                                "Bản phát hành ngoại tuyến ưu tiên quyền riêng tư: " +
+                                    "mọi ảnh và giọng nói được xử lý trực tiếp trên máy.",
+                            style = WordwayDesign.typography.bodySmall,
+                            color = WordwayColors.InkSecondary,
+                        )
+                    } else if (learnerState.isCloudConsentActive) {
+                        WordwayGhostButton(
+                            text = "Tắt AI đám mây & chỉ dùng ngoại tuyến",
+                            isDanger = true,
+                            onClick = { scope.launch { core.learner.withdrawCloudConsent() } },
+                        )
                     }
                 }
             }
-        }
 
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Tùy chọn học tập", style = MaterialTheme.typography.titleMedium)
-                    ToggleRow(
-                        label = "Tự lưu Thẻ ứng viên đơn (F-25)",
-                        checked = uiState.learner.autoSave,
-                        onCheckedChange = { viewModel.updateSettings(autoSave = it) },
+            item {
+                WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp)) {
+                    WordwayText(
+                        text = "Tùy chọn học tập",
+                        style = WordwayDesign.typography.titleMedium,
                     )
                     ToggleRow(
-                        label = "Tiết kiệm pin — nén ảnh 720px (F-31)",
-                        checked = uiState.learner.batterySaver,
-                        onCheckedChange = { viewModel.updateSettings(batterySaver = it) },
+                        label = "Tự lưu khi chỉ gợi ý 1 từ",
+                        checked = learnerState.learner.autoSave,
+                        onCheckedChange = { core.learner.setAutoSave(it) },
                     )
+                    WordwayDivider()
                     ToggleRow(
-                        label = "Tự động đọc Phản hồi (F-20)",
+                        label = "Tiết kiệm pin khi xử lý ảnh",
+                        checked = learnerState.learner.batterySaver,
+                        onCheckedChange = { core.learner.setBatterySaver(it) },
+                    )
+                    WordwayDivider()
+                    ToggleRow(
+                        label = "Tự động đọc câu trả lời",
                         checked = ttsPrefs.autoPlay,
                         onCheckedChange = { ttsOrchestrator.updatePreferences(autoPlay = it) },
                     )
+                    WordwayDivider()
+                    ToggleRow(
+                        label = "Cho phép tải gói AI qua 4G/5G",
+                        checked = modelPacksState.allowCellularDownload,
+                        onCheckedChange = { core.modelPacks.setAllowCellularDownload(it) },
+                    )
                 }
             }
-        }
 
-        item {
-            Text("Quản lý Gói mô hình 3 lớp (F-27)", style = MaterialTheme.typography.titleMedium)
-        }
+            item {
+                WordwayText(
+                    text = "Gói AI ngoại tuyến",
+                    style = WordwayDesign.typography.titleLarge,
+                )
+            }
 
-        items(uiState.modelPackCatalog, key = { it.descriptor.id }) { entry ->
-            val desc = entry.descriptor
-            val sizeMb = desc.sizeBytes / (1024L * 1024L)
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "${desc.displayName} ($sizeMb MB)",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(
-                        text = "Lớp: ${desc.tier.name} • Trạng thái: ${entry.status.name}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (entry.status == ModelPackStatus.DOWNLOADING || entry.status == ModelPackStatus.PAUSED) {
-                        LinearProgressIndicator(
-                            progress = { entry.progressFraction },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        when (entry.status) {
-                            ModelPackStatus.NOT_DOWNLOADED, ModelPackStatus.FAILED -> {
-                                Button(
-                                    onClick = {
-                                        viewModel.startModelPackDownload(
-                                            packId = desc.id,
-                                            freeStorageBytes = freeStorageBytesProvider(),
-                                            networkPolicy = NetworkPolicy(isOnWifi = true),
-                                        )
-                                    },
-                                ) {
-                                    Text("Tải (Wi-Fi)")
-                                }
-                            }
-                            ModelPackStatus.DOWNLOADING -> {
-                                OutlinedButton(onClick = { viewModel.pauseModelPackDownload(desc.id) }) {
-                                    Text("Tạm dừng")
-                                }
-                                Button(
-                                    onClick = {
-                                        viewModel.completeModelPackDownload(desc.id, desc.checksumSha256)
-                                    },
-                                ) {
-                                    Text("Xác nhận cài")
-                                }
-                            }
-                            ModelPackStatus.PAUSED -> {
-                                Button(
-                                    onClick = {
-                                        viewModel.startModelPackDownload(
-                                            packId = desc.id,
-                                            freeStorageBytes = freeStorageBytesProvider(),
-                                            networkPolicy = NetworkPolicy(isOnWifi = true),
-                                        )
-                                    },
-                                ) {
-                                    Text("Tiếp tục")
-                                }
-                            }
-                            ModelPackStatus.INSTALLED -> {
-                                OutlinedButton(onClick = { viewModel.removeModelPack(desc.id) }) {
-                                    Text("Gỡ gói")
-                                }
+            items(modelPacksState.visibleV1Items, key = { it.descriptor.id }) { item ->
+                val desc = item.descriptor
+                val sizeLabel = WordwayDisplayLabels.formatBytesVi(desc.sizeBytes)
+                val stage = item.stage
+
+                WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp), showBottomLip = true) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            WordwayText(
+                                text = desc.displayName,
+                                style = WordwayDesign.typography.titleSmall,
+                            )
+                            if (desc.id == ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID) {
+                                WordwayText(
+                                    text = "$sizeLabel · Phù hợp máy cấu hình mạnh (từ 8 GB RAM)",
+                                    style = WordwayDesign.typography.labelNav,
+                                    color = WordwayColors.InkSecondary,
+                                )
+                            } else if (desc.id == ModelPackCatalog.CORE_OFFLINE_PACK_ID) {
+                                WordwayText(
+                                    text = "$sizeLabel · Nhẹ và nhanh, hỗ trợ ảnh, giọng nói và chữ",
+                                    style = WordwayDesign.typography.labelNav,
+                                    color = WordwayColors.InkSecondary,
+                                )
+                            } else {
+                                WordwayText(
+                                    text = "$sizeLabel · ${WordwayDisplayLabels.modelPackTierVi(desc.tier)}",
+                                    style = WordwayDesign.typography.labelNav,
+                                    color = WordwayColors.InkSecondary,
+                                )
                             }
                         }
+                        val statusVi =
+                            when (stage) {
+                                is PackStage.Installed -> "Đã cài"
+                                is PackStage.Verifying -> "Đang xác minh"
+                                is PackStage.Downloading -> "Đang tải"
+                                is PackStage.Paused -> "Tạm dừng"
+                                is PackStage.Failed -> "Lỗi tải"
+                                is PackStage.MirrorUnavailable -> "Chưa tải"
+                                PackStage.NotDownloaded -> "Chưa tải"
+                            }
+                        val pillBg =
+                            when (stage) {
+                                is PackStage.Installed -> WordwayColors.ActionGreenSoft
+                                is PackStage.Failed -> WordwayColors.DangerSoft
+                                is PackStage.Downloading,
+                                is PackStage.Verifying,
+                                is PackStage.Paused,
+                                is PackStage.MirrorUnavailable,
+                                PackStage.NotDownloaded,
+                                -> WordwayColors.SurfaceTonal
+                            }
+                        val pillInk =
+                            when (stage) {
+                                is PackStage.Installed -> WordwayColors.PamGoodInk
+                                is PackStage.Failed -> WordwayColors.DangerInk
+                                is PackStage.Downloading,
+                                is PackStage.Verifying,
+                                is PackStage.Paused,
+                                is PackStage.MirrorUnavailable,
+                                PackStage.NotDownloaded,
+                                -> WordwayColors.ActionOrangeInk
+                            }
+                        WordwayPillTag(
+                            text = statusVi,
+                            background = pillBg,
+                            contentColor = pillInk,
+                            borderColor = null,
+                        )
+                    }
+
+                    when (stage) {
+                        is PackStage.Downloading -> {
+                            WordwayProgressBar(
+                                progress = item.progressFraction,
+                                fillColor = WordwayColors.BrandTangerine,
+                            )
+                            val etaLabel = WordwayDisplayLabels.formatEtaVi(item.etaSeconds)
+                            val etaText = if (etaLabel.isNotEmpty()) " · còn $etaLabel" else ""
+                            val downloadedLabel = WordwayDisplayLabels.formatBytesVi(item.downloadedBytes)
+                            val totalLabel = WordwayDisplayLabels.formatBytesVi(item.totalBytes)
+                            val speedLabel = WordwayDisplayLabels.formatTransferSpeedVi(item.speedBytesPerSec)
+                            WordwayText(
+                                text =
+                                    "${item.percent}% · $downloadedLabel / $totalLabel · $speedLabel$etaText",
+                                style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                                color = WordwayColors.InkSecondary,
+                            )
+                        }
+                        is PackStage.Verifying -> {
+                            WordwayProgressBar(
+                                progress = item.progressFraction,
+                                fillColor = WordwayColors.ActionGreenPrimary,
+                            )
+                            WordwayText(
+                                text = "Đang xác minh tệp tải về...",
+                                style = WordwayDesign.typography.labelChip,
+                                color = WordwayColors.PamGoodInk,
+                            )
+                        }
+                        is PackStage.Paused -> {
+                            WordwayProgressBar(
+                                progress = item.progressFraction,
+                                fillColor = WordwayColors.BrandTangerine,
+                            )
+                            WordwayText(
+                                text =
+                                    "${item.percent}% · Đã lưu " +
+                                        "${WordwayDisplayLabels.formatBytesVi(item.downloadedBytes)} / " +
+                                        WordwayDisplayLabels.formatBytesVi(item.totalBytes),
+                                style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                                color = WordwayColors.InkSecondary,
+                            )
+                        }
+                        is PackStage.Failed -> {
+                            PackNoticeBox(
+                                text = item.errorMessageVi ?: stage.messageVi,
+                                isError = true,
+                            )
+                        }
+                        is PackStage.MirrorUnavailable -> {
+                            PackNoticeBox(
+                                text = stage.noticeVi,
+                                isError = false,
+                            )
+                        }
+                        is PackStage.Installed,
+                        PackStage.NotDownloaded,
+                        -> Unit
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when (stage) {
+                            is PackStage.Downloading,
+                            is PackStage.Verifying,
+                            -> {
+                                WordwaySecondaryButton(
+                                    text = "Tạm dừng",
+                                    compact = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { core.modelPacks.pauseDownload(desc.id) },
+                                )
+                            }
+                            is PackStage.Paused -> {
+                                WordwayPrimaryButton(
+                                    text = "Tiếp tục tải",
+                                    tone = WordwayButtonTone.TANGERINE,
+                                    compact = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { startPackDownload(desc.id) },
+                                )
+                                WordwayGhostButton(
+                                    text = "Hủy & xóa tạm",
+                                    isDanger = true,
+                                    onClick = { removePack(desc.id) },
+                                )
+                            }
+                            is PackStage.Installed -> {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (desc.tier == ModelPackTier.CORE_OFFLINE) {
+                                        if (item.isActiveCore) {
+                                            WordwayPillTag(
+                                                text = "Đang dùng",
+                                                icon = WordwayIconGlyph.CHECK,
+                                                background = WordwayColors.ActionGreenSoft,
+                                                contentColor = WordwayColors.PamGoodInk,
+                                                borderColor = WordwayColors.ActionGreenPrimary,
+                                            )
+                                        } else {
+                                            WordwayPrimaryButton(
+                                                text = "Kích hoạt",
+                                                tone = WordwayButtonTone.SUCCESS,
+                                                compact = true,
+                                                onClick = {
+                                                    when (val res = core.modelPacks.activateCorePack(desc.id)) {
+                                                        is CorePackActivationOutcome.Activated -> Unit
+                                                        is CorePackActivationOutcome.Failed ->
+                                                            onShowError(res.messageVi)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                    WordwayGhostButton(
+                                        text = "Gỡ gói",
+                                        icon = WordwayIconGlyph.TRASH,
+                                        isDanger = true,
+                                        onClick = { removePack(desc.id) },
+                                    )
+                                }
+                            }
+                            is PackStage.Failed -> {
+                                WordwayPrimaryButton(
+                                    text = "Thử tải lại",
+                                    tone = WordwayButtonTone.TANGERINE,
+                                    compact = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { startPackDownload(desc.id) },
+                                )
+                            }
+                            is PackStage.MirrorUnavailable,
+                            PackStage.NotDownloaded,
+                            -> {
+                                WordwayPrimaryButton(
+                                    text =
+                                        if (modelPacksState.allowCellularDownload) {
+                                            "Tải xuống"
+                                        } else {
+                                            "Tải qua Wi-Fi"
+                                        },
+                                    tone = WordwayButtonTone.TANGERINE,
+                                    compact = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { startPackDownload(desc.id) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp)) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .clickable { showDiagnostics = !showDiagnostics },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            WordwayText(
+                                text = "Chẩn đoán thiết bị",
+                                style = WordwayDesign.typography.titleMedium,
+                            )
+                            WordwayText(
+                                text = "Kiểm tra tốc độ xử lý AI trên máy (nâng cao)",
+                                style = WordwayDesign.typography.bodySmall,
+                                color = WordwayColors.InkSecondary,
+                            )
+                        }
+                        WordwayIcon(
+                            glyph = if (showDiagnostics) WordwayIconGlyph.CHEVRON_UP else WordwayIconGlyph.CHEVRON_DOWN,
+                            tint = WordwayColors.InkSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+
+                    if (showDiagnostics) {
+                        val assessment = learnerState.deviceAssessment
+                        val lastBench = learnerState.learner.lastBenchmark
+                        WordwayDivider()
+                        if (assessment != null) {
+                            val caps = assessment.capabilities
+                            WordwayText(
+                                text =
+                                    "RAM ${caps.totalRamMb} MB · Trống ${caps.freeStorageMb} MB · " +
+                                        if (caps.hasNpuOrNeuralEngine) "Có tăng tốc phần cứng" else "CPU chuẩn",
+                                style = WordwayDesign.typography.labelChip,
+                                color = WordwayColors.InkSecondary,
+                            )
+                            if (assessment.limitations.isNotEmpty()) {
+                                val friendlyLimitations =
+                                    assessment.limitations.joinToString(", ") {
+                                        WordwayDisplayLabels.deviceLimitationVi(it)
+                                    }
+                                WordwayText(
+                                    text = "Lưu ý: $friendlyLimitations.",
+                                    style = WordwayDesign.typography.bodySmall,
+                                    color = WordwayColors.ActionOrangeInk,
+                                )
+                            }
+                        }
+                        if (lastBench != null) {
+                            val passed = lastBench.passedLatencyThreshold()
+                            WordwayText(
+                                text =
+                                    "Lần đo gần nhất: ${lastBench.ttftMs} ms · " +
+                                        "${String.format(Locale.US, "%.1f", lastBench.decodeTokensPerSec)} tok/s · " +
+                                        "RAM ~${lastBench.ramUsedMb} MB (${if (passed) "mượt" else "hơi chậm"})",
+                                style = WordwayDesign.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = WordwayColors.InkPrimary,
+                            )
+                        }
+                        when (val bench = modelPacksState.benchmark) {
+                            BenchmarkUiState.Idle -> Unit
+                            is BenchmarkUiState.Running -> {
+                                WordwayNoticeBanner(text = "Đang đo tốc độ AI trên máy...")
+                            }
+                            is BenchmarkUiState.Completed -> {
+                                WordwayNoticeBanner(text = bench.summaryVi)
+                            }
+                            is BenchmarkUiState.Failed -> {
+                                WordwayNoticeBanner(text = bench.messageVi, isError = true)
+                            }
+                        }
+                        if (activeCoreDescriptor != null) {
+                            val isBenchRunning = modelPacksState.benchmark is BenchmarkUiState.Running
+                            WordwaySecondaryButton(
+                                text =
+                                    if (isBenchRunning) {
+                                        "Đang đo tốc độ AI trên máy..."
+                                    } else {
+                                        "Đo tốc độ (${activeCoreDescriptor.displayName})"
+                                    },
+                                compact = true,
+                                enabled = !isBenchRunning,
+                                onClick = {
+                                    when (val res = core.modelPacks.runBenchmark(activeCoreDescriptor.id)) {
+                                        is BenchmarkTriggerOutcome.Started,
+                                        is BenchmarkTriggerOutcome.AlreadyRunning,
+                                        -> Unit
+                                        is BenchmarkTriggerOutcome.NotInstalled -> onShowError(res.messageVi)
+                                        BenchmarkTriggerOutcome.Unavailable ->
+                                            onShowError("Chức năng đo tốc độ chưa khả dụng trên thiết bị này.")
+                                        is BenchmarkTriggerOutcome.Failed -> onShowError(res.messageVi)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WordwayText(
+                            text = "Thông tin & Pháp lý",
+                            style = WordwayDesign.typography.titleMedium,
+                        )
+                        WordwayPillTag(
+                            text = "v${BuildConfig.WORDWAY_APP_VERSION}",
+                            background = WordwayColors.SurfaceTonal,
+                            contentColor = WordwayColors.InkSecondary,
+                            borderColor = null,
+                        )
+                    }
+                    WordwayText(
+                        text =
+                            "Phản hồi AI và chấm phát âm là công cụ hỗ trợ học tập, " +
+                                "không thay thế chứng chỉ ngoại ngữ chính thức.",
+                        style = WordwayDesign.typography.bodySmall,
+                        color = WordwayColors.InkSecondary,
+                    )
+                    legalLinkNotice?.let { notice ->
+                        WordwayNoticeBanner(text = notice, isError = true)
+                    }
+                    WordwaySecondaryButton(
+                        text = "Giấy phép mã nguồn mở & Mô hình",
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { showOssLicensesSheet = true },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        WordwayGhostButton(
+                            text = "Chính sách bảo mật",
+                            onClick = { openExternalUrl(BuildConfig.WORDWAY_PRIVACY_POLICY_URL) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        WordwayGhostButton(
+                            text = "Điều khoản sử dụng",
+                            onClick = { openExternalUrl(BuildConfig.WORDWAY_TERMS_URL) },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
         }
     }
 
-    if (showCloudConsentDialog) {
-        AlertDialog(
-            onDismissRequest = { showCloudConsentDialog = false },
-            title = { Text("Đồng ý xử lý Cloud (F-34)") },
-            text = {
-                Text(
-                    "Ở Chế độ Cloud, ảnh đã nén và âm thanh câu hỏi được gửi tạm tới máy chủ suy luận " +
-                        "và bị xóa ngay sau khi phản hồi (stateless, không lưu lịch sử). Bạn đồng ý bật Cloud?",
+    if (showOssLicensesSheet) {
+        WordwayBottomSheet(
+            title = "Giấy phép mã nguồn mở",
+            subtitle = "Gemma 4, LiteRT-LM, thư viện mã nguồn mở & bộ chữ",
+            onDismissRequest = { showOssLicensesSheet = false },
+            badgeIcon = WordwayIconGlyph.LIBRARY,
+            headerTint = WordwayColors.HeroMintBg,
+            footer = {
+                WordwayPrimaryButton(
+                    text = "Đóng",
+                    tone = WordwayButtonTone.TANGERINE,
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { showOssLicensesSheet = false },
                 )
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.recordConsent(ConsentType.CLOUD_PROCESSING, ConsentDecision.GRANTED)
-                        viewModel.selectProcessingMode(ProcessingMode.CLOUD)
-                        showCloudConsentDialog = false
-                    },
-                ) {
-                    Text("Đồng ý & bật Cloud")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCloudConsentDialog = false }) {
-                    Text("Giữ Offline")
-                }
+        ) {
+            WordwayText(
+                text = ossNoticeText,
+                style = WordwayDesign.typography.bodySmall,
+                color = WordwayColors.InkPrimary,
+            )
+        }
+    }
+
+    ModelPackPromptDialog(
+        prompt = modelPacksState.activePrompt,
+        onResolve = { choice -> core.modelPacks.resolvePrompt(choice) },
+    )
+
+    if (showCloudConsentDialog) {
+        WordwayCloudConsentDialog(
+            onDismissRequest = { showCloudConsentDialog = false },
+            onConfirm = {
+                CloudConsentGate.confirmDisclosureAndEnableCloud(core = core, onError = onShowError)
+                showCloudConsentDialog = false
             },
         )
+    }
+}
+
+@Composable
+private fun PackNoticeBox(
+    text: String,
+    isError: Boolean,
+) {
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (isError) WordwayColors.DangerSoft else WordwayColors.SurfaceTonal)
+                .border(
+                    width = 1.dp,
+                    color =
+                        if (isError) {
+                            WordwayColors.DangerInk.copy(alpha = 0.25f)
+                        } else {
+                            WordwayColors.BorderTonal
+                        },
+                    shape = RoundedCornerShape(12.dp),
+                ).padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        WordwayText(
+            text = text,
+            style = WordwayDesign.typography.bodySmall,
+            color = if (isError) WordwayColors.DangerInk else WordwayColors.ActionOrangeInk,
+        )
+    }
+}
+
+@Composable
+internal fun ModelPackPromptDialog(
+    prompt: PackPrompt?,
+    onResolve: (PackPromptChoice) -> Unit,
+) {
+    when (prompt) {
+        null -> Unit
+        is PackPrompt.WifiRequired -> {
+            val remainingLabel = WordwayDisplayLabels.formatBytesVi(prompt.remainingBytes)
+            WordwayDialog(
+                title = "Chưa kết nối Wi-Fi",
+                onDismissRequest = { onResolve(PackPromptChoice.DISMISS) },
+                confirmText = "Tải bằng 4G/5G",
+                confirmTone = WordwayButtonTone.BURNT_ORANGE,
+                onConfirm = { onResolve(PackPromptChoice.ALLOW_CELLULAR_AND_RETRY) },
+                dismissText = "Để sau",
+                onDismissAction = { onResolve(PackPromptChoice.DISMISS) },
+                headerTint = WordwayColors.HeroPeachBg,
+            ) {
+                WordwayText(
+                    text = prompt.messageVi,
+                    style = WordwayDesign.typography.bodyMedium,
+                    color = WordwayColors.InkPrimary,
+                )
+                WordwayText(
+                    text = "Gói ${prompt.displayName} còn cần tải khoảng $remainingLabel.",
+                    style = WordwayDesign.typography.bodySmall,
+                    color = WordwayColors.InkSecondary,
+                )
+            }
+        }
+        is PackPrompt.InsufficientStorage -> {
+            val requiredLabel = WordwayDisplayLabels.formatBytesVi(prompt.requiredBytes)
+            val availableLabel = WordwayDisplayLabels.formatBytesVi(prompt.availableBytes)
+            WordwayDialog(
+                title = "Bộ nhớ trống chưa đủ",
+                onDismissRequest = { onResolve(PackPromptChoice.DISMISS) },
+                confirmText = "Đã hiểu",
+                confirmTone = WordwayButtonTone.TANGERINE,
+                onConfirm = { onResolve(PackPromptChoice.DISMISS) },
+                dismissText = null,
+                onDismissAction = null,
+                headerTint = WordwayColors.HeroPeachBg,
+            ) {
+                WordwayText(
+                    text = prompt.messageVi,
+                    style = WordwayDesign.typography.bodyMedium,
+                    color = WordwayColors.InkPrimary,
+                )
+                WordwayText(
+                    text =
+                        "Gói ${prompt.displayName} cần $requiredLabel, " +
+                            "hiện thiết bị còn $availableLabel trống.",
+                    style = WordwayDesign.typography.bodySmall,
+                    color = WordwayColors.InkSecondary,
+                )
+            }
+        }
     }
 }
 
@@ -291,7 +820,11 @@ private fun ToggleRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        WordwayText(
+            text = label,
+            style = WordwayDesign.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        WordwayToggle(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

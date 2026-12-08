@@ -1,14 +1,21 @@
 package com.wordway.shared.core.speech
 
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.ask.SessionLock
 import com.wordway.shared.core.engine.AskStreamEvent
 import com.wordway.shared.core.engine.ResponseContract
 import com.wordway.shared.core.engine.ResponseSegmentContract
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 /**
@@ -65,43 +72,79 @@ class TtsOrchestrator(
     private val port: TextToSpeechPort,
     initialPreferences: TtsPreferences = TtsPreferences(),
 ) {
+    private val lock = SessionLock()
+
     private val _preferences = MutableStateFlow(initialPreferences)
     val preferences: StateFlow<TtsPreferences> = _preferences.asStateFlow()
 
     private val _state = MutableStateFlow(TtsPlaybackState(speechRate = initialPreferences.speechRate))
     val state: StateFlow<TtsPlaybackState> = _state.asStateFlow()
 
+    private var activeQueueJob: Job? = null
+    private var activeSegmentChannel: Channel<ResponseSegmentContract>? = null
+    private var stateListenerRef: ((TtsPlaybackState) -> Unit)? = null
+    private var preferencesListenerRef: ((TtsPreferences) -> Unit)? = null
+
+    internal var onStateListener: ((TtsPlaybackState) -> Unit)?
+        get() = lock.withLock { stateListenerRef }
+        set(value) {
+            lock.withLock { stateListenerRef = value }
+        }
+
+    internal var onPreferencesListener: ((TtsPreferences) -> Unit)?
+        get() = lock.withLock { preferencesListenerRef }
+        set(value) {
+            lock.withLock { preferencesListenerRef = value }
+        }
+
+    private fun updateState(transform: (TtsPlaybackState) -> TtsPlaybackState) {
+        val (next, listener) =
+            lock.withLock {
+                val updated = transform(_state.value)
+                _state.value = updated
+                updated to stateListenerRef
+            }
+        listener?.invoke(next)
+    }
+
     fun updatePreferences(
         speechRate: Float? = null,
         autoPlay: Boolean? = null,
         voiceForLanguage: Pair<LanguageCode, String?>? = null,
     ): TtsPreferences {
-        val current = _preferences.value
-        val clampedRate =
-            (speechRate ?: current.speechRate)
-                .coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE)
-        val nextVoices = current.preferredVoices.toMutableMap()
-        if (voiceForLanguage != null) {
-            val (lang, voiceId) = voiceForLanguage
-            if (voiceId.isNullOrBlank()) {
-                nextVoices.remove(lang)
-            } else {
-                nextVoices[lang] = voiceId.trim()
+        val (updated, nextState, prefsListener, stateListener) =
+            lock.withLock {
+                val current = _preferences.value
+                val clampedRate =
+                    (speechRate ?: current.speechRate)
+                        .coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE)
+                val nextVoices = current.preferredVoices.toMutableMap()
+                if (voiceForLanguage != null) {
+                    val (lang, voiceId) = voiceForLanguage
+                    if (voiceId.isNullOrBlank()) {
+                        nextVoices.remove(lang)
+                    } else {
+                        nextVoices[lang] = voiceId.trim()
+                    }
+                }
+                val nextPrefs =
+                    current.copy(
+                        speechRate = clampedRate,
+                        autoPlay = autoPlay ?: current.autoPlay,
+                        preferredVoices = nextVoices,
+                    )
+                _preferences.value = nextPrefs
+                val stateAfter = _state.value.copy(speechRate = clampedRate)
+                _state.value = stateAfter
+                PrefsUpdate(nextPrefs, stateAfter, preferencesListenerRef, stateListenerRef)
             }
-        }
-        val updated =
-            current.copy(
-                speechRate = clampedRate,
-                autoPlay = autoPlay ?: current.autoPlay,
-                preferredVoices = nextVoices,
-            )
-        _preferences.value = updated
-        _state.value = _state.value.copy(speechRate = clampedRate)
+        prefsListener?.invoke(updated)
+        stateListener?.invoke(nextState)
         return updated
     }
 
     fun clearWarnings() {
-        _state.value = _state.value.copy(warnings = emptyList())
+        updateState { it.copy(warnings = emptyList()) }
     }
 
     suspend fun speakSegment(
@@ -111,43 +154,59 @@ class TtsOrchestrator(
         val text = segment.text.trim()
         if (text.isEmpty()) return
 
-        val prefs = _preferences.value
-        val rate =
-            (rateOverride ?: prefs.speechRate)
-                .coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE)
-
-        val warnings = _state.value.warnings.toMutableList()
-        if (!port.hasVoiceFor(segment.lang) && warnings.none { it.language == segment.lang }) {
-            warnings.add(
-                TtsWarning(
-                    language = segment.lang,
-                    message = "Thiếu gói giọng đọc cho ngôn ngữ '${segment.lang.isoCode}'; đang dùng giọng mặc định.",
-                ),
-            )
-        }
-
-        _state.value =
-            _state.value.copy(
-                isSpeaking = true,
-                activeSegmentSeq = segment.seq,
-                activeLanguage = segment.lang,
-                speechRate = rate,
-                warnings = warnings,
-            )
+        val hasVoice = port.hasVoiceFor(segment.lang)
+        val (rate, preferredVoice, nextState, listener) =
+            lock.withLock {
+                val prefs = _preferences.value
+                val effectiveRate =
+                    (rateOverride ?: prefs.speechRate)
+                        .coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE)
+                val currentWarnings = _state.value.warnings
+                val updatedWarnings =
+                    if (!hasVoice && currentWarnings.none { it.language == segment.lang }) {
+                        currentWarnings +
+                            TtsWarning(
+                                language = segment.lang,
+                                message =
+                                    "Thiết bị chưa cài giọng đọc ${
+                                        WordwayDisplayLabels.languageNameVi(segment.lang)
+                                    }. Đang dùng giọng mặc định.",
+                            )
+                    } else {
+                        currentWarnings
+                    }
+                val updatedState =
+                    _state.value.copy(
+                        isSpeaking = true,
+                        activeSegmentSeq = segment.seq,
+                        activeLanguage = segment.lang,
+                        speechRate = effectiveRate,
+                        warnings = updatedWarnings,
+                    )
+                _state.value = updatedState
+                SpeakDispatch(
+                    rate = effectiveRate,
+                    voiceId = prefs.preferredVoices[segment.lang],
+                    state = updatedState,
+                    listener = stateListenerRef,
+                )
+            }
+        listener?.invoke(nextState)
         try {
             port.speak(
                 text = text,
                 language = segment.lang,
                 speechRate = rate,
-                voiceId = prefs.preferredVoices[segment.lang],
+                voiceId = preferredVoice,
             )
         } finally {
-            _state.value =
-                _state.value.copy(
+            updateState {
+                it.copy(
                     isSpeaking = false,
                     activeSegmentSeq = null,
                     activeLanguage = null,
                 )
+            }
         }
     }
 
@@ -155,21 +214,36 @@ class TtsOrchestrator(
         response: ResponseContract,
         slow: Boolean = false,
     ) {
-        val rate = if (slow) TtsPreferences.SLOW_SPEECH_RATE else _preferences.value.speechRate
+        val rate = if (slow) TtsPreferences.SLOW_SPEECH_RATE else lock.withLock { _preferences.value.speechRate }
         for (segment in response.segments.sortedBy { it.seq }) {
             speakSegment(segment = segment, rateOverride = rate)
         }
+    }
+
+    suspend fun speakText(
+        text: String,
+        language: LanguageCode,
+        slow: Boolean = false,
+    ) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        val rate = if (slow) TtsPreferences.SLOW_SPEECH_RATE else lock.withLock { _preferences.value.speechRate }
+        speakSegment(
+            segment =
+                ResponseSegmentContract(
+                    seq = 0,
+                    lang = language,
+                    text = cleaned,
+                ),
+            rateOverride = rate,
+        )
     }
 
     suspend fun speakWordByWord(
         text: String,
         language: LanguageCode,
     ) {
-        val tokens =
-            text
-                .trim()
-                .split(Regex("\\s+"))
-                .filter { it.isNotEmpty() }
+        val tokens = tokenizeForWordByWord(text = text, language = language)
         tokens.forEachIndexed { idx, token ->
             speakSegment(
                 segment =
@@ -184,23 +258,148 @@ class TtsOrchestrator(
     }
 
     /**
-     * Attaches streaming auto-playback to WordwayViewModel.streamAsk(...) so Segment 0
-     * starts speaking immediately before remaining segments or CardCandidates arrive (AC-01.1).
+     * Attaches non-blocking streaming auto-playback to Ask stream events so UI receives
+     * [AskStreamEvent.ObjectDetected], [AskStreamEvent.TextDelta], [AskStreamEvent.Segment],
+     * and [AskStreamEvent.CardCandidatesReady] immediately while segments play sequentially
+     * in [playbackScope]. Queue creation and playback startup are deferred until Flow collection.
      */
-    fun streamAndSpeak(events: Flow<AskStreamEvent>): Flow<AskStreamEvent> =
-        events.onEach { event ->
-            if (event is AskStreamEvent.Segment && _preferences.value.autoPlay) {
-                speakSegment(event.segment)
+    fun streamAndSpeakAsync(
+        events: Flow<AskStreamEvent>,
+        playbackScope: CoroutineScope,
+    ): Flow<AskStreamEvent> =
+        flow {
+            val channel = Channel<ResponseSegmentContract>(capacity = STREAM_CHANNEL_CAPACITY)
+            val (prevJob, prevChannel, createdJob) =
+                lock.withLock {
+                    val oldJob = activeQueueJob
+                    val oldChannel = activeSegmentChannel
+                    val nextJob =
+                        playbackScope.launch(start = CoroutineStart.LAZY) {
+                            for (segment in channel) {
+                                speakSegment(segment)
+                            }
+                        }
+                    activeSegmentChannel = channel
+                    activeQueueJob = nextJob
+                    Triple(oldJob, oldChannel, nextJob)
+                }
+            prevJob?.cancel()
+            prevChannel?.close()
+            createdJob.start()
+            try {
+                events.collect { event ->
+                    if (event is AskStreamEvent.Segment && lock.withLock { _preferences.value.autoPlay }) {
+                        channel.trySend(event.segment)
+                    }
+                    emit(event)
+                }
+            } finally {
+                channel.close()
             }
         }
 
     fun stop() {
+        val (prevJob, prevChannel) =
+            lock.withLock {
+                val oldJob = activeQueueJob
+                val oldChannel = activeSegmentChannel
+                activeQueueJob = null
+                activeSegmentChannel = null
+                oldJob to oldChannel
+            }
+        prevJob?.cancel()
+        prevChannel?.close()
         port.stop()
-        _state.value =
-            _state.value.copy(
+        updateState {
+            it.copy(
                 isSpeaking = false,
                 activeSegmentSeq = null,
                 activeLanguage = null,
             )
+        }
+    }
+
+    private data class PrefsUpdate(
+        val preferences: TtsPreferences,
+        val state: TtsPlaybackState,
+        val prefsListener: ((TtsPreferences) -> Unit)?,
+        val stateListener: ((TtsPlaybackState) -> Unit)?,
+    )
+
+    private data class SpeakDispatch(
+        val rate: Float,
+        val voiceId: String?,
+        val state: TtsPlaybackState,
+        val listener: ((TtsPlaybackState) -> Unit)?,
+    )
+
+    companion object {
+        private const val STREAM_CHANNEL_CAPACITY = 64
+        private val CJK_PUNCTUATION =
+            setOf(
+                '。',
+                '、',
+                '！',
+                '？',
+                '，',
+                '；',
+                '：',
+                '「',
+                '」',
+                '『',
+                '』',
+                '（',
+                '）',
+                '・',
+                '.',
+                ',',
+                '!',
+                '?',
+                ';',
+                ':',
+                '(',
+                ')',
+                '[',
+                ']',
+                '"',
+                '\'',
+                '“',
+                '”',
+                '‘',
+                '’',
+            )
+
+        internal fun tokenizeForWordByWord(
+            text: String,
+            language: LanguageCode,
+        ): List<String> {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            if (language != LanguageCode.JA && language != LanguageCode.ZH) {
+                return trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            }
+            val result = mutableListOf<String>()
+            val asciiBuffer = StringBuilder()
+
+            fun flushAscii() {
+                if (asciiBuffer.isNotEmpty()) {
+                    result.add(asciiBuffer.toString())
+                    asciiBuffer.clear()
+                }
+            }
+
+            for (ch in trimmed) {
+                when {
+                    ch.isWhitespace() || ch in CJK_PUNCTUATION -> flushAscii()
+                    ch.code < 128 && ch.isLetterOrDigit() -> asciiBuffer.append(ch)
+                    else -> {
+                        flushAscii()
+                        result.add(ch.toString())
+                    }
+                }
+            }
+            flushAscii()
+            return result
+        }
     }
 }

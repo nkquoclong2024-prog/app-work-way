@@ -8,6 +8,9 @@ CREATE TABLE learner_profile (
     auto_save_enabled INTEGER NOT NULL DEFAULT 0 CHECK (auto_save_enabled IN (0, 1)),
     battery_saver_enabled INTEGER NOT NULL DEFAULT 0 CHECK (battery_saver_enabled IN (0, 1)),
     hands_free_enabled INTEGER NOT NULL DEFAULT 0 CHECK (hands_free_enabled IN (0, 1)),
+    persona TEXT NOT NULL DEFAULT 'BUDDY' CHECK (persona IN ('BUDDY', 'COACH', 'TRAVELER')),
+    active_core_pack_id TEXT NOT NULL DEFAULT 'core-offline-v1',
+    last_benchmark_json TEXT,
     created_at_utc_ms INTEGER NOT NULL,
     updated_at_utc_ms INTEGER NOT NULL
 );
@@ -28,9 +31,12 @@ INSERT INTO learner_profile (
     auto_save_enabled,
     battery_saver_enabled,
     hands_free_enabled,
+    persona,
+    active_core_pack_id,
+    last_benchmark_json,
     created_at_utc_ms,
     updated_at_utc_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 updateActiveTrack:
 UPDATE learner_profile
@@ -56,5 +62,24 @@ UPDATE learner_profile
 SET auto_save_enabled = ?,
     battery_saver_enabled = ?,
     hands_free_enabled = ?,
+    updated_at_utc_ms = ?
+WHERE id = ?;
+
+updatePersona:
+UPDATE learner_profile
+SET persona = ?,
+    updated_at_utc_ms = ?
+WHERE id = ?;
+
+updateActiveCorePackId:
+UPDATE learner_profile
+SET active_core_pack_id = ?,
+    updated_at_utc_ms = ?
+WHERE id = ?;
+
+updateLastBenchmark:
+UPDATE learner_profile
+SET offline_benchmark_passed = ?,
+    last_benchmark_json = ?,
     updated_at_utc_ms = ?
 WHERE id = ?;

@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Literal
 
 from jsonschema import Draft202012Validator, FormatChecker
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from jsonschema.exceptions import SchemaError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 LanguageCode = Literal["vi", "en", "ja", "ko", "zh", "fr"]
 TargetLanguageCode = Literal["en", "ja", "ko", "zh", "fr"]
@@ -249,6 +250,17 @@ def locate_contracts_root(start_dir: Path | None = None) -> Path:
         current = current.parent
 
 
+def format_pydantic_error_summary(exc: ValidationError) -> str:
+    """Summarize Pydantic validation errors as field paths + error types only (ADR-0003)."""
+    parts: list[str] = []
+    for err in exc.errors():
+        loc = err.get("loc", ())
+        field = ".".join(str(p) for p in loc if p != "body") or "payload"
+        err_type = str(err.get("type", "validation_error"))
+        parts.append(f"{field}: {err_type}")
+    return "; ".join(parts) if parts else "payload: validation_error"
+
+
 class ContractValidator:
     """Deep cross-stack validator over Wordway canonical JSON Schemas and OpenAPI 3.1 specs."""
 
@@ -268,7 +280,7 @@ class ContractValidator:
         for name, schema in self._schemas.items():
             try:
                 Draft202012Validator.check_schema(schema)
-            except Exception as exc:  # pragma: no cover - defensive meta-schema report
+            except SchemaError as exc:
                 errors.append(f"{name}: {exc}")
         return errors
 
@@ -276,6 +288,14 @@ class ContractValidator:
         validator = self._validators[contract]
         return [
             f"{'/'.join(str(p) for p in err.absolute_path) or '/'}: {err.message}"
+            for err in sorted(validator.iter_errors(payload), key=lambda e: list(e.absolute_path))
+        ]
+
+    def validate_json_schema_summary(self, contract: ContractName, payload: object) -> list[str]:
+        """Return sanitized JSON Schema failures (field path + validator keyword only)."""
+        validator = self._validators[contract]
+        return [
+            f"{'.'.join(str(p) for p in err.absolute_path) or 'payload'}: {err.validator}"
             for err in sorted(validator.iter_errors(payload), key=lambda e: list(e.absolute_path))
         ]
 

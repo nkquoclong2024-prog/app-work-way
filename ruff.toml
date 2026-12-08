@@ -1,0 +1,7 @@
+target-version = "py311"
+line-length = 100
+src = ["inference/src"]
+
+[lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "PTH", "RUF"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]

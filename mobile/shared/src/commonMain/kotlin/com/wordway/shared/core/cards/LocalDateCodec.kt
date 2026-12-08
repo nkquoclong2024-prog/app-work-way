@@ -3,9 +3,57 @@ package com.wordway.shared.core.cards
 import com.wordway.shared.core.Clock
 
 internal object LocalDateCodec {
+    private const val MILLIS_PER_SECOND: Long = 1_000L
     private const val MILLIS_PER_MINUTE: Long = 60_000L
+    private const val MILLIS_PER_HOUR: Long = 3_600_000L
     private const val MILLIS_PER_DAY: Long = 86_400_000L
     private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+    private val ISO_TIMESTAMP_REGEX =
+        Regex("""^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|z|([+-])(\d{2}):?(\d{2}))$""")
+
+    /**
+     * Pure-KMP ISO-8601 UTC / offset timestamp parser returning Unix epoch milliseconds,
+     * or `null` if [raw] is not a valid calendar date-time with timezone designator.
+     */
+    fun parseIso8601UtcToEpochMs(raw: String): Long? {
+        val trimmed = raw.trim()
+        val match = ISO_TIMESTAMP_REGEX.matchEntire(trimmed) ?: return null
+        val datePart = match.groupValues[1]
+        if (!isValidIsoDate(datePart)) return null
+        val hour = match.groupValues[2].toIntOrNull() ?: return null
+        val minute = match.groupValues[3].toIntOrNull() ?: return null
+        val second = match.groupValues[4].toIntOrNull() ?: return null
+        if (hour !in 0..23 || minute !in 0..59 || second !in 0..60) return null
+
+        val clampedSecond = second.coerceAtMost(59)
+        val fracDigits = match.groupValues[5]
+        val millisPart =
+            if (fracDigits.isEmpty()) {
+                0L
+            } else {
+                fracDigits.take(3).padEnd(3, '0').toLongOrNull() ?: return null
+            }
+
+        val tzPart = match.groupValues[6]
+        val offsetMs =
+            if (tzPart == "Z" || tzPart == "z") {
+                0L
+            } else {
+                val sign = if (match.groupValues[7] == "-") -1L else 1L
+                val offHour = match.groupValues[8].toIntOrNull() ?: return null
+                val offMin = match.groupValues[9].toIntOrNull() ?: return null
+                if (offHour !in 0..23 || offMin !in 0..59) return null
+                sign * (offHour * MILLIS_PER_HOUR + offMin * MILLIS_PER_MINUTE)
+            }
+
+        val epochDay = isoDateToEpochDay(datePart)
+        val timeOfDayMs =
+            hour * MILLIS_PER_HOUR +
+                minute * MILLIS_PER_MINUTE +
+                clampedSecond * MILLIS_PER_SECOND +
+                millisPart
+        return epochDay * MILLIS_PER_DAY + timeOfDayMs - offsetMs
+    }
 
     fun localDateString(clock: Clock): String = localDateString(clock.utcMs, clock.tzOffsetMinutes)
 

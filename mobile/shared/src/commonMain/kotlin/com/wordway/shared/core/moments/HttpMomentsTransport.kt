@@ -4,6 +4,8 @@ import com.wordway.shared.contracts.Difficulty
 import com.wordway.shared.contracts.PartOfSpeech
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.cards.LocalDateCodec
+import com.wordway.shared.core.packs.ModelPackHttpProtocol
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -14,12 +16,36 @@ data class MomentsRawHttpRequest(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
     val jsonBody: String? = null,
-)
+    val binaryBody: ByteArray? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MomentsRawHttpRequest) return false
+        return method == other.method &&
+            url == other.url &&
+            headers == other.headers &&
+            jsonBody == other.jsonBody &&
+            (
+                (binaryBody == null && other.binaryBody == null) ||
+                    (binaryBody != null && other.binaryBody != null && binaryBody.contentEquals(other.binaryBody))
+            )
+    }
+
+    override fun hashCode(): Int {
+        var result = method.hashCode()
+        result = 31 * result + url.hashCode()
+        result = 31 * result + headers.hashCode()
+        result = 31 * result + (jsonBody?.hashCode() ?: 0)
+        result = 31 * result + (binaryBody?.contentHashCode() ?: 0)
+        return result
+    }
+}
 
 sealed interface MomentsRawHttpResponse {
     data class Http(
         val statusCode: Int,
         val body: String,
+        val headers: Map<String, String> = emptyMap(),
     ) : MomentsRawHttpResponse
 
     data class NetworkError(
@@ -32,6 +58,38 @@ sealed interface MomentsRawHttpResponse {
  */
 interface MomentsRawHttpClient {
     suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse
+
+    /**
+     * Executes an HTTP `PUT` of raw binary square photo bytes to a presigned S3/R2 upload URL
+     * with the signed `Content-Type` header and any extra signed headers (such as
+     * `x-amz-content-sha256`), without forwarding Bearer `Authorization`.
+     */
+    suspend fun uploadPresignedPhoto(
+        uploadUrl: String,
+        contentType: String,
+        bytes: ByteArray,
+        headers: Map<String, String> = emptyMap(),
+    ): MomentsRawHttpResponse {
+        val requestHeaders =
+            buildMap {
+                headers.forEach { (key, value) ->
+                    if (!key.equals("Content-Type", ignoreCase = true) &&
+                        !key.equals("Authorization", ignoreCase = true)
+                    ) {
+                        put(key, value)
+                    }
+                }
+                put("Content-Type", contentType)
+            }
+        return execute(
+            MomentsRawHttpRequest(
+                method = "PUT",
+                url = uploadUrl,
+                headers = requestHeaders,
+                binaryBody = bytes,
+            ),
+        )
+    }
 }
 
 @Serializable
@@ -46,14 +104,31 @@ private data class WireAccountSummaryDto(
     @SerialName("display_name") val displayName: String,
     @SerialName("discover_enabled") val discoverEnabled: Boolean,
     @SerialName("circle_count") val circleCount: Int,
+    @SerialName("auth_provider") val authProvider: MomentAuthProvider? = null,
 )
 
 @Serializable
 private data class WireAuthSessionDto(
     @SerialName("access_token") val accessToken: String,
-    @SerialName("refresh_token") val refreshToken: String,
+    @SerialName("refresh_token") val refreshToken: String? = null,
     @SerialName("expires_at_utc") val expiresAtUtc: String,
     val account: WireAccountSummaryDto,
+)
+
+@Serializable
+private data class WireEmailOtpRequestBody(
+    val email: String,
+)
+
+@Serializable
+private data class WireEmailOtpChallengeDto(
+    @SerialName("challenge_id") val challengeId: String,
+    @SerialName("expires_at_utc") val expiresAtUtc: String,
+)
+
+@Serializable
+private data class WireRefreshSessionBody(
+    @SerialName("refresh_token") val refreshToken: String,
 )
 
 @Serializable
@@ -94,19 +169,21 @@ private data class WireMomentSummaryDto(
     @SerialName("moment_id") val momentId: String,
     @SerialName("sender_account_id") val senderAccountId: String? = null,
     @SerialName("sender_display_name") val senderDisplayName: String,
-    val visibility: String,
+    val visibility: MomentVisibility,
     val term: String,
     val sense: String,
-    @SerialName("part_of_speech") val partOfSpeech: String,
+    @SerialName("part_of_speech") val partOfSpeech: PartOfSpeech,
     val phonetic: String,
     val topic: String,
-    val difficulty: String,
-    @SerialName("target_language") val targetLanguage: String,
-    @SerialName("native_language") val nativeLanguage: String,
+    val difficulty: Difficulty,
+    @SerialName("target_language") val targetLanguage: TargetLanguage,
+    @SerialName("native_language") val nativeLanguage: LanguageCode,
     @SerialName("photo_url") val photoUrl: String,
-    @SerialName("moderation_status") val moderationStatus: String,
+    @SerialName("moderation_status") val moderationStatus: MomentModerationStatus,
     @SerialName("rejection_reason") val rejectionReason: String? = null,
     @SerialName("is_official_seed") val isOfficialSeed: Boolean = false,
+    @SerialName("created_at_utc") val createdAtUtc: String? = null,
+    @SerialName("expires_at_utc") val expiresAtUtc: String? = null,
 )
 
 @Serializable
@@ -118,6 +195,7 @@ private data class WireMomentFeedDto(
 private data class WireFriendSaveDto(
     @SerialName("account_id") val accountId: String,
     @SerialName("display_name") val displayName: String,
+    @SerialName("saved_at_utc") val savedAtUtc: String? = null,
 )
 
 @Serializable
@@ -133,6 +211,11 @@ private data class WireSentMomentFeedDto(
 )
 
 @Serializable
+private data class WireRecordSaveDto(
+    @SerialName("saved_at_utc") val savedAtUtc: String? = null,
+)
+
+@Serializable
 private data class WireDiscoverSettingDto(
     @SerialName("discover_enabled") val discoverEnabled: Boolean,
 )
@@ -143,14 +226,15 @@ private data class WireDiscoverItemDto(
     @SerialName("sender_display_name") val senderDisplayName: String,
     val term: String,
     val sense: String,
-    @SerialName("part_of_speech") val partOfSpeech: String,
+    @SerialName("part_of_speech") val partOfSpeech: PartOfSpeech,
     val phonetic: String,
     val topic: String,
-    val difficulty: String,
-    @SerialName("target_language") val targetLanguage: String,
-    @SerialName("native_language") val nativeLanguage: String,
+    val difficulty: Difficulty,
+    @SerialName("target_language") val targetLanguage: TargetLanguage,
+    @SerialName("native_language") val nativeLanguage: LanguageCode,
     @SerialName("photo_url") val photoUrl: String,
     @SerialName("is_official_seed") val isOfficialSeed: Boolean,
+    @SerialName("approved_at_utc") val approvedAtUtc: String? = null,
     @SerialName("save_count") val saveCount: Int,
 )
 
@@ -175,6 +259,7 @@ private data class WireBlockAccountDto(
 private data class WireCreateAccountBody(
     @SerialName("auth_provider") val authProvider: String,
     @SerialName("provider_token") val providerToken: String,
+    @SerialName("provider_nonce") val providerNonce: String? = null,
     @SerialName("display_name") val displayName: String,
     @SerialName("date_of_birth") val dateOfBirth: String,
     @SerialName("age_attested_16_plus") val ageAttested16Plus: Boolean,
@@ -184,6 +269,7 @@ private data class WireCreateAccountBody(
 private data class WireCreateSessionBody(
     @SerialName("auth_provider") val authProvider: String,
     @SerialName("provider_token") val providerToken: String,
+    @SerialName("provider_nonce") val providerNonce: String? = null,
 )
 
 @Serializable
@@ -248,6 +334,7 @@ class HttpMomentsTransport(
     baseUrl: String,
     private val httpClient: MomentsRawHttpClient,
     private val nowProvider: () -> Long = { 0L },
+    private val localPhotoBytesLoader: (String) -> ByteArray? = { null },
 ) : MomentsTransport {
     private val apiBase = baseUrl.trimEnd('/')
     private val json =
@@ -266,21 +353,38 @@ class HttpMomentsTransport(
     private fun mapError(
         statusCode: Int,
         rawBody: String,
+        headers: Map<String, String> = emptyMap(),
     ): MomentsTransportFailure {
         val dto =
             runCatching { json.decodeFromString<WireErrorDto>(rawBody) }
                 .getOrElse { WireErrorDto("BAD_REQUEST", rawBody.ifBlank { "HTTP $statusCode" }) }
-        return when (dto.code) {
-            "AGE_GATE_UNDER_16" -> MomentsTransportFailure.AgeGateUnder16(dto.message)
-            "ACCOUNT_SUSPENDED" -> MomentsTransportFailure.AccountSuspended(dto.message)
-            "CIRCLE_LIMIT_REACHED" -> MomentsTransportFailure.CircleLimitReached(dto.message)
-            "MANUAL_CARD_NOT_ELIGIBLE_FOR_DISCOVER" -> MomentsTransportFailure.ManualCardNotEligible(dto.message)
-            "PUBLIC_POSTING_SUSPENDED" -> MomentsTransportFailure.PublicPostingSuspended(dto.message)
-            "DISCOVER_NOT_ENABLED" -> MomentsTransportFailure.DiscoverNotEnabled(dto.message)
-            "MOMENT_GONE" -> MomentsTransportFailure.MomentGone(dto.message)
-            "INVALID_MEDIA_DIMENSIONS",
-            "UNSUPPORTED_MEDIA_TYPE",
-            -> MomentsTransportFailure.InvalidMedia(dto.code, dto.message)
+        val retryAfterSeconds =
+            headers.entries
+                .firstOrNull { (k, _) -> k.equals("Retry-After", ignoreCase = true) }
+                ?.value
+                ?.trim()
+                ?.toIntOrNull()
+                ?.takeIf { it >= 0 }
+        return when {
+            dto.code == "AGE_GATE_UNDER_16" -> MomentsTransportFailure.AgeGateUnder16(dto.message)
+            dto.code == "ACCOUNT_SUSPENDED" -> MomentsTransportFailure.AccountSuspended(dto.message)
+            dto.code == "ACCOUNT_NOT_FOUND" -> MomentsTransportFailure.AccountNotFound(dto.message)
+            dto.code == "ACCOUNT_ALREADY_EXISTS" -> MomentsTransportFailure.AccountAlreadyExists(dto.message)
+            dto.code == "RATE_LIMITED" || statusCode == 429 ->
+                MomentsTransportFailure.RateLimited(
+                    retryAfterSeconds = retryAfterSeconds,
+                    message = dto.message,
+                )
+            dto.code == "UNAUTHORIZED" || statusCode == 401 ->
+                MomentsTransportFailure.Unauthorized(dto.message)
+            dto.code == "CIRCLE_LIMIT_REACHED" -> MomentsTransportFailure.CircleLimitReached(dto.message)
+            dto.code == "MANUAL_CARD_NOT_ELIGIBLE_FOR_DISCOVER" ->
+                MomentsTransportFailure.ManualCardNotEligible(dto.message)
+            dto.code == "PUBLIC_POSTING_SUSPENDED" -> MomentsTransportFailure.PublicPostingSuspended(dto.message)
+            dto.code == "DISCOVER_NOT_ENABLED" -> MomentsTransportFailure.DiscoverNotEnabled(dto.message)
+            dto.code == "MOMENT_GONE" -> MomentsTransportFailure.MomentGone(dto.message)
+            dto.code == "INVALID_MEDIA_DIMENSIONS" || dto.code == "UNSUPPORTED_MEDIA_TYPE" ->
+                MomentsTransportFailure.InvalidMedia(dto.code, dto.message)
             else -> MomentsTransportFailure.ApiError(statusCode, dto.code, dto.message)
         }
     }
@@ -311,7 +415,7 @@ class HttpMomentsTransport(
                 MomentsTransportResult.Failure(MomentsTransportFailure.NetworkUnavailable)
             is MomentsRawHttpResponse.Http -> {
                 if (response.statusCode !in 200..299) {
-                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body))
+                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body, response.headers))
                 } else {
                     val decoded =
                         runCatching { json.decodeFromString<T>(response.body) }
@@ -351,8 +455,40 @@ class HttpMomentsTransport(
                 if (response.statusCode in 200..299) {
                     MomentsTransportResult.Success(Unit)
                 } else {
-                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body))
+                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body, response.headers))
                 }
+        }
+
+    private fun decodeError(message: String): MomentsTransportResult.Failure =
+        MomentsTransportResult.Failure(
+            MomentsTransportFailure.ApiError(
+                statusCode = 200,
+                code = "DECODE_ERROR",
+                message = message,
+            ),
+        )
+
+    private fun parseRequiredTimestamp(
+        raw: String,
+        fieldName: String,
+    ): Long =
+        LocalDateCodec.parseIso8601UtcToEpochMs(raw)
+            ?: throw IllegalArgumentException("Invalid ISO-8601 timestamp for $fieldName")
+
+    private fun parseOptionalTimestamp(
+        raw: String?,
+        fieldName: String,
+    ): Long? {
+        if (raw == null) return null
+        return LocalDateCodec.parseIso8601UtcToEpochMs(raw)
+            ?: throw IllegalArgumentException("Invalid ISO-8601 timestamp for $fieldName")
+    }
+
+    private inline fun <T> mapDecoded(block: () -> T): MomentsTransportResult<T> =
+        try {
+            MomentsTransportResult.Success(block())
+        } catch (err: IllegalArgumentException) {
+            decodeError(err.message ?: "Invalid Moments payload")
         }
 
     private fun WireMomentSummaryDto.toCached(): CachedMoment =
@@ -360,21 +496,47 @@ class HttpMomentsTransport(
             momentId = momentId,
             senderAccountId = senderAccountId,
             senderDisplayName = senderDisplayName,
-            visibility = MomentVisibility.valueOf(visibility),
+            visibility = visibility,
             term = term,
             sense = sense,
-            partOfSpeech = PartOfSpeech.valueOf(partOfSpeech.uppercase()),
+            partOfSpeech = partOfSpeech,
             phonetic = phonetic,
             topic = topic,
-            difficulty = Difficulty.valueOf(difficulty),
-            targetLanguage = TargetLanguage.fromIsoCode(targetLanguage),
-            nativeLanguage = LanguageCode.fromIsoCode(nativeLanguage),
+            difficulty = difficulty,
+            targetLanguage = targetLanguage,
+            nativeLanguage = nativeLanguage,
             photoUrl = photoUrl,
-            moderationStatus = MomentModerationStatus.valueOf(moderationStatus),
+            moderationStatus = moderationStatus,
             rejectionReason = rejectionReason,
             isOfficialSeed = isOfficialSeed,
-            createdAtUtcMs = nowProvider(),
-            expiresAtUtcMs = null,
+            createdAtUtcMs = parseOptionalTimestamp(createdAtUtc, "created_at_utc") ?: nowProvider(),
+            expiresAtUtcMs = parseOptionalTimestamp(expiresAtUtc, "expires_at_utc"),
+        )
+
+    override suspend fun requestEmailOtp(email: String): MomentsTransportResult<EmailOtpChallengePayload> {
+        val body = json.encodeToString(WireEmailOtpRequestBody(email = email.trim()))
+        return when (val res = callJson<WireEmailOtpChallengeDto>("POST", "/auth/email-otp", body = body)) {
+            is MomentsTransportResult.Failure -> res
+            is MomentsTransportResult.Success ->
+                mapDecoded {
+                    EmailOtpChallengePayload(
+                        challengeId = res.value.challengeId,
+                        expiresAtUtcMs = parseRequiredTimestamp(res.value.expiresAtUtc, "expires_at_utc"),
+                    )
+                }
+        }
+    }
+
+    private fun WireAuthSessionDto.toSessionPayload(defaultProvider: MomentAuthProvider): MomentsSessionPayload =
+        MomentsSessionPayload(
+            accountId = account.accountId,
+            displayName = account.displayName,
+            authProvider = account.authProvider ?: defaultProvider,
+            accessToken = accessToken,
+            expiresAtUtcMs = parseRequiredTimestamp(expiresAtUtc, "expires_at_utc"),
+            discoverEnabled = account.discoverEnabled,
+            circleCount = account.circleCount,
+            refreshToken = refreshToken,
         )
 
     override suspend fun createAccount(
@@ -383,12 +545,14 @@ class HttpMomentsTransport(
         displayName: String,
         dateOfBirth: String,
         ageAttested16Plus: Boolean,
+        providerNonce: String?,
     ): MomentsTransportResult<MomentsSessionPayload> {
         val body =
             json.encodeToString(
                 WireCreateAccountBody(
                     authProvider = provider.name,
                     providerToken = providerToken,
+                    providerNonce = providerNonce?.trim()?.takeIf { it.isNotEmpty() },
                     displayName = displayName,
                     dateOfBirth = dateOfBirth,
                     ageAttested16Plus = ageAttested16Plus,
@@ -396,44 +560,40 @@ class HttpMomentsTransport(
             )
         return when (val res = callJson<WireAuthSessionDto>("POST", "/accounts", body = body)) {
             is MomentsTransportResult.Failure -> res
-            is MomentsTransportResult.Success ->
-                MomentsTransportResult.Success(
-                    MomentsSessionPayload(
-                        accountId = res.value.account.accountId,
-                        displayName = res.value.account.displayName,
-                        authProvider = provider,
-                        accessToken = res.value.accessToken,
-                        refreshToken = res.value.refreshToken,
-                        expiresAtUtcMs = nowProvider() + 86_400_000L,
-                        discoverEnabled = res.value.account.discoverEnabled,
-                        circleCount = res.value.account.circleCount,
-                    ),
-                )
+            is MomentsTransportResult.Success -> mapDecoded { res.value.toSessionPayload(defaultProvider = provider) }
         }
     }
 
     override suspend fun createSession(
         provider: MomentAuthProvider,
         providerToken: String,
+        providerNonce: String?,
     ): MomentsTransportResult<MomentsSessionPayload> {
-        val body = json.encodeToString(WireCreateSessionBody(provider.name, providerToken))
+        val body =
+            json.encodeToString(
+                WireCreateSessionBody(
+                    authProvider = provider.name,
+                    providerToken = providerToken,
+                    providerNonce = providerNonce?.trim()?.takeIf { it.isNotEmpty() },
+                ),
+            )
         return when (val res = callJson<WireAuthSessionDto>("POST", "/sessions", body = body)) {
             is MomentsTransportResult.Failure -> res
-            is MomentsTransportResult.Success ->
-                MomentsTransportResult.Success(
-                    MomentsSessionPayload(
-                        accountId = res.value.account.accountId,
-                        displayName = res.value.account.displayName,
-                        authProvider = provider,
-                        accessToken = res.value.accessToken,
-                        refreshToken = res.value.refreshToken,
-                        expiresAtUtcMs = nowProvider() + 86_400_000L,
-                        discoverEnabled = res.value.account.discoverEnabled,
-                        circleCount = res.value.account.circleCount,
-                    ),
-                )
+            is MomentsTransportResult.Success -> mapDecoded { res.value.toSessionPayload(defaultProvider = provider) }
         }
     }
+
+    override suspend fun refreshSession(refreshToken: String): MomentsTransportResult<MomentsSessionPayload> {
+        val body = json.encodeToString(WireRefreshSessionBody(refreshToken = refreshToken))
+        return when (val res = callJson<WireAuthSessionDto>("POST", "/sessions/refresh", body = body)) {
+            is MomentsTransportResult.Failure -> res
+            is MomentsTransportResult.Success ->
+                mapDecoded { res.value.toSessionPayload(defaultProvider = MomentAuthProvider.EMAIL_OTP) }
+        }
+    }
+
+    override suspend fun signOutSession(accessToken: String): MomentsTransportResult<Unit> =
+        callNoContent("DELETE", "/sessions/me", accessToken)
 
     override suspend fun deleteAccount(accessToken: String): MomentsTransportResult<Int> =
         when (val res = callJson<WireDeleteAccountDto>("DELETE", "/accounts/me", accessToken = accessToken)) {
@@ -445,13 +605,13 @@ class HttpMomentsTransport(
         when (val res = callJson<WireFriendInviteDto>("POST", "/friends/invites", accessToken = accessToken)) {
             is MomentsTransportResult.Failure -> res
             is MomentsTransportResult.Success ->
-                MomentsTransportResult.Success(
+                mapDecoded {
                     FriendInvite(
                         inviteCode = res.value.inviteCode,
                         inviteUrl = res.value.inviteUrl,
-                        expiresAtUtcMs = nowProvider() + 7L * 86_400_000L,
-                    ),
-                )
+                        expiresAtUtcMs = parseRequiredTimestamp(res.value.expiresAtUtc, "expires_at_utc"),
+                    )
+                }
         }
 
     override suspend fun acceptFriendInvite(
@@ -462,41 +622,42 @@ class HttpMomentsTransport(
             val res =
                 callJson<WireFriendshipDto>(
                     "POST",
-                    "/friends/invites/$inviteCode/accept",
+                    "/friends/invites/${percentEncodeUriComponent(inviteCode)}/accept",
                     accessToken = accessToken,
                 )
         ) {
             is MomentsTransportResult.Failure -> res
             is MomentsTransportResult.Success ->
-                MomentsTransportResult.Success(
+                mapDecoded {
                     CircleFriend(
                         friendshipId = res.value.friendshipId,
                         accountId = res.value.friendAccountId,
                         displayName = res.value.friendDisplayName,
-                        createdAtUtcMs = nowProvider(),
-                    ),
-                )
+                        createdAtUtcMs = parseRequiredTimestamp(res.value.createdAtUtc, "created_at_utc"),
+                    )
+                }
         }
 
     override suspend fun removeFriend(
         accessToken: String,
         friendAccountId: String,
-    ): MomentsTransportResult<Unit> = callNoContent("DELETE", "/friends/$friendAccountId", accessToken)
+    ): MomentsTransportResult<Unit> =
+        callNoContent("DELETE", "/friends/${percentEncodeUriComponent(friendAccountId)}", accessToken)
 
     override suspend fun listFriends(accessToken: String): MomentsTransportResult<List<CircleFriend>> =
         when (val res = callJson<WireFriendListDto>("GET", "/friends", accessToken = accessToken)) {
             is MomentsTransportResult.Failure -> res
             is MomentsTransportResult.Success ->
-                MomentsTransportResult.Success(
+                mapDecoded {
                     res.value.items.map {
                         CircleFriend(
                             friendshipId = it.friendshipId,
                             accountId = it.friendAccountId,
                             displayName = it.friendDisplayName,
-                            createdAtUtcMs = nowProvider(),
+                            createdAtUtcMs = parseRequiredTimestamp(it.createdAtUtc, "created_at_utc"),
                         )
-                    },
-                )
+                    }
+                }
         }
 
     override suspend fun requestMediaUpload(
@@ -519,14 +680,105 @@ class HttpMomentsTransport(
         return when (val res = callJson<WireMediaUploadDto>("POST", "/media/uploads", accessToken, body)) {
             is MomentsTransportResult.Failure -> res
             is MomentsTransportResult.Success ->
-                MomentsTransportResult.Success(
+                mapDecoded {
                     MediaUploadTicket(
                         mediaKey = res.value.mediaKey,
                         uploadUrl = res.value.uploadUrl,
-                        expiresAtUtcMs = nowProvider() + 900_000L,
+                        expiresAtUtcMs = parseRequiredTimestamp(res.value.expiresAtUtc, "expires_at_utc"),
+                    )
+                }
+        }
+    }
+
+    override suspend fun uploadSquarePhoto(
+        ticket: MediaUploadTicket,
+        photo: SquarePhotoPayload,
+    ): MomentsTransportResult<Unit> {
+        val uploadUrl = ticket.uploadUrl.trim()
+        if (isExplicitLocalOrDemoUploadUrl(uploadUrl)) {
+            return MomentsTransportResult.Success(Unit)
+        }
+        if (!ModelPackHttpProtocol.isHttpOrHttpsUrl(uploadUrl)) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.InvalidMedia(
+                    code = "INVALID_UPLOAD_URL",
+                    message = "URL tải ảnh lên không hợp lệ.",
+                ),
+            )
+        }
+        val resolvedBytes =
+            photo.photoBytes?.takeIf { it.isNotEmpty() }
+                ?: localPhotoBytesLoader(photo.localUri)?.takeIf { it.isNotEmpty() }
+                ?: return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.InvalidMedia(
+                        code = "MISSING_PHOTO_BYTES",
+                        message = "Không thể đọc dữ liệu ảnh hợp lệ để tải lên.",
                     ),
                 )
+        val uploadHeaders =
+            photo.sha256
+                .trim()
+                .lowercase()
+                .takeIf { it.isNotEmpty() }
+                ?.let { mapOf("x-amz-content-sha256" to it) }
+                ?: emptyMap()
+        return uploadSquarePhoto(
+            uploadUrl = uploadUrl,
+            contentType = photo.contentType,
+            bytes = resolvedBytes,
+            headers = uploadHeaders,
+        )
+    }
+
+    suspend fun uploadSquarePhoto(
+        uploadUrl: String,
+        contentType: String,
+        bytes: ByteArray,
+        headers: Map<String, String> = emptyMap(),
+    ): MomentsTransportResult<Unit> {
+        val normalizedUrl = uploadUrl.trim()
+        if (isExplicitLocalOrDemoUploadUrl(normalizedUrl)) {
+            return MomentsTransportResult.Success(Unit)
         }
+        if (!ModelPackHttpProtocol.isHttpOrHttpsUrl(normalizedUrl)) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.InvalidMedia(
+                    code = "INVALID_UPLOAD_URL",
+                    message = "URL tải ảnh lên không hợp lệ.",
+                ),
+            )
+        }
+        if (bytes.isEmpty()) {
+            return MomentsTransportResult.Failure(
+                MomentsTransportFailure.InvalidMedia(
+                    code = "MISSING_PHOTO_BYTES",
+                    message = "Không thể đọc dữ liệu ảnh hợp lệ để tải lên.",
+                ),
+            )
+        }
+        return when (
+            val response =
+                httpClient.uploadPresignedPhoto(
+                    uploadUrl = normalizedUrl,
+                    contentType = contentType,
+                    bytes = bytes,
+                    headers = headers,
+                )
+        ) {
+            is MomentsRawHttpResponse.NetworkError ->
+                MomentsTransportResult.Failure(MomentsTransportFailure.NetworkUnavailable)
+            is MomentsRawHttpResponse.Http ->
+                if (response.statusCode in 200..299) {
+                    MomentsTransportResult.Success(Unit)
+                } else {
+                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body, response.headers))
+                }
+        }
+    }
+
+    private fun isExplicitLocalOrDemoUploadUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.startsWith("local://") || lower.startsWith("demo://")
     }
 
     override suspend fun createMoment(
@@ -555,7 +807,7 @@ class HttpMomentsTransport(
             )
         return when (val res = callJson<WireMomentSummaryDto>("POST", "/moments", accessToken, body)) {
             is MomentsTransportResult.Failure -> res
-            is MomentsTransportResult.Success -> MomentsTransportResult.Success(res.value.toCached())
+            is MomentsTransportResult.Success -> mapDecoded { res.value.toCached() }
         }
     }
 
@@ -565,28 +817,30 @@ class HttpMomentsTransport(
         ttl: DirectMomentTtl,
     ): MomentsTransportResult<CachedMoment> {
         val body = json.encodeToString(WireUpdateTtlBody(ttl.wireValue))
-        return when (val res = callJson<WireMomentSummaryDto>("PATCH", "/moments/$momentId", accessToken, body)) {
+        val encodedId = percentEncodeUriComponent(momentId)
+        return when (val res = callJson<WireMomentSummaryDto>("PATCH", "/moments/$encodedId", accessToken, body)) {
             is MomentsTransportResult.Failure -> res
-            is MomentsTransportResult.Success -> MomentsTransportResult.Success(res.value.toCached())
+            is MomentsTransportResult.Success -> mapDecoded { res.value.toCached() }
         }
     }
 
     override suspend fun withdrawMoment(
         accessToken: String,
         momentId: String,
-    ): MomentsTransportResult<Unit> = callNoContent("DELETE", "/moments/$momentId", accessToken)
+    ): MomentsTransportResult<Unit> =
+        callNoContent("DELETE", "/moments/${percentEncodeUriComponent(momentId)}", accessToken)
 
     override suspend fun listInboxMoments(accessToken: String): MomentsTransportResult<List<CachedMoment>> =
         when (val res = callJson<WireMomentFeedDto>("GET", "/moments/inbox", accessToken = accessToken)) {
             is MomentsTransportResult.Failure -> res
-            is MomentsTransportResult.Success -> MomentsTransportResult.Success(res.value.items.map { it.toCached() })
+            is MomentsTransportResult.Success -> mapDecoded { res.value.items.map { it.toCached() } }
         }
 
     override suspend fun listSentMoments(accessToken: String): MomentsTransportResult<List<SentMomentItem>> =
         when (val res = callJson<WireSentMomentFeedDto>("GET", "/moments/sent", accessToken = accessToken)) {
             is MomentsTransportResult.Failure -> res
             is MomentsTransportResult.Success ->
-                MomentsTransportResult.Success(
+                mapDecoded {
                     res.value.items.map { item ->
                         SentMomentItem(
                             moment = item.moment.toCached(),
@@ -596,22 +850,56 @@ class HttpMomentsTransport(
                                     FriendSaveInfo(
                                         accountId = friend.accountId,
                                         displayName = friend.displayName,
-                                        savedAtUtcMs = nowProvider(),
+                                        savedAtUtcMs =
+                                            parseOptionalTimestamp(friend.savedAtUtc, "saved_at_utc")
+                                                ?: nowProvider(),
                                     )
                                 },
                         )
-                    },
-                )
+                    }
+                }
         }
 
     override suspend fun recordMomentSave(
         accessToken: String,
         momentId: String,
-    ): MomentsTransportResult<Long> =
-        when (val res = callNoContent("POST", "/moments/$momentId/saves", accessToken)) {
-            is MomentsTransportResult.Failure -> res
-            is MomentsTransportResult.Success -> MomentsTransportResult.Success(nowProvider())
+    ): MomentsTransportResult<Long> {
+        val encodedId = percentEncodeUriComponent(momentId)
+        return when (
+            val response =
+                httpClient.execute(
+                    MomentsRawHttpRequest(
+                        method = "POST",
+                        url = "$apiBase/moments/$encodedId/saves",
+                        headers = authHeaders(accessToken),
+                    ),
+                )
+        ) {
+            is MomentsRawHttpResponse.NetworkError ->
+                MomentsTransportResult.Failure(MomentsTransportFailure.NetworkUnavailable)
+            is MomentsRawHttpResponse.Http ->
+                if (response.statusCode !in 200..299) {
+                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body, response.headers))
+                } else if (response.body.isBlank()) {
+                    MomentsTransportResult.Success(nowProvider())
+                } else {
+                    val dto =
+                        runCatching { json.decodeFromString<WireRecordSaveDto>(response.body) }
+                            .getOrElse { err ->
+                                return MomentsTransportResult.Failure(
+                                    MomentsTransportFailure.ApiError(
+                                        statusCode = response.statusCode,
+                                        code = "DECODE_ERROR",
+                                        message = err.message ?: "Failed to decode JSON response",
+                                    ),
+                                )
+                            }
+                    mapDecoded {
+                        parseOptionalTimestamp(dto.savedAtUtc, "saved_at_utc") ?: nowProvider()
+                    }
+                }
         }
+    }
 
     override suspend fun createReport(
         accessToken: String,
@@ -661,7 +949,7 @@ class HttpMomentsTransport(
                 if (response.statusCode in 200..299) {
                     MomentsTransportResult.Success(Unit)
                 } else {
-                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body))
+                    MomentsTransportResult.Failure(mapError(response.statusCode, response.body, response.headers))
                 }
         }
     }
@@ -684,12 +972,13 @@ class HttpMomentsTransport(
         limit: Int,
     ): MomentsTransportResult<DiscoverBatchPage> {
         val clamped = limit.coerceIn(1, 50)
-        val cursorParam = cursor?.let { "&cursor=$it" } ?: ""
-        val path = "/discover?targetLanguage=${targetLanguage.isoCode}&limit=$clamped$cursorParam"
+        val cursorParam = cursor?.let { "&cursor=${percentEncodeUriComponent(it)}" } ?: ""
+        val encodedLang = percentEncodeUriComponent(targetLanguage.isoCode)
+        val path = "/discover?targetLanguage=$encodedLang&limit=$clamped$cursorParam"
         return when (val res = callJson<WireDiscoverBatchDto>("GET", path, accessToken = accessToken)) {
             is MomentsTransportResult.Failure -> res
             is MomentsTransportResult.Success ->
-                MomentsTransportResult.Success(
+                mapDecoded {
                     DiscoverBatchPage(
                         items =
                             res.value.items.map { item ->
@@ -698,22 +987,52 @@ class HttpMomentsTransport(
                                     senderDisplayName = item.senderDisplayName,
                                     term = item.term,
                                     sense = item.sense,
-                                    partOfSpeech = PartOfSpeech.valueOf(item.partOfSpeech.uppercase()),
+                                    partOfSpeech = item.partOfSpeech,
                                     phonetic = item.phonetic,
                                     topic = item.topic,
-                                    difficulty = Difficulty.valueOf(item.difficulty),
-                                    targetLanguage = TargetLanguage.fromIsoCode(item.targetLanguage),
-                                    nativeLanguage = LanguageCode.fromIsoCode(item.nativeLanguage),
+                                    difficulty = item.difficulty,
+                                    targetLanguage = item.targetLanguage,
+                                    nativeLanguage = item.nativeLanguage,
                                     photoUrl = item.photoUrl,
                                     isOfficialSeed = item.isOfficialSeed,
-                                    approvedAtUtcMs = nowProvider(),
+                                    approvedAtUtcMs =
+                                        parseOptionalTimestamp(item.approvedAtUtc, "approved_at_utc")
+                                            ?: nowProvider(),
                                     saveCount = item.saveCount,
                                 )
                             },
                         nextCursor = res.value.nextCursor,
                         hasMore = res.value.hasMore,
-                    ),
-                )
+                    )
+                }
+        }
+    }
+
+    companion object {
+        private val HEX_DIGITS = "0123456789ABCDEF".toCharArray()
+
+        internal fun percentEncodeUriComponent(raw: String): String {
+            val bytes = raw.encodeToByteArray()
+            val out = StringBuilder(bytes.size)
+            for (b in bytes) {
+                val unsigned = b.toInt() and 0xFF
+                val isUnreserved =
+                    (unsigned in 'A'.code..'Z'.code) ||
+                        (unsigned in 'a'.code..'z'.code) ||
+                        (unsigned in '0'.code..'9'.code) ||
+                        unsigned == '-'.code ||
+                        unsigned == '.'.code ||
+                        unsigned == '_'.code ||
+                        unsigned == '~'.code
+                if (isUnreserved) {
+                    out.append(unsigned.toChar())
+                } else {
+                    out.append('%')
+                    out.append(HEX_DIGITS[unsigned ushr 4])
+                    out.append(HEX_DIGITS[unsigned and 0x0F])
+                }
+            }
+            return out.toString()
         }
     }
 }

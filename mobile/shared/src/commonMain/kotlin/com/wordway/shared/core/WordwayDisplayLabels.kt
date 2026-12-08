@@ -1,0 +1,160 @@
+package com.wordway.shared.core
+
+import com.wordway.shared.contracts.PartOfSpeech
+import com.wordway.shared.core.moments.DirectMomentTtl
+import com.wordway.shared.core.packs.DeviceLimitation
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+/**
+ * Shared Vietnamese display labels, BCP-47 speech locales, and calendar weekday formatting
+ * used consistently across Android and iOS.
+ */
+object WordwayDisplayLabels {
+    fun targetLanguageNameVi(language: TargetLanguage): String =
+        when (language) {
+            TargetLanguage.EN -> "Tiếng Anh"
+            TargetLanguage.JA -> "Tiếng Nhật"
+            TargetLanguage.KO -> "Tiếng Hàn"
+            TargetLanguage.ZH -> "Tiếng Trung"
+            TargetLanguage.FR -> "Tiếng Pháp"
+        }
+
+    fun languageNameVi(language: LanguageCode): String =
+        when (language) {
+            LanguageCode.VI -> "Tiếng Việt"
+            LanguageCode.EN -> "Tiếng Anh"
+            LanguageCode.JA -> "Tiếng Nhật"
+            LanguageCode.KO -> "Tiếng Hàn"
+            LanguageCode.ZH -> "Tiếng Trung"
+            LanguageCode.FR -> "Tiếng Pháp"
+        }
+
+    fun speechLocaleTag(language: TargetLanguage): String =
+        when (language) {
+            TargetLanguage.EN -> "en-US"
+            TargetLanguage.JA -> "ja-JP"
+            TargetLanguage.KO -> "ko-KR"
+            TargetLanguage.ZH -> "zh-CN"
+            TargetLanguage.FR -> "fr-FR"
+        }
+
+    fun partOfSpeechVi(partOfSpeech: PartOfSpeech): String =
+        when (partOfSpeech) {
+            PartOfSpeech.NOUN -> "danh từ"
+            PartOfSpeech.VERB -> "động từ"
+            PartOfSpeech.ADJECTIVE -> "tính từ"
+            PartOfSpeech.ADVERB -> "trạng từ"
+            PartOfSpeech.PHRASE -> "cụm từ"
+            PartOfSpeech.INTERJECTION -> "thán từ"
+            PartOfSpeech.PREPOSITION -> "giới từ"
+            PartOfSpeech.CONJUNCTION -> "liên từ"
+            PartOfSpeech.PRONOUN -> "đại từ"
+            PartOfSpeech.NUMERAL -> "số từ"
+            PartOfSpeech.OTHER -> "từ vựng"
+        }
+
+    fun personaShortLabelVi(persona: Persona): String =
+        when (persona) {
+            Persona.BUDDY -> "Bạn đồng hành"
+            Persona.COACH -> "Gia sư"
+            Persona.TRAVELER -> "Du lịch"
+        }
+
+    fun directMomentTtlVi(ttl: DirectMomentTtl): String =
+        when (ttl) {
+            DirectMomentTtl.HOURS_24 -> "24 giờ"
+            DirectMomentTtl.DAYS_7 -> "7 ngày"
+            DirectMomentTtl.DAYS_30 -> "30 ngày"
+        }
+
+    fun modelPackTierVi(tier: ModelPackTier): String =
+        when (tier) {
+            ModelPackTier.CORE_OFFLINE -> "Gói lõi ngoại tuyến"
+            ModelPackTier.TARGET_LANGUAGE -> "Gói ngôn ngữ"
+            ModelPackTier.PRONUNCIATION_PAM -> "Gói chấm phát âm"
+        }
+
+    fun deviceLimitationVi(limitation: DeviceLimitation): String =
+        when (limitation) {
+            DeviceLimitation.INSUFFICIENT_RAM -> "RAM thiết bị thấp"
+            DeviceLimitation.INSUFFICIENT_JETSAM_HEADROOM -> "Bộ nhớ khả dụng hạn chế"
+            DeviceLimitation.INSUFFICIENT_STORAGE -> "Dung lượng trống chưa đủ"
+            DeviceLimitation.NO_NPU_ACCELERATOR -> "Chưa có bộ tăng tốc AI phần cứng"
+            DeviceLimitation.BENCHMARK_LATENCY_HIGH -> "Độ trễ chạy ngoại tuyến cao"
+            DeviceLimitation.OS_VERSION_UNSUPPORTED -> "Phiên bản hệ điều hành chưa được hỗ trợ"
+        }
+
+    fun formatBytesVi(bytes: Long): String {
+        val clamped = bytes.coerceAtLeast(0L)
+        return when {
+            clamped >= BYTES_PER_GB -> "${formatFixedDecimals(clamped.toDouble() / BYTES_PER_GB, 2)} GB"
+            clamped >= BYTES_PER_MB -> "${formatFixedDecimals(clamped.toDouble() / BYTES_PER_MB, 1)} MB"
+            clamped >= BYTES_PER_KB -> "${clamped / BYTES_PER_KB} KB"
+            else -> "$clamped B"
+        }
+    }
+
+    fun formatTransferSpeedVi(bytesPerSecond: Long): String =
+        when {
+            bytesPerSecond <= 0L -> "Đang kết nối..."
+            bytesPerSecond >= BYTES_PER_MB ->
+                "${formatFixedDecimals(bytesPerSecond.toDouble() / BYTES_PER_MB, 1)} MB/s"
+            bytesPerSecond >= BYTES_PER_KB -> "${bytesPerSecond / BYTES_PER_KB} KB/s"
+            else -> "$bytesPerSecond B/s"
+        }
+
+    fun formatEtaVi(etaSeconds: Long?): String {
+        if (etaSeconds == null || etaSeconds <= 0L) return ""
+        val hours = etaSeconds / 3_600L
+        val minutes = (etaSeconds % 3_600L) / 60L
+        val seconds = etaSeconds % 60L
+        return when {
+            hours > 0L -> "${hours}g ${minutes}p"
+            minutes > 0L -> "${minutes}p ${seconds}s"
+            else -> "${seconds}s"
+        }
+    }
+
+    private const val BYTES_PER_KB = 1_024L
+    private const val BYTES_PER_MB = 1_024L * 1_024L
+    private const val BYTES_PER_GB = 1_024L * 1_024L * 1_024L
+
+    private fun formatFixedDecimals(
+        value: Double,
+        decimals: Int,
+    ): String {
+        var factor = 1L
+        repeat(decimals) { factor *= 10L }
+        val scaled = (value * factor.toDouble()).roundToLong()
+        val whole = scaled / factor
+        val frac = abs(scaled % factor).toString().padStart(decimals, '0')
+        return "$whole.$frac"
+    }
+
+    /**
+     * Converts an ISO local date (`YYYY-MM-DD`) to its Vietnamese short weekday (`T2`..`CN`)
+     * using Sakamoto's algorithm (pure Kotlin, identical across JVM/Android/iOS).
+     */
+    fun weekdayLabelVi(isoLocalDate: String): String {
+        val parts = isoLocalDate.trim().split('-')
+        if (parts.size != 3) return ""
+        val yRaw = parts[0].toIntOrNull() ?: return ""
+        val m = parts[1].toIntOrNull() ?: return ""
+        val d = parts[2].toIntOrNull() ?: return ""
+        if (m !in 1..12 || d !in 1..31) return ""
+        val offsets = intArrayOf(0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4)
+        val y = if (m < 3) yRaw - 1 else yRaw
+        val dowSundayZero = (y + y / 4 - y / 100 + y / 400 + offsets[m - 1] + d) % 7
+        return when (dowSundayZero) {
+            0 -> "CN"
+            1 -> "T2"
+            2 -> "T3"
+            3 -> "T4"
+            4 -> "T5"
+            5 -> "T6"
+            6 -> "T7"
+            else -> ""
+        }
+    }
+}

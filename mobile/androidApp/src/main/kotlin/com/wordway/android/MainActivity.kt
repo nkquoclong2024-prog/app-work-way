@@ -1,29 +1,81 @@
 package com.wordway.android
 
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
-import android.os.StatFs
+import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
+import com.wordway.android.platform.AndroidAudioRecorder
+import com.wordway.android.platform.AndroidBackendFactory
+import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidDeviceCapabilityProbe
+import com.wordway.android.platform.AndroidDeviceIdStore
+import com.wordway.android.platform.AndroidGoogleAuthAdapter
+import com.wordway.android.platform.AndroidHttpTransport
+import com.wordway.android.platform.AndroidImageResizerAdapter
+import com.wordway.android.platform.AndroidKeystoreTokenStorage
+import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
+import com.wordway.android.platform.AndroidModelPackBenchmarkAdapter
+import com.wordway.android.platform.AndroidModelPackStorageAdapter
+import com.wordway.android.platform.AndroidModelPackTransferAdapter
 import com.wordway.android.platform.AndroidPhotoCompressor
+import com.wordway.android.platform.AndroidPlayIntegrityProvider
+import com.wordway.android.platform.AndroidPrivacyBlurProcessor
+import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.platform.AndroidTextToSpeechAdapter
+import com.wordway.android.platform.GoogleAiEdgeLiteRtAdapter
+import com.wordway.android.platform.GooglePlayIntegritySdkBridge
+import com.wordway.android.platform.MomentsReleaseGate
 import com.wordway.android.ui.WordwayAppShell
+import com.wordway.android.ui.WordwayNavTab
 import com.wordway.shared.core.Level
+import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
-import com.wordway.shared.core.WordwayViewModel
+import com.wordway.shared.core.WordwayCore
+import com.wordway.shared.core.WordwayEndpointConfig
+import com.wordway.shared.core.ask.ConnectivityPort
 import com.wordway.shared.core.createAndroidWordwayCore
-import com.wordway.shared.core.engine.DemoOnDeviceInferencePort
+import com.wordway.shared.core.engine.CloudEngine
+import com.wordway.shared.core.engine.LiteRtOnDeviceInferencePort
 import com.wordway.shared.core.engine.LocalEngine
-import com.wordway.shared.core.speech.TtsOrchestrator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
-    private var viewModel: WordwayViewModel? = null
+    private var core: WordwayCore? = null
     private var ttsAdapter: AndroidTextToSpeechAdapter? = null
-    private var localEngine: LocalEngine? = null
-    private val selectedPhotoUriState = mutableStateOf<String?>("demo://photos/cup.jpg")
+    private var liteRtInferencePort: LiteRtOnDeviceInferencePort? = null
+    private var cameraController: AndroidCameraController? = null
+    private var audioRecorder: AndroidAudioRecorder? = null
+    private var speechRecognizer: AndroidSpeechRecognizerAdapter? = null
+    private var stickerProcessor: AndroidMagicTouchStickerProcessor? = null
+    private var modelPackTransferAdapter: AndroidModelPackTransferAdapter? = null
+    private val httpTransports = mutableListOf<AndroidHttpTransport>()
+    private val activityIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prewarmLock = Any()
+    private var prewarmJob: Job? = null
+    private val selectedPhotoUriState = mutableStateOf<String?>(null)
+    private val requestedTabState = mutableStateOf<WordwayNavTab?>(null)
+    private val momentsFeatureEnabled: Boolean =
+        MomentsReleaseGate.isMomentsFeatureEnabled(
+            flagEnabled = BuildConfig.WORDWAY_ENABLE_MOMENTS,
+            isDebugBuild = BuildConfig.DEBUG,
+            momentsBaseUrl = BuildConfig.WORDWAY_MOMENTS_BASE_URL,
+            googleWebClientId = BuildConfig.WORDWAY_GOOGLE_WEB_CLIENT_ID,
+        )
 
     private lateinit var photoCompressor: AndroidPhotoCompressor
 
@@ -31,51 +83,205 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
                 val batterySaver =
-                    viewModel
-                        ?.uiState
-                        ?.value
+                    core
                         ?.learner
+                        ?.current()
                         ?.batterySaver == true
-                val compressedUri = photoCompressor.compressAndStripExif(uri, batterySaver = batterySaver)
-                if (compressedUri != null) {
-                    selectedPhotoUriState.value = compressedUri
+                activityIoScope.launch {
+                    val compressedUri = photoCompressor.compressAndStripExif(uri, batterySaver = batterySaver)
+                    if (compressedUri != null) {
+                        withContext(Dispatchers.Main) {
+                            selectedPhotoUriState.value = compressedUri
+                        }
+                    }
                 }
             }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIncomingIntent(intent)
+        enableEdgeToEdge(
+            statusBarStyle =
+                SystemBarStyle.auto(
+                    android.graphics.Color.TRANSPARENT,
+                    android.graphics.Color.TRANSPARENT,
+                ),
+            navigationBarStyle =
+                SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+        )
 
         photoCompressor = AndroidPhotoCompressor(applicationContext)
+        val camera = AndroidCameraController(applicationContext, photoCompressor)
+        cameraController = camera
+        val recorder = AndroidAudioRecorder(applicationContext)
+        audioRecorder = recorder
+        val speechAdapter = AndroidSpeechRecognizerAdapter(applicationContext)
+        speechRecognizer = speechAdapter
+        val magicTouchProcessor = AndroidMagicTouchStickerProcessor(applicationContext)
+        stickerProcessor = magicTouchProcessor
+        val privacyBlurProcessor = AndroidPrivacyBlurProcessor(applicationContext)
         val probe = AndroidDeviceCapabilityProbe(applicationContext)
         val adapter = AndroidTextToSpeechAdapter(applicationContext)
         ttsAdapter = adapter
-        val ttsOrchestrator = TtsOrchestrator(port = adapter)
+
+        val endpointConfig =
+            WordwayEndpointConfig.fromRaw(
+                cloudBaseUrl = BuildConfig.WORDWAY_CLOUD_BASE_URL,
+                momentsBaseUrl = BuildConfig.WORDWAY_MOMENTS_BASE_URL,
+                appVersion = BuildConfig.WORDWAY_APP_VERSION,
+                attestationPlatform = CloudEngine.ATTESTATION_PLATFORM_ANDROID,
+                modelPackBaseUrl = BuildConfig.WORDWAY_MODEL_PACK_BASE_URL,
+            )
+        val transferAdapter = AndroidModelPackTransferAdapter(applicationContext)
+        modelPackTransferAdapter = transferAdapter
+        val storageAdapter = AndroidModelPackStorageAdapter(applicationContext)
+
+        val inferencePort =
+            LiteRtOnDeviceInferencePort(
+                modelPathProvider = { core?.modelPacks?.activeInstalledCoreFilePath() },
+                nativeRuntime =
+                    GoogleAiEdgeLiteRtAdapter(
+                        cacheDirProvider = { applicationContext.cacheDir.absolutePath },
+                    ),
+                imageResizer = AndroidImageResizerAdapter,
+                localMediaLoader = AndroidHttpTransport::readLocalUriBytes,
+                allowDemoFallback = false,
+                onRuntimeFallback = { err ->
+                    runCatching {
+                        Log.w(
+                            "WordwayLiteRt",
+                            "LiteRT fallback: ${err.javaClass.simpleName}: ${err.message}",
+                            err,
+                        )
+                    }
+                },
+            )
+        liteRtInferencePort = inferencePort
+
+        val benchmarkAdapter =
+            AndroidModelPackBenchmarkAdapter(
+                deviceProbe = probe,
+                benchmarkRunner = { modelFile, packId ->
+                    inferencePort.runBenchmark(modelPath = modelFile.absolutePath, packId = packId)
+                },
+            )
 
         var readyCheck: () -> Boolean = { false }
         val engine =
             LocalEngine(
-                inferencePort = DemoOnDeviceInferencePort(),
+                inferencePort = inferencePort,
                 isCorePackReady = { readyCheck() },
-                allowDemoFallback = true,
+                allowDemoFallback = false,
             )
-        localEngine = engine
+        val deviceIdStore = AndroidDeviceIdStore(applicationContext)
+        val cloudProjectNumber =
+            BuildConfig.WORDWAY_PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER
+                .trim()
+                .toLongOrNull()
+                ?.takeIf { it > 0L }
+        val attestationProvider =
+            AndroidPlayIntegrityProvider(
+                playIntegrityBridge =
+                    GooglePlayIntegritySdkBridge(
+                        context = applicationContext,
+                        cloudProjectNumber = cloudProjectNumber,
+                    ),
+                devAttestationSecret = BuildConfig.WORDWAY_ATTESTATION_SECRET_DEV,
+                isDebugBuild = BuildConfig.DEBUG,
+            )
+        val backendWiring =
+            AndroidBackendFactory.build(
+                localEngine = engine,
+                config = endpointConfig,
+                deviceIdProvider = { deviceIdStore.getOrCreateDeviceId() },
+                isDebugBuild = BuildConfig.DEBUG,
+                attestationProvider = attestationProvider,
+                onTransportCreated = { transport -> httpTransports.add(transport) },
+            )
 
-        val core = createAndroidWordwayCore(context = applicationContext, engine = engine)
-        readyCheck = { core.isOfflineCoreReady() }
+        val connectivityPort =
+            object : ConnectivityPort {
+                override fun isOffline(): Boolean {
+                    val manager =
+                        applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                            ?: return false
+                    val network = manager.activeNetwork ?: return true
+                    val capabilities = manager.getNetworkCapabilities(network) ?: return true
+                    return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                }
+            }
 
-        val vm = WordwayViewModel(core)
-        viewModel = vm
+        val secureTokenStorage = AndroidKeystoreTokenStorage(applicationContext)
+        val googleAuthAdapter =
+            AndroidGoogleAuthAdapter(
+                activityContext = this,
+                webClientId = BuildConfig.WORDWAY_GOOGLE_WEB_CLIENT_ID,
+            )
 
-        if (vm.uiState.value.activeTrack == null) {
-            vm.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
+        val wordwayCore =
+            createAndroidWordwayCore(
+                context = applicationContext,
+                engine = backendWiring.engine,
+                momentsTransport = backendWiring.momentsTransport,
+                secureTokenStorage = secureTokenStorage,
+                textToSpeechPort = adapter,
+                objectCutoutPort = magicTouchProcessor.asObjectCutoutPort(),
+                connectivityPort = connectivityPort,
+                modelPackTransferPort = transferAdapter,
+                modelPackStoragePort = storageAdapter,
+                modelPackBenchmarkPort = benchmarkAdapter,
+                modelPackMirrorBaseUrl = endpointConfig.modelPackBaseUrl,
+                onOfflineCoreInstalled = { _, _ -> launchPrewarm() },
+            )
+        core = wordwayCore
+        readyCheck = { wordwayCore.modelPacks.isOfflineCoreReady() }
+        val ttsOrchestrator = requireNotNull(wordwayCore.ttsOrchestrator)
+
+        if (wordwayCore.learner.activeTrack() == null) {
+            wordwayCore.learner.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
         }
-        vm.assessDevice(probe.probe())
+        val savedBenchmarkTtftMs =
+            wordwayCore.learner
+                .current()
+                .lastBenchmark
+                ?.ttftMs
+        wordwayCore.learner.assessDevice(probe.probe().copy(benchmarkLatencyMs = savedBenchmarkTtftMs))
+
+        // Run pack startup reconciliation, stale temp-media pruning, and offline pre-warm off the UI thread.
+        activityIoScope.launch {
+            runCatching { wordwayCore.modelPacks.reconcileOnStartup() }
+            runCatching { camera.pruneStaleCaptures() }
+            runCatching { recorder.pruneStaleCaptures() }
+            runCatching { privacyBlurProcessor.pruneStaleUploads() }
+            runCatching {
+                if (wordwayCore.learner.state.value.tracks.size <= 1) {
+                    val retainedPhotoUris =
+                        wordwayCore.cards
+                            .collection()
+                            .flatMap { card -> card.photos.map { photo -> photo.uri } }
+                            .toSet()
+                    photoCompressor.pruneOrphanedPhotos(retainedPhotoUris)
+                    magicTouchProcessor.pruneOrphanedStickers(retainedPhotoUris)
+                }
+            }
+            launchPrewarm()
+        }
 
         setContent {
             WordwayAppShell(
-                viewModel = vm,
+                core = wordwayCore,
                 ttsOrchestrator = ttsOrchestrator,
+                cameraController = camera,
+                audioRecorder = recorder,
+                speechRecognizer = speechAdapter,
+                photoCompressor = photoCompressor,
+                stickerProcessor = magicTouchProcessor,
+                privacyBlurProcessor = privacyBlurProcessor,
+                requestedTab = requestedTabState.value,
+                onConsumedRequestedTab = { requestedTabState.value = null },
+                enableMoments = momentsFeatureEnabled,
+                isCloudConfigured = endpointConfig.isCloudEnabled,
                 selectedPhotoUri = selectedPhotoUriState.value,
                 onSelectPhotoUri = { selectedPhotoUriState.value = it },
                 onPickGalleryPhoto = {
@@ -83,18 +289,67 @@ class MainActivity : ComponentActivity() {
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                     )
                 },
-                onResetFollowUp = { engine.resetFollowUpSession() },
-                freeStorageBytesProvider = { StatFs(filesDir.absolutePath).availableBytes },
+                onRequestGoogleSignIn = { googleAuthAdapter.signIn() },
             )
         }
     }
 
+    private fun launchPrewarm() {
+        val currentCore = core ?: return
+        val currentInference = liteRtInferencePort ?: return
+        if (currentCore.learner.current().processingMode != ProcessingMode.OFFLINE ||
+            !currentCore.modelPacks.isOfflineCoreReady()
+        ) {
+            return
+        }
+        synchronized(prewarmLock) {
+            if (prewarmJob?.isActive == true) return
+            prewarmJob =
+                activityIoScope.launch {
+                    currentInference.prewarmIfReady()
+                }
+        }
+    }
+
     override fun onDestroy() {
+        activityIoScope.cancel()
+        synchronized(prewarmLock) {
+            prewarmJob?.cancel()
+            prewarmJob = null
+        }
+        modelPackTransferAdapter?.close()
+        modelPackTransferAdapter = null
+        httpTransports.forEach { transport -> runCatching { transport.close() } }
+        httpTransports.clear()
+        core?.close()
+        core = null
+        liteRtInferencePort?.close()
+        liteRtInferencePort = null
+        stickerProcessor?.close()
+        stickerProcessor = null
+        cameraController?.shutdown()
+        cameraController = null
+        audioRecorder?.cancelAndRelease()
+        audioRecorder = null
+        speechRecognizer?.shutdown()
+        speechRecognizer = null
         ttsAdapter?.shutdown()
         ttsAdapter = null
-        viewModel?.close()
-        viewModel = null
-        localEngine = null
         super.onDestroy()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme.equals("wordway", ignoreCase = true) && data.host.equals("moments", ignoreCase = true)) {
+            if (momentsFeatureEnabled) {
+                requestedTabState.value = WordwayNavTab.MOMENTS
+            }
+        }
     }
 }

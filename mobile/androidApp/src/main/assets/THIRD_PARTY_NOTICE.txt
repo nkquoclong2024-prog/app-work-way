@@ -1,0 +1,100 @@
+WORDWAY (ANDROID) - THIRD-PARTY SOFTWARE, MODEL & FONT NOTICES
+==============================================================
+
+Wordway for Android incorporates open-source software libraries, open-weight
+AI models, and open fonts. We gratefully acknowledge the authors and
+contributors of the following components.
+
+AI LEARNING DISCLAIMER
+----------------------
+AI-generated vocabulary explanations, translations, and pronunciation
+feedback are educational learning aids only and do not constitute official
+language certifications. Wordway is an independent product and is not
+endorsed by or affiliated with Google LLC.
+
+============================================================================
+1. OPEN-WEIGHT AI MODELS (APACHE LICENSE 2.0)
+============================================================================
+
+Gemma 4 E2B IT & Gemma 4 E4B IT (LiteRT-LM format)
+Copyright (c) Google LLC
+License: Apache License, Version 2.0
+Source: https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm
+        https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm
+
+MediaPipe MagicTouch Interactive Segmenter (magic_touch.tflite)
+Copyright (c) Google LLC
+License: Apache License, Version 2.0
+Source: https://developers.google.com/mediapipe/solutions/vision/interactive_segmenter
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not
+use these files except in compliance with the License. You may obtain a copy
+of the License at http://www.apache.org/licenses/LICENSE-2.0.
+
+============================================================================
+2. OPEN-SOURCE ANDROID & SHARED CORE LIBRARIES (APACHE LICENSE 2.0)
+============================================================================
+
+The following components are licensed under the Apache License, Version 2.0:
+
+- Google AI Edge LiteRT-LM (com.google.ai.edge.litertlm)
+  Copyright (c) Google LLC
+- Google MediaPipe Tasks Vision (com.google.mediapipe:tasks-vision)
+  Copyright (c) Google LLC
+- Google AI Edge Gallery (XR Language Teacher architectural reference)
+  Copyright (c) Google LLC
+- Kotlin Standard Library, kotlinx.coroutines, kotlinx.serialization
+  Copyright (c) JetBrains s.r.o. and Kotlin Programming Language contributors
+- Jetpack Compose & AndroidX Libraries (Activity, Lifecycle, CameraX)
+  Copyright (c) The Android Open Source Project
+- AndroidX Credentials (androidx.credentials:credentials,
+  androidx.credentials:credentials-play-services-auth)
+  Copyright (c) The Android Open Source Project
+- Google Identity Services (com.google.android.libraries.identity.googleid:googleid)
+  Copyright (c) Google LLC
+- SQLDelight (app.cash.sqldelight)
+  Copyright (c) Square, Inc. / Cash App
+
+============================================================================
+3. ANDROID PLATFORM SDKs
+============================================================================
+
+- Google ML Kit Face Detection (com.google.mlkit:face-detection)
+  Subject to the Google APIs Terms of Service and ML Kit Terms.
+- Google Play Integrity API (com.google.android.play:integrity)
+  Subject to the Google Play Integrity API Terms of Service.
+
+NOTE ON SERVER-SIDE COMPONENTS:
+Server-side Cloud and Inference workers run separately from the mobile
+application. Any GPLv3 components (such as espeak-ng for optional server
+phonemization) are strictly isolated to server containers and are NEVER
+linked or bundled into the Wordway Android APK/AAB.
+
+============================================================================
+4. TYPEFACES (SIL OPEN FONT LICENSE 1.1)
+============================================================================
+
+Nunito
+Copyright (c) 2014 The Nunito Project Authors
+(https://github.com/googlefonts/nunito)
+Licensed under the SIL Open Font License, Version 1.1.
+
+Be Vietnam Pro
+Copyright (c) 2019 The Be Vietnam Pro Project Authors
+(https://github.com/bettergui/BeVietnamPro)
+Licensed under the SIL Open Font License, Version 1.1.
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is available with a FAQ at: https://openfontlicense.org
+
+============================================================================
+5. APACHE LICENSE, VERSION 2.0 SUMMARY
+============================================================================
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+License for the specific language governing permissions and limitations
+under the License.
+
+Full text: https://www.apache.org/licenses/LICENSE-2.0.txt

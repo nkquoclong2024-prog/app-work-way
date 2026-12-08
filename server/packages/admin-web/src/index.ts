@@ -1,7 +1,9 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { TZDate } from "@date-fns/tz";
+import { format } from "date-fns";
 import type {
   AdminMetricsResponse,
-  AdminRuntimeConfig,
   AdminRuntimeConfigResponse,
   CloudService,
 } from "@wordway/cloud";
@@ -10,28 +12,22 @@ import type {
   ModerationCaseListResponse,
   ModerationCaseStatus,
   MomentsService,
+  MomentSummary,
 } from "@wordway/moments";
 
-export type AdminRole = "ADMIN" | "MODERATOR";
+const ADMIN_TIME_ZONE = "Asia/Ho_Chi_Minh";
+const MAX_ADMIN_BODY_BYTES = 256 * 1024;
 
-export interface AdminWebModuleManifest {
-  readonly name: "admin-web";
-  readonly allowedRoles: readonly AdminRole[];
-  readonly requiresInternalAuth: true;
-}
+const HTML_SECURITY_HEADERS = {
+  "content-type": "text/html; charset=utf-8",
+  "cache-control": "no-store",
+  "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
+  "x-content-type-options": "nosniff",
+} as const;
 
-const ALLOWED_ROLES: readonly AdminRole[] = ["ADMIN", "MODERATOR"];
-
-export function getAdminWebModuleManifest(): AdminWebModuleManifest {
-  return {
-    name: "admin-web",
-    allowedRoles: ALLOWED_ROLES,
-    requiresInternalAuth: true,
-  };
-}
-
-export function canAccessAdminWeb(role: string): role is AdminRole {
-  return role === "ADMIN" || role === "MODERATOR";
+export interface AdminWebServerOptions {
+  readonly clock?: () => Date;
 }
 
 function escapeHtml(raw: string): string {
@@ -39,7 +35,12 @@ function escapeHtml(raw: string): string {
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function formatIctDate(now: Date): string {
+  return format(new TZDate(now, ADMIN_TIME_ZONE), "yyyy-MM-dd");
 }
 
 /**
@@ -81,6 +82,7 @@ export function renderAdminDashboardHtml(
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Wordway Internal Cloud Ops (ADMIN)</title>
 </head>
 <body>
@@ -101,10 +103,11 @@ export function renderAdminDashboardHtml(
     <section>
       <h2>Anonymous Operational Metrics (Zero Learner Media/Text)</h2>
       <table>
+        <caption>Anonymous operational metrics by date, endpoint, and model</caption>
         <thead>
           <tr>
-            <th>Date</th><th>Endpoint</th><th>Model</th><th>Requests</th>
-            <th>Error Rate</th><th>P50 / P90</th><th>Est. Cost/Req</th>
+            <th scope="col">Date</th><th scope="col">Endpoint</th><th scope="col">Model</th><th scope="col">Requests</th>
+            <th scope="col">Error Rate</th><th scope="col">P50 / P90</th><th scope="col">Est. Cost/Req</th>
           </tr>
         </thead>
         <tbody>${metricRows}</tbody>
@@ -122,7 +125,7 @@ export function renderAdminDashboardHtml(
 export function renderModerationDashboardHtml(
   cases: ModerationCaseListResponse,
   auditEntries: readonly ModerationAuditEntry[],
-  momentsService: MomentsService,
+  momentSnapshots: ReadonlyMap<string, MomentSummary>,
   statusFilter: ModerationCaseStatus = "OPEN",
 ): string {
   const caseRows =
@@ -130,7 +133,7 @@ export function renderModerationDashboardHtml(
       ? `<tr><td colspan="7">No ${escapeHtml(statusFilter)} moderation cases in queue.</td></tr>`
       : cases.items
           .map((item) => {
-            const snapshot = momentsService.getMomentSnapshot(item.moment_id);
+            const snapshot = momentSnapshots.get(item.moment_id);
             const contentSummary = snapshot
               ? `${escapeHtml(snapshot.term)} — ${escapeHtml(snapshot.sense)} (${escapeHtml(snapshot.visibility)})`
               : "(account-level case)";
@@ -168,6 +171,7 @@ export function renderModerationDashboardHtml(
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Wordway Internal Web Moderation (MODERATOR)</title>
 </head>
 <body>
@@ -177,10 +181,11 @@ export function renderModerationDashboardHtml(
     <section>
       <h2>Moderation Cases</h2>
       <table>
+        <caption>Reported Moments moderation queue</caption>
         <thead>
           <tr>
-            <th>Case ID</th><th>Moment ID</th><th>Snapshot</th><th>Sender Account</th>
-            <th>Reports</th><th>Status</th><th>Decision</th>
+            <th scope="col">Case ID</th><th scope="col">Moment ID</th><th scope="col">Snapshot</th><th scope="col">Sender Account</th>
+            <th scope="col">Reports</th><th scope="col">Status</th><th scope="col">Decision</th>
           </tr>
         </thead>
         <tbody>${caseRows}</tbody>
@@ -189,9 +194,10 @@ export function renderModerationDashboardHtml(
     <section>
       <h2>Moderator Audit Log</h2>
       <table>
+        <caption>Moderator audit actions log</caption>
         <thead>
           <tr>
-            <th>UTC</th><th>Moderator</th><th>Action</th><th>Detail</th><th>Audit Notes</th>
+            <th scope="col">UTC</th><th scope="col">Moderator</th><th scope="col">Action</th><th scope="col">Detail</th><th scope="col">Audit Notes</th>
           </tr>
         </thead>
         <tbody>${auditRows}</tbody>
@@ -202,26 +208,109 @@ export function renderModerationDashboardHtml(
 </html>`;
 }
 
+class PayloadTooLargeError extends Error {
+  constructor() {
+    super("Request body exceeds 256 KiB limit");
+    this.name = "PayloadTooLargeError";
+  }
+}
+
 function headerValue(req: IncomingMessage, name: string): string | undefined {
   const raw = req.headers[name.toLowerCase()];
   if (Array.isArray(raw)) return raw[0];
   return typeof raw === "string" ? raw : undefined;
 }
 
-async function readBodyText(req: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
+async function readBodyText(
+  req: IncomingMessage,
+  maxBytes: number = MAX_ADMIN_BODY_BYTES,
+): Promise<string> {
+  const contentLengthRaw = headerValue(req, "content-length");
+  if (contentLengthRaw !== undefined) {
+    const declaredBytes = Number.parseInt(contentLengthRaw, 10);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      req.pause();
+      throw new PayloadTooLargeError();
+    }
   }
-  return Buffer.concat(chunks).toString("utf8");
+
+  return new Promise<string>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+
+    const cleanup = (): void => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+      req.off("aborted", onAborted);
+    };
+
+    const onData = (chunk: Buffer | Uint8Array | string): void => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.byteLength;
+      if (totalBytes > maxBytes) {
+        cleanup();
+        req.pause();
+        reject(new PayloadTooLargeError());
+        return;
+      }
+      chunks.push(buf);
+    };
+
+    const onEnd = (): void => {
+      cleanup();
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    };
+
+    const onError = (err: Error): void => {
+      cleanup();
+      reject(err);
+    };
+
+    const onAborted = (): void => {
+      cleanup();
+      reject(new Error("Request body stream aborted"));
+    };
+
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+    req.on("aborted", onAborted);
+  });
 }
 
-function writeJson(res: ServerResponse, statusCode: number, body: unknown): void {
+function writeJson(
+  res: ServerResponse,
+  statusCode: number,
+  body: unknown,
+  extraHeaders?: Readonly<Record<string, string>>,
+): void {
   res.writeHead(statusCode, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    ...extraHeaders,
   });
   res.end(JSON.stringify(body));
+}
+
+async function probeCloudReadiness(cloudService: CloudService): Promise<boolean> {
+  try {
+    return await cloudService.pingStateStore();
+  } catch {
+    return false;
+  }
+}
+
+async function probeMomentsReadiness(momentsService?: MomentsService): Promise<boolean | null> {
+  if (!momentsService) {
+    return null;
+  }
+  try {
+    return await momentsService.pingRepository();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -233,108 +322,121 @@ function writeJson(res: ServerResponse, statusCode: number, body: unknown): void
 export function createAdminWebServer(
   cloudService: CloudService,
   momentsService?: MomentsService,
+  options: AdminWebServerOptions = {},
 ): Server {
+  const clock = options.clock ?? (() => new Date());
+
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
-      const method = (req.method ?? "GET").toUpperCase();
-      const url = new URL(req.url ?? "/", "http://localhost");
-      const auth = headerValue(req, "authorization");
-      const today = new Date().toISOString().slice(0, 10);
+      try {
+        const method = (req.method ?? "GET").toUpperCase();
+        const url = new URL(req.url ?? "/", "http://localhost");
+        const auth = headerValue(req, "authorization");
+        const today = formatIctDate(clock());
 
-      if (method === "GET" && (url.pathname === "/healthz" || url.pathname === "/readyz")) {
-        writeJson(res, 200, {
-          status: url.pathname === "/healthz" ? "ok" : "ready",
-          service: "wordway-admin-web",
-          moderation_enabled: Boolean(momentsService),
-        });
-        return;
-      }
-
-      if (method === "GET" && url.pathname === "/admin") {
-        const fromDate = url.searchParams.get("from_date") ?? "2000-01-01";
-        const toDate = url.searchParams.get("to_date") ?? today;
-        const metricsResult = cloudService.getAdminMetrics(auth, { fromDate, toDate });
-        if (metricsResult.statusCode !== 200) {
-          writeJson(res, metricsResult.statusCode, metricsResult.body);
+        if (method === "GET" && url.pathname === "/healthz") {
+          writeJson(res, 200, {
+            status: "ok",
+            service: "wordway-admin-web",
+            moderation_enabled: Boolean(momentsService),
+          });
           return;
         }
-        const html = renderAdminDashboardHtml(
-          cloudService.getCurrentRuntimeConfig(),
-          metricsResult.body as AdminMetricsResponse,
-        );
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-        res.end(html);
-        return;
-      }
 
-      if (method === "PUT" && url.pathname === "/admin/config") {
-        const raw = await readBodyText(req);
-        let payload: AdminRuntimeConfig;
-        try {
-          payload = JSON.parse(raw) as AdminRuntimeConfig;
-        } catch {
-          writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
+        if (method === "GET" && url.pathname === "/readyz") {
+          const [cloudRedisReady, momentsDbReady] = await Promise.all([
+            probeCloudReadiness(cloudService),
+            probeMomentsReadiness(momentsService),
+          ]);
+          const allReady = cloudRedisReady && (momentsDbReady === null || momentsDbReady);
+          writeJson(res, allReady ? 200 : 503, {
+            status: allReady ? "ready" : "not_ready",
+            service: "wordway-admin-web",
+            moderation_enabled: Boolean(momentsService),
+            checks: {
+              cloud_redis: cloudRedisReady,
+              moments_db: momentsDbReady,
+            },
+          });
           return;
         }
-        const result = cloudService.updateAdminRuntimeConfig(
-          auth,
-          headerValue(req, "idempotency-key"),
-          payload,
-        );
-        writeJson(res, result.statusCode, result.body);
-        return;
-      }
 
-      if (momentsService) {
-        if (method === "GET" && url.pathname === "/moderation") {
-          const statusParam = (url.searchParams.get("status") ?? "OPEN") as ModerationCaseStatus;
-          const casesResult = momentsService.listModerationCases(auth, { status: statusParam });
-          if (casesResult.statusCode !== 200) {
-            writeJson(res, casesResult.statusCode, casesResult.body);
+        if (method === "GET" && url.pathname === "/admin") {
+          const fromDate = url.searchParams.get("from_date") ?? "2000-01-01";
+          const toDate = url.searchParams.get("to_date") ?? today;
+          const metricsResult = await cloudService.getAdminMetrics(auth, { fromDate, toDate });
+          if (metricsResult.statusCode !== 200) {
+            writeJson(res, metricsResult.statusCode, metricsResult.body);
             return;
           }
-          const auditResult = momentsService.getModerationAuditLog(auth);
-          const auditEntries =
-            auditResult.statusCode === 200
-              ? (auditResult.body as { readonly entries: readonly ModerationAuditEntry[] }).entries
-              : [];
-          const html = renderModerationDashboardHtml(
-            casesResult.body as ModerationCaseListResponse,
-            auditEntries,
-            momentsService,
-            statusParam,
+          const html = renderAdminDashboardHtml(
+            await cloudService.loadRuntimeConfig(),
+            metricsResult.body as AdminMetricsResponse,
           );
-          res.writeHead(200, {
-            "content-type": "text/html; charset=utf-8",
-            "cache-control": "no-store",
-          });
+          res.writeHead(200, HTML_SECURITY_HEADERS);
           res.end(html);
           return;
         }
 
-        const decisionMatch = /^\/moderation\/cases\/([^/]+)\/decision$/.exec(url.pathname);
-        if (method === "POST" && decisionMatch?.[1]) {
+        if (method === "PUT" && url.pathname === "/admin/config") {
           const raw = await readBodyText(req);
           let payload: unknown;
           try {
-            payload = JSON.parse(raw) as unknown;
+            payload = JSON.parse(raw);
           } catch {
             writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
             return;
           }
-          const result = momentsService.submitModerationDecision(
+          const result = await cloudService.updateAdminRuntimeConfig(
             auth,
-            decodeURIComponent(decisionMatch[1]),
+            headerValue(req, "idempotency-key"),
             payload,
           );
           writeJson(res, result.statusCode, result.body);
           return;
         }
 
-        const suspendMatch = /^\/moderation\/accounts\/([^/]+)\/suspend$/.exec(url.pathname);
-        if (suspendMatch?.[1]) {
-          const accountId = decodeURIComponent(suspendMatch[1]);
-          if (method === "POST") {
+        if (momentsService && url.pathname.startsWith("/moderation")) {
+          if (method === "GET" && url.pathname === "/moderation") {
+            const rawStatus = url.searchParams.get("status") ?? "OPEN";
+            if (rawStatus !== "OPEN" && rawStatus !== "RESOLVED") {
+              writeJson(res, 400, {
+                code: "BAD_REQUEST",
+                message: "Query parameter status must be OPEN or RESOLVED",
+              });
+              return;
+            }
+            const statusParam: ModerationCaseStatus = rawStatus;
+            const casesResult = await momentsService.listModerationCases(auth, {
+              status: statusParam,
+            });
+            if (casesResult.statusCode !== 200) {
+              writeJson(res, casesResult.statusCode, casesResult.body);
+              return;
+            }
+            const casesBody = casesResult.body as ModerationCaseListResponse;
+            const [auditResult, momentSnapshots] = await Promise.all([
+              momentsService.getModerationAuditLog(auth),
+              momentsService.getMomentSnapshots(casesBody.items.map((item) => item.moment_id)),
+            ]);
+            const auditEntries =
+              auditResult.statusCode === 200
+                ? (auditResult.body as { readonly entries: readonly ModerationAuditEntry[] }).entries
+                : [];
+            const html = renderModerationDashboardHtml(
+              casesBody,
+              auditEntries,
+              momentSnapshots,
+              statusParam,
+            );
+            res.writeHead(200, HTML_SECURITY_HEADERS);
+            res.end(html);
+            return;
+          }
+
+          const decisionMatch = /^\/moderation\/cases\/([^/]+)\/decision$/.exec(url.pathname);
+          if (method === "POST" && decisionMatch?.[1]) {
+            const caseId = decodeURIComponent(decisionMatch[1]);
             const raw = await readBodyText(req);
             let payload: unknown;
             try {
@@ -343,19 +445,79 @@ export function createAdminWebServer(
               writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
               return;
             }
-            const result = momentsService.suspendAccount(auth, accountId, payload);
+            const result = await momentsService.submitModerationDecision(auth, caseId, payload);
             writeJson(res, result.statusCode, result.body);
             return;
           }
-          if (method === "DELETE") {
-            const result = momentsService.unsuspendAccount(auth, accountId);
-            writeJson(res, result.statusCode, result.body);
-            return;
+
+          const suspendMatch = /^\/moderation\/accounts\/([^/]+)\/suspend$/.exec(url.pathname);
+          if (suspendMatch?.[1]) {
+            const accountId = decodeURIComponent(suspendMatch[1]);
+            if (method === "POST") {
+              const raw = await readBodyText(req);
+              let payload: unknown;
+              try {
+                payload = JSON.parse(raw) as unknown;
+              } catch {
+                writeJson(res, 400, { code: "BAD_REQUEST", message: "Invalid JSON payload" });
+                return;
+              }
+              const result = await momentsService.suspendAccount(auth, accountId, payload);
+              writeJson(res, result.statusCode, result.body);
+              return;
+            }
+            if (method === "DELETE") {
+              const result = await momentsService.unsuspendAccount(auth, accountId);
+              writeJson(res, result.statusCode, result.body);
+              return;
+            }
           }
         }
-      }
 
-      writeJson(res, 404, { code: "BAD_REQUEST", message: "Admin route not found" });
+        writeJson(res, 404, { code: "BAD_REQUEST", message: "Admin route not found" });
+      } catch (err: unknown) {
+        if (err instanceof PayloadTooLargeError) {
+          if (!res.headersSent) {
+            writeJson(
+              res,
+              413,
+              { code: "PAYLOAD_TOO_LARGE", message: err.message },
+              { connection: "close" },
+            );
+          } else if (!res.writableEnded) {
+            res.end();
+          }
+          return;
+        }
+        if (err instanceof URIError) {
+          if (!res.headersSent) {
+            writeJson(res, 400, {
+              code: "BAD_REQUEST",
+              message: "Malformed URL encoding in request path",
+            });
+          } else if (!res.writableEnded) {
+            res.end();
+          }
+          return;
+        }
+        const errorName = err instanceof Error ? err.name : "UnknownError";
+        process.stderr.write(`[wordway-admin-web] unhandled request error: ${errorName}\n`);
+        if (!res.headersSent) {
+          writeJson(res, 500, {
+            code: "INTERNAL_ERROR",
+            message: "Internal admin server error",
+          });
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+      }
     })();
   });
 }
+
+export {
+  assertProductionAdminWebEnv,
+  parseAdminWebEnv,
+  startAdminWebServerFromEnv,
+} from "./main.js";
+export type { AdminWebEnvConfig } from "./main.js";

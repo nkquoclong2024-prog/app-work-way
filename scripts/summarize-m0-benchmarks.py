@@ -92,9 +92,7 @@ def parse_and_summarize(doc: dict[str, object]) -> tuple[list[DeviceSummary], li
         oom_killed = bool(item["jetsam_oom_killed"])
         thermal_throttled = bool(item["soak_10m_thermal_throttled"])
 
-        jetsam_ok = not oom_killed and (
-            jetsam_limit_int is None or peak_ram < jetsam_limit_int
-        )
+        jetsam_ok = not oom_killed and (jetsam_limit_int is None or peak_ram < jetsam_limit_int)
         offline_ok = jetsam_ok and p90 < TARGET_OFFLINE_P90_MS and not thermal_throttled
 
         summaries.append(
@@ -114,9 +112,7 @@ def parse_and_summarize(doc: dict[str, object]) -> tuple[list[DeviceSummary], li
                 tier_c_inline_tts_ok=bool(item["tier_c_inline_tts_ok"]),
                 cross_platform_drift_pass_rate=float(item["cross_platform_drift_pass_rate"]),
                 pam_pearson_r=(
-                    float(item["pam_pearson_r"])
-                    if item.get("pam_pearson_r") is not None
-                    else None
+                    float(item["pam_pearson_r"]) if item.get("pam_pearson_r") is not None else None
                 ),
                 pam_false_error_rate=(
                     float(item["pam_false_error_rate"])

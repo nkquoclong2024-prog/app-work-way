@@ -1,6 +1,8 @@
 package com.wordway.shared.core
 
 import com.wordway.shared.contracts.ContractCodec
+import com.wordway.shared.core.ask.AskDirectSubmissionOutcome
+import com.wordway.shared.core.ask.PronunciationAssessOutcome
 import com.wordway.shared.core.cards.AutoSaveOutcome
 import com.wordway.shared.core.demo.OfflineDemoBundle
 import com.wordway.shared.core.engine.AskStreamEvent
@@ -15,8 +17,10 @@ import com.wordway.shared.core.speech.TextToSpeechPort
 import com.wordway.shared.core.speech.TtsOrchestrator
 import com.wordway.shared.core.speech.TtsPreferences
 import com.wordway.shared.db.createInMemorySqlDriver
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -68,6 +72,7 @@ private class SpyInferencePort(
     }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class WordwayLocalEngineDemoAndTtsTest {
     @Test
     fun f30OfflineDemoBundleFixturesValidateAgainstCanonicalContracts() {
@@ -97,131 +102,139 @@ class WordwayLocalEngineDemoAndTtsTest {
                         isCorePackReady = { coreReady },
                         allowDemoFallback = false,
                     )
-                val core = WordwayCore(driver = it, clock = clock, engine = engine)
-                val vm = WordwayViewModel(core)
-                vm.createTrack(TargetLanguage.EN, Level.A2)
+                WordwayCore(driver = it, clock = clock, engine = engine).use { core ->
+                    assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
 
-                // 1. Before CORE_OFFLINE pack is installed, strict LocalEngine returns ModelUnavailable.
-                val missingPackFailure =
-                    assertIs<CoreResult.Failure>(
-                        vm.submitAsk(
-                            questionText = "Cái cốc này là gì?",
-                            photoUri = "demo://photos/cup.jpg",
-                        ),
+                    // 1. Before CORE_OFFLINE pack is installed, strict LocalEngine returns ModelUnavailable.
+                    val missingPackFailure =
+                        assertIs<AskDirectSubmissionOutcome.Failed>(
+                            core.ask.submitDirectAsk(
+                                questionText = "Cái cốc này là gì?",
+                                photoUri = "demo://photos/cup.jpg",
+                            ),
+                        )
+                    val engineFailure = assertIs<CoreError.EngineRequestFailed>(missingPackFailure.error).failure
+                    assertIs<EngineFailure.ModelUnavailable>(engineFailure)
+                    assertTrue(spyPort.recordedInputs.isEmpty())
+
+                    // 2. Install CORE_OFFLINE pack -> LocalEngine activates.
+                    val coreDesc =
+                        requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID))
+                    assertIs<ModelPackMutationOutcome.Succeeded>(
+                        core.modelPacks.startDownload(coreDesc.id, 10L * 1024 * 1024 * 1024),
                     )
-                val engineFailure = assertIs<CoreError.EngineRequestFailed>(missingPackFailure.error).failure
-                assertIs<EngineFailure.ModelUnavailable>(engineFailure)
-                assertTrue(spyPort.recordedInputs.isEmpty())
+                    assertIs<ModelPackMutationOutcome.Succeeded>(
+                        core.modelPacks.completeDownload(coreDesc.id, coreDesc.checksumSha256),
+                    )
+                    coreReady = core.modelPacks.isOfflineCoreReady()
+                    assertTrue(coreReady)
 
-                // 2. Install CORE_OFFLINE pack -> LocalEngine activates.
-                val coreDesc =
-                    requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.CORE_OFFLINE_PACK_ID))
-                vm.startModelPackDownload(coreDesc.id, 10L * 1024 * 1024 * 1024).getOrThrow()
-                vm.completeModelPackDownload(coreDesc.id, coreDesc.checksumSha256).getOrThrow()
-                coreReady = vm.isOfflineCoreReady()
-                assertTrue(coreReady)
+                    // 3. AC-01.3: Blank question with no audio never reaches inferencePort.
+                    val blankResult =
+                        assertIs<AskDirectSubmissionOutcome.Failed>(
+                            core.ask.submitDirectAsk(questionText = "   "),
+                        )
+                    assertIs<CoreError.InvalidAsk>(blankResult.error)
+                    assertTrue(spyPort.recordedInputs.isEmpty())
 
-                // 3. AC-01.3: Blank question with no audio never reaches inferencePort.
-                val blankResult = assertIs<CoreResult.Failure>(vm.submitAsk(questionText = "   "))
-                assertIs<CoreError.InvalidAsk>(blankResult.error)
-                assertTrue(spyPort.recordedInputs.isEmpty())
+                    // 4. AC-01.1: Streaming Ask feeds bilingual VI/EN segments asynchronously to TTS.
+                    val ttsPort = RecordingTtsPort()
+                    val tts = TtsOrchestrator(port = ttsPort)
+                    val events =
+                        tts
+                            .streamAndSpeakAsync(
+                                events =
+                                    core.ask.streamAsk(
+                                        questionText = "Cái cốc này tiếng Anh gọi là gì?",
+                                        photoUri = "demo://photos/cup.jpg",
+                                    ),
+                                playbackScope = backgroundScope,
+                            ).toList()
+                    advanceUntilIdle()
 
-                // 4. AC-01.1: Streaming Ask speaks Segment 0 (VI) & Segment 1 (EN) BEFORE CardCandidatesReady!
-                val ttsPort = RecordingTtsPort()
-                val tts = TtsOrchestrator(port = ttsPort)
-                var spokenBeforeCandidates = 0
-                val events = mutableListOf<AskStreamEvent>()
+                    assertEquals(
+                        listOf(LanguageCode.VI, LanguageCode.EN, LanguageCode.VI, LanguageCode.EN),
+                        ttsPort.spoken.map { it.language },
+                    )
+                    val completed = assertIs<AskStreamEvent.Completed>(events.last())
+                    assertEquals(
+                        "cup",
+                        completed.outcome.cardCandidates
+                            .single()
+                            .canonicalTerm,
+                    )
 
-                tts
-                    .streamAndSpeak(
-                        vm.streamAsk(
-                            questionText = "Cái cốc này tiếng Anh gọi là gì?",
-                            photoUri = "demo://photos/cup.jpg",
-                        ),
-                    ).collect { event ->
-                        if (event is AskStreamEvent.CardCandidatesReady) {
-                            spokenBeforeCandidates = ttsPort.spoken.size
-                        }
-                        events.add(event)
+                    // 5. F-13: Follow-up turns without a new photo reuse the active photo up to 3 turns.
+                    repeat(4) { turnIdx ->
+                        assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                            core.ask.submitDirectAsk(
+                                questionText = "Câu hỏi nối tiếp số ${turnIdx + 1}",
+                                photoUri = null,
+                            ),
+                        )
                     }
+                    // The 5th call (4th follow-up) saw bounded history of size 3 and reused cup.jpg!
+                    val lastFollowUpInput = spyPort.recordedInputs.last()
+                    assertEquals("demo://photos/cup.jpg", lastFollowUpInput.effectivePhotoUri)
+                    assertEquals(LocalEngine.DEFAULT_MAX_FOLLOW_UP_TURNS, lastFollowUpInput.followUpHistory.size)
 
-                assertEquals(4, spokenBeforeCandidates)
-                assertEquals(
-                    listOf(LanguageCode.VI, LanguageCode.EN, LanguageCode.VI, LanguageCode.EN),
-                    ttsPort.spoken.map { it.language },
-                )
-                val completed = assertIs<AskStreamEvent.Completed>(events.last())
-                assertEquals(
-                    "cup",
-                    completed.outcome.cardCandidates
-                        .single()
-                        .canonicalTerm,
-                )
-
-                // 5. F-13: Follow-up turns without a new photo reuse the active photo up to 3 turns.
-                repeat(4) { turnIdx ->
-                    vm
-                        .submitAsk(
-                            questionText = "Câu hỏi nối tiếp số ${turnIdx + 1}",
+                    // 6. AC-01.2: Multi-item menu with autoSave ON returns 3 candidates & auto-saves 0 cards;
+                    // switching to a new photo resets F-13 follow-up history!
+                    core.learner.setAutoSave(true)
+                    val menuOutcome =
+                        assertIs<AskSubmissionOutcome.Completed>(
+                            assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                                core.ask.submitDirectAsk(
+                                    questionText = "Thực đơn này có những món gì?",
+                                    photoUri = "demo://photos/menu.jpg",
+                                ),
+                            ).outcome,
+                        )
+                    assertEquals(3, menuOutcome.cardCandidates.size)
+                    assertIs<AutoSaveOutcome.ManualConfirmationRequired>(menuOutcome.autoSaveOutcome)
+                    assertEquals(0, core.cards.savedCardCount())
+                    assertTrue(
+                        spyPort.recordedInputs
+                            .last()
+                            .followUpHistory
+                            .isEmpty(),
+                    )
+                    assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                        core.ask.submitDirectAsk(
+                            questionText = "Món đầu tiên gọi là gì?",
                             photoUri = null,
-                        ).getOrThrow()
-                }
-                assertEquals("demo://photos/cup.jpg", engine.activeFollowUpPhotoUri())
-                assertEquals(LocalEngine.DEFAULT_MAX_FOLLOW_UP_TURNS, engine.currentFollowUpCount())
-                // The 5th call (4th follow-up) saw bounded history of size 3 and reused cup.jpg!
-                val lastFollowUpInput = spyPort.recordedInputs.last()
-                assertEquals("demo://photos/cup.jpg", lastFollowUpInput.effectivePhotoUri)
-                assertEquals(3, lastFollowUpInput.followUpHistory.size)
-
-                // 6. AC-01.2: Multi-item menu with autoSave ON returns 3 candidates & auto-saves 0 cards;
-                // switching to a new photo resets F-13 follow-up history!
-                vm.updateSettings(autoSave = true)
-                val menuOutcome =
-                    assertIs<AskSubmissionOutcome.Completed>(
-                        vm
-                            .submitAsk(
-                                questionText = "Thực đơn này có những món gì?",
-                                photoUri = "demo://photos/menu.jpg",
-                            ).getOrThrow(),
-                    )
-                assertEquals(3, menuOutcome.cardCandidates.size)
-                assertIs<AutoSaveOutcome.ManualConfirmationRequired>(menuOutcome.autoSaveOutcome)
-                assertEquals(0, vm.savedCardCount())
-                assertEquals("demo://photos/menu.jpg", engine.activeFollowUpPhotoUri())
-                assertEquals(1, engine.currentFollowUpCount())
-                assertTrue(
-                    spyPort.recordedInputs
-                        .last()
-                        .followUpHistory
-                        .isEmpty(),
-                )
-
-                // 7. EC-02: Blurry/low-confidence fixture returns isLowConfidence=true and 0 CardCandidates.
-                val blurryOutcome =
-                    assertIs<AskSubmissionOutcome.Completed>(
-                        vm
-                            .submitAsk(
-                                questionText = "Cái vật bị mờ này là gì?",
-                                photoUri = "demo://photos/blurry.jpg",
-                            ).getOrThrow(),
-                    )
-                assertTrue(blurryOutcome.response.isLowConfidence)
-                assertTrue(blurryOutcome.cardCandidates.isEmpty())
-
-                // 8. F-68: Offline purity — assessPronunciation fails with ModelUnavailable when PAM missing.
-                val pamFailure =
-                    assertIs<CoreResult.Failure>(
-                        vm.assessPronunciation(
-                            referenceTerm = "cup",
-                            audioUri = "file:///audio/cup.wav",
-                            processingMode = ProcessingMode.OFFLINE,
                         ),
                     )
-                assertIs<EngineFailure.ModelUnavailable>(
-                    assertIs<CoreError.EngineRequestFailed>(pamFailure.error).failure,
-                )
+                    val menuFollowUpInput = spyPort.recordedInputs.last()
+                    assertEquals("demo://photos/menu.jpg", menuFollowUpInput.effectivePhotoUri)
+                    assertEquals(1, menuFollowUpInput.followUpHistory.size)
 
-                vm.close()
+                    // 7. EC-02: Blurry/low-confidence fixture returns isLowConfidence=true and 0 CardCandidates.
+                    val blurryOutcome =
+                        assertIs<AskSubmissionOutcome.Completed>(
+                            assertIs<AskDirectSubmissionOutcome.Succeeded>(
+                                core.ask.submitDirectAsk(
+                                    questionText = "Cái vật bị mờ này là gì?",
+                                    photoUri = "demo://photos/blurry.jpg",
+                                ),
+                            ).outcome,
+                        )
+                    assertTrue(blurryOutcome.response.isLowConfidence)
+                    assertTrue(blurryOutcome.cardCandidates.isEmpty())
+
+                    // 8. F-68: Offline purity — assessPronunciation fails with ModelUnavailable when PAM missing.
+                    val pamFailure =
+                        assertIs<PronunciationAssessOutcome.Failed>(
+                            core.ask.assessPronunciation(
+                                referenceTerm = "cup",
+                                audioUri = "file:///audio/cup.wav",
+                                processingMode = ProcessingMode.OFFLINE,
+                            ),
+                        )
+                    assertIs<EngineFailure.ModelUnavailable>(
+                        assertIs<CoreError.EngineRequestFailed>(pamFailure.error).failure,
+                    )
+                }
             }
         }
 
@@ -254,10 +267,10 @@ class WordwayLocalEngineDemoAndTtsTest {
             tts.speakWordByWord("boarding pass please", LanguageCode.EN)
             assertEquals(listOf("boarding", "pass", "please"), port.spoken.map { it.text })
 
-            // EC-09: Missing voice pack emits warning and still falls back gracefully without throwing.
+            // EC-09: Missing voice pack emits one deduplicated warning and chunks JA cleanly.
             port.spoken.clear()
             tts.speakWordByWord("お茶", LanguageCode.JA)
-            assertEquals(1, port.spoken.size)
+            assertEquals(listOf("お", "茶"), port.spoken.map { it.text })
             assertEquals(
                 LanguageCode.JA,
                 tts.state.value.warnings
@@ -273,19 +286,75 @@ class WordwayLocalEngineDemoAndTtsTest {
             // Demo engine works out of the box without CORE_OFFLINE installed (F-30).
             val driver = createInMemorySqlDriver()
             driver.use {
-                val core = WordwayCore(driver = it, engine = LocalEngine.demo())
-                core.createTrack(TargetLanguage.EN, Level.A1).getOrThrow()
-                val demoEvents =
-                    tts
-                        .streamAndSpeak(
-                            core.streamAsk(
-                                questionText = "Đôi đũa này gọi là gì?",
-                                photoUri = "demo://photos/chopsticks.jpg",
-                            ),
-                        ).toList()
-                // autoPlay is false, so streamAndSpeak emits all events without auto-speaking!
-                assertEquals(1, port.spoken.size)
-                assertIs<AskStreamEvent.Completed>(demoEvents.last())
+                val clock = FakeClock(utcMs = 1_796_500_000_000L, tzOffsetMinutes = 420)
+                WordwayCore(driver = it, clock = clock, engine = LocalEngine.demo()).use { core ->
+                    assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A1))
+                    val demoEvents =
+                        tts
+                            .streamAndSpeakAsync(
+                                events =
+                                    core.ask.streamAsk(
+                                        questionText = "Đôi đũa này gọi là gì?",
+                                        photoUri = "demo://photos/chopsticks.jpg",
+                                    ),
+                                playbackScope = backgroundScope,
+                            ).toList()
+                    advanceUntilIdle()
+                    // autoPlay is false, so streamAndSpeakAsync emits all events without auto-speaking!
+                    assertEquals(2, port.spoken.size)
+                    assertIs<AskStreamEvent.Completed>(demoEvents.last())
+                }
+            }
+        }
+
+    @Test
+    fun streamAndSpeakAsyncDeliversAllEventsImmediatelyWithoutBlockingOnSlowTts() =
+        runTest {
+            val releaseTts = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val spokenTexts = mutableListOf<String>()
+            val slowPort =
+                object : TextToSpeechPort {
+                    override fun hasVoiceFor(language: LanguageCode): Boolean = true
+
+                    override suspend fun speak(
+                        text: String,
+                        language: LanguageCode,
+                        speechRate: Float,
+                        voiceId: String?,
+                    ) {
+                        releaseTts.await()
+                        spokenTexts.add(text)
+                    }
+
+                    override fun stop() = Unit
+                }
+            val tts = TtsOrchestrator(port = slowPort)
+            val driver = createInMemorySqlDriver()
+            driver.use {
+                val clock = FakeClock(utcMs = 1_796_500_000_000L, tzOffsetMinutes = 420)
+                WordwayCore(driver = it, clock = clock, engine = LocalEngine.demo()).use { core ->
+                    assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A1))
+
+                    // Collect entire Ask stream WHILE TTS is still suspended on `releaseTts`!
+                    val received =
+                        tts
+                            .streamAndSpeakAsync(
+                                events =
+                                    core.ask.streamAsk(
+                                        questionText = "Cốc cà phê này tiếng Anh là gì?",
+                                        photoUri = "demo://photos/cup.jpg",
+                                    ),
+                                playbackScope = backgroundScope,
+                            ).toList()
+
+                    assertTrue(received.any { ev -> ev is AskStreamEvent.Segment })
+                    assertTrue(received.any { ev -> ev is AskStreamEvent.CardCandidatesReady })
+                    assertIs<AskStreamEvent.Completed>(received.last())
+                    assertEquals(0, spokenTexts.size)
+
+                    releaseTts.complete(Unit)
+                    tts.stop()
+                }
             }
         }
 }

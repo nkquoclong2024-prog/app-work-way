@@ -1,835 +1,2383 @@
 package com.wordway.android.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.wordway.android.platform.AndroidMomentPhotoProcessor
-import com.wordway.shared.core.CoreResult
+import androidx.compose.ui.unit.sp
+import com.wordway.android.platform.AndroidGoogleSignInResult
+import com.wordway.android.platform.AndroidPrivacyBlurProcessor
+import com.wordway.android.platform.PrivacyBlurOutcome
+import com.wordway.shared.core.BlockSenderActionOutcome
+import com.wordway.shared.core.CircleFriendOutcome
+import com.wordway.shared.core.DeleteMomentsAccountOutcome
+import com.wordway.shared.core.DirectMomentSendOutcome
+import com.wordway.shared.core.DiscoverFeedOutcome
+import com.wordway.shared.core.DiscoverToggleOutcome
+import com.wordway.shared.core.EmailOtpChallengeOutcome
+import com.wordway.shared.core.FriendInviteOutcome
 import com.wordway.shared.core.LanguageCode
-import com.wordway.shared.core.TargetLanguage
-import com.wordway.shared.core.WordwayUiState
-import com.wordway.shared.core.WordwayViewModel
+import com.wordway.shared.core.MomentReportOutcome
+import com.wordway.shared.core.MomentsAccountOutcome
+import com.wordway.shared.core.MomentsActionOutcome
+import com.wordway.shared.core.MomentsInboxOutcome
+import com.wordway.shared.core.PublishPublicMomentOutcome
+import com.wordway.shared.core.RetryPendingMomentsOutcome
+import com.wordway.shared.core.SaveDiscoverActionOutcome
+import com.wordway.shared.core.SaveReceivedMomentOutcome
+import com.wordway.shared.core.WordwayCore
+import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.cards.Card
+import com.wordway.shared.core.moments.CachedMoment
+import com.wordway.shared.core.moments.CircleFriend
 import com.wordway.shared.core.moments.DirectMomentTtl
-import com.wordway.shared.core.moments.MomentAuthProvider
+import com.wordway.shared.core.moments.DiscoverMoment
 import com.wordway.shared.core.moments.MomentModerationStatus
 import com.wordway.shared.core.moments.MomentReportReason
 import com.wordway.shared.core.moments.MomentVisibility
-import com.wordway.shared.core.moments.SaveDiscoverMomentOutcome
-import com.wordway.shared.core.moments.SaveMomentOutcome
 import com.wordway.shared.core.moments.SeenMomentReason
-import com.wordway.shared.core.moments.SendMomentOutcome
 import com.wordway.shared.core.moments.SentMomentItem
-import com.wordway.shared.core.moments.SquarePhotoPayload
 import com.wordway.shared.core.speech.TtsOrchestrator
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private enum class MomentsSection(
+    val labelVi: String,
+) {
+    CIRCLE("Bạn bè"),
+    DISCOVER("Khám phá"),
+}
+
+private enum class MomentsSheet {
+    NONE,
+    SEND,
+    FRIENDS,
+    SETTINGS,
+}
 
 @Composable
 fun MomentsScreen(
-    uiState: WordwayUiState,
-    viewModel: WordwayViewModel,
+    core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
+    privacyBlurProcessor: AndroidPrivacyBlurProcessor,
+    onRequestGoogleSignIn: suspend () -> AndroidGoogleSignInResult = {
+        AndroidGoogleSignInResult.Unavailable(
+            "Đăng nhập Google chưa được cấu hình trên bản dựng này. Hãy dùng Email OTP để tiếp tục.",
+        )
+    },
     preselectedCardId: String? = null,
     onConsumePreselectedCard: () -> Unit = {},
+    onOpenCamera: () -> Unit = {},
+    onOpenPlay: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    val account = uiState.momentsAccount
+    val momentsState by core.moments.state.collectAsState()
+    val cardsState by core.cards.state.collectAsState()
+    val account = momentsState.account
+    var section by remember { mutableStateOf(MomentsSection.CIRCLE) }
+    var activeSheet by remember { mutableStateOf(MomentsSheet.NONE) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+    var isProcessingPrivacyBlur by remember { mutableStateOf(false) }
 
-    // Onboarding state (F-71, F-84)
-    var provider by remember { mutableStateOf(MomentAuthProvider.EMAIL_OTP) }
-    var displayName by remember { mutableStateOf("Minh") }
-    var dateOfBirth by remember { mutableStateOf("2003-05-15") }
-    var providerToken by remember { mutableStateOf("minh@wordway.app") }
+    // Two-tab native auth onboarding state (shown only when !account.isSignedIn)
+    var authTab by remember { mutableStateOf(MomentsAuthTab.SIGN_UP) }
+    var displayName by remember { mutableStateOf("") }
+    var dateOfBirth by remember { mutableStateOf("") }
     var attested16Plus by remember { mutableStateOf(false) }
+    var showEmailOtpForm by remember { mutableStateOf(false) }
+    var otpStep by remember { mutableStateOf(EmailOtpStep.ENTER_EMAIL) }
+    var otpEmail by remember { mutableStateOf("") }
+    var otpCode by remember { mutableStateOf("") }
+    var otpChallengeId by remember { mutableStateOf<String?>(null) }
+    var otpResendCooldownSeconds by remember { mutableIntStateOf(0) }
+    var isAuthBusy by remember { mutableStateOf(false) }
+    var authNotice by remember { mutableStateOf<MomentsAuthNotice?>(null) }
 
-    // Circle & send state (F-72, F-76, F-78, F-81, F-86, F-91)
-    var latestInviteCode by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(otpResendCooldownSeconds) {
+        if (otpResendCooldownSeconds > 0) {
+            delay(1_000L)
+            otpResendCooldownSeconds = (otpResendCooldownSeconds - 1).coerceAtLeast(0)
+        }
+    }
+
+    fun handleAccountOutcome(outcome: MomentsAccountOutcome) {
+        when (outcome) {
+            is MomentsAccountOutcome.Connected -> {
+                displayName = ""
+                dateOfBirth = ""
+                attested16Plus = false
+                showEmailOtpForm = false
+                otpStep = EmailOtpStep.ENTER_EMAIL
+                otpEmail = ""
+                otpCode = ""
+                otpChallengeId = null
+                otpResendCooldownSeconds = 0
+                authNotice = null
+                statusBanner = "Đã kết nối Moments cho ${outcome.account.displayName}."
+            }
+            is MomentsAccountOutcome.RateLimited -> {
+                outcome.retryAfterSeconds?.takeIf { it > 0 }?.let { seconds ->
+                    otpResendCooldownSeconds = maxOf(otpResendCooldownSeconds, seconds)
+                }
+                authNotice = MomentsAuthCoordinator.noticeForAccountOutcome(outcome)
+            }
+            is MomentsAccountOutcome.AccountNotFound,
+            is MomentsAccountOutcome.AccountAlreadyExists,
+            is MomentsAccountOutcome.AgeGateUnder16,
+            is MomentsAccountOutcome.Unauthorized,
+            is MomentsAccountOutcome.Failed,
+            -> {
+                authNotice = MomentsAuthCoordinator.noticeForAccountOutcome(outcome)
+            }
+        }
+    }
+
+    // Feed filter + composer state
+    var filterFriendId by remember { mutableStateOf<String?>(null) }
     var inviteCodeInput by remember { mutableStateOf("") }
     var shareVisibility by remember { mutableStateOf(MomentVisibility.DIRECT) }
     var selectedCardId by remember(preselectedCardId) { mutableStateOf(preselectedCardId) }
     var selectedFriendIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedTtl by remember { mutableStateOf(DirectMomentTtl.DAYS_7) }
     var applyPrivacyBlur by remember { mutableStateOf(true) }
-    var sentMoments by remember { mutableStateOf<List<SentMomentItem>>(emptyList()) }
-    var missingTrackPrompt by remember { mutableStateOf<Pair<String, TargetLanguage>?>(null) }
+    var showAdvancedSendOptions by remember { mutableStateOf(false) }
+    var safetyActionMoment by remember { mutableStateOf<CachedMoment?>(null) }
+    var showDeleteAccountConfirm by remember { mutableStateOf(false) }
 
     val eligibleCards =
-        remember(uiState.savedCardCount, uiState.activeTrack?.id, shareVisibility) {
-            viewModel.momentEligibleCards(publicOnly = shareVisibility == MomentVisibility.PUBLIC)
+        remember(cardsState.activeTrackId, cardsState.revision, shareVisibility) {
+            core.cards.momentEligibleCards(publicOnly = shareVisibility == MomentVisibility.PUBLIC)
         }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Text("Wordway Moments (EPIC-07)", style = MaterialTheme.typography.titleLarge)
-            Text(
-                text = "Chia sẻ thẻ qua nhóm bạn thân đối xứng (tối đa 20 bạn) • Không bình luận • Không DM.",
-                style = MaterialTheme.typography.bodySmall,
-            )
+    // Auto-open Send sheet when deep-linked from Collection ("Gửi Moments")
+    LaunchedEffect(preselectedCardId, account.isSignedIn) {
+        if (preselectedCardId != null && account.isSignedIn) {
+            selectedCardId = preselectedCardId
+            shareVisibility = MomentVisibility.DIRECT
+            activeSheet = MomentsSheet.SEND
+            onConsumePreselectedCard()
         }
+    }
 
-        statusBanner?.let { message ->
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Text(message, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
-                }
-            }
+    LaunchedEffect(eligibleCards, preselectedCardId) {
+        val preferred = preselectedCardId?.takeIf { id -> eligibleCards.any { it.id == id } }
+        when {
+            preferred != null -> selectedCardId = preferred
+            selectedCardId == null || eligibleCards.none { it.id == selectedCardId } ->
+                selectedCardId = eligibleCards.firstOrNull()?.id
         }
+    }
 
-        if (account.ageGateLockedUnder16) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            "Moments chỉ dành cho người học từ 16 tuổi trở lên (F-84)",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text =
-                                "Bạn vẫn có thể dùng toàn bộ Hỏi đáp, Bộ sưu tập, Ôn tập FSRS-5 " +
-                                    "và Minigames ngoại tuyến mà không cần tài khoản.",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-            }
-        } else if (!account.isSignedIn) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("Tạo tài khoản Moments tùy chọn (16+)", style = MaterialTheme.typography.titleMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MomentAuthProvider.entries.forEach { option ->
-                                FilterChip(
-                                    selected = provider == option,
-                                    onClick = { provider = option },
-                                    label = { Text(option.name) },
-                                )
-                            }
-                        }
-                        OutlinedTextField(
-                            value = displayName,
-                            onValueChange = { displayName = it },
-                            label = { Text("Tên hiển thị") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = providerToken,
-                            onValueChange = { providerToken = it },
-                            label = { Text("Email OTP / Mã xác thực") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = dateOfBirth,
-                            onValueChange = { dateOfBirth = it },
-                            label = { Text("Ngày sinh (YYYY-MM-DD)") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = attested16Plus,
-                                onCheckedChange = { attested16Plus = it },
-                            )
-                            Text("Tôi xác nhận mình từ đủ 16 tuổi trở lên.")
-                        }
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    when (
-                                        val res =
-                                            viewModel.createMomentsAccount(
-                                                provider = provider,
-                                                providerToken = providerToken,
-                                                displayName = displayName,
-                                                dateOfBirth = dateOfBirth,
-                                                ageAttested16Plus = attested16Plus,
-                                            )
-                                    ) {
-                                        is CoreResult.Success ->
-                                            statusBanner = "Đã mở Moments cho ${res.value.displayName}."
-                                        is CoreResult.Failure ->
-                                            statusBanner = "Không thể kích hoạt Moments: ${res.error}"
-                                    }
-                                }
-                            },
-                        ) {
-                            Text("Bật Wordway Moments")
-                        }
-                    }
-                }
-            }
-        } else {
-            // Signed-in account summary + symmetric Circle (F-76, EC-40)
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text =
-                                "Tài khoản: ${account.displayName} • " +
-                                    "Circle ${account.circleCount}/${account.circleLimit}",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        val res = viewModel.createFriendInvite()
-                                        if (res is CoreResult.Success) {
-                                            latestInviteCode = res.value.inviteCode
-                                            statusBanner = "Mã mời Circle: ${res.value.inviteCode}"
-                                        }
-                                    }
-                                },
-                            ) {
-                                Text("Tạo mã mời bạn")
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        viewModel.refreshMomentsInbox()
-                                        val sent = viewModel.listSentMoments()
-                                        if (sent is CoreResult.Success) {
-                                            sentMoments = sent.value
-                                        }
-                                        statusBanner = "Đã đồng bộ hộp thư & widget Moments."
-                                    }
-                                },
-                            ) {
-                                Text("Đồng bộ")
-                            }
-                        }
-                        latestInviteCode?.let { code ->
-                            Text("Mã mời đang hoạt động: $code", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            OutlinedTextField(
-                                value = inviteCodeInput,
-                                onValueChange = { inviteCodeInput = it },
-                                label = { Text("Nhập mã mời bạn") },
-                                modifier = Modifier.weight(1f),
-                            )
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        val res = viewModel.acceptFriendInvite(inviteCodeInput)
-                                        if (res is CoreResult.Success) {
-                                            inviteCodeInput = ""
-                                            statusBanner = "Đã kết bạn 2 chiều với ${res.value.displayName}."
-                                        }
-                                    }
-                                },
-                            ) {
-                                Text("Kết bạn")
-                            }
-                        }
-                        uiState.circleFriends.forEach { friend ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("• ${friend.displayName}", style = MaterialTheme.typography.bodyMedium)
-                                TextButton(
-                                    onClick = {
-                                        scope.launch {
-                                            viewModel.removeCircleFriend(friend.accountId)
-                                            statusBanner = "Đã hủy kết bạn 2 chiều với ${friend.displayName}."
-                                        }
-                                    },
-                                ) {
-                                    Text("Hủy bạn")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Offline send outbox retry banner (EC-36)
-            if (uiState.pendingMomentSends.isNotEmpty()) {
-                item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("${uiState.pendingMomentSends.size} Moment chờ gửi lại (EC-36)")
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        val res = viewModel.retryPendingMoments()
-                                        if (res is CoreResult.Success) {
-                                            statusBanner = "Đã gửi lại ${res.value.sentCount} Moment."
-                                        }
-                                    }
-                                },
-                            ) {
-                                Text("Thử gửi lại")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Quick Send DirectMoment / PublicMoment composer (F-72, F-73, F-78, F-81, F-86, F-91)
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("Gửi Moment (Mặc định: Nhóm bạn thân)", style = MaterialTheme.typography.titleMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = shareVisibility == MomentVisibility.DIRECT,
-                                onClick = { shareVisibility = MomentVisibility.DIRECT },
-                                label = { Text("Bạn thân (F-72)") },
-                            )
-                            FilterChip(
-                                selected = shareVisibility == MomentVisibility.PUBLIC,
-                                onClick = {
-                                    shareVisibility = MomentVisibility.PUBLIC
-                                    applyPrivacyBlur = true
-                                },
-                                label = { Text("Công khai Discover (F-86)") },
-                            )
-                        }
-                        if (shareVisibility == MomentVisibility.PUBLIC) {
-                            Text(
-                                text =
-                                    "ManualCard không thể đăng công khai. " +
-                                        "Bắt buộc làm mờ khuôn mặt/biển số & qua kiểm duyệt tự động (F-91).",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            eligibleCards.take(8).forEach { card ->
-                                FilterChip(
-                                    selected = selectedCardId == card.id,
-                                    onClick = {
-                                        selectedCardId = card.id
-                                        onConsumePreselectedCard()
-                                    },
-                                    label = { Text(card.term) },
-                                )
-                            }
-                        }
-                        if (shareVisibility == MomentVisibility.DIRECT) {
-                            if (uiState.circleFriends.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    uiState.circleFriends.forEach { friend ->
-                                        val picked = friend.accountId in selectedFriendIds
-                                        FilterChip(
-                                            selected = picked,
-                                            onClick = {
-                                                selectedFriendIds =
-                                                    if (picked) {
-                                                        selectedFriendIds - friend.accountId
-                                                    } else {
-                                                        selectedFriendIds + friend.accountId
-                                                    }
-                                            },
-                                            label = { Text(friend.displayName) },
-                                        )
-                                    }
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                DirectMomentTtl.entries.forEach { ttl ->
-                                    FilterChip(
-                                        selected = selectedTtl == ttl,
-                                        onClick = { selectedTtl = ttl },
-                                        label = { Text("TTL ${ttl.wireValue}") },
-                                    )
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val blurLabel =
-                                if (shareVisibility == MomentVisibility.PUBLIC) {
-                                    "Làm mờ khuôn mặt / biển số (Bắt buộc — F-91)"
-                                } else {
-                                    "Làm mờ khuôn mặt / biển số (F-81)"
-                                }
-                            Text(blurLabel, style = MaterialTheme.typography.bodySmall)
-                            Switch(
-                                checked = applyPrivacyBlur || shareVisibility == MomentVisibility.PUBLIC,
-                                enabled = shareVisibility == MomentVisibility.DIRECT,
-                                onCheckedChange = { applyPrivacyBlur = it },
-                            )
-                        }
-                        val canSubmit =
-                            selectedCardId != null &&
-                                (shareVisibility == MomentVisibility.PUBLIC || selectedFriendIds.isNotEmpty())
-                        Button(
-                            enabled = canSubmit,
-                            onClick = {
-                                val cardId = selectedCardId ?: return@Button
-                                scope.launch {
-                                    val demoPhoto =
-                                        SquarePhotoPayload(
-                                            localUri = "demo://moments/square_$cardId.webp",
-                                            contentType = "image/webp",
-                                            widthPx = 1080,
-                                            heightPx = 1080,
-                                            byteSize = 64_000,
-                                            sha256 = AndroidMomentPhotoProcessor.sha256Hex(cardId.encodeToByteArray()),
-                                            exifStripped = true,
-                                            facePlateBlurApplied =
-                                                applyPrivacyBlur || shareVisibility == MomentVisibility.PUBLIC,
-                                        )
-                                    if (shareVisibility == MomentVisibility.PUBLIC) {
-                                        when (val res = viewModel.publishPublicMoment(cardId, demoPhoto)) {
-                                            is CoreResult.Success -> {
-                                                val status = res.value.moderationStatus
-                                                statusBanner =
-                                                    when (status) {
-                                                        MomentModerationStatus.APPROVED ->
-                                                            "Đã đăng PublicMoment lên Discover (90 ngày không lưu tự rút)."
-                                                        MomentModerationStatus.PENDING ->
-                                                            "PublicMoment đang chờ kiểm duyệt tự động (AC-08.3)."
-                                                        MomentModerationStatus.REJECTED,
-                                                        MomentModerationStatus.HIDDEN,
-                                                        ->
-                                                            "Không được duyệt: ${res.value.rejectionReason ?: ""}"
-                                                    }
-                                                val sent = viewModel.listSentMoments()
-                                                if (sent is CoreResult.Success) {
-                                                    sentMoments = sent.value
-                                                }
-                                            }
-                                            is CoreResult.Failure ->
-                                                statusBanner = "Không đăng được PublicMoment: ${res.error}"
-                                        }
-                                    } else {
-                                        when (
-                                            val res =
-                                                viewModel.sendDirectMoment(
-                                                    cardId = cardId,
-                                                    photo = demoPhoto,
-                                                    recipientAccountIds = selectedFriendIds.toList(),
-                                                    ttl = selectedTtl,
-                                                )
-                                        ) {
-                                            is CoreResult.Success -> {
-                                                statusBanner =
-                                                    when (res.value) {
-                                                        is SendMomentOutcome.Sent ->
-                                                            "Đã gửi DirectMoment (ảnh vuông, không gửi Mastery/audio)."
-                                                        is SendMomentOutcome.QueuedOffline ->
-                                                            "Ngoại tuyến — đã lưu Moment vào hàng đợi gửi lại."
-                                                    }
-                                                val sent = viewModel.listSentMoments()
-                                                if (sent is CoreResult.Success) {
-                                                    sentMoments = sent.value
-                                                }
-                                            }
-                                            is CoreResult.Failure ->
-                                                statusBanner = "Không gửi được Moment: ${res.error}"
-                                        }
-                                    }
-                                }
-                            },
-                        ) {
-                            Text(
-                                if (shareVisibility == MomentVisibility.PUBLIC) {
-                                    "Đăng công khai lên Discover"
-                                } else {
-                                    "Gửi bạn ngay"
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Inbox Moments from Circle friends (F-74, F-75, F-77, F-83, AC-07.1..07.5)
-            item {
-                Text(
-                    text = "Hộp thư từ bạn thân (${uiState.inboxMoments.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-            }
-            if (uiState.inboxMoments.isEmpty()) {
-                item {
-                    Text(
-                        text =
-                            "Chưa có DirectMoment nào trong hộp thư. " +
-                                "Widget chỉ hiển thị thẻ từ bạn trong Circle.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+    // Smart default: auto-select friend if user only has 1 friend so sending is 1-tap
+    LaunchedEffect(momentsState.circleFriends) {
+        val validIds = momentsState.circleFriends.map { it.accountId }.toSet()
+        val pruned = selectedFriendIds.intersect(validIds)
+        selectedFriendIds =
+            if (pruned.isEmpty() && momentsState.circleFriends.size == 1) {
+                setOf(momentsState.circleFriends.first().accountId)
             } else {
-                items(uiState.inboxMoments, key = { it.momentId }) { moment ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "${moment.term} • ${moment.targetLanguage.isoCode.uppercase()}",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text("Nghĩa: ${moment.sense} • ${moment.phonetic}")
-                            Text("Từ: ${moment.senderDisplayName}", style = MaterialTheme.typography.bodySmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val lang = LanguageCode.fromIsoCode(moment.targetLanguage.isoCode)
-                                        scope.launch { ttsOrchestrator.speakWordByWord(moment.term, lang) }
-                                    },
-                                ) {
-                                    Text("Nghe TTS")
-                                }
-                                Button(
-                                    enabled = !moment.savedLocally,
-                                    onClick = {
-                                        scope.launch {
-                                            when (
-                                                val res =
-                                                    viewModel.saveReceivedMomentAsCard(
-                                                        momentId = moment.momentId,
-                                                        createMissingTrack = false,
-                                                    )
-                                            ) {
-                                                is CoreResult.Success ->
-                                                    when (val outcome = res.value) {
-                                                        is SaveMomentOutcome.Saved ->
-                                                            statusBanner = "Đã lưu thẻ độc lập '${outcome.card.term}'."
-                                                        is SaveMomentOutcome.DuplicateFound ->
-                                                            statusBanner = "Thẻ đã có trong Bộ sưu tập."
-                                                        is SaveMomentOutcome.TrackRequired ->
-                                                            missingTrackPrompt =
-                                                                outcome.momentId to outcome.targetLanguage
-                                                    }
-                                                is CoreResult.Failure ->
-                                                    statusBanner = "Lỗi lưu thẻ: ${res.error}"
-                                            }
-                                        }
-                                    },
-                                ) {
-                                    Text(if (moment.savedLocally) "Đã lưu" else "Lưu thẻ")
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(
-                                    onClick = {
-                                        scope.launch {
-                                            viewModel.reportMoment(
-                                                momentId = moment.momentId,
-                                                reason = MomentReportReason.NON_LEARNING_CONTENT,
-                                            )
-                                            statusBanner = "Đã gửi báo cáo tới hàng đợi MODERATOR."
-                                        }
-                                    },
-                                ) {
-                                    Text("Báo cáo")
-                                }
-                                moment.senderAccountId?.let { senderId ->
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                val res = viewModel.blockSender(senderId, moment.senderDisplayName)
-                                                if (res is CoreResult.Success) {
-                                                    val anon = res.value.savedCardsAnonymized
-                                                    statusBanner =
-                                                        "Đã chặn ${moment.senderDisplayName}, gỡ widget " +
-                                                        "và ẩn danh $anon thẻ đã lưu."
-                                                }
-                                            }
-                                        },
-                                    ) {
-                                        Text("Chặn người gửi")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                pruned
             }
+        if (filterFriendId != null && filterFriendId !in validIds) {
+            filterFriendId = null
+        }
+    }
 
-            // Sent Moments with save status & withdraw (F-78, F-79, AC-07.1)
-            if (sentMoments.isNotEmpty()) {
-                item {
-                    Text("Đã gửi (${sentMoments.size})", style = MaterialTheme.typography.titleMedium)
-                }
-                items(sentMoments, key = { it.moment.momentId }) { sent ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text("${sent.moment.term} • Lưu: ${sent.saveCount} • ${sent.moment.moderationStatus.name}")
-                            if (sent.savedByFriends.isNotEmpty()) {
-                                val names = sent.savedByFriends.joinToString { it.displayName }
-                                Text("Bạn đã lưu: $names", style = MaterialTheme.typography.bodySmall)
-                            }
-                            TextButton(
-                                onClick = {
-                                    scope.launch {
-                                        viewModel.withdrawMoment(sent.moment.momentId)
-                                        val refreshed = viewModel.listSentMoments()
-                                        if (refreshed is CoreResult.Success) {
-                                            sentMoments = refreshed.value
-                                        }
-                                        statusBanner = "Đã thu hồi Moment (ảnh sẽ xóa cứng trong 24h)."
-                                    }
-                                },
-                            ) {
-                                Text("Thu hồi Moment")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Discover Public Feed (EPIC-08: F-87..F-90, EC-41, EC-42, AC-08.1..08.4)
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Discover Cộng đồng (F-87)", style = MaterialTheme.typography.titleMedium)
-                            Switch(
-                                checked = account.discoverEnabled,
-                                onCheckedChange = { enabled ->
-                                    scope.launch {
-                                        val res = viewModel.setDiscoverEnabled(enabled)
-                                        if (res is CoreResult.Success && res.value) {
-                                            viewModel.refreshDiscoverFeed()
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                        Text(
-                            text =
-                                "Tắt mặc định. Xếp hạng hoàn toàn trên thiết bị theo Chủ đề & Trình độ " +
-                                    "— Bộ sưu tập không rời máy (F-89). Chỉ có Lưu & Báo cáo (F-90).",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        if (account.discoverEnabled) {
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        viewModel.refreshDiscoverFeed()
-                                        statusBanner = "Đã tải lô Discover và xếp hạng cục bộ."
-                                    }
-                                },
-                            ) {
-                                Text("Tải & xếp hạng Discover")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (account.discoverEnabled) {
-                if (uiState.discoverFeed.isEmpty()) {
-                    uiState.discoverExhaustedNoticeVi?.let { notice ->
-                        item {
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = notice,
-                                    modifier = Modifier.padding(12.dp),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    items(uiState.discoverFeed, key = { "disc-${it.momentId}" }) { item ->
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                val sourceBadge =
-                                    if (item.isOfficialSeed) {
-                                        "Từ Wordway"
-                                    } else {
-                                        item.senderDisplayName
-                                    }
-                                Text(
-                                    text = "${item.term} • ${item.difficulty.name} • $sourceBadge",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                Text("Nghĩa: ${item.sense} • ${item.phonetic}")
-                                Text(
-                                    text = "Chủ đề: ${item.topic} • Lượt lưu: ${item.saveCount}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            val lang = LanguageCode.fromIsoCode(item.targetLanguage.isoCode)
-                                            scope.launch { ttsOrchestrator.speakWordByWord(item.term, lang) }
-                                        },
-                                    ) {
-                                        Text("Nghe TTS")
-                                    }
-                                    Button(
-                                        onClick = {
-                                            scope.launch {
-                                                when (val res = viewModel.saveDiscoverMomentAsCard(item.momentId)) {
-                                                    is CoreResult.Success ->
-                                                        when (val out = res.value) {
-                                                            is SaveDiscoverMomentOutcome.Saved ->
-                                                                statusBanner =
-                                                                    "Đã lưu thẻ '${out.card.term}' từ Discover."
-                                                            is SaveDiscoverMomentOutcome.DuplicateFound ->
-                                                                statusBanner = "Thẻ đã có trong Bộ sưu tập."
-                                                            is SaveDiscoverMomentOutcome.MomentGone ->
-                                                                statusBanner = out.noticeVi
-                                                        }
-                                                    is CoreResult.Failure ->
-                                                        statusBanner = "Lỗi lưu từ Discover: ${res.error}"
-                                                }
-                                            }
-                                        },
-                                    ) {
-                                        Text("Lưu thẻ")
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(
-                                        onClick = {
-                                            viewModel.markDiscoverMomentSeen(
-                                                momentId = item.momentId,
-                                                reason = SeenMomentReason.VIEWED,
-                                            )
-                                        },
-                                    ) {
-                                        Text("Bỏ qua")
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                viewModel.reportDiscoverMoment(
-                                                    momentId = item.momentId,
-                                                    reason = MomentReportReason.NON_LEARNING_CONTENT,
-                                                )
-                                                statusBanner = "Đã báo cáo và ẩn Moment khỏi Discover."
-                                            }
-                                        },
-                                    ) {
-                                        Text("Báo cáo")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Account deletion (F-85)
-            item {
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            val res = viewModel.deleteMomentsAccount()
-                            if (res is CoreResult.Success) {
-                                sentMoments = emptyList()
-                                statusBanner =
-                                    "Đã xóa tài khoản Moments (ảnh xóa cứng trong ${res.value}h). " +
-                                    "Thẻ ngoại tuyến vẫn còn nguyên."
-                            }
-                        }
-                    },
-                ) {
-                    Text("Xóa tài khoản Moments (F-85)")
-                }
+    LaunchedEffect(account.isSignedIn) {
+        if (account.isSignedIn) {
+            core.moments.refreshInbox()
+            core.moments.listSentMoments()
+            if (account.discoverEnabled && momentsState.discoverFeed.isEmpty()) {
+                core.moments.refreshDiscoverFeed()
             }
         }
     }
 
-    missingTrackPrompt?.let { (momentId, missingLang) ->
-        AlertDialog(
-            onDismissRequest = { missingTrackPrompt = null },
-            title = { Text("Tạo Lộ trình ${missingLang.isoCode.uppercase()} mới? (AC-07.3)") },
-            text = {
-                Text(
-                    "Thẻ từ Moment này thuộc ngôn ngữ ${missingLang.isoCode.uppercase()} " +
-                        "mà bạn chưa tạo Lộ trình. Tạo Lộ trình mới và lưu thẻ ngay?",
-                )
-            },
-            confirmButton = {
-                Button(
+    fun syncMoments() {
+        scope.launch {
+            val inboxRes = core.moments.refreshInbox()
+            core.moments.listSentMoments()
+            statusBanner =
+                when (inboxRes) {
+                    is MomentsInboxOutcome.Loaded -> "Đã đồng bộ Moments mới nhất."
+                    is MomentsInboxOutcome.Failed -> inboxRes.messageVi
+                }
+        }
+    }
+
+    val visibleInboxMoments =
+        remember(momentsState.inboxMoments, filterFriendId) {
+            val fid = filterFriendId
+            if (fid == null) {
+                momentsState.inboxMoments
+            } else {
+                momentsState.inboxMoments.filter { it.senderAccountId == fid }
+            }
+        }
+
+    Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding =
+                PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 14.dp,
+                    bottom = if (account.isSignedIn && section == MomentsSection.CIRCLE) 182.dp else 118.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // 1. Compact Header — clean title + 2 icon/pill actions (Friends & Settings)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WordwayText(
+                        text = "Moments",
+                        style = WordwayDesign.typography.headlineLarge.copy(fontSize = 28.sp),
+                        color = WordwayColors.InkPrimary,
+                    )
+                    if (account.isSignedIn) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            // Circle Friends pill button
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .heightIn(min = 44.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(WordwayColors.SurfaceElevated)
+                                        .border(1.5.dp, WordwayColors.BorderCrisp, RoundedCornerShape(20.dp))
+                                        .clickable { activeSheet = MomentsSheet.FRIENDS }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    WordwayIcon(
+                                        glyph = WordwayIconGlyph.PLUS,
+                                        tint = WordwayColors.ActionOrangePrimary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    WordwayText(
+                                        text = "${account.circleCount}/${account.circleLimit} bạn",
+                                        style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                                        color = WordwayColors.InkPrimary,
+                                    )
+                                }
+                            }
+                            // Compact Settings icon button (tucks away Discover toggle, Sent history, Delete account)
+                            WordwayIconButton(
+                                glyph = WordwayIconGlyph.SETTINGS,
+                                onClick = { activeSheet = MomentsSheet.SETTINGS },
+                                size = 44.dp,
+                                cornerRadius = 14.dp,
+                                contentDescription = "Cài đặt Moments",
+                            )
+                        }
+                    }
+                }
+            }
+
+            statusBanner?.let { message ->
+                item {
+                    WordwayNoticeBanner(
+                        text = message,
+                        actionLabel = "Đóng",
+                        onAction = { statusBanner = null },
+                    )
+                }
+            }
+
+            if (account.ageGateLockedUnder16) {
+                item {
+                    MomentsUnder16Card(
+                        onOpenCamera = onOpenCamera,
+                        onOpenPlay = onOpenPlay,
+                    )
+                }
+            } else if (!account.isSignedIn) {
+                item {
+                    val authDraft =
+                        MomentsAuthDraft(
+                            tab = authTab,
+                            displayName = displayName,
+                            dateOfBirth = dateOfBirth,
+                            ageAttested16Plus = attested16Plus,
+                        )
+                    MomentsOnboardingCard(
+                        state =
+                            MomentsOnboardingState(
+                                draft = authDraft,
+                                showEmailOtpForm = showEmailOtpForm,
+                                otpStep = otpStep,
+                                otpEmail = otpEmail,
+                                otpCode = otpCode,
+                                otpResendCooldownSeconds = otpResendCooldownSeconds,
+                                isAuthBusy = isAuthBusy,
+                                authNotice = authNotice,
+                            ),
+                        actions =
+                            MomentsOnboardingActions(
+                                onSelectAuthTab = { nextTab ->
+                                    authTab = nextTab
+                                    authNotice = null
+                                },
+                                onDisplayNameChange = { displayName = it },
+                                onDateOfBirthChange = { dateOfBirth = it },
+                                onAttestedChange = { attested16Plus = it },
+                                onDismissAuthNotice = { authNotice = null },
+                                onContinueWithGoogle = {
+                                    if (isAuthBusy) return@MomentsOnboardingActions
+                                    scope.launch {
+                                        isAuthBusy = true
+                                        authNotice = null
+                                        try {
+                                            when (
+                                                val res =
+                                                    MomentsAuthCoordinator.submitGoogle(
+                                                        core = core,
+                                                        draft = authDraft,
+                                                        requestGoogleSignIn = onRequestGoogleSignIn,
+                                                    )
+                                            ) {
+                                                MomentsGoogleFlowResult.Cancelled -> Unit
+                                                is MomentsGoogleFlowResult.BlockedBeforeOAuth ->
+                                                    authNotice =
+                                                        MomentsAuthNotice(messageVi = res.messageVi, isError = true)
+                                                is MomentsGoogleFlowResult.ProviderError ->
+                                                    authNotice =
+                                                        MomentsAuthNotice(messageVi = res.messageVi, isError = true)
+                                                is MomentsGoogleFlowResult.AccountOutcome ->
+                                                    handleAccountOutcome(res.outcome)
+                                            }
+                                        } finally {
+                                            isAuthBusy = false
+                                        }
+                                    }
+                                },
+                                onOpenEmailOtp = {
+                                    showEmailOtpForm = true
+                                    authNotice = null
+                                },
+                                onHideEmailOtp = {
+                                    showEmailOtpForm = false
+                                    authNotice = null
+                                },
+                                onOtpEmailChange = { otpEmail = it },
+                                onOtpCodeChange = { raw -> otpCode = raw.filter { it.isDigit() }.take(6) },
+                                onChangeOtpEmail = {
+                                    otpStep = EmailOtpStep.ENTER_EMAIL
+                                    otpChallengeId = null
+                                    otpCode = ""
+                                    authNotice = null
+                                },
+                                onRequestEmailOtp = {
+                                    if (isAuthBusy || otpResendCooldownSeconds > 0) return@MomentsOnboardingActions
+                                    scope.launch {
+                                        isAuthBusy = true
+                                        authNotice = null
+                                        try {
+                                            when (
+                                                val res =
+                                                    MomentsAuthCoordinator.requestEmailOtp(
+                                                        core = core,
+                                                        draft = authDraft,
+                                                        email = otpEmail,
+                                                    )
+                                            ) {
+                                                is MomentsEmailOtpRequestResult.BlockedBeforeOtp ->
+                                                    authNotice =
+                                                        MomentsAuthNotice(messageVi = res.messageVi, isError = true)
+                                                is MomentsEmailOtpRequestResult.ChallengeOutcome ->
+                                                    when (val outcome = res.outcome) {
+                                                        is EmailOtpChallengeOutcome.Sent -> {
+                                                            otpChallengeId = outcome.challengeId
+                                                            otpStep = EmailOtpStep.VERIFY_CODE
+                                                            otpResendCooldownSeconds = 60
+                                                            authNotice =
+                                                                MomentsAuthNotice(
+                                                                    messageVi =
+                                                                        "Đã gửi mã 6 số tới ${otpEmail.trim()}. " +
+                                                                            "Hãy kiểm tra hộp thư.",
+                                                                    isError = false,
+                                                                )
+                                                        }
+                                                        is EmailOtpChallengeOutcome.RateLimited -> {
+                                                            val retrySec =
+                                                                outcome.retryAfterSeconds?.takeIf { it > 0 }
+                                                            if (retrySec != null) {
+                                                                otpResendCooldownSeconds =
+                                                                    maxOf(otpResendCooldownSeconds, retrySec)
+                                                            }
+                                                            authNotice =
+                                                                MomentsAuthNotice(
+                                                                    messageVi = outcome.messageVi,
+                                                                    isError = true,
+                                                                )
+                                                        }
+                                                        is EmailOtpChallengeOutcome.Failed ->
+                                                            authNotice =
+                                                                MomentsAuthNotice(
+                                                                    messageVi = outcome.messageVi,
+                                                                    isError = true,
+                                                                )
+                                                    }
+                                            }
+                                        } finally {
+                                            isAuthBusy = false
+                                        }
+                                    }
+                                },
+                                onSubmitEmailOtp = {
+                                    if (isAuthBusy) return@MomentsOnboardingActions
+                                    scope.launch {
+                                        isAuthBusy = true
+                                        authNotice = null
+                                        try {
+                                            when (
+                                                val res =
+                                                    MomentsAuthCoordinator.submitEmailOtp(
+                                                        core = core,
+                                                        draft = authDraft,
+                                                        email = otpEmail,
+                                                        code = otpCode,
+                                                        challengeId = otpChallengeId,
+                                                    )
+                                            ) {
+                                                is MomentsEmailOtpSubmitResult.BlockedBeforeSubmit ->
+                                                    authNotice =
+                                                        MomentsAuthNotice(messageVi = res.messageVi, isError = true)
+                                                is MomentsEmailOtpSubmitResult.AccountOutcome ->
+                                                    handleAccountOutcome(res.outcome)
+                                            }
+                                        } finally {
+                                            isAuthBusy = false
+                                        }
+                                    }
+                                },
+                            ),
+                    )
+                }
+            } else {
+                // 2. Clean 2-tab Segmented Bar (Bạn bè | Khám phá)
+                item {
+                    WordwaySegmentedBar(
+                        options = MomentsSection.entries.map { it.labelVi },
+                        selectedIndex = if (section == MomentsSection.CIRCLE) 0 else 1,
+                        onSelectIndex = { idx ->
+                            section = if (idx == 0) MomentsSection.CIRCLE else MomentsSection.DISCOVER
+                        },
+                    )
+                }
+
+                if (momentsState.pendingSends.isNotEmpty()) {
+                    item {
+                        WordwayNoticeBanner(
+                            text = "${momentsState.pendingSends.size} thẻ đang chờ gửi khi có mạng",
+                            actionLabel = "Thử lại",
+                            onAction = {
+                                scope.launch {
+                                    when (val res = core.moments.retryPendingMoments()) {
+                                        is RetryPendingMomentsOutcome.Drained ->
+                                            statusBanner = "Đã gửi lại ${res.result.sentCount} thẻ."
+                                        is RetryPendingMomentsOutcome.Failed ->
+                                            statusBanner = res.messageVi
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+
+                if (section == MomentsSection.CIRCLE) {
+                    // 3. Compact horizontal friend avatar filter strip
+                    item {
+                        FriendFilterStrip(
+                            friends = momentsState.circleFriends,
+                            selectedFriendId = filterFriendId,
+                            onSelectFriend = { filterFriendId = it },
+                            onOpenFriendsSheet = { activeSheet = MomentsSheet.FRIENDS },
+                            onSync = { syncMoments() },
+                        )
+                    }
+
+                    // 4. Photo-first Moments Feed (immediately visible above the fold!)
+                    if (visibleInboxMoments.isEmpty()) {
+                        item {
+                            MomentsEmptyFeedCard(
+                                friends = momentsState.circleFriends,
+                                hasFilter = filterFriendId != null,
+                                hasEligibleCards = eligibleCards.isNotEmpty(),
+                                onClearFilter = { filterFriendId = null },
+                                onInviteFriends = { activeSheet = MomentsSheet.FRIENDS },
+                                onOpenSendSheet = {
+                                    shareVisibility = MomentVisibility.DIRECT
+                                    activeSheet = MomentsSheet.SEND
+                                },
+                                onOpenCamera = onOpenCamera,
+                            )
+                        }
+                    } else {
+                        items(visibleInboxMoments, key = { it.momentId }) { moment ->
+                            MomentPhotoFeedCard(
+                                moment = moment,
+                                onSpeak = {
+                                    val lang = LanguageCode.fromIsoCode(moment.targetLanguage.isoCode)
+                                    scope.launch { ttsOrchestrator.speakText(moment.term, lang, slow = false) }
+                                },
+                                onSave = {
+                                    scope.launch {
+                                        when (
+                                            val res =
+                                                core.moments.saveReceivedMomentAsCard(
+                                                    momentId = moment.momentId,
+                                                    createMissingTrack = false,
+                                                )
+                                        ) {
+                                            is SaveReceivedMomentOutcome.Saved ->
+                                                statusBanner = "Đã lưu thẻ '${res.card.term}'."
+                                            is SaveReceivedMomentOutcome.DuplicateFound ->
+                                                statusBanner = "Thẻ đã có trong Bộ sưu tập."
+                                            is SaveReceivedMomentOutcome.TrackRequired -> Unit
+                                            is SaveReceivedMomentOutcome.Failed ->
+                                                statusBanner = res.messageVi
+                                        }
+                                    }
+                                },
+                                onOpenSafety = { safetyActionMoment = moment },
+                            )
+                        }
+                    }
+                } else {
+                    // DISCOVER TAB — pure card stack, zero settings clutter on top!
+                    if (!account.discoverEnabled) {
+                        item {
+                            DiscoverOptInEmptyCard(
+                                onEnableDiscover = {
+                                    scope.launch {
+                                        when (val res = core.moments.setDiscoverEnabled(true)) {
+                                            is DiscoverToggleOutcome.Updated -> {
+                                                statusBanner =
+                                                    when (val feedRes = core.moments.refreshDiscoverFeed()) {
+                                                        is DiscoverFeedOutcome.Loaded ->
+                                                            "Đã bật Khám phá (${feedRes.feedState.items.size} thẻ)."
+                                                        is DiscoverFeedOutcome.Failed ->
+                                                            feedRes.messageVi
+                                                    }
+                                            }
+                                            is DiscoverToggleOutcome.Failed ->
+                                                statusBanner = res.messageVi
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    } else if (momentsState.discoverFeed.isEmpty()) {
+                        item {
+                            WordwayCard(
+                                cornerRadius = 24.dp,
+                                contentPadding = PaddingValues(20.dp),
+                                showBottomLip = true,
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    WordwayMascotView(
+                                        pose = WordwayMascotPose.EXPLORE,
+                                        height = 104.dp,
+                                        animated = true,
+                                        showShadow = false,
+                                    )
+                                    WordwayText(
+                                        text =
+                                            momentsState.discoverExhaustedNoticeVi
+                                                ?: "Bạn đã xem hết thẻ mới hôm nay",
+                                        style = WordwayDesign.typography.titleMedium,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    WordwayPrimaryButton(
+                                        text = "Tải thêm thẻ mới",
+                                        icon = WordwayIconGlyph.REFRESH,
+                                        tone = WordwayButtonTone.TANGERINE,
+                                        compact = true,
+                                        onClick = {
+                                            scope.launch {
+                                                statusBanner =
+                                                    when (val feedRes = core.moments.refreshDiscoverFeed()) {
+                                                        is DiscoverFeedOutcome.Loaded ->
+                                                            "Đã tải ${feedRes.feedState.items.size} thẻ mới."
+                                                        is DiscoverFeedOutcome.Failed ->
+                                                            feedRes.messageVi
+                                                    }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val topItem = momentsState.discoverFeed.first()
+                        item(key = "discover-stack-${topItem.momentId}") {
+                            DiscoverCardStack(
+                                item = topItem,
+                                remainingCount = momentsState.discoverFeed.size,
+                                onSpeak = {
+                                    val lang = LanguageCode.fromIsoCode(topItem.targetLanguage.isoCode)
+                                    scope.launch { ttsOrchestrator.speakText(topItem.term, lang, slow = false) }
+                                },
+                                onSave = {
+                                    scope.launch {
+                                        when (val res = core.moments.saveDiscoverMomentAsCard(topItem.momentId)) {
+                                            is SaveDiscoverActionOutcome.Saved ->
+                                                statusBanner = "Đã lưu thẻ '${res.card.term}'."
+                                            is SaveDiscoverActionOutcome.DuplicateFound ->
+                                                statusBanner = "Thẻ đã có trong Bộ sưu tập."
+                                            is SaveDiscoverActionOutcome.MomentGone ->
+                                                statusBanner = res.noticeVi
+                                            is SaveDiscoverActionOutcome.Failed ->
+                                                statusBanner = res.messageVi
+                                        }
+                                    }
+                                },
+                                onNext = {
+                                    core.moments.markDiscoverMomentSeen(
+                                        momentId = topItem.momentId,
+                                        reason = SeenMomentReason.VIEWED,
+                                    )
+                                },
+                                onRefresh = {
+                                    scope.launch {
+                                        statusBanner =
+                                            when (val feedRes = core.moments.refreshDiscoverFeed()) {
+                                                is DiscoverFeedOutcome.Loaded ->
+                                                    "Đã làm mới (${feedRes.feedState.items.size} thẻ)."
+                                                is DiscoverFeedOutcome.Failed ->
+                                                    feedRes.messageVi
+                                            }
+                                    }
+                                },
+                                onReport = {
+                                    scope.launch {
+                                        when (
+                                            val res =
+                                                core.moments.reportDiscoverMoment(
+                                                    momentId = topItem.momentId,
+                                                    reason = MomentReportReason.NON_LEARNING_CONTENT,
+                                                )
+                                        ) {
+                                            is MomentReportOutcome.Reported ->
+                                                statusBanner = "Đã báo cáo và ẩn thẻ khỏi Khám phá."
+                                            is MomentReportOutcome.Failed ->
+                                                statusBanner = res.messageVi
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Floating Compact Pill CTA ("Gửi thẻ") shown when browsing received moments
+        if (account.isSignedIn &&
+            !account.ageGateLockedUnder16 &&
+            section == MomentsSection.CIRCLE &&
+            visibleInboxMoments.isNotEmpty()
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 18.dp, bottom = 112.dp),
+            ) {
+                WordwayPrimaryButton(
+                    text = "Gửi thẻ",
+                    icon = WordwayIconGlyph.SHARE,
+                    tone = WordwayButtonTone.BURNT_ORANGE,
+                    compact = true,
+                    modifier = Modifier.width(152.dp),
                     onClick = {
-                        missingTrackPrompt = null
-                        scope.launch {
-                            val res = viewModel.saveReceivedMomentAsCard(momentId, createMissingTrack = true)
-                            if (res is CoreResult.Success && res.value is SaveMomentOutcome.Saved) {
+                        shareVisibility = MomentVisibility.DIRECT
+                        showAdvancedSendOptions = false
+                        activeSheet = MomentsSheet.SEND
+                    },
+                )
+            }
+        }
+    }
+
+    // SHEET A: Send Moment Composer Sheet
+    if (activeSheet == MomentsSheet.SEND) {
+        SendMomentSheet(
+            eligibleCards = eligibleCards,
+            friends = momentsState.circleFriends,
+            shareVisibility = shareVisibility,
+            selectedCardId = selectedCardId,
+            selectedFriendIds = selectedFriendIds,
+            selectedTtl = selectedTtl,
+            applyPrivacyBlur = applyPrivacyBlur,
+            showAdvancedOptions = showAdvancedSendOptions,
+            isProcessingPrivacyBlur = isProcessingPrivacyBlur,
+            onDismiss = { activeSheet = MomentsSheet.NONE },
+            onSelectVisibility = { next ->
+                shareVisibility = next
+                if (next == MomentVisibility.PUBLIC) applyPrivacyBlur = true
+            },
+            onSelectCard = { selectedCardId = it },
+            onToggleFriend = { fid ->
+                selectedFriendIds =
+                    if (fid in selectedFriendIds) selectedFriendIds - fid else selectedFriendIds + fid
+            },
+            onSelectTtl = { selectedTtl = it },
+            onToggleBlur = { applyPrivacyBlur = it },
+            onToggleAdvanced = { showAdvancedSendOptions = !showAdvancedSendOptions },
+            onOpenFriendsSheet = { activeSheet = MomentsSheet.FRIENDS },
+            onOpenCamera = {
+                activeSheet = MomentsSheet.NONE
+                onOpenCamera()
+            },
+            onSubmit = {
+                val cardId = selectedCardId ?: return@SendMomentSheet
+                val sourceCard = eligibleCards.firstOrNull { it.id == cardId }
+                val shouldBlur = applyPrivacyBlur || shareVisibility == MomentVisibility.PUBLIC
+                scope.launch {
+                    isProcessingPrivacyBlur = true
+                    val blurOutcome =
+                        try {
+                            privacyBlurProcessor.prepareMomentPhoto(
+                                sourceUriString = sourceCard?.coverPhoto?.uri,
+                                fallbackCardId = cardId,
+                                applyPrivacyBlur = shouldBlur,
+                            )
+                        } finally {
+                            isProcessingPrivacyBlur = false
+                        }
+                    val blurResult =
+                        when (blurOutcome) {
+                            is PrivacyBlurOutcome.Failed -> {
+                                statusBanner = blurOutcome.messageVi
+                                return@launch
+                            }
+                            is PrivacyBlurOutcome.Ready -> blurOutcome
+                        }
+                    if (blurResult.usedDemoFallback) {
+                        statusBanner =
+                            "Không tìm thấy ảnh gốc trên máy để xử lý bảo mật. Hãy chọn thẻ có ảnh chụp thật."
+                        return@launch
+                    }
+                    val blurSummary =
+                        if (shouldBlur && blurResult.totalRegionsBlurred > 0) {
+                            " (đã làm mờ ${blurResult.facesDetected} khuôn mặt, ${blurResult.platesDetected} biển số)"
+                        } else {
+                            ""
+                        }
+                    if (shareVisibility == MomentVisibility.PUBLIC) {
+                        when (val res = core.moments.publishPublicMoment(cardId, blurResult.payload)) {
+                            is PublishPublicMomentOutcome.Published -> {
                                 statusBanner =
-                                    "Đã tạo Lộ trình ${missingLang.isoCode.uppercase()} và lưu thẻ độc lập."
+                                    when (res.moment.moderationStatus) {
+                                        MomentModerationStatus.APPROVED ->
+                                            "Đã đăng thẻ lên Khám phá$blurSummary."
+                                        MomentModerationStatus.PENDING ->
+                                            "Thẻ đang chờ kiểm duyệt tự động$blurSummary."
+                                        MomentModerationStatus.REJECTED,
+                                        MomentModerationStatus.HIDDEN,
+                                        -> "Chưa được duyệt: ${res.moment.rejectionReason ?: ""}"
+                                    }
+                                core.moments.listSentMoments()
+                                activeSheet = MomentsSheet.NONE
+                            }
+                            is PublishPublicMomentOutcome.Failed ->
+                                statusBanner = res.messageVi
+                        }
+                    } else {
+                        when (
+                            val res =
+                                core.moments.sendDirectMoment(
+                                    cardId = cardId,
+                                    photo = blurResult.payload,
+                                    recipientAccountIds = selectedFriendIds.toList(),
+                                    ttl = selectedTtl,
+                                )
+                        ) {
+                            is DirectMomentSendOutcome.Sent -> {
+                                statusBanner = "Đã gửi thẻ tới bạn thân$blurSummary."
+                                core.moments.listSentMoments()
+                                activeSheet = MomentsSheet.NONE
+                            }
+                            is DirectMomentSendOutcome.QueuedOffline -> {
+                                statusBanner = "Đang ngoại tuyến. Thẻ sẽ tự gửi khi có mạng."
+                                core.moments.listSentMoments()
+                                activeSheet = MomentsSheet.NONE
+                            }
+                            is DirectMomentSendOutcome.Failed ->
+                                statusBanner = res.messageVi
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    // SHEET B: Circle Friends Management Sheet (Invite code + Add + Remove)
+    if (activeSheet == MomentsSheet.FRIENDS) {
+        CircleFriendsSheet(
+            circleCount = account.circleCount,
+            circleLimit = account.circleLimit,
+            friends = momentsState.circleFriends,
+            latestInviteCode = momentsState.latestInvite?.inviteCode,
+            inviteCodeInput = inviteCodeInput,
+            onInviteInputChange = { inviteCodeInput = it },
+            onCreateInvite = {
+                scope.launch {
+                    when (val res = core.moments.createFriendInvite()) {
+                        is FriendInviteOutcome.Created -> {
+                            statusBanner = "Mã mời của bạn: ${res.invite.inviteCode}"
+                        }
+                        is FriendInviteOutcome.Failed ->
+                            statusBanner = res.messageVi
+                    }
+                }
+            },
+            onAcceptInvite = {
+                scope.launch {
+                    when (val res = core.moments.acceptFriendInvite(inviteCodeInput)) {
+                        is CircleFriendOutcome.Added -> {
+                            inviteCodeInput = ""
+                            selectedFriendIds = selectedFriendIds + res.friend.accountId
+                            core.moments.refreshInbox()
+                            statusBanner = "Đã kết bạn 2 chiều với ${res.friend.displayName}."
+                        }
+                        is CircleFriendOutcome.Failed ->
+                            statusBanner = res.messageVi
+                    }
+                }
+            },
+            onRemoveFriend = { friend ->
+                scope.launch {
+                    when (val res = core.moments.removeCircleFriend(friend.accountId)) {
+                        is MomentsActionOutcome.Succeeded -> {
+                            selectedFriendIds = selectedFriendIds - friend.accountId
+                            statusBanner = "Đã hủy kết bạn với ${friend.displayName}."
+                        }
+                        is MomentsActionOutcome.Failed ->
+                            statusBanner = res.messageVi
+                    }
+                }
+            },
+            onDismiss = { activeSheet = MomentsSheet.NONE },
+        )
+    }
+
+    // SHEET C: Moments Settings, Sent History & Account Controls
+    if (activeSheet == MomentsSheet.SETTINGS) {
+        MomentsSettingsSheet(
+            displayName = account.displayName ?: "Tài khoản Moments",
+            circleCount = account.circleCount,
+            circleLimit = account.circleLimit,
+            discoverEnabled = account.discoverEnabled,
+            sentMoments = momentsState.sentMoments,
+            onToggleDiscover = { enabled ->
+                scope.launch {
+                    when (val res = core.moments.setDiscoverEnabled(enabled)) {
+                        is DiscoverToggleOutcome.Updated -> {
+                            if (res.enabled) {
+                                core.moments.refreshDiscoverFeed()
+                                statusBanner = "Đã bật Khám phá cộng đồng."
+                            } else {
+                                statusBanner = "Đã tắt Khám phá cộng đồng."
+                            }
+                        }
+                        is DiscoverToggleOutcome.Failed ->
+                            statusBanner = res.messageVi
+                    }
+                }
+            },
+            onSync = { syncMoments() },
+            onWithdrawMoment = { momentId ->
+                scope.launch {
+                    when (val res = core.moments.withdrawMoment(momentId)) {
+                        is MomentsActionOutcome.Succeeded -> {
+                            core.moments.listSentMoments()
+                            statusBanner = "Đã thu hồi thẻ đã gửi."
+                        }
+                        is MomentsActionOutcome.Failed ->
+                            statusBanner = res.messageVi
+                    }
+                }
+            },
+            onSignOut = {
+                activeSheet = MomentsSheet.NONE
+                scope.launch {
+                    core.moments.signOut()
+                    selectedFriendIds = emptySet()
+                    filterFriendId = null
+                    authTab = MomentsAuthTab.SIGN_IN
+                    authNotice = null
+                    statusBanner =
+                        "Đã đăng xuất Moments. Bộ thẻ từ vựng và chuỗi ngày học ngoại tuyến của bạn vẫn giữ nguyên."
+                }
+            },
+            onRequestDeleteAccount = {
+                activeSheet = MomentsSheet.NONE
+                showDeleteAccountConfirm = true
+            },
+            onDismiss = { activeSheet = MomentsSheet.NONE },
+        )
+    }
+
+    // Safety Sheet for individual received Moment (Report / Block)
+    safetyActionMoment?.let { target ->
+        WordwayBottomSheet(
+            title = "Tùy chọn an toàn",
+            subtitle = "Thẻ '${target.term}' từ ${target.senderDisplayName}",
+            badgeIcon = WordwayIconGlyph.FLAG,
+            headerTint = WordwayColors.SurfaceTonal,
+            onDismissRequest = { safetyActionMoment = null },
+        ) {
+            WordwaySecondaryButton(
+                text = "Báo cáo nội dung không phù hợp",
+                icon = WordwayIconGlyph.FLAG,
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val mId = target.momentId
+                    safetyActionMoment = null
+                    scope.launch {
+                        when (
+                            val res =
+                                core.moments.reportMoment(
+                                    momentId = mId,
+                                    reason = MomentReportReason.NON_LEARNING_CONTENT,
+                                )
+                        ) {
+                            is MomentReportOutcome.Reported -> statusBanner = "Đã gửi báo cáo."
+                            is MomentReportOutcome.Failed -> statusBanner = res.messageVi
+                        }
+                    }
+                },
+            )
+            target.senderAccountId?.let { senderId ->
+                WordwayGhostButton(
+                    text = "Chặn ${target.senderDisplayName}",
+                    isDanger = true,
+                    onClick = {
+                        val name = target.senderDisplayName
+                        safetyActionMoment = null
+                        scope.launch {
+                            when (val res = core.moments.blockSender(senderId, name)) {
+                                is BlockSenderActionOutcome.Blocked ->
+                                    statusBanner =
+                                        "Đã chặn $name và ẩn danh ${res.outcome.savedCardsAnonymized} thẻ đã lưu."
+                                is BlockSenderActionOutcome.Failed ->
+                                    statusBanner = res.messageVi
                             }
                         }
                     },
-                ) {
-                    Text("Tạo & Lưu")
+                )
+            }
+        }
+    }
+
+    // Confirmation dialog before deleting Moments account
+    if (showDeleteAccountConfirm) {
+        WordwayDialog(
+            title = "Xóa tài khoản Moments?",
+            onDismissRequest = { showDeleteAccountConfirm = false },
+            confirmText = "Xóa tài khoản",
+            confirmTone = WordwayButtonTone.BURNT_ORANGE,
+            onConfirm = {
+                showDeleteAccountConfirm = false
+                scope.launch {
+                    when (val res = core.moments.deleteAccount()) {
+                        is DeleteMomentsAccountOutcome.Deleted -> {
+                            selectedFriendIds = emptySet()
+                            filterFriendId = null
+                            statusBanner =
+                                "Đã xóa tài khoản Moments. Bộ thẻ học ngoại tuyến của bạn vẫn giữ nguyên."
+                        }
+                        is DeleteMomentsAccountOutcome.Failed ->
+                            statusBanner = res.messageVi
+                    }
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { missingTrackPrompt = null }) { Text("Để sau") }
+            dismissText = "Giữ lại",
+            badgePose = WordwayMascotPose.WAVE_BYE,
+            headerTint = WordwayColors.DangerSoft,
+        ) {
+            WordwayText(
+                text =
+                    "Tài khoản, Vòng bạn bè và các thẻ đã gửi qua Moments sẽ bị xóa. " +
+                        "Toàn bộ thẻ từ vựng ngoại tuyến trong Bộ sưu tập của bạn không bị ảnh hưởng.",
+                style = WordwayDesign.typography.bodyMedium,
+                color = WordwayColors.InkSecondary,
+            )
+        }
+    }
+
+    momentsState.missingTrackRequirement?.let { req ->
+        val missingLangName = WordwayDisplayLabels.targetLanguageNameVi(req.targetLanguage)
+        WordwayDialog(
+            title = "Thêm $missingLangName?",
+            onDismissRequest = { core.moments.dismissMissingTrackRequirement() },
+            confirmText = "Thêm & lưu",
+            confirmTone = WordwayButtonTone.SUCCESS,
+            onConfirm = {
+                core.moments.dismissMissingTrackRequirement()
+                scope.launch {
+                    when (
+                        val res =
+                            core.moments.saveReceivedMomentAsCard(
+                                req.momentId,
+                                createMissingTrack = true,
+                            )
+                    ) {
+                        is SaveReceivedMomentOutcome.Saved ->
+                            statusBanner = "Đã thêm $missingLangName và lưu thẻ."
+                        is SaveReceivedMomentOutcome.DuplicateFound ->
+                            statusBanner = "Thẻ đã có trong Bộ sưu tập."
+                        is SaveReceivedMomentOutcome.TrackRequired -> Unit
+                        is SaveReceivedMomentOutcome.Failed ->
+                            statusBanner = res.messageVi
+                    }
+                }
+            },
+            dismissText = "Để sau",
+            badgePose = WordwayMascotPose.BOOK,
+            headerTint = WordwayColors.HeroMintBg,
+        ) {
+            WordwayText(
+                text =
+                    "Thẻ này thuộc $missingLangName mà bạn chưa bật học. " +
+                        "Wordway sẽ tạo bộ thẻ riêng cho ngôn ngữ này và lưu thẻ ngay.",
+                style = WordwayDesign.typography.bodyMedium,
+                color = WordwayColors.InkSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FriendFilterStrip(
+    friends: List<CircleFriend>,
+    selectedFriendId: String?,
+    onSelectFriend: (String?) -> Unit,
+    onOpenFriendsSheet: () -> Unit,
+    onSync: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WordwayTonalChip(
+                text = "Tất cả",
+                selected = selectedFriendId == null,
+                onClick = { onSelectFriend(null) },
+            )
+            friends.forEach { friend ->
+                WordwayTonalChip(
+                    text = friend.displayName,
+                    selected = selectedFriendId == friend.accountId,
+                    onClick = { onSelectFriend(friend.accountId) },
+                )
+            }
+            WordwayTonalChip(
+                text = "Mời bạn",
+                icon = WordwayIconGlyph.PLUS,
+                selected = false,
+                onClick = onOpenFriendsSheet,
+            )
+        }
+        WordwayIconButton(
+            glyph = WordwayIconGlyph.REFRESH,
+            onClick = onSync,
+            size = 44.dp,
+            cornerRadius = 12.dp,
+            contentDescription = "Làm mới",
+        )
+    }
+}
+
+@Composable
+private fun MomentPhotoFeedCard(
+    moment: CachedMoment,
+    onSpeak: () -> Unit,
+    onSave: () -> Unit,
+    onOpenSafety: () -> Unit,
+) {
+    val cardShape = RoundedCornerShape(26.dp)
+    WordwayCard(
+        cornerRadius = 26.dp,
+        contentPadding = PaddingValues(12.dp),
+        showBottomLip = true,
+    ) {
+        // Large visual square photo hero (Locket × Wordway style)
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(310.dp)
+                    .clip(cardShape)
+                    .background(WordwayColors.SurfaceTonal)
+                    .border(1.5.dp, WordwayColors.BorderCrisp, cardShape),
+        ) {
+            WordwayPhotoVisual(
+                photoUri = moment.photoUrl,
+                label = moment.term,
+                modifier = Modifier.fillMaxSize(),
+                cornerRadius = 26.dp,
+                containerColor = WordwayColors.SurfaceTonal,
+                withBottomScrim = true,
+            )
+
+            // Top overlay: Sender + target language on left, subtle safety flag on right
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp).align(Alignment.TopCenter),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(WordwayColors.CameraGlass)
+                            .border(1.dp, WordwayColors.CameraGlassStroke, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    WordwayText(
+                        text = "${moment.senderDisplayName} · ${moment.targetLanguage.isoCode.uppercase()}",
+                        style = WordwayDesign.typography.labelChip,
+                        color = WordwayColors.InkOnDark,
+                    )
+                }
+
+                Box(
+                    modifier =
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(WordwayColors.CameraGlass)
+                            .border(1.dp, WordwayColors.CameraGlassStroke, CircleShape)
+                            .semantics { contentDescription = "Tùy chọn an toàn và báo cáo" }
+                            .clickable(onClick = onOpenSafety),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WordwayIcon(
+                        glyph = WordwayIconGlyph.FLAG,
+                        tint = WordwayColors.InkOnDark.copy(alpha = 0.86f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            // Bottom overlay: Vocabulary term + sense/phonetic + instant speaker orb
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp).align(Alignment.BottomCenter),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    WordwayText(
+                        text = moment.term,
+                        style = WordwayDesign.typography.headlineLarge,
+                        color = WordwayColors.InkOnDark,
+                    )
+                    WordwayText(
+                        text = formatSenseAndPhonetic(moment.sense, moment.phonetic),
+                        style = WordwayDesign.typography.bodyMedium,
+                        color = WordwayColors.InkOnDark.copy(alpha = 0.92f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier =
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(WordwayColors.BrandTangerine)
+                            .border(2.dp, WordwayColors.SurfaceElevated, CircleShape)
+                            .semantics { contentDescription = "Nghe phát âm từ" }
+                            .clickable(onClick = onSpeak),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WordwayIcon(
+                        glyph = WordwayIconGlyph.SPEAKER,
+                        tint = WordwayColors.InkPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+
+        // Single clean action footer
+        WordwayPrimaryButton(
+            text = if (moment.savedLocally) "Đã lưu vào Bộ thẻ" else "Lưu vào Bộ thẻ",
+            icon = WordwayIconGlyph.CHECK,
+            tone = WordwayButtonTone.SUCCESS,
+            enabled = !moment.savedLocally,
+            compact = true,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = onSave,
+        )
+    }
+}
+
+@Composable
+private fun MomentsEmptyFeedCard(
+    friends: List<CircleFriend>,
+    hasFilter: Boolean,
+    hasEligibleCards: Boolean,
+    onClearFilter: () -> Unit,
+    onInviteFriends: () -> Unit,
+    onOpenSendSheet: () -> Unit,
+    onOpenCamera: () -> Unit,
+) {
+    WordwayCard(
+        cornerRadius = 26.dp,
+        containerColor = WordwayColors.HeroPeachBg,
+        borderColor = WordwayColors.BorderTonal,
+        lipColor = WordwayColors.BlobPeach,
+        contentPadding = PaddingValues(22.dp),
+        showBottomLip = true,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            WordwayMascotView(
+                pose = WordwayMascotPose.FRIENDS,
+                height = 116.dp,
+                animated = true,
+                showShadow = true,
+                showSparkles = false,
+            )
+            when {
+                hasFilter -> {
+                    WordwayText(
+                        text = "Bạn này chưa gửi thẻ nào",
+                        style = WordwayDesign.typography.titleLarge,
+                        textAlign = TextAlign.Center,
+                    )
+                    WordwaySecondaryButton(
+                        text = "Xem tất cả bạn bè",
+                        compact = true,
+                        onClick = onClearFilter,
+                    )
+                }
+                friends.isEmpty() -> {
+                    WordwayText(
+                        text = "Học từ cùng nhóm bạn thân",
+                        style = WordwayDesign.typography.titleLarge,
+                        textAlign = TextAlign.Center,
+                    )
+                    WordwayText(
+                        text =
+                            "Mời tối đa 20 người bạn để chia sẻ ảnh từ vựng ngay trên màn hình chính.",
+                        style = WordwayDesign.typography.bodySmall,
+                        color = WordwayColors.InkSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    WordwayPrimaryButton(
+                        text = "Mời bạn đầu tiên",
+                        icon = WordwayIconGlyph.PLUS,
+                        tone = WordwayButtonTone.BURNT_ORANGE,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onInviteFriends,
+                    )
+                }
+                else -> {
+                    val firstName = friends.first().displayName
+                    WordwayText(
+                        text = "Chưa có Moment mới",
+                        style = WordwayDesign.typography.titleLarge,
+                        textAlign = TextAlign.Center,
+                    )
+                    WordwayText(
+                        text =
+                            "Hãy mở màn bằng cách gửi 1 thẻ từ vựng kèm ảnh chụp cho $firstName nhé!",
+                        style = WordwayDesign.typography.bodySmall,
+                        color = WordwayColors.InkSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (hasEligibleCards) {
+                        WordwayPrimaryButton(
+                            text = "Gửi thẻ cho $firstName",
+                            icon = WordwayIconGlyph.SHARE,
+                            tone = WordwayButtonTone.BURNT_ORANGE,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = onOpenSendSheet,
+                        )
+                    } else {
+                        WordwayPrimaryButton(
+                            text = "Chụp vật đầu tiên",
+                            icon = WordwayIconGlyph.CAMERA,
+                            tone = WordwayButtonTone.BURNT_ORANGE,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = onOpenCamera,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoverOptInEmptyCard(onEnableDiscover: () -> Unit) {
+    WordwayCard(
+        cornerRadius = 26.dp,
+        containerColor = WordwayColors.HeroMintBg,
+        borderColor = WordwayColors.ActionGreenPrimary.copy(alpha = 0.32f),
+        lipColor = WordwayColors.BlobSage,
+        contentPadding = PaddingValues(22.dp),
+        showBottomLip = true,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            WordwayMascotView(
+                pose = WordwayMascotPose.EXPLORE,
+                height = 116.dp,
+                animated = true,
+                showShadow = true,
+                showSparkles = false,
+            )
+            WordwayText(
+                text = "Khám phá từ vựng đời thực",
+                style = WordwayDesign.typography.titleLarge,
+                textAlign = TextAlign.Center,
+            )
+            WordwayText(
+                text =
+                    "Lướt xem thẻ ảnh từ cộng đồng Wordway, nghe phát âm và lưu về bộ thẻ. " +
+                        "Bộ thẻ của bạn luôn riêng tư trên máy.",
+                style = WordwayDesign.typography.bodySmall,
+                color = WordwayColors.InkSecondary,
+                textAlign = TextAlign.Center,
+            )
+            WordwayPrimaryButton(
+                text = "Bật Khám phá",
+                icon = WordwayIconGlyph.HEART,
+                tone = WordwayButtonTone.SUCCESS,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onEnableDiscover,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SendMomentSheet(
+    eligibleCards: List<Card>,
+    friends: List<CircleFriend>,
+    shareVisibility: MomentVisibility,
+    selectedCardId: String?,
+    selectedFriendIds: Set<String>,
+    selectedTtl: DirectMomentTtl,
+    applyPrivacyBlur: Boolean,
+    showAdvancedOptions: Boolean,
+    isProcessingPrivacyBlur: Boolean,
+    onDismiss: () -> Unit,
+    onSelectVisibility: (MomentVisibility) -> Unit,
+    onSelectCard: (String) -> Unit,
+    onToggleFriend: (String) -> Unit,
+    onSelectTtl: (DirectMomentTtl) -> Unit,
+    onToggleBlur: (Boolean) -> Unit,
+    onToggleAdvanced: () -> Unit,
+    onOpenFriendsSheet: () -> Unit,
+    onOpenCamera: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val canSubmit =
+        !isProcessingPrivacyBlur &&
+            selectedCardId != null &&
+            (shareVisibility == MomentVisibility.PUBLIC || selectedFriendIds.isNotEmpty())
+
+    WordwayBottomSheet(
+        title = "Gửi Moment",
+        subtitle = "Chia sẻ thẻ từ vựng kèm ảnh chụp thực tế",
+        badgeIcon = WordwayIconGlyph.SHARE,
+        headerTint = WordwayColors.HeroPeachBg,
+        onDismissRequest = onDismiss,
+        footer = {
+            WordwayPrimaryButton(
+                text =
+                    when {
+                        isProcessingPrivacyBlur -> "Đang xử lý làm mờ ảnh..."
+                        shareVisibility == MomentVisibility.PUBLIC -> "Đăng lên Khám phá"
+                        else -> "Gửi ngay"
+                    },
+                icon = WordwayIconGlyph.SHARE,
+                tone = WordwayButtonTone.SUCCESS,
+                enabled = canSubmit,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onSubmit,
+            )
+        },
+    ) {
+        // 1. Destination pill switcher
+        WordwaySegmentedBar(
+            options = listOf("Bạn thân", "Khám phá"),
+            selectedIndex = if (shareVisibility == MomentVisibility.DIRECT) 0 else 1,
+            onSelectIndex = { idx ->
+                onSelectVisibility(if (idx == 0) MomentVisibility.DIRECT else MomentVisibility.PUBLIC)
             },
         )
+
+        // 2. Visual Card Picker (thumbnail + term)
+        WordwayText(
+            text = "Chọn thẻ từ vựng",
+            style = WordwayDesign.typography.titleSmall,
+        )
+        if (eligibleCards.isEmpty()) {
+            WordwayCard(cornerRadius = 16.dp, contentPadding = PaddingValues(14.dp)) {
+                WordwayText(
+                    text =
+                        if (shareVisibility == MomentVisibility.PUBLIC) {
+                            "Chỉ thẻ chụp từ Camera mới đăng được lên Khám phá."
+                        } else {
+                            "Chưa có thẻ nào. Hãy chụp vật đầu tiên nhé."
+                        },
+                    style = WordwayDesign.typography.bodySmall,
+                    color = WordwayColors.InkSecondary,
+                )
+                WordwaySecondaryButton(
+                    text = "Mở Camera chụp ngay",
+                    icon = WordwayIconGlyph.CAMERA,
+                    compact = true,
+                    onClick = onOpenCamera,
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                eligibleCards.take(10).forEach { card ->
+                    val picked = selectedCardId == card.id
+                    val shape = RoundedCornerShape(16.dp)
+                    Column(
+                        modifier =
+                            Modifier
+                                .width(104.dp)
+                                .clip(shape)
+                                .background(
+                                    if (picked) WordwayColors.HeroPeachBg else WordwayColors.SurfaceElevated,
+                                ).border(
+                                    width = if (picked) 2.dp else 1.5.dp,
+                                    color =
+                                        if (picked) {
+                                            WordwayColors.ActionOrangePrimary
+                                        } else {
+                                            WordwayColors.BorderCrisp
+                                        },
+                                    shape = shape,
+                                ).clickable { onSelectCard(card.id) }
+                                .padding(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        WordwayPhotoVisual(
+                            photoUri = card.coverPhoto?.uri,
+                            label = card.term,
+                            cornerRadius = 10.dp,
+                            modifier = Modifier.fillMaxWidth().height(64.dp),
+                        )
+                        WordwayText(
+                            text = card.term,
+                            style = WordwayDesign.typography.labelChip,
+                            fontWeight = FontWeight.Bold,
+                            color = if (picked) WordwayColors.ActionOrangeInk else WordwayColors.InkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Recipients (Direct only)
+        if (shareVisibility == MomentVisibility.DIRECT) {
+            WordwayText(
+                text = "Gửi tới",
+                style = WordwayDesign.typography.titleSmall,
+            )
+            if (friends.isEmpty()) {
+                WordwaySecondaryButton(
+                    text = "Mời bạn thân vào Vòng bạn bè",
+                    icon = WordwayIconGlyph.PLUS,
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenFriendsSheet,
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    friends.forEach { friend ->
+                        val picked = friend.accountId in selectedFriendIds
+                        WordwayTonalChip(
+                            text = friend.displayName,
+                            icon = if (picked) WordwayIconGlyph.CHECK else null,
+                            selected = picked,
+                            onClick = { onToggleFriend(friend.accountId) },
+                        )
+                    }
+                }
+            }
+
+            // 4. Compact expandable summary for TTL & Privacy Blur
+            val ttlVi = WordwayDisplayLabels.directMomentTtlVi(selectedTtl)
+            val blurVi = if (applyPrivacyBlur) "Làm mờ mặt/biển số" else "Không làm mờ"
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(WordwayColors.CanvasCream)
+                        .border(1.dp, WordwayColors.BorderCrisp, RoundedCornerShape(14.dp))
+                        .clickable(onClick = onToggleAdvanced)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WordwayText(
+                    text = "Tùy chọn: $ttlVi · $blurVi",
+                    style = WordwayDesign.typography.labelChip,
+                    color = WordwayColors.InkSecondary,
+                )
+                WordwayIcon(
+                    glyph = if (showAdvancedOptions) WordwayIconGlyph.CHEVRON_UP else WordwayIconGlyph.CHEVRON_DOWN,
+                    tint = WordwayColors.InkSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+
+            if (showAdvancedOptions) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DirectMomentTtl.entries.forEach { ttl ->
+                            WordwayTonalChip(
+                                text = WordwayDisplayLabels.directMomentTtlVi(ttl),
+                                selected = selectedTtl == ttl,
+                                onClick = { onSelectTtl(ttl) },
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WordwayText(
+                            text = "Làm mờ khuôn mặt & biển số",
+                            style = WordwayDesign.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        WordwayToggle(
+                            checked = applyPrivacyBlur,
+                            onCheckedChange = onToggleBlur,
+                        )
+                    }
+                }
+            }
+        } else {
+            WordwayText(
+                text = "Ảnh đăng lên Khám phá luôn tự động làm mờ khuôn mặt & biển số trước khi duyệt.",
+                style = WordwayDesign.typography.bodySmall,
+                color = WordwayColors.InkSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CircleFriendsSheet(
+    circleCount: Int,
+    circleLimit: Int,
+    friends: List<CircleFriend>,
+    latestInviteCode: String?,
+    inviteCodeInput: String,
+    onInviteInputChange: (String) -> Unit,
+    onCreateInvite: () -> Unit,
+    onAcceptInvite: () -> Unit,
+    onRemoveFriend: (CircleFriend) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    WordwayBottomSheet(
+        title = "Vòng bạn bè ($circleCount/$circleLimit)",
+        subtitle = "Kết nối bằng mã mời để chia sẻ ảnh từ vựng",
+        badgeIcon = WordwayIconGlyph.PLUS,
+        headerTint = WordwayColors.HeroMintBg,
+        onDismissRequest = onDismiss,
+    ) {
+        WordwayPrimaryButton(
+            text = "Tạo mã mời mới",
+            icon = WordwayIconGlyph.PLUS,
+            tone = WordwayButtonTone.TANGERINE,
+            compact = true,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = onCreateInvite,
+        )
+
+        latestInviteCode?.let { code ->
+            WordwayNoticeBanner(text = "Mã mời của bạn: $code")
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            WordwayTextField(
+                value = inviteCodeInput,
+                onValueChange = onInviteInputChange,
+                label = "Nhập mã mời bạn",
+                placeholder = "Nhập mã mời từ bạn bè",
+                modifier = Modifier.weight(1f),
+            )
+            WordwayPrimaryButton(
+                text = "Kết bạn",
+                tone = WordwayButtonTone.SUCCESS,
+                compact = true,
+                enabled = inviteCodeInput.isNotBlank(),
+                modifier = Modifier.width(104.dp),
+                onClick = onAcceptInvite,
+            )
+        }
+
+        if (friends.isEmpty()) {
+            WordwayText(
+                text = "Chia sẻ mã mời của bạn hoặc nhập mã của bạn bè để kết nối vòng tròn.",
+                style = WordwayDesign.typography.bodySmall,
+                color = WordwayColors.InkSecondary,
+            )
+        } else {
+            WordwayDivider()
+            friends.forEach { friend ->
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(WordwayColors.CanvasCream)
+                            .border(1.dp, WordwayColors.BorderCrisp, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WordwayText(friend.displayName, style = WordwayDesign.typography.titleSmall)
+                    WordwayGhostButton(
+                        text = "Hủy bạn",
+                        isDanger = true,
+                        onClick = { onRemoveFriend(friend) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MomentsSettingsSheet(
+    displayName: String,
+    circleCount: Int,
+    circleLimit: Int,
+    discoverEnabled: Boolean,
+    sentMoments: List<SentMomentItem>,
+    onToggleDiscover: (Boolean) -> Unit,
+    onSync: () -> Unit,
+    onWithdrawMoment: (String) -> Unit,
+    onSignOut: () -> Unit,
+    onRequestDeleteAccount: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    WordwayBottomSheet(
+        title = "Cài đặt Moments",
+        subtitle = "$displayName · Vòng bạn bè $circleCount/$circleLimit",
+        badgeIcon = WordwayIconGlyph.SETTINGS,
+        headerTint = WordwayColors.SurfaceTonal,
+        onDismissRequest = onDismiss,
+    ) {
+        // Discover toggle tucked cleanly inside Settings sheet
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(WordwayColors.CanvasCream)
+                    .border(1.dp, WordwayColors.BorderCrisp, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                WordwayText("Khám phá cộng đồng", style = WordwayDesign.typography.titleSmall)
+                WordwayText(
+                    "Tắt mặc định. Bộ thẻ cá nhân luôn ở trên máy.",
+                    style = WordwayDesign.typography.labelNav,
+                    color = WordwayColors.InkSecondary,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            WordwayToggle(checked = discoverEnabled, onCheckedChange = onToggleDiscover)
+        }
+
+        WordwaySecondaryButton(
+            text = "Đồng bộ hộp thư & widget",
+            icon = WordwayIconGlyph.REFRESH,
+            compact = true,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = onSync,
+        )
+
+        if (sentMoments.isNotEmpty()) {
+            WordwayDivider()
+            WordwayText(
+                text = "Thẻ đã gửi (${sentMoments.size})",
+                style = WordwayDesign.typography.titleSmall,
+            )
+            sentMoments.take(6).forEach { sent ->
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(WordwayColors.CanvasCream)
+                            .border(1.dp, WordwayColors.BorderCrisp, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        WordwayText(sent.moment.term, style = WordwayDesign.typography.titleSmall)
+                        WordwayText(
+                            text = "${sent.saveCount} lượt lưu",
+                            style = WordwayDesign.typography.labelNav,
+                            color = WordwayColors.InkSecondary,
+                        )
+                    }
+                    WordwayGhostButton(
+                        text = "Thu hồi",
+                        isDanger = true,
+                        onClick = { onWithdrawMoment(sent.moment.momentId) },
+                    )
+                }
+            }
+        }
+
+        WordwayDivider()
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            WordwaySecondaryButton(
+                text = "Đăng xuất Moments",
+                icon = WordwayIconGlyph.BACK,
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onSignOut,
+            )
+            WordwayText(
+                text =
+                    "Đăng xuất chỉ ngắt phiên Moments trên máy này. Toàn bộ thẻ từ vựng và chuỗi ngày học " +
+                        "ngoại tuyến của bạn vẫn được giữ nguyên.",
+                style = WordwayDesign.typography.labelNav,
+                color = WordwayColors.InkSecondary,
+            )
+        }
+
+        WordwayDivider()
+        WordwayGhostButton(
+            text = "Xóa tài khoản Moments",
+            icon = WordwayIconGlyph.TRASH,
+            isDanger = true,
+            onClick = onRequestDeleteAccount,
+        )
+    }
+}
+
+@Composable
+private fun MomentsUnder16Card(
+    onOpenCamera: () -> Unit,
+    onOpenPlay: () -> Unit,
+) {
+    WordwayCard(
+        cornerRadius = 26.dp,
+        containerColor = WordwayColors.HeroPeachBg,
+        borderColor = WordwayColors.BorderTonal,
+        lipColor = WordwayColors.BlobPeach,
+        contentPadding = PaddingValues(22.dp),
+        showBottomLip = true,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            WordwayMascotView(
+                pose = WordwayMascotPose.WAVE_BYE,
+                height = 116.dp,
+                animated = true,
+                showShadow = true,
+                showSparkles = false,
+            )
+            WordwayPillTag(
+                text = "Bảo vệ người học dưới 16 tuổi",
+                background = WordwayColors.DangerSoft,
+                contentColor = WordwayColors.DangerInk,
+                borderColor = WordwayColors.DangerInk.copy(alpha = 0.25f),
+            )
+            WordwayText(
+                text = "Moments dành cho người học từ 16 tuổi trở lên",
+                style = WordwayDesign.typography.titleLarge,
+                color = WordwayColors.InkPrimary,
+                textAlign = TextAlign.Center,
+            )
+            WordwayText(
+                text =
+                    "Bạn vẫn dùng đầy đủ Camera Hỏi đáp, Bộ sưu tập, Ôn tập và Trò chơi " +
+                        "ngoại tuyến mà không cần tài khoản.",
+                style = WordwayDesign.typography.bodyMedium,
+                color = WordwayColors.InkSecondary,
+                textAlign = TextAlign.Center,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                WordwayPrimaryButton(
+                    text = "Mở camera",
+                    icon = WordwayIconGlyph.CAMERA,
+                    onClick = onOpenCamera,
+                    tone = WordwayButtonTone.BURNT_ORANGE,
+                    compact = true,
+                    modifier = Modifier.weight(1f),
+                )
+                WordwayPrimaryButton(
+                    text = "Trò chơi",
+                    icon = WordwayIconGlyph.GAMEPAD,
+                    onClick = onOpenPlay,
+                    tone = WordwayButtonTone.TANGERINE,
+                    compact = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+private data class MomentsOnboardingState(
+    val draft: MomentsAuthDraft,
+    val showEmailOtpForm: Boolean,
+    val otpStep: EmailOtpStep,
+    val otpEmail: String,
+    val otpCode: String,
+    val otpResendCooldownSeconds: Int,
+    val isAuthBusy: Boolean,
+    val authNotice: MomentsAuthNotice?,
+)
+
+private data class MomentsOnboardingActions(
+    val onSelectAuthTab: (MomentsAuthTab) -> Unit,
+    val onDisplayNameChange: (String) -> Unit,
+    val onDateOfBirthChange: (String) -> Unit,
+    val onAttestedChange: (Boolean) -> Unit,
+    val onDismissAuthNotice: () -> Unit,
+    val onContinueWithGoogle: () -> Unit,
+    val onOpenEmailOtp: () -> Unit,
+    val onHideEmailOtp: () -> Unit,
+    val onOtpEmailChange: (String) -> Unit,
+    val onOtpCodeChange: (String) -> Unit,
+    val onChangeOtpEmail: () -> Unit,
+    val onRequestEmailOtp: () -> Unit,
+    val onSubmitEmailOtp: () -> Unit,
+)
+
+@Composable
+private fun MomentsOnboardingCard(
+    state: MomentsOnboardingState,
+    actions: MomentsOnboardingActions,
+) {
+    val authTab = state.draft.tab
+    val displayName = state.draft.displayName
+    val dateOfBirth = state.draft.dateOfBirth
+    val attested16Plus = state.draft.ageAttested16Plus
+    WordwayCard(
+        cornerRadius = 24.dp,
+        contentPadding = PaddingValues(20.dp),
+        showBottomLip = true,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            WordwayMascotView(
+                pose = WordwayMascotPose.FRIENDS,
+                height = 72.dp,
+                animated = true,
+                showShadow = false,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                WordwayText(
+                    text = "Wordway Moments",
+                    style = WordwayDesign.typography.titleLarge,
+                )
+                WordwayText(
+                    text = "Gửi ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn).",
+                    style = WordwayDesign.typography.bodySmall,
+                    color = WordwayColors.InkSecondary,
+                )
+            }
+        }
+
+        // Two-tab selector using Wordway UI Kit tonal chips (preserves exact Vietnamese copy without clipping)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MomentsAuthTab.entries.forEach { tab ->
+                WordwayTonalChip(
+                    text = tab.labelVi,
+                    selected = authTab == tab,
+                    onClick = { actions.onSelectAuthTab(tab) },
+                )
+            }
+        }
+
+        state.authNotice?.let { notice ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                WordwayNoticeBanner(
+                    text = notice.messageVi,
+                    isError = notice.isError,
+                    actionLabel = "Đóng",
+                    onAction = actions.onDismissAuthNotice,
+                )
+                when (notice.suggestedTab) {
+                    MomentsAuthTab.SIGN_UP ->
+                        WordwaySecondaryButton(
+                            text = "Chuyển sang Tạo tài khoản (16+)",
+                            icon = WordwayIconGlyph.FORWARD,
+                            compact = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { actions.onSelectAuthTab(MomentsAuthTab.SIGN_UP) },
+                        )
+                    MomentsAuthTab.SIGN_IN ->
+                        WordwaySecondaryButton(
+                            text = "Chuyển sang Đăng nhập",
+                            icon = WordwayIconGlyph.FORWARD,
+                            compact = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { actions.onSelectAuthTab(MomentsAuthTab.SIGN_IN) },
+                        )
+                    null -> Unit
+                }
+            }
+        }
+
+        if (authTab == MomentsAuthTab.SIGN_UP) {
+            WordwayTextField(
+                value = displayName,
+                onValueChange = actions.onDisplayNameChange,
+                label = "Tên hiển thị",
+                placeholder = "VD: Minh Anh",
+            )
+            WordwayTextField(
+                value = dateOfBirth,
+                onValueChange = actions.onDateOfBirthChange,
+                label = "Ngày sinh",
+                placeholder = "VD: 2004-08-15",
+            )
+            WordwayCheckboxRow(
+                checked = attested16Plus,
+                label = "Tôi xác nhận mình từ đủ 16 tuổi trở lên.",
+                onCheckedChange = actions.onAttestedChange,
+            )
+            WordwayText(
+                text =
+                    "Độ tuổi 16+ được kiểm tra trực tiếp trên máy trước khi mở Google Sign-In hoặc gửi mã Email OTP.",
+                style = WordwayDesign.typography.labelNav,
+                color = WordwayColors.InkSecondary,
+            )
+        } else {
+            WordwayText(
+                text =
+                    "Đăng nhập tài khoản Moments đã tạo để đồng bộ Vòng bạn bè và hộp thư. " +
+                        "Bộ thẻ học ngoại tuyến trên máy luôn giữ nguyên.",
+                style = WordwayDesign.typography.bodySmall,
+                color = WordwayColors.InkSecondary,
+            )
+        }
+
+        WordwayDivider()
+
+        // Android provider matrix: Google Sign-In + 2-step Email OTP (Sign in with Apple hidden on Android)
+        WordwayPrimaryButton(
+            text = if (state.isAuthBusy) "Đang xác thực..." else "Tiếp tục với Google",
+            tone = WordwayButtonTone.BURNT_ORANGE,
+            enabled = !state.isAuthBusy,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = actions.onContinueWithGoogle,
+        )
+
+        if (!state.showEmailOtpForm) {
+            WordwaySecondaryButton(
+                text = "Tiếp tục bằng Email OTP",
+                enabled = !state.isAuthBusy,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = actions.onOpenEmailOtp,
+            )
+        } else {
+            val otpShape = RoundedCornerShape(16.dp)
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(otpShape)
+                        .background(WordwayColors.CanvasCream)
+                        .border(1.5.dp, WordwayColors.BorderCrisp, otpShape)
+                        .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WordwayText(
+                        text = "Xác thực bằng Email OTP",
+                        style = WordwayDesign.typography.titleSmall,
+                        color = WordwayColors.InkPrimary,
+                    )
+                    if (state.otpStep == EmailOtpStep.ENTER_EMAIL) {
+                        WordwayGhostButton(
+                            text = "Thu gọn",
+                            onClick = actions.onHideEmailOtp,
+                        )
+                    }
+                }
+
+                if (state.otpStep == EmailOtpStep.ENTER_EMAIL) {
+                    WordwayTextField(
+                        value = state.otpEmail,
+                        onValueChange = actions.onOtpEmailChange,
+                        label = "Địa chỉ email",
+                        placeholder = "VD: minh@example.com",
+                    )
+                    WordwayPrimaryButton(
+                        text = if (state.isAuthBusy) "Đang gửi mã..." else "Gửi mã 6 số",
+                        tone = WordwayButtonTone.SUCCESS,
+                        enabled = !state.isAuthBusy && state.otpResendCooldownSeconds == 0,
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = actions.onRequestEmailOtp,
+                    )
+                    if (state.otpResendCooldownSeconds > 0) {
+                        WordwayText(
+                            text = "Có thể gửi lại mã sau ${state.otpResendCooldownSeconds}s",
+                            style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                            color = WordwayColors.InkSecondary,
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WordwayText(
+                            text = state.otpEmail.trim(),
+                            style = WordwayDesign.typography.labelChip,
+                            color = WordwayColors.InkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        WordwayGhostButton(
+                            text = "Đổi email",
+                            onClick = actions.onChangeOtpEmail,
+                        )
+                    }
+                    WordwayTextField(
+                        value = state.otpCode,
+                        onValueChange = actions.onOtpCodeChange,
+                        label = "Mã xác thực 6 số",
+                        placeholder = "Nhập 6 chữ số",
+                    )
+                    if (state.otpResendCooldownSeconds > 0) {
+                        WordwayText(
+                            text = "Gửi lại mã sau ${state.otpResendCooldownSeconds}s",
+                            style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                            color = WordwayColors.InkSecondary,
+                        )
+                    } else {
+                        WordwayGhostButton(
+                            text = "Gửi lại mã 6 số",
+                            onClick = actions.onRequestEmailOtp,
+                        )
+                    }
+                    val submitLabel =
+                        when {
+                            state.isAuthBusy -> "Đang xác nhận..."
+                            authTab == MomentsAuthTab.SIGN_UP -> "Xác nhận & Tạo tài khoản"
+                            else -> "Xác nhận & Đăng nhập"
+                        }
+                    WordwayPrimaryButton(
+                        text = submitLabel,
+                        icon = WordwayIconGlyph.CHECK,
+                        tone = WordwayButtonTone.SUCCESS,
+                        enabled = !state.isAuthBusy && state.otpCode.trim().length == 6,
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = actions.onSubmitEmailOtp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoverCardStack(
+    item: DiscoverMoment,
+    remainingCount: Int,
+    onSpeak: () -> Unit,
+    onSave: () -> Unit,
+    onNext: () -> Unit,
+    onRefresh: () -> Unit,
+    onReport: () -> Unit,
+) {
+    val sourceBadge = if (item.isOfficialSeed) "Từ Wordway" else item.senderDisplayName
+    val deckShape = RoundedCornerShape(28.dp)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            if (remainingCount >= 3) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                            .padding(top = 22.dp)
+                            .height(372.dp)
+                            .clip(deckShape)
+                            .background(WordwayColors.StackPeekBack)
+                            .border(1.5.dp, WordwayColors.BorderCrisp, deckShape),
+                )
+            }
+            if (remainingCount >= 2) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(top = 11.dp)
+                            .height(372.dp)
+                            .clip(deckShape)
+                            .background(WordwayColors.StackPeekMid)
+                            .border(1.5.dp, WordwayColors.BorderCrisp, deckShape),
+                )
+            }
+
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(372.dp)
+                        .clip(deckShape)
+                        .background(WordwayColors.SurfaceElevated)
+                        .border(2.dp, WordwayColors.BorderCrisp, deckShape),
+            ) {
+                WordwayPhotoVisual(
+                    photoUri = item.photoUrl,
+                    label = item.topic,
+                    modifier = Modifier.fillMaxSize(),
+                    cornerRadius = 28.dp,
+                    containerColor = WordwayColors.SurfaceTonal,
+                    withBottomScrim = true,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp).align(Alignment.TopCenter),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(WordwayColors.CameraGlass)
+                                .border(1.dp, WordwayColors.CameraGlassStroke, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        WordwayText(
+                            text = "$sourceBadge · ${item.difficulty.name}",
+                            style = WordwayDesign.typography.labelChip,
+                            color = WordwayColors.InkOnDark,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(WordwayColors.CameraGlass)
+                                    .border(1.dp, WordwayColors.CameraGlassStroke, CircleShape)
+                                    .semantics { contentDescription = "Làm mới Khám phá" }
+                                    .clickable(onClick = onRefresh),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            WordwayIcon(
+                                glyph = WordwayIconGlyph.REFRESH,
+                                tint = WordwayColors.InkOnDark,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(WordwayColors.CameraGlass)
+                                    .border(1.dp, WordwayColors.CameraGlassStroke, CircleShape)
+                                    .semantics { contentDescription = "Báo cáo thẻ" }
+                                    .clickable(onClick = onReport),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            WordwayIcon(
+                                glyph = WordwayIconGlyph.FLAG,
+                                tint = WordwayColors.InkOnDark,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp).align(Alignment.BottomCenter),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        WordwayText(
+                            text = item.term,
+                            style = WordwayDesign.typography.headlineLarge,
+                            color = WordwayColors.InkOnDark,
+                        )
+                        WordwayText(
+                            text = formatSenseAndPhonetic(item.sense, item.phonetic),
+                            style = WordwayDesign.typography.bodyMedium,
+                            color = WordwayColors.InkOnDark.copy(alpha = 0.9f),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(WordwayColors.BrandTangerine)
+                                .border(2.dp, WordwayColors.SurfaceElevated, CircleShape)
+                                .semantics { contentDescription = "Nghe phát âm từ" }
+                                .clickable(onClick = onSpeak),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WordwayIcon(
+                            glyph = WordwayIconGlyph.SPEAKER,
+                            tint = WordwayColors.InkPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WordwayPrimaryButton(
+                text = "Lưu vào Bộ thẻ",
+                icon = WordwayIconGlyph.CHECK,
+                onClick = onSave,
+                tone = WordwayButtonTone.SUCCESS,
+                modifier = Modifier.weight(1f),
+            )
+            WordwaySecondaryButton(
+                text = "Thẻ tiếp",
+                icon = WordwayIconGlyph.FORWARD,
+                onClick = onNext,
+                modifier = Modifier.weight(0.75f),
+            )
+        }
     }
 }

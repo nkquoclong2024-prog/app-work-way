@@ -2,6 +2,7 @@ package com.wordway.shared.core.engine
 
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.Level
+import com.wordway.shared.core.Persona
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import kotlinx.coroutines.flow.Flow
@@ -13,8 +14,8 @@ typealias CardCandidateContract = com.wordway.shared.contracts.CardCandidate
 typealias PronunciationAssessmentContract = com.wordway.shared.contracts.PronunciationAssessment
 
 /**
- * Shared Engine seam consumed by WordwayCore and satisfied by future
- * LocalEngine (on-device LiteRT/MediaPipe) and CloudEngine (stateless /api/cloud/v1).
+ * Shared Engine seam consumed by WordwayCore and satisfied by
+ * [LocalEngine] (on-device LiteRT-LM Gemma 4) and [CloudEngine] (stateless `/api/cloud/v1`).
  */
 interface Engine {
     suspend fun submitAsk(request: EngineAskRequest): EngineAskResult
@@ -26,6 +27,8 @@ interface Engine {
     suspend fun cancelPronunciation(attemptId: String) {
         cancelAsk(attemptId)
     }
+
+    fun resetFollowUpSessions() {}
 }
 
 /**
@@ -91,9 +94,26 @@ data class EngineAskRequest(
     val photoUri: String? = null,
     val scenarioId: String? = null,
     val batterySaver: Boolean = false,
+    val persona: Persona = Persona.BUDDY,
 )
 
 sealed interface EngineAskEvent {
+    data class ObjectDetected(
+        val askId: String,
+        val responseId: String,
+        val term: String,
+        val senseVi: String,
+        val phonetic: String? = null,
+    ) : EngineAskEvent
+
+    data class TextDelta(
+        val askId: String,
+        val responseId: String,
+        val seq: Int,
+        val lang: LanguageCode,
+        val delta: String,
+    ) : EngineAskEvent
+
     data class Segment(
         val askId: String,
         val responseId: String,
@@ -108,6 +128,12 @@ sealed interface EngineAskEvent {
         val askId: String,
         val responseId: String,
         val candidates: List<CardCandidateContract>,
+    ) : EngineAskEvent
+
+    data class RuntimeFallback(
+        val askId: String,
+        val reason: String,
+        val noticeVi: String,
     ) : EngineAskEvent
 
     data class Failed(

@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "skills": {
+    "delete-comment": {
+      "source": "The-Resonance-Team/skills",
+      "commit": "c907c256937bf4d572f95931583c93d1f2ec0ef8",
+      "sourceType": "github",
+      "skillPath": "skills/delete-comment/SKILL.md",
+      "computedHash": "7a37e5821f5e7f63bc06e325d0872969c993b75aa12529335fd0d0f3e6e4847a"
+    },
+    "pr-analysis": {
+      "source": "The-Resonance-Team/skills",
+      "commit": "c907c256937bf4d572f95931583c93d1f2ec0ef8",
+      "sourceType": "github",
+      "skillPath": "skills/pr-analysis/SKILL.md",
+      "computedHash": "50c521a2944db9de6a2c80dfc4e87209b0595c3c75b658aa06cc63d33394617d"
+    }
+  }
+}

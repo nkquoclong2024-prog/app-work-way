@@ -4,6 +4,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -12,7 +13,7 @@ SCRIPT_PATH = ROOT / "scripts/summarize-m0-benchmarks.py"
 TEMPLATE_PATH = ROOT / "docs/benchmarks/template-run.json"
 
 
-def _load_summarizer():
+def _load_summarizer() -> ModuleType:
     spec = importlib.util.spec_from_file_location("summarize_m0_benchmarks", SCRIPT_PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

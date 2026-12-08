@@ -41,9 +41,14 @@ FROM consents
 WHERE learner_id = ? AND consent_type = ?
 ORDER BY seq ASC;
 
-selectLatestConsentByType:
-SELECT *
-FROM consents
-WHERE learner_id = ? AND consent_type = ?
-ORDER BY seq DESC
-LIMIT 1;
+selectLatestConsentsByLearner:
+SELECT c.*
+FROM consents c
+INNER JOIN (
+    SELECT consent_type, MAX(seq) AS max_seq
+    FROM consents
+    WHERE learner_id = ?
+    GROUP BY consent_type
+) latest
+  ON c.consent_type = latest.consent_type AND c.seq = latest.max_seq
+WHERE c.learner_id = ?;

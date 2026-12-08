@@ -121,4 +121,44 @@ class CrossStackContractFixtureTest {
             }
         }
     }
+
+    @Test
+    fun openApiSpecsDeclareCloudAttestationPlatformHeaderAndMomentsEmailOtpChallengeEndpoint() {
+        val openapiDir = locateContractsRoot().resolve("openapi")
+        val cloudYaml = openapiDir.resolve("cloud-v1.yaml").readText()
+        val momentsYaml = openapiDir.resolve("moments-v1.yaml").readText()
+
+        // Cloud v1 OpenAPI declares X-Attestation-Platform (android | ios) on all 5 DeviceClient operations
+        assertTrue(
+            cloudYaml.contains("name: X-Attestation-Platform"),
+            "cloud-v1.yaml must declare X-Attestation-Platform header parameter",
+        )
+        assertTrue(
+            cloudYaml.contains("XAttestationPlatform:"),
+            "cloud-v1.yaml must define components.parameters.XAttestationPlatform",
+        )
+        val platformParamRefs =
+            Regex("""\${'$'}ref:\s*"#/components/parameters/XAttestationPlatform"""")
+                .findAll(cloudYaml)
+                .count()
+        assertEquals(
+            5,
+            platformParamRefs,
+            "All 5 Cloud DeviceClient operations must reference XAttestationPlatform",
+        )
+
+        // Moments v1 OpenAPI must document POST /auth/email-otp for 6-digit Email OTP challenges
+        assertTrue(
+            momentsYaml.contains("\n  /auth/email-otp:\n"),
+            "moments-v1.yaml must document /auth/email-otp path",
+        )
+        assertTrue(
+            momentsYaml.contains("operationId: requestEmailOtp"),
+            "moments-v1.yaml must declare operationId: requestEmailOtp",
+        )
+        assertTrue(
+            momentsYaml.contains("challenge_id:") && momentsYaml.contains("expires_at_utc:"),
+            "moments-v1.yaml /auth/email-otp response must document challenge_id and expires_at_utc",
+        )
+    }
 }

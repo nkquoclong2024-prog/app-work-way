@@ -1,12 +1,121 @@
+# Local development: copy `.env.example` to `.env` before running `docker compose up`.
+# Production: inject secrets from your secret manager (`NODE_ENV=production`, `WORDWAY_ENV=production`).
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-wordway_moments}"
+      POSTGRES_USER: "${POSTGRES_USER:-wordway}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-dev-local-pg-pass}"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-wordway} -d ${POSTGRES_DB:-wordway_moments}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - internal
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - internal
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-minioadmin}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-minioadmin}"
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:9000/minio/health/live || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    networks:
+      - internal
+      - public
+    restart: unless-stopped
+
+  minio-init:
+    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-minioadmin}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-minioadmin}"
+      WORDWAY_S3_BUCKET: "${WORDWAY_S3_BUCKET:-wordway-moments}"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        mc mb --ignore-existing "local/$$WORDWAY_S3_BUCKET"
+        mc anonymous set download "local/$$WORDWAY_S3_BUCKET"
+    networks:
+      - internal
+    restart: "no"
+
   inference-worker:
     build:
       context: .
-      dockerfile: inference/Dockerfile
+      dockerfile: infra/docker/inference.Dockerfile
     environment:
+      WORDWAY_ENV: "${WORDWAY_ENV:-development}"
       WORDWAY_INFERENCE_HOST: "0.0.0.0"
       WORDWAY_INFERENCE_PORT: "8090"
-      WORDWAY_MODEL_VERSION: "gemma4-cloud-v1"
+      WORDWAY_INFERENCE_QUEUE: "${WORDWAY_INFERENCE_QUEUE:-wordway-cloud-infer}"
+      WORDWAY_REQUIRE_GPU: "${WORDWAY_REQUIRE_GPU:-false}"
+      WORDWAY_INFERENCE_BACKEND: "${WORDWAY_INFERENCE_BACKEND:-fixture}"
+      WORDWAY_INFERENCE_TIMEOUT_SECONDS: "${WORDWAY_INFERENCE_TIMEOUT_SECONDS:-25.0}"
+      WORDWAY_MODEL_VERSION: "${WORDWAY_MODEL_VERSION:-gemma4-cloud-v1}"
+      WORDWAY_VLLM_BASE_URL: "${WORDWAY_VLLM_BASE_URL:-}"
+      WORDWAY_VLLM_API_KEY: "${WORDWAY_VLLM_API_KEY:-}"
+      WORDWAY_VLLM_MODEL: "${WORDWAY_VLLM_MODEL:-}"
+      WORDWAY_OPENAI_BASE_URL: "${WORDWAY_OPENAI_BASE_URL:-}"
+      WORDWAY_OPENAI_API_KEY: "${WORDWAY_OPENAI_API_KEY:-}"
+      WORDWAY_OPENAI_MODEL: "${WORDWAY_OPENAI_MODEL:-}"
+      WORDWAY_PAM_MODEL: "${WORDWAY_PAM_MODEL:-}"
+      WORDWAY_GEMINI_BASE_URL: "${WORDWAY_GEMINI_BASE_URL:-}"
+      WORDWAY_GEMINI_API_KEY: "${WORDWAY_GEMINI_API_KEY:-}"
+      WORDWAY_GEMINI_MODEL: "${WORDWAY_GEMINI_MODEL:-}"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz')",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
     networks:
       - internal
     restart: unless-stopped
@@ -14,18 +123,54 @@ services:
   cloud-api:
     build:
       context: .
-      dockerfile: server/Dockerfile
+      dockerfile: infra/docker/server.Dockerfile
     environment:
+      NODE_ENV: "${NODE_ENV:-development}"
+      WORDWAY_ENV: "${WORDWAY_ENV:-development}"
       WORDWAY_MODULE: "cloud"
+      HOST: "0.0.0.0"
       PORT: "8081"
-      WORDWAY_ATTESTATION_SECRET: "${WORDWAY_ATTESTATION_SECRET:-dev-attestation-secret-change-in-prod}"
-      WORDWAY_ADMIN_SSO_TOKEN: "${WORDWAY_ADMIN_SSO_TOKEN:-dev-admin-sso-token-change-in-prod}"
-      WORDWAY_INFERENCE_URL: "http://inference-worker:8090"
+      REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
+      WORDWAY_INFERENCE_URL: "${WORDWAY_INFERENCE_URL:-http://inference-worker:8090}"
+      WORDWAY_ATTESTATION_SECRET: "${WORDWAY_ATTESTATION_SECRET:-}"
+      WORDWAY_ADMIN_SSO_TOKEN: "${WORDWAY_ADMIN_SSO_TOKEN:-}"
+      WORDWAY_PLAY_INTEGRITY_PACKAGE_NAME: "${WORDWAY_PLAY_INTEGRITY_PACKAGE_NAME:-}"
+      WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN: "${WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN:-}"
+      WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON: "${WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON:-}"
+      WORDWAY_PLAY_INTEGRITY_CERT_DIGESTS: "${WORDWAY_PLAY_INTEGRITY_CERT_DIGESTS:-}"
+      WORDWAY_APP_ATTEST_TEAM_ID: "${WORDWAY_APP_ATTEST_TEAM_ID:-}"
+      WORDWAY_APP_ATTEST_BUNDLE_ID: "${WORDWAY_APP_ATTEST_BUNDLE_ID:-}"
+      WORDWAY_OIDC_ISSUER: "${WORDWAY_OIDC_ISSUER:-}"
+      WORDWAY_OIDC_AUDIENCE: "${WORDWAY_OIDC_AUDIENCE:-}"
+      WORDWAY_OIDC_JWKS_URL: "${WORDWAY_OIDC_JWKS_URL:-}"
+      WORDWAY_OIDC_JWKS_JSON: "${WORDWAY_OIDC_JWKS_JSON:-}"
+      WORDWAY_OIDC_ROLE_CLAIM: "${WORDWAY_OIDC_ROLE_CLAIM:-}"
+      WORDWAY_OIDC_ADMIN_ROLES: "${WORDWAY_OIDC_ADMIN_ROLES:-}"
+      WORDWAY_OIDC_MODERATOR_ROLES: "${WORDWAY_OIDC_MODERATOR_ROLES:-}"
+      WORDWAY_RATE_LIMIT_PER_IP: "${WORDWAY_RATE_LIMIT_PER_IP:-}"
+      WORDWAY_RATE_LIMIT_PER_DEVICE: "${WORDWAY_RATE_LIMIT_PER_DEVICE:-}"
+      WORDWAY_RATE_LIMIT_WINDOW_MS: "${WORDWAY_RATE_LIMIT_WINDOW_MS:-}"
+      WORDWAY_TRUST_PROXY: "${WORDWAY_TRUST_PROXY:-false}"
+      WORDWAY_TRUSTED_PROXY_HOPS: "${WORDWAY_TRUSTED_PROXY_HOPS:-1}"
     ports:
       - "8081:8081"
     depends_on:
+      redis:
+        condition: service_healthy
       inference-worker:
         condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8081/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
     networks:
       - internal
       - public
@@ -34,15 +179,80 @@ services:
   moments-api:
     build:
       context: .
-      dockerfile: server/Dockerfile
+      dockerfile: infra/docker/server.Dockerfile
     environment:
+      NODE_ENV: "${NODE_ENV:-development}"
+      WORDWAY_ENV: "${WORDWAY_ENV:-development}"
       WORDWAY_MODULE: "moments"
+      HOST: "0.0.0.0"
       PORT: "8082"
-      WORDWAY_MODERATOR_SSO_TOKEN: "${WORDWAY_MODERATOR_SSO_TOKEN:-dev-mod-sso-token-change-in-prod}"
-      WORDWAY_PUBLIC_BASE_URL: "${WORDWAY_PUBLIC_BASE_URL:-https://cdn.wordway.app}"
-      WORDWAY_INCLUDE_OFFICIAL_SEEDS: "true"
+      REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
+      DATABASE_URL: "${DATABASE_URL:-postgresql://wordway:dev-local-pg-pass@postgres:5432/wordway_moments}"
+      WORDWAY_MODERATOR_SSO_TOKEN: "${WORDWAY_MODERATOR_SSO_TOKEN:-}"
+      WORDWAY_MODERATOR_OIDC_JWKS_URL: "${WORDWAY_MODERATOR_OIDC_JWKS_URL:-}"
+      WORDWAY_MODERATOR_OIDC_JWKS_JSON: "${WORDWAY_MODERATOR_OIDC_JWKS_JSON:-}"
+      WORDWAY_MODERATOR_OIDC_ISSUER: "${WORDWAY_MODERATOR_OIDC_ISSUER:-}"
+      WORDWAY_MODERATOR_OIDC_AUDIENCE: "${WORDWAY_MODERATOR_OIDC_AUDIENCE:-}"
+      WORDWAY_OIDC_ISSUER: "${WORDWAY_OIDC_ISSUER:-}"
+      WORDWAY_OIDC_AUDIENCE: "${WORDWAY_OIDC_AUDIENCE:-}"
+      WORDWAY_OIDC_JWKS_URL: "${WORDWAY_OIDC_JWKS_URL:-}"
+      WORDWAY_OIDC_JWKS_JSON: "${WORDWAY_OIDC_JWKS_JSON:-}"
+      WORDWAY_OIDC_ROLE_CLAIM: "${WORDWAY_OIDC_ROLE_CLAIM:-}"
+      WORDWAY_OIDC_ADMIN_ROLES: "${WORDWAY_OIDC_ADMIN_ROLES:-}"
+      WORDWAY_OIDC_MODERATOR_ROLES: "${WORDWAY_OIDC_MODERATOR_ROLES:-}"
+      WORDWAY_GOOGLE_CLIENT_IDS: "${WORDWAY_GOOGLE_CLIENT_IDS:-}"
+      WORDWAY_APPLE_BUNDLE_ID: "${WORDWAY_APPLE_BUNDLE_ID:-}"
+      WORDWAY_EMAIL_FROM: "${WORDWAY_EMAIL_FROM:-}"
+      WORDWAY_RESEND_API_KEY: "${WORDWAY_RESEND_API_KEY:-}"
+      WORDWAY_SMTP_HOST: "${WORDWAY_SMTP_HOST:-}"
+      WORDWAY_SMTP_PORT: "${WORDWAY_SMTP_PORT:-}"
+      WORDWAY_SMTP_USER: "${WORDWAY_SMTP_USER:-}"
+      WORDWAY_SMTP_PASS: "${WORDWAY_SMTP_PASS:-}"
+      WORDWAY_EMAIL_OTP_PEPPER: "${WORDWAY_EMAIL_OTP_PEPPER:-}"
+      WORDWAY_S3_ENDPOINT: "${WORDWAY_S3_ENDPOINT:-http://minio:9000}"
+      WORDWAY_S3_BUCKET: "${WORDWAY_S3_BUCKET:-wordway-moments}"
+      WORDWAY_S3_REGION: "${WORDWAY_S3_REGION:-auto}"
+      WORDWAY_S3_ACCESS_KEY_ID: "${WORDWAY_S3_ACCESS_KEY_ID:-minioadmin}"
+      WORDWAY_S3_SECRET_ACCESS_KEY: "${WORDWAY_S3_SECRET_ACCESS_KEY:-minioadmin}"
+      WORDWAY_PUBLIC_BASE_URL: "${WORDWAY_PUBLIC_BASE_URL:-http://127.0.0.1:9000/wordway-moments}"
+      WORDWAY_INCLUDE_OFFICIAL_SEEDS: "${WORDWAY_INCLUDE_OFFICIAL_SEEDS:-true}"
+      WORDWAY_MODERATION_API_URL: "${WORDWAY_MODERATION_API_URL:-}"
+      WORDWAY_MODERATION_API_KEY: "${WORDWAY_MODERATION_API_KEY:-}"
+      WORDWAY_MODERATION_MODEL: "${WORDWAY_MODERATION_MODEL:-}"
+      WORDWAY_MODERATION_TIMEOUT_MS: "${WORDWAY_MODERATION_TIMEOUT_MS:-}"
+      WORDWAY_FCM_PROJECT_ID: "${WORDWAY_FCM_PROJECT_ID:-}"
+      WORDWAY_FCM_ACCESS_TOKEN: "${WORDWAY_FCM_ACCESS_TOKEN:-}"
+      WORDWAY_FCM_SERVICE_ACCOUNT_JSON: "${WORDWAY_FCM_SERVICE_ACCOUNT_JSON:-}"
+      WORDWAY_APNS_KEY_ID: "${WORDWAY_APNS_KEY_ID:-}"
+      WORDWAY_APNS_TEAM_ID: "${WORDWAY_APNS_TEAM_ID:-}"
+      WORDWAY_APNS_PRIVATE_KEY_PEM: "${WORDWAY_APNS_PRIVATE_KEY_PEM:-}"
+      WORDWAY_APNS_BUNDLE_ID: "${WORDWAY_APNS_BUNDLE_ID:-}"
+      WORDWAY_APNS_USE_SANDBOX: "${WORDWAY_APNS_USE_SANDBOX:-false}"
+      WORDWAY_TRUST_PROXY: "${WORDWAY_TRUST_PROXY:-false}"
+      WORDWAY_TRUSTED_PROXY_HOPS: "${WORDWAY_TRUSTED_PROXY_HOPS:-1}"
+    volumes:
+      - ./server/migrations:/app/server/migrations:ro
     ports:
       - "8082:8082"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8082/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
     networks:
       - internal
       - public
@@ -51,18 +261,75 @@ services:
   admin-web:
     build:
       context: .
-      dockerfile: server/Dockerfile
+      dockerfile: infra/docker/server.Dockerfile
     environment:
+      NODE_ENV: "${NODE_ENV:-development}"
+      WORDWAY_ENV: "${WORDWAY_ENV:-development}"
       WORDWAY_MODULE: "admin-web"
+      HOST: "0.0.0.0"
       PORT: "8083"
-      WORDWAY_ATTESTATION_SECRET: "${WORDWAY_ATTESTATION_SECRET:-dev-attestation-secret-change-in-prod}"
-      WORDWAY_ADMIN_SSO_TOKEN: "${WORDWAY_ADMIN_SSO_TOKEN:-dev-admin-sso-token-change-in-prod}"
-      WORDWAY_MODERATOR_SSO_TOKEN: "${WORDWAY_MODERATOR_SSO_TOKEN:-dev-mod-sso-token-change-in-prod}"
+      REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
+      DATABASE_URL: "${DATABASE_URL:-postgresql://wordway:dev-local-pg-pass@postgres:5432/wordway_moments}"
+      WORDWAY_INFERENCE_URL: "${WORDWAY_INFERENCE_URL:-http://inference-worker:8090}"
+      WORDWAY_ATTESTATION_SECRET: "${WORDWAY_ATTESTATION_SECRET:-}"
+      WORDWAY_ADMIN_SSO_TOKEN: "${WORDWAY_ADMIN_SSO_TOKEN:-}"
+      WORDWAY_MODERATOR_SSO_TOKEN: "${WORDWAY_MODERATOR_SSO_TOKEN:-}"
+      WORDWAY_PLAY_INTEGRITY_PACKAGE_NAME: "${WORDWAY_PLAY_INTEGRITY_PACKAGE_NAME:-}"
+      WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN: "${WORDWAY_PLAY_INTEGRITY_ACCESS_TOKEN:-}"
+      WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON: "${WORDWAY_PLAY_INTEGRITY_SERVICE_ACCOUNT_JSON:-}"
+      WORDWAY_PLAY_INTEGRITY_CERT_DIGESTS: "${WORDWAY_PLAY_INTEGRITY_CERT_DIGESTS:-}"
+      WORDWAY_APP_ATTEST_TEAM_ID: "${WORDWAY_APP_ATTEST_TEAM_ID:-}"
+      WORDWAY_APP_ATTEST_BUNDLE_ID: "${WORDWAY_APP_ATTEST_BUNDLE_ID:-}"
+      WORDWAY_OIDC_ISSUER: "${WORDWAY_OIDC_ISSUER:-}"
+      WORDWAY_OIDC_AUDIENCE: "${WORDWAY_OIDC_AUDIENCE:-}"
+      WORDWAY_OIDC_JWKS_URL: "${WORDWAY_OIDC_JWKS_URL:-}"
+      WORDWAY_OIDC_JWKS_JSON: "${WORDWAY_OIDC_JWKS_JSON:-}"
+      WORDWAY_MODERATOR_OIDC_ISSUER: "${WORDWAY_MODERATOR_OIDC_ISSUER:-}"
+      WORDWAY_MODERATOR_OIDC_AUDIENCE: "${WORDWAY_MODERATOR_OIDC_AUDIENCE:-}"
+      WORDWAY_MODERATOR_OIDC_JWKS_URL: "${WORDWAY_MODERATOR_OIDC_JWKS_URL:-}"
+      WORDWAY_MODERATOR_OIDC_JWKS_JSON: "${WORDWAY_MODERATOR_OIDC_JWKS_JSON:-}"
+      WORDWAY_OIDC_ROLE_CLAIM: "${WORDWAY_OIDC_ROLE_CLAIM:-}"
+      WORDWAY_OIDC_ADMIN_ROLES: "${WORDWAY_OIDC_ADMIN_ROLES:-}"
+      WORDWAY_OIDC_MODERATOR_ROLES: "${WORDWAY_OIDC_MODERATOR_ROLES:-}"
+      WORDWAY_S3_ENDPOINT: "${WORDWAY_S3_ENDPOINT:-http://minio:9000}"
+      WORDWAY_S3_BUCKET: "${WORDWAY_S3_BUCKET:-wordway-moments}"
+      WORDWAY_S3_REGION: "${WORDWAY_S3_REGION:-auto}"
+      WORDWAY_S3_ACCESS_KEY_ID: "${WORDWAY_S3_ACCESS_KEY_ID:-minioadmin}"
+      WORDWAY_S3_SECRET_ACCESS_KEY: "${WORDWAY_S3_SECRET_ACCESS_KEY:-minioadmin}"
+      WORDWAY_PUBLIC_BASE_URL: "${WORDWAY_PUBLIC_BASE_URL:-http://127.0.0.1:9000/wordway-moments}"
+      WORDWAY_INCLUDE_OFFICIAL_SEEDS: "${WORDWAY_INCLUDE_OFFICIAL_SEEDS:-true}"
+    volumes:
+      - ./server/migrations:/app/server/migrations:ro
     ports:
       - "127.0.0.1:8083:8083"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      inference-worker:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8083/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
     networks:
       - internal
+      - public
     restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:
+  minio-data:
 
 networks:
   internal:

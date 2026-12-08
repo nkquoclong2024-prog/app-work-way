@@ -1,0 +1,1394 @@
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+import WordwayShared
+
+/// 100% custom Tactile Crisp design system matching Android `WordwayTheme.kt`
+/// (zero stock UIKit control styling, zero blurry shadows; crisp borders + hard 3D lips).
+/// Color tokens live in `WordwayColors.swift` so both `WordwayApp` and the Widget extension share them.
+enum WordwayFonts {
+    static let displayMetric: Font = .custom("Nunito-ExtraBold", size: 34, relativeTo: .largeTitle)
+    static let headlineLarge: Font = .custom("Nunito-ExtraBold", size: 26, relativeTo: .title)
+    static let headlineSmall: Font = .custom("Nunito-Bold", size: 22, relativeTo: .title2)
+    static let titleLarge: Font = .custom("Nunito-Bold", size: 19, relativeTo: .title3)
+    static let titleMedium: Font = .custom("BeVietnamPro-SemiBold", size: 16, relativeTo: .headline)
+    static let titleSmall: Font = .custom("BeVietnamPro-SemiBold", size: 14, relativeTo: .subheadline)
+    static let bodyLarge: Font = .custom("BeVietnamPro-Regular", size: 16, relativeTo: .body)
+    static let bodyMedium: Font = .custom("BeVietnamPro-Regular", size: 14, relativeTo: .subheadline)
+    static let bodySmall: Font = .custom("BeVietnamPro-Regular", size: 13, relativeTo: .footnote)
+    static let labelButton: Font = .custom("Nunito-ExtraBold", size: 15, relativeTo: .headline)
+    static let labelChip: Font = .custom("BeVietnamPro-SemiBold", size: 12, relativeTo: .caption)
+    static let labelNav: Font = .custom("BeVietnamPro-SemiBold", size: 11, relativeTo: .caption2)
+}
+
+enum WordwayHaptics {
+    static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .medium) {
+        #if canImport(UIKit)
+        UIImpactFeedbackGenerator(style: style).impactOccurred()
+        #endif
+    }
+
+    static func selection() {
+        #if canImport(UIKit)
+        UISelectionFeedbackGenerator().selectionChanged()
+        #endif
+    }
+}
+
+enum WordwayNavTab: String, CaseIterable, Identifiable {
+    case home
+    case cards
+    case camera
+    case play
+    case moments
+    case settings
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .home: return "Trang chủ"
+        case .cards: return "Thẻ"
+        case .camera: return "Camera"
+        case .play: return "Chơi"
+        case .moments: return "Moments"
+        case .settings: return "Cài đặt"
+        }
+    }
+
+    var glyph: WordwayIconGlyph {
+        switch self {
+        case .home: return .home
+        case .cards: return .library
+        case .camera: return .camera
+        case .play: return .gamepad
+        case .moments: return .heart
+        case .settings: return .settings
+        }
+    }
+}
+
+enum WordwayButtonTone {
+    case tangerine
+    case burntOrange
+    case success
+    case danger
+}
+
+struct WordwayDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(WordwayColors.borderCrisp)
+            .frame(height: 1)
+    }
+}
+
+struct WordwayPrimaryButton: View {
+    let text: String
+    var icon: WordwayIconGlyph? = nil
+    var tone: WordwayButtonTone = .tangerine
+    var compact: Bool = false
+    var enabled: Bool = true
+    let action: () -> Void
+
+    private var palette: (face: Color, lip: Color, ink: Color, border: Color?) {
+        switch tone {
+        case .tangerine:
+            return (
+                WordwayColors.brandTangerine,
+                WordwayColors.brandTangerineLip,
+                WordwayColors.inkPrimary,
+                WordwayColors.brandTangerineBorder
+            )
+        case .burntOrange:
+            return (WordwayColors.actionOrangePrimary, WordwayColors.actionOrangeLip, WordwayColors.inkOnDark, nil)
+        case .success:
+            return (WordwayColors.actionGreenPrimary, WordwayColors.actionGreenLip, WordwayColors.inkOnDark, nil)
+        case .danger:
+            return (WordwayColors.dangerPrimary, WordwayColors.dangerLip, WordwayColors.inkOnDark, nil)
+        }
+    }
+
+    var body: some View {
+        let ink = enabled ? palette.ink : WordwayColors.inkTertiary
+        Button {
+            WordwayHaptics.impact(.medium)
+            action()
+        } label: {
+            HStack(spacing: 8) {
+                if let icon {
+                    WordwayIcon(glyph: icon, tint: ink, size: 18)
+                }
+                Text(text)
+                    .font(WordwayFonts.labelButton)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(
+            WordwayTactileButtonStyle(
+                faceColor: enabled ? palette.face : WordwayColors.surfaceMuted,
+                lipColor: enabled ? palette.lip : WordwayColors.lipNeutral,
+                inkColor: ink,
+                borderColor: enabled ? palette.border : nil,
+                borderWidth: 1.5,
+                height: compact ? 44 : 50,
+                lipDepth: compact ? 3 : 4
+            )
+        )
+        .disabled(!enabled)
+    }
+}
+
+struct WordwaySecondaryButton: View {
+    let text: String
+    var icon: WordwayIconGlyph? = nil
+    var compact: Bool = false
+    var enabled: Bool = true
+    var lipColor: Color = WordwayColors.lipNeutral
+    var borderColor: Color = WordwayColors.borderCrisp
+    var inkColor: Color = WordwayColors.inkPrimary
+    let action: () -> Void
+
+    var body: some View {
+        let resolvedInk = enabled ? inkColor : WordwayColors.inkTertiary
+        Button {
+            WordwayHaptics.impact(.light)
+            action()
+        } label: {
+            HStack(spacing: 7) {
+                if let icon {
+                    WordwayIcon(glyph: icon, tint: resolvedInk, size: 18)
+                }
+                Text(text)
+                    .font(WordwayFonts.labelButton)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(
+            WordwayTactileButtonStyle(
+                faceColor: enabled ? WordwayColors.surfaceElevated : WordwayColors.surfaceMuted,
+                lipColor: enabled ? lipColor : WordwayColors.lipNeutral,
+                inkColor: resolvedInk,
+                borderColor: enabled ? borderColor : WordwayColors.borderCrisp,
+                borderWidth: 1.5,
+                height: compact ? 44 : 46,
+                lipDepth: 3
+            )
+        )
+        .disabled(!enabled)
+    }
+}
+
+struct WordwayTactileButtonStyle: ButtonStyle {
+    let faceColor: Color
+    let lipColor: Color
+    let inkColor: Color
+    var borderColor: Color? = nil
+    var borderWidth: CGFloat = 1.5
+    let height: CGFloat
+    let lipDepth: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressY: CGFloat = configuration.isPressed ? max(1, lipDepth - 1) : 0
+        ZStack(alignment: .top) {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(lipColor)
+                .frame(height: height)
+                .offset(y: lipDepth)
+            configuration.label
+                .foregroundColor(inkColor)
+                .padding(.horizontal, 14)
+                .frame(height: height)
+                .background(faceColor)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(borderColor ?? .clear, lineWidth: borderWidth)
+                )
+                .offset(y: pressY)
+                .animation(.spring(response: 0.22, dampingFraction: 0.56), value: configuration.isPressed)
+        }
+        .scaleEffect(configuration.isPressed ? 0.975 : 1.0)
+        .animation(.spring(response: 0.22, dampingFraction: 0.56), value: configuration.isPressed)
+        .frame(height: height + lipDepth)
+    }
+}
+
+struct WordwayIconButton: View {
+    let glyph: WordwayIconGlyph
+    var size: CGFloat = 44
+    var cornerRadius: CGFloat = 14
+    var faceColor: Color = WordwayColors.surfaceElevated
+    var borderColor: Color = WordwayColors.borderCrisp
+    var lipColor: Color = WordwayColors.lipNeutral
+    var tint: Color = WordwayColors.inkPrimary
+    var accessibilityLabelText: String? = nil
+    let action: () -> Void
+
+    var body: some View {
+        let hitSize = max(44, size)
+        Button {
+            WordwayHaptics.impact(.light)
+            action()
+        } label: {
+            ZStack(alignment: .top) {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(lipColor)
+                    .frame(width: size, height: size)
+                    .offset(y: 3)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(faceColor)
+                    .frame(width: size, height: size)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .stroke(borderColor, lineWidth: 1.5)
+                    )
+                    .overlay(WordwayIcon(glyph: glyph, tint: tint, size: 20))
+            }
+            .frame(width: size, height: size + 3)
+            .frame(minWidth: hitSize, minHeight: hitSize)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabelText ?? glyph.defaultAccessibilityLabelVi)
+    }
+}
+
+struct WordwayTonalChip: View {
+    let text: String
+    var icon: WordwayIconGlyph? = nil
+    var selected: Bool = false
+    var selectedBg: Color = WordwayColors.surfaceWarmActive
+    var selectedInk: Color = WordwayColors.actionOrangeInk
+    var unselectedBg: Color = WordwayColors.surfaceElevated
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        let bg = selected ? selectedBg : unselectedBg
+        let fg = selected ? selectedInk : WordwayColors.inkSecondary
+        let border = selected ? selectedInk.opacity(0.45) : WordwayColors.borderCrisp
+        let lip = selected ? selectedInk.opacity(0.35) : WordwayColors.lipNeutral
+
+        let chip = ZStack(alignment: .top) {
+            Capsule()
+                .fill(lip)
+                .padding(.top, 2)
+            HStack(spacing: 6) {
+                if let icon {
+                    WordwayIcon(glyph: icon, tint: fg, size: 15)
+                }
+                Text(text)
+                    .font(WordwayFonts.labelChip)
+                    .foregroundColor(fg)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(bg)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(border, lineWidth: 1.5))
+            .padding(.bottom, 2)
+        }
+        .fixedSize(horizontal: true, vertical: true)
+
+        if let action {
+            Button {
+                WordwayHaptics.selection()
+                action()
+            } label: {
+                chip
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        } else {
+            chip
+        }
+    }
+}
+
+struct WordwayGhostButton: View {
+    let text: String
+    var icon: WordwayIconGlyph? = nil
+    var isDanger: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        let fg = isDanger ? WordwayColors.dangerInk : WordwayColors.actionOrangePrimary
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let icon {
+                    WordwayIcon(glyph: icon, tint: fg, size: 16)
+                }
+                Text(text)
+                    .font(WordwayFonts.labelButton)
+                    .foregroundColor(fg)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Custom Wordway text input replacing stock `.textFieldStyle(.roundedBorder)`.
+struct WordwayTextField: View {
+    let label: String
+    var placeholder: String = ""
+    @Binding var text: String
+    var leadingIcon: WordwayIconGlyph? = nil
+    var clearable: Bool = false
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !label.isEmpty {
+                Text(label)
+                    .font(WordwayFonts.labelChip)
+                    .foregroundColor(isFocused ? WordwayColors.actionOrangePrimary : WordwayColors.inkSecondary)
+            }
+            HStack(spacing: 10) {
+                if let leadingIcon {
+                    WordwayIcon(
+                        glyph: leadingIcon,
+                        tint: isFocused ? WordwayColors.actionOrangePrimary : WordwayColors.inkTertiary,
+                        size: 18
+                    )
+                }
+                TextField(placeholder, text: $text)
+                    .font(WordwayFonts.bodyLarge)
+                    .foregroundColor(WordwayColors.inkPrimary)
+                    .tint(WordwayColors.actionOrangePrimary)
+                    .focused($isFocused)
+                if clearable && !text.isEmpty {
+                    Button {
+                        text = ""
+                    } label: {
+                        WordwayIcon(glyph: .close, tint: WordwayColors.inkSecondary, size: 13)
+                            .frame(width: 28, height: 28)
+                            .background(WordwayColors.surfaceMuted)
+                            .clipShape(Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Xóa nội dung")
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(isFocused ? WordwayColors.surfaceTonal.opacity(0.45) : WordwayColors.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(
+                        isFocused ? WordwayColors.actionOrangePrimary : WordwayColors.borderInputRest,
+                        lineWidth: isFocused ? 2 : 1.5
+                    )
+            )
+        }
+    }
+}
+
+/// Custom Tactile Crisp pill toggle replacing stock iOS green Toggle.
+struct WordwayToggle: View {
+    @Binding var isOn: Bool
+    var enabled: Bool = true
+    var accessibilityLabelText: String = "Công tắc"
+
+    var body: some View {
+        Button {
+            guard enabled else { return }
+            WordwayHaptics.selection()
+            withAnimation(.easeOut(duration: 0.16)) {
+                isOn.toggle()
+            }
+        } label: {
+            let trackBg: Color = {
+                if !enabled && isOn { return WordwayColors.actionGreenPrimary.opacity(0.55) }
+                if !enabled { return WordwayColors.surfaceMuted }
+                return isOn ? WordwayColors.actionGreenPrimary : WordwayColors.surfaceTrack
+            }()
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(trackBg)
+                    .frame(width: 54, height: 32)
+                    .overlay(
+                        Capsule()
+                            .stroke(isOn ? WordwayColors.actionGreenLip : WordwayColors.borderCrisp, lineWidth: 1.5)
+                    )
+                ZStack {
+                    Circle()
+                        .fill(isOn ? WordwayColors.actionGreenLip : WordwayColors.lipNeutral)
+                        .frame(width: 24, height: 24)
+                        .offset(y: 1.5)
+                    Circle()
+                        .fill(WordwayColors.surfaceElevated)
+                        .frame(width: 24, height: 24)
+                }
+                .padding(.horizontal, 3.5)
+            }
+            .frame(minWidth: 54, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityValue(isOn ? "Đang bật" : "Đang tắt")
+        .accessibilityAddTraits(.isToggle)
+    }
+}
+
+/// Custom tactile rounded checkbox row replacing stock checkbox / switch toggles for consent.
+struct WordwayCheckboxRow: View {
+    let label: String
+    @Binding var checked: Bool
+
+    var body: some View {
+        Button {
+            WordwayHaptics.selection()
+            checked.toggle()
+        } label: {
+            HStack(spacing: 12) {
+                ZStack(alignment: .top) {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(checked ? WordwayColors.actionGreenLip : WordwayColors.lipNeutral)
+                        .frame(width: 26, height: 26)
+                        .offset(y: 2)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(checked ? WordwayColors.actionGreenPrimary : WordwayColors.surfaceElevated)
+                        .frame(width: 26, height: 26)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .stroke(
+                                    checked ? WordwayColors.actionGreenPrimary : WordwayColors.borderInputRest,
+                                    lineWidth: 2
+                                )
+                        )
+                        .overlay {
+                            if checked {
+                                WordwayIcon(glyph: .check, tint: WordwayColors.inkOnDark, size: 16, strokeWidth: 2.6)
+                            }
+                        }
+                }
+                .frame(width: 26, height: 28)
+
+                Text(label)
+                    .font(WordwayFonts.bodyMedium)
+                    .foregroundColor(WordwayColors.inkPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(checked ? "Đã chọn" : "Chưa chọn")
+        .accessibilityAddTraits(checked ? [.isToggle, .isSelected] : [.isToggle])
+    }
+}
+
+/// Chunky Duolingo-style glossy candy progress bar (replaces thin iOS ProgressView).
+struct WordwayProgressBar: View {
+    let progress: Double
+    var fillColor: Color = WordwayColors.brandTangerine
+    var height: CGFloat = 12
+
+    var body: some View {
+        let clamped = min(1.0, max(0.04, progress))
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(WordwayColors.surfaceTrack)
+                    .overlay(Capsule().stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
+                ZStack(alignment: .top) {
+                    Capsule().fill(fillColor)
+                    Capsule()
+                        .fill(Color.white.opacity(0.38))
+                        .frame(height: 3)
+                        .padding(.horizontal, 6)
+                        .padding(.top, 2.5)
+                }
+                .frame(width: geo.size.width * clamped)
+            }
+        }
+        .frame(height: height)
+    }
+}
+
+/// Custom Tactile Crisp segmented bar replacing `.pickerStyle(.segmented)`.
+struct WordwaySegmentedBar: View {
+    let options: [String]
+    let selectedIndex: Int
+    var multiline: Bool = false
+    let onSelectIndex: (Int) -> Void
+
+    var body: some View {
+        let itemHeight: CGFloat = multiline ? 46 : 42
+        let containerHeight: CGFloat = multiline ? 48 : 44
+
+        HStack(spacing: 4) {
+            ForEach(Array(options.enumerated()), id: \.offset) { idx, label in
+                let selected = idx == selectedIndex
+                Button {
+                    WordwayHaptics.selection()
+                    onSelectIndex(idx)
+                } label: {
+                    ZStack(alignment: .top) {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(WordwayColors.lipNeutral)
+                                .frame(minHeight: itemHeight, maxHeight: multiline ? nil : itemHeight)
+                                .offset(y: 2)
+                        }
+                        Text(label)
+                            .font(multiline ? WordwayFonts.labelChip : WordwayFonts.labelButton)
+                            .foregroundColor(selected ? WordwayColors.actionOrangePrimary : WordwayColors.inkSecondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(multiline ? 2 : 1)
+                            .minimumScaleFactor(multiline ? 0.85 : 1.0)
+                            .padding(.horizontal, multiline ? 8 : 0)
+                            .padding(.vertical, multiline ? 8 : 0)
+                            .frame(maxWidth: .infinity, minHeight: itemHeight, maxHeight: multiline ? nil : itemHeight)
+                            .background(selected ? WordwayColors.surfaceElevated : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(selected ? WordwayColors.borderCrisp : .clear, lineWidth: 1.5)
+                            )
+                    }
+                    .frame(minHeight: containerHeight, maxHeight: multiline ? nil : containerHeight)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(WordwayColors.surfaceTrack)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+        )
+    }
+}
+
+/// Circular tactile close button shared across Storybook bottom sheets & floating dialogs.
+struct WordwaySheetCloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            WordwayHaptics.selection()
+            action()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(WordwayColors.lipNeutral)
+                    .frame(width: 36, height: 36)
+                    .offset(y: 2)
+                Circle()
+                    .fill(WordwayColors.surfaceElevated)
+                    .frame(width: 36, height: 36)
+                    .overlay(Circle().stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
+                WordwayIcon(glyph: .close, tint: WordwayColors.inkSecondary, size: 15)
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Đóng")
+    }
+}
+
+/// Pattern A: Storybook Tactile Bottom Sheet for forms & pickers (full-overlay above bottom pill nav,
+/// pastel emblem header with circular close button, vertical drag-to-dismiss).
+struct WordwayBottomSheetOverlay<BodyContent: View, FooterContent: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    var badgeIcon: WordwayIconGlyph? = nil
+    var badgePose: WordwayMascotPose? = nil
+    var headerTint: Color = WordwayColors.heroPeachBg
+    var badgeTint: Color = WordwayColors.actionOrangePrimary
+    let onDismiss: () -> Void
+    @ViewBuilder let bodyContent: () -> BodyContent
+    @ViewBuilder let footerContent: () -> FooterContent
+
+    @State private var dragOffset: CGFloat = 0
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color(hex: 0x1F1610).opacity(0.48)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onDismiss)
+
+            VStack(spacing: 0) {
+                VStack(spacing: 12) {
+                    Capsule()
+                        .fill(WordwayColors.borderTonal)
+                        .frame(width: 42, height: 4.5)
+
+                    HStack(spacing: 12) {
+                        if badgePose != nil || badgeIcon != nil {
+                            ZStack {
+                                Circle()
+                                    .fill(WordwayColors.surfaceElevated)
+                                    .frame(width: 46, height: 46)
+                                    .overlay(Circle().stroke(WordwayColors.borderTonal, lineWidth: 1.5))
+                                if let pose = badgePose {
+                                    WordwayMascotView(pose: pose, height: 34, animated: false, showShadow: false)
+                                } else if let icon = badgeIcon {
+                                    WordwayIcon(glyph: icon, tint: badgeTint, size: 22, filled: true)
+                                }
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .font(WordwayFonts.headlineSmall)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                                .lineLimit(2)
+                            if let subtitle, !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(WordwayFonts.bodySmall)
+                                    .foregroundColor(WordwayColors.inkSecondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        WordwaySheetCloseButton(action: onDismiss)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 14)
+                .background(headerTint)
+                .gesture(
+                    DragGesture()
+                        .onChanged { value in
+                            dragOffset = max(0, value.translation.height)
+                        }
+                        .onEnded { value in
+                            if value.translation.height > 110 || value.predictedEndTranslation.height > 200 {
+                                onDismiss()
+                            } else {
+                                withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                                    dragOffset = 0
+                                }
+                            }
+                        }
+                )
+
+                WordwayDivider()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        bodyContent()
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 18)
+                }
+                .frame(maxHeight: 420)
+
+                footerContent()
+            }
+            .background(WordwayColors.surfaceElevated)
+            .clipShape(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 32,
+                    bottomLeadingRadius: 0,
+                    bottomTrailingRadius: 0,
+                    topTrailingRadius: 32,
+                    style: .continuous
+                )
+            )
+            .overlay(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 32,
+                    bottomLeadingRadius: 0,
+                    bottomTrailingRadius: 0,
+                    topTrailingRadius: 32,
+                    style: .continuous
+                )
+                .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+            )
+            .offset(y: dragOffset)
+        }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
+
+/// Pattern B: Storybook Floating Dialog for short confirmations & decisions (emblem header band,
+/// circular close button, optional highlight pill, balanced horizontal tactile actions).
+struct WordwayDialogOverlay: View {
+    let title: String
+    let message: String
+    let confirmText: String
+    var confirmTone: WordwayButtonTone = .burntOrange
+    var dismissText: String? = "Hủy"
+    var secondaryActionText: String? = nil
+    var onSecondaryAction: (() -> Void)? = nil
+    var badgeIcon: WordwayIconGlyph? = nil
+    var badgePose: WordwayMascotPose? = nil
+    var headerTint: Color = WordwayColors.heroPeachBg
+    var badgeTint: Color = WordwayColors.actionOrangePrimary
+    var highlightNote: String? = nil
+    let onConfirm: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color(hex: 0x1F1610).opacity(0.50)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onDismiss)
+
+            let cardShape = RoundedRectangle(cornerRadius: 30, style: .continuous)
+            VStack(spacing: 0) {
+                ZStack(alignment: .topTrailing) {
+                    VStack(spacing: 10) {
+                        if badgePose != nil || badgeIcon != nil {
+                            ZStack {
+                                Circle()
+                                    .fill(WordwayColors.surfaceElevated)
+                                    .frame(width: 58, height: 58)
+                                    .overlay(Circle().stroke(WordwayColors.borderTonal, lineWidth: 2))
+                                if let pose = badgePose {
+                                    WordwayMascotView(pose: pose, height: 44, animated: false, showShadow: false)
+                                } else if let icon = badgeIcon {
+                                    WordwayIcon(glyph: icon, tint: badgeTint, size: 26, filled: true)
+                                }
+                            }
+                        }
+                        Text(title)
+                            .font(WordwayFonts.headlineSmall)
+                            .foregroundColor(WordwayColors.inkPrimary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 8)
+                    .padding(.horizontal, 20)
+
+                    WordwaySheetCloseButton(action: onDismiss)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 18)
+                .background(headerTint)
+
+                WordwayDivider()
+
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(message)
+                        .font(WordwayFonts.bodyMedium)
+                        .foregroundColor(WordwayColors.inkSecondary)
+
+                    if let note = highlightNote, !note.isEmpty {
+                        HStack(spacing: 8) {
+                            WordwayIcon(glyph: .check, tint: WordwayColors.actionGreenPrimary, size: 16)
+                            Text(note)
+                                .font(WordwayFonts.labelChip)
+                                .foregroundColor(WordwayColors.pamGoodInk)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(WordwayColors.heroMintBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(WordwayColors.actionGreenPrimary.opacity(0.35), lineWidth: 1)
+                        )
+                    }
+
+                    if let secondaryText = secondaryActionText, let onSecondary = onSecondaryAction {
+                        VStack(spacing: 8) {
+                            WordwayPrimaryButton(text: confirmText, tone: confirmTone, compact: true, action: onConfirm)
+                            WordwaySecondaryButton(text: secondaryText, compact: true, action: onSecondary)
+                            if let dismissText, !dismissText.isEmpty {
+                                WordwayGhostButton(text: dismissText, action: onDismiss)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .padding(.top, 2)
+                    } else if let dismissText, !dismissText.isEmpty {
+                        let useHorizontal = confirmText.count <= 18 && dismissText.count <= 18
+                        if useHorizontal {
+                            HStack(spacing: 10) {
+                                WordwaySecondaryButton(text: dismissText, compact: true, action: onDismiss)
+                                WordwayPrimaryButton(text: confirmText, tone: confirmTone, compact: true, action: onConfirm)
+                            }
+                            .padding(.top, 2)
+                        } else {
+                            VStack(spacing: 8) {
+                                WordwayPrimaryButton(text: confirmText, tone: confirmTone, compact: true, action: onConfirm)
+                                WordwaySecondaryButton(text: dismissText, compact: true, action: onDismiss)
+                            }
+                            .padding(.top, 2)
+                        }
+                    } else {
+                        WordwayPrimaryButton(text: confirmText, tone: confirmTone, compact: true, action: onConfirm)
+                            .padding(.top, 2)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 18)
+            }
+            .background(WordwayColors.surfaceElevated)
+            .clipShape(cardShape)
+            .overlay(cardShape.stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
+            .background(cardShape.fill(WordwayColors.lipNeutral).offset(y: 5))
+            .padding(.bottom, 5)
+            .padding(.horizontal, 22)
+        }
+        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+    }
+}
+
+/// Bespoke Wordway dialog for `ModelPacks` prompts (Wi-Fi cellular confirmation & low storage),
+/// replacing stock SwiftUI alerts across Camera onboarding and Settings.
+struct WordwayPackPromptDialog: View {
+    let prompt: PackPrompt
+    let onAllowCellularAndRetry: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        switch onEnum(of: prompt) {
+        case .wifiRequired(let wifi):
+            WordwayDialogOverlay(
+                title: "Cần kết nối Wi-Fi",
+                message: wifi.messageVi,
+                confirmText: "Tải bằng 4G/5G",
+                confirmTone: .burntOrange,
+                dismissText: "Để sau",
+                badgeIcon: .refresh,
+                headerTint: WordwayColors.heroPeachBg,
+                onConfirm: onAllowCellularAndRetry,
+                onDismiss: onDismiss
+            )
+        case .insufficientStorage(let storage):
+            WordwayDialogOverlay(
+                title: "Không đủ bộ nhớ trống",
+                message: storage.messageVi,
+                confirmText: "Đã hiểu",
+                confirmTone: .tangerine,
+                dismissText: nil,
+                badgeIcon: .settings,
+                headerTint: WordwayColors.dangerSoft,
+                badgeTint: WordwayColors.dangerInk,
+                onConfirm: onDismiss,
+                onDismiss: onDismiss
+            )
+        }
+    }
+}
+
+/// Shared Cloud AI disclosure dialog before enabling Cloud `ProcessingMode`
+/// across Ask and Settings, mirroring Android's `WordwayCloudConsentDialog`.
+struct WordwayCloudConsentDialog: View {
+    let onConfirm: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        WordwayDialogOverlay(
+            title: "Bật xử lý AI đám mây?",
+            message: "Ảnh đã nén và câu hỏi được gửi tạm tới máy chủ Wordway để trả lời nhanh hơn, không lưu lại lịch sử ảnh của bạn.",
+            confirmText: "Đồng ý bật",
+            confirmTone: .burntOrange,
+            dismissText: "Giữ ngoại tuyến",
+            headerTint: WordwayColors.heroPeachBg,
+            highlightNote: "Ảnh xóa ngay sau khi xử lý · Có thể đổi lại bất kỳ lúc nào",
+            onConfirm: onConfirm,
+            onDismiss: onDismiss
+        )
+    }
+}
+
+/// Tactile Crisp 60-30-10 card (zero blurry shadow; crisp 1.5pt outline + optional hard 3D lip).
+struct WordwayCard<Content: View>: View {
+    var cornerRadius: CGFloat = 22
+    var padding: CGFloat = 16
+    var background: Color = WordwayColors.surfaceElevated
+    var borderColor: Color = WordwayColors.borderCrisp
+    var showBottomLip: Bool = false
+    var lipColor: Color = WordwayColors.lipNeutral
+    var lipDepth: CGFloat = 4
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let cardBody = VStack(alignment: .leading, spacing: 12) {
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(padding)
+        .background(background)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .stroke(borderColor, lineWidth: 1.5)
+        )
+
+        if showBottomLip {
+            cardBody
+                .background(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(lipColor)
+                        .offset(y: lipDepth)
+                )
+                .padding(.bottom, lipDepth)
+        } else {
+            cardBody
+        }
+    }
+}
+
+struct WordwayWordmark: View {
+    var fontSize: CGFloat = 24
+    var showRays: Bool = false
+    var showOrangeEmblem: Bool = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if showOrangeEmblem {
+                Canvas { ctx, size in
+                    let w = size.width
+                    let h = size.height
+                    var leafL = Path()
+                    leafL.move(to: CGPoint(x: w * 0.44, y: h * 0.34))
+                    leafL.addQuadCurve(to: CGPoint(x: w * 0.16, y: h * 0.40), control: CGPoint(x: w * 0.06, y: h * 0.04))
+                    leafL.addQuadCurve(to: CGPoint(x: w * 0.44, y: h * 0.34), control: CGPoint(x: w * 0.28, y: h * 0.48))
+                    ctx.fill(leafL, with: .color(WordwayColors.brandGreen))
+
+                    var leafR = Path()
+                    leafR.move(to: CGPoint(x: w * 0.52, y: h * 0.32))
+                    leafR.addQuadCurve(to: CGPoint(x: w * 0.82, y: h * 0.32), control: CGPoint(x: w * 0.84, y: h * 0.02))
+                    leafR.addQuadCurve(to: CGPoint(x: w * 0.52, y: h * 0.32), control: CGPoint(x: w * 0.68, y: h * 0.42))
+                    ctx.fill(leafR, with: .color(WordwayColors.actionGreenPrimary))
+
+                    let r = w * 0.34
+                    let rect = CGRect(x: w * 0.52 - r, y: h * 0.64 - r, width: r * 2, height: r * 2)
+                    ctx.fill(Path(ellipseIn: rect), with: .color(WordwayColors.brandTangerine))
+                }
+                .frame(width: 26, height: 26)
+            }
+
+            HStack(spacing: 0) {
+                Text("Word")
+                    .font(.custom("Nunito-ExtraBold", size: fontSize, relativeTo: .title2))
+                    .foregroundColor(WordwayColors.actionOrangePrimary)
+                Text("way")
+                    .font(.custom("Nunito-ExtraBold", size: fontSize, relativeTo: .title2))
+                    .foregroundColor(WordwayColors.actionGreenPrimary)
+            }
+
+            if showRays {
+                Canvas { ctx, size in
+                    var rays = Path()
+                    rays.move(to: CGPoint(x: size.width * 0.12, y: size.height * 0.46))
+                    rays.addLine(to: CGPoint(x: size.width * 0.34, y: size.height * 0.08))
+                    rays.move(to: CGPoint(x: size.width * 0.34, y: size.height * 0.64))
+                    rays.addLine(to: CGPoint(x: size.width * 0.84, y: size.height * 0.30))
+                    rays.move(to: CGPoint(x: size.width * 0.42, y: size.height * 0.84))
+                    rays.addLine(to: CGPoint(x: size.width * 0.94, y: size.height * 0.78))
+                    ctx.stroke(rays, with: .color(WordwayColors.brandTangerine), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                }
+                .frame(width: 22, height: 24)
+                .offset(y: -6)
+            }
+        }
+    }
+}
+
+struct WordwayPillTag: View {
+    let text: String
+    var icon: WordwayIconGlyph? = nil
+    var background: Color = WordwayColors.surfaceTonal
+    var foreground: Color = WordwayColors.actionOrangeInk
+    var borderColor: Color? = WordwayColors.borderTonal
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let icon {
+                WordwayIcon(glyph: icon, tint: foreground, size: 14, filled: true)
+            }
+            Text(text)
+                .font(WordwayFonts.labelChip)
+                .monospacedDigit()
+                .foregroundColor(foreground)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(background)
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(borderColor ?? .clear, lineWidth: 1.5))
+    }
+}
+
+struct WordwayNoticeBanner: View {
+    let text: String
+    var isError: Bool = false
+    var actionLabel: String? = nil
+    var onAction: (() -> Void)? = nil
+
+    var body: some View {
+        let bg = isError ? WordwayColors.dangerSoft : WordwayColors.actionGreenSoft
+        let ink = isError ? WordwayColors.dangerInk : WordwayColors.pamGoodInk
+        HStack(spacing: 10) {
+            Text(text)
+                .font(WordwayFonts.bodySmall)
+                .foregroundColor(WordwayColors.inkPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let actionLabel, let onAction {
+                Button(action: onAction) {
+                    Text(actionLabel)
+                        .font(WordwayFonts.labelChip)
+                        .foregroundColor(ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(WordwayColors.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(ink.opacity(0.35), lineWidth: 1.5)
+                        )
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(bg)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(ink.opacity(0.28), lineWidth: 1.5)
+        )
+    }
+}
+
+struct WordwayMascotBadge: View {
+    var size: CGFloat = 60
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(WordwayColors.surfaceTonal)
+                .frame(width: size * 0.94, height: size * 0.94)
+            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+                .fill(WordwayColors.surfaceElevated)
+                .frame(width: size * 0.6, height: size * 0.62)
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+                        .stroke(WordwayColors.inkPrimary.opacity(0.22), lineWidth: 1.5)
+                )
+            VStack(spacing: size * 0.08) {
+                HStack(spacing: size * 0.14) {
+                    Circle().fill(WordwayColors.inkPrimary).frame(width: size * 0.07, height: size * 0.07)
+                    Circle().fill(WordwayColors.inkPrimary).frame(width: size * 0.07, height: size * 0.07)
+                }
+                RoundedRectangle(cornerRadius: size * 0.08, style: .continuous)
+                    .fill(WordwayColors.actionGreenPrimary)
+                    .frame(width: size * 0.48, height: size * 0.24)
+                    .overlay(Rectangle().fill(WordwayColors.surfaceElevated).frame(width: 1.5, height: size * 0.2))
+            }
+            .offset(y: size * 0.06)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+#if canImport(UIKit)
+/// Bounded memory cache + off-main-thread file decoder for local Card photos & ObjectStickers.
+final class IosAsyncImageCache {
+    static let shared = IosAsyncImageCache()
+
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 64
+        c.totalCostLimit = 48 * 1024 * 1024
+        return c
+    }()
+
+    private init() {}
+
+    static func resolveLocalPath(uriString: String?) -> String? {
+        guard let raw = uriString?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        guard !lower.hasPrefix("demo://"),
+              !lower.hasPrefix("http://"),
+              !lower.hasPrefix("https://") else {
+            return nil
+        }
+        if let url = URL(string: raw), url.isFileURL {
+            return url.path
+        }
+        return raw
+    }
+
+    func cachedImage(uriString: String?) -> UIImage? {
+        guard let path = Self.resolveLocalPath(uriString: uriString) else { return nil }
+        return cache.object(forKey: path as NSString)
+    }
+
+    func loadImage(uriString: String?) async -> UIImage? {
+        guard let path = Self.resolveLocalPath(uriString: uriString) else { return nil }
+        if let cached = cache.object(forKey: path as NSString) {
+            return cached
+        }
+        let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+            guard FileManager.default.fileExists(atPath: path),
+                  let image = UIImage(contentsOfFile: path) else {
+                return nil
+            }
+            return image.preparingForDisplay() ?? image
+        }.value
+        if let decoded {
+            let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
+            cache.setObject(decoded, forKey: path as NSString, cost: max(1, cost))
+        }
+        return decoded
+    }
+}
+#endif
+
+struct WordwayPhotoVisual: View {
+    let photoUri: String?
+    let label: String
+    var height: CGFloat = 120
+    var cornerRadius: CGFloat = 14
+    var background: Color = WordwayColors.surfaceTonal
+    var withBottomScrim: Bool = false
+
+    #if canImport(UIKit)
+    @State private var loadedLocalImage: UIImage? = nil
+    #endif
+
+    private var isStarterVirtualUri: Bool {
+        photoUri?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("demo://") == true
+    }
+
+    private var isStickerUri: Bool {
+        IosMagicTouchStickerProcessor.isStickerPhotoUri(photoUri)
+    }
+
+    /// Strict HTTPS-only remote photo URL parser (cleartext `http://` is rejected).
+    private var remoteImageUrl: URL? {
+        guard let raw = photoUri?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.lowercased().hasPrefix("https://"),
+              let url = URL(string: raw),
+              url.scheme?.lowercased() == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
+    @ViewBuilder
+    private var placeholderVisual: some View {
+        VStack(spacing: 6) {
+            WordwayIcon(
+                glyph: .photo,
+                tint: isStarterVirtualUri
+                    ? WordwayColors.actionOrangePrimary
+                    : WordwayColors.actionGreenPrimary.opacity(0.72),
+                size: 28
+            )
+            if !withBottomScrim && !label.isEmpty {
+                Text(label)
+                    .font(WordwayFonts.labelChip)
+                    .foregroundColor(WordwayColors.inkPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .padding(.horizontal, 10)
+    }
+
+    var body: some View {
+        ZStack {
+            (isStarterVirtualUri || isStickerUri) ? WordwayColors.heroPeachBg : background
+            if let url = remoteImageUrl {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                            .frame(maxWidth: .infinity)
+                            .frame(height: height)
+                            .clipped()
+                    } else {
+                        placeholderVisual
+                    }
+                }
+            } else {
+                #if canImport(UIKit)
+                if let img = loadedLocalImage ?? IosAsyncImageCache.shared.cachedImage(uriString: photoUri) {
+                    if isStickerUri {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(6)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: height)
+                    } else {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(maxWidth: .infinity)
+                            .frame(height: height)
+                            .clipped()
+                    }
+                } else {
+                    placeholderVisual
+                }
+                #else
+                placeholderVisual
+                #endif
+            }
+
+            if withBottomScrim {
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .clear, location: 0.45),
+                        .init(color: WordwayColors.cameraDark.opacity(0.78), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+        )
+        #if canImport(UIKit)
+        .task(id: photoUri) {
+            guard remoteImageUrl == nil else {
+                loadedLocalImage = nil
+                return
+            }
+            if let cached = IosAsyncImageCache.shared.cachedImage(uriString: photoUri) {
+                loadedLocalImage = cached
+                return
+            }
+            loadedLocalImage = await IosAsyncImageCache.shared.loadImage(uriString: photoUri)
+        }
+        #endif
+    }
+}
+
+/// Tactile Crisp floating capsule bottom bar (crisp 1.8pt outline + 4pt hard lip, zero blurry shadow,
+/// concentric 34pt outer / 28pt inner active pill, unified WordwayIcon vectors).
+struct WordwayPillBottomBar: View {
+    @Binding var activeTab: WordwayNavTab
+    let dueReviewCount: Int
+    var enableMoments: Bool = true
+
+    private var visibleTabs: [WordwayNavTab] {
+        [.home, .cards, .camera, .play, enableMoments ? .moments : .settings]
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            RoundedRectangle(cornerRadius: 34, style: .continuous)
+                .fill(WordwayColors.lipNeutral)
+                .frame(height: 68)
+                .offset(y: 4)
+
+            HStack(spacing: 4) {
+                ForEach(visibleTabs) { tab in
+                    if tab == .camera {
+                        Spacer().frame(width: 66)
+                    } else {
+                        let isSelected = activeTab == tab
+                        let ink = isSelected ? WordwayColors.actionOrangeInk : WordwayColors.inkTertiary
+                        Button {
+                            WordwayHaptics.selection()
+                            activeTab = tab
+                        } label: {
+                            VStack(spacing: 3) {
+                                ZStack(alignment: .topTrailing) {
+                                    WordwayIcon(glyph: tab.glyph, tint: ink, size: 22, filled: isSelected)
+                                    if tab == .cards && dueReviewCount > 0 {
+                                        Circle()
+                                            .fill(WordwayColors.actionGreenPrimary)
+                                            .frame(width: 10, height: 10)
+                                            .overlay(Circle().stroke(WordwayColors.surfaceElevated, lineWidth: 1.5))
+                                            .offset(x: 5, y: -3)
+                                    }
+                                }
+                                Text(tab.shortLabel)
+                                    .font(WordwayFonts.labelNav)
+                                    .foregroundColor(ink)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 56)
+                            .background(isSelected ? WordwayColors.surfaceWarmActive : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(tab.shortLabel)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+            }
+            .padding(6)
+            .frame(height: 68)
+            .background(WordwayColors.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                    .stroke(WordwayColors.borderCrisp, lineWidth: 1.8)
+            )
+
+            // Elevated tactile circular Camera CTA with crisp warm-white halo
+            let isCameraActive = activeTab == .camera
+            Button {
+                WordwayHaptics.impact(.medium)
+                activeTab = .camera
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(WordwayColors.surfaceElevated)
+                        .frame(width: 62, height: 62)
+                        .overlay(Circle().stroke(WordwayColors.borderCrisp, lineWidth: 1.8))
+                    Circle()
+                        .fill(isCameraActive ? WordwayColors.actionOrangeLip : WordwayColors.brandTangerineLip)
+                        .frame(width: 52, height: 52)
+                        .offset(y: 2)
+                    Circle()
+                        .fill(isCameraActive ? WordwayColors.actionOrangePrimary : WordwayColors.brandTangerine)
+                        .frame(width: 52, height: 52)
+                        .offset(y: -1)
+                    WordwayIcon(
+                        glyph: .camera,
+                        tint: isCameraActive ? WordwayColors.inkOnDark : WordwayColors.inkPrimary,
+                        size: 25
+                    )
+                    .offset(y: -1)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Camera")
+            .accessibilityAddTraits(isCameraActive ? .isSelected : [])
+            .offset(y: -5)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+    }
+}

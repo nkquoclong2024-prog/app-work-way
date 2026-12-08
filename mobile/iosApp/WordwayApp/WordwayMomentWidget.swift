@@ -4,7 +4,7 @@ import SwiftUI
 import WidgetKit
 #endif
 
-/// Shared snapshot written exclusively from KMP `moments_cache` (Circle friends only — F-74, EC-39).
+/// Shared snapshot written exclusively from KMP `moments_cache`.
 struct WordwayWidgetMomentPayload: Codable, Equatable {
     let momentId: String
     let senderDisplayName: String
@@ -13,10 +13,22 @@ struct WordwayWidgetMomentPayload: Codable, Equatable {
     let phonetic: String
     let targetLanguageIso: String
     let deepLinkUri: String
+
+    var senseAndPhoneticLine: String {
+        let cleanSense = sense.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPhonetic = phonetic.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanPhonetic.isEmpty {
+            return cleanSense
+        }
+        if cleanSense.isEmpty {
+            return cleanPhonetic
+        }
+        return "\(cleanSense) · \(cleanPhonetic)"
+    }
 }
 
 enum WordwayMomentWidgetStore {
-    static let suiteName = "group.com.wordway.app.moments"
+    static let suiteName = "group.com.wordway.app"
     private static let payloadKey = "latest_widget_moment_payload"
 
     static func save(_ payload: WordwayWidgetMomentPayload?) {
@@ -79,25 +91,30 @@ struct WordwayMomentWidgetView: View {
             if let payload = entry.payload {
                 Text("Từ \(payload.senderDisplayName)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WordwayColors.inkSecondary)
                 Text(payload.term)
                     .font(.headline.bold())
+                    .foregroundStyle(WordwayColors.inkPrimary)
                     .lineLimit(2)
-                Text("\(payload.sense) • \(payload.phonetic)")
+                Text(payload.senseAndPhoneticLine)
                     .font(.caption)
+                    .foregroundStyle(WordwayColors.inkSecondary)
                     .lineLimit(2)
             } else {
                 Text("Wordway Moments")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WordwayColors.inkSecondary)
                 Text("Chưa có Moment mới")
                     .font(.headline)
-                Text("Kết bạn trong Circle (tối đa 20 bạn) để nhận thẻ.")
+                    .foregroundStyle(WordwayColors.inkPrimary)
+                Text("Kết nối bạn thân (tối đa 20 bạn) để nhận thẻ.")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WordwayColors.inkSecondary)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(12)
+        .containerBackground(WordwayColors.sunlitCream, for: .widget)
         .widgetURL(URL(string: entry.payload?.deepLinkUri ?? "wordway://moments"))
     }
 }
@@ -110,8 +127,17 @@ struct WordwayMomentWidget: Widget {
             WordwayMomentWidgetView(entry: entry)
         }
         .configurationDisplayName("Wordway Moments")
-        .description("Hiển thị thẻ từ vựng mới nhất từ nhóm bạn thân đối xứng (tối đa 20 bạn).")
+        .description("Hiển thị thẻ từ vựng mới nhất từ nhóm bạn thân (tối đa 20 bạn).")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
+
+#if WORDWAY_WIDGET_EXTENSION
+@main
+struct WordwayMomentWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        WordwayMomentWidget()
+    }
+}
+#endif
 #endif

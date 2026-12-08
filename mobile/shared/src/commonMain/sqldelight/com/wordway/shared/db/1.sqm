@@ -1,0 +1,4 @@
+ALTER TABLE learner_profile ADD COLUMN persona TEXT NOT NULL DEFAULT 'BUDDY';
+ALTER TABLE learner_profile ADD COLUMN active_core_pack_id TEXT NOT NULL DEFAULT 'core-offline-v1';
+ALTER TABLE learner_profile ADD COLUMN last_benchmark_json TEXT;
+ALTER TABLE tracks ADD COLUMN arcade_best_score INTEGER NOT NULL DEFAULT 0;

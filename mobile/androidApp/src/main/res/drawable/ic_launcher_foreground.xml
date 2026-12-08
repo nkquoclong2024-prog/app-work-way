@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Tactile bottom shadow lip inside adaptive safe zone -->
+    <path
+        android:fillColor="#FFD6711C"
+        android:pathData="M54,34 C38,34 28,45 28,60 C28,74 39,84 54,84 C69,84 80,74 80,60 C80,45 70,34 54,34 Z" />
+    <!-- Bé Cam warm tangerine citrus body -->
+    <path
+        android:fillColor="#FFFF9D4D"
+        android:pathData="M54,32 C38.5,32 28.5,42.5 28.5,57 C28.5,70.5 39.5,80.5 54,80.5 C68.5,80.5 79.5,70.5 79.5,57 C79.5,42.5 69.5,32 54,32 Z"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FFC24E00" />
+    <!-- Top glossy sunlight highlight -->
+    <path
+        android:fillColor="#FFFFC38C"
+        android:pathData="M41,40 C44,36.5 50,35.5 54,36.5 C50,38.5 45,41.5 42.5,45.5 C40,44 39.5,41.8 41,40 Z" />
+    <!-- Citrus stem -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,32 C54,27.5 55.5,24.5 58,22.5"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FF7A4E2D"
+        android:strokeLineCap="round" />
+    <!-- Sprouting leaf -->
+    <path
+        android:fillColor="#FF4EA854"
+        android:pathData="M56,28 C61,22 69,21 72,25 C69,30 62,32 56,28 Z"
+        android:strokeWidth="1.6"
+        android:strokeColor="#FF2F7D35" />
+    <!-- Friendly eyes -->
+    <path
+        android:fillColor="#FF211B18"
+        android:pathData="M45,54 a3.2,3.4 0 1,0 0,0.1 Z" />
+    <path
+        android:fillColor="#FF211B18"
+        android:pathData="M63,54 a3.2,3.4 0 1,0 0,0.1 Z" />
+    <!-- Eye catchlights -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M44.2,52.8 a1.1,1.1 0 1,0 0,0.1 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M62.2,52.8 a1.1,1.1 0 1,0 0,0.1 Z" />
+    <!-- Rosy cheeks -->
+    <path
+        android:fillColor="#FFFF7A59"
+        android:fillAlpha="0.55"
+        android:pathData="M38.5,60 a3.8,2.3 0 1,0 0,0.1 Z" />
+    <path
+        android:fillColor="#FFFF7A59"
+        android:fillAlpha="0.55"
+        android:pathData="M69.5,60 a3.8,2.3 0 1,0 0,0.1 Z" />
+    <!-- Cheerful smile -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M48.5,61.5 Q54,66.5 59.5,61.5"
+        android:strokeWidth="2.6"
+        android:strokeColor="#FF211B18"
+        android:strokeLineCap="round" />
+    <!-- Four-point vocabulary discovery sparkle -->
+    <path
+        android:fillColor="#FFFFCE47"
+        android:pathData="M78,31 L79.8,35.2 L84,37 L79.8,38.8 L78,43 L76.2,38.8 L72,37 L76.2,35.2 Z" />
+</vector>
