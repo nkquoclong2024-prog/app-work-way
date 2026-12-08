@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
@@ -320,6 +321,7 @@ fun WordwayText(
     fontWeight: FontWeight? = null,
     textAlign: TextAlign = TextAlign.Start,
     maxLines: Int = Int.MAX_VALUE,
+    softWrap: Boolean = true,
     overflow: TextOverflow = TextOverflow.Clip,
 ) {
     BasicText(
@@ -332,6 +334,7 @@ fun WordwayText(
                 textAlign = textAlign,
             ),
         maxLines = maxLines,
+        softWrap = softWrap,
         overflow = overflow,
     )
 }
@@ -779,6 +782,8 @@ fun WordwayTextField(
     placeholder: String = "",
     singleLine: Boolean = true,
     leadingIcon: WordwayIconGlyph? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    tabularNums: Boolean = false,
     onClear: (() -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -794,6 +799,15 @@ fun WordwayTextField(
         label = "inputBg",
     )
     val shape = RoundedCornerShape(16.dp)
+    val baseInputStyle =
+        if (tabularNums) {
+            WordwayDesign.typography.bodyLarge.copy(
+                color = WordwayColors.InkPrimary,
+                fontFeatureSettings = "tnum",
+            )
+        } else {
+            WordwayDesign.typography.bodyLarge.copy(color = WordwayColors.InkPrimary)
+        }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (label.isNotBlank()) {
@@ -829,7 +843,7 @@ fun WordwayTextField(
                 if (value.isEmpty() && placeholder.isNotEmpty()) {
                     WordwayText(
                         text = placeholder,
-                        style = WordwayDesign.typography.bodyLarge,
+                        style = baseInputStyle,
                         color = WordwayColors.InkTertiary,
                         maxLines = if (singleLine) 1 else 3,
                     )
@@ -838,8 +852,9 @@ fun WordwayTextField(
                     value = value,
                     onValueChange = onValueChange,
                     singleLine = singleLine,
+                    keyboardOptions = keyboardOptions,
                     interactionSource = interactionSource,
-                    textStyle = WordwayDesign.typography.bodyLarge.copy(color = WordwayColors.InkPrimary),
+                    textStyle = baseInputStyle,
                     cursorBrush = SolidColor(WordwayColors.ActionOrangePrimary),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2084,19 +2099,21 @@ private fun decodeRemotePhotoThumbnail(
     }.getOrNull()
 
 /**
- * Tactile Crisp floating capsule bottom bar (zero blurry shadow: 2dp crisp outline + 4dp hard lip,
- * exact concentric 34dp outer / 28dp active capsule, unified WordwayIcon vectors, elevated tactile Camera CTA).
+ * Duolingo-inspired edge-to-edge docked bottom bar (`ADR-0011`):
+ * Full-width flat surface with a crisp 2dp top divider border, 62dp compact content height above
+ * `navigationBarsPadding()`, 5 equal generously wide columns, chunky multi-tone Wordway icons,
+ * and 2dp bordered rounded-square active tiles (translucent dark glass on Camera).
  */
 @Composable
-fun WordwayPillBottomBar(
+fun WordwayBottomNavBar(
     activeTab: WordwayNavTab,
     dueReviewCount: Int,
     onSelectTab: (WordwayNavTab) -> Unit,
     modifier: Modifier = Modifier,
     enableMoments: Boolean = true,
+    isDarkSurface: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
-    val outerShape = RoundedCornerShape(34.dp)
     val visibleTabs =
         remember(enableMoments) {
             listOf(
@@ -2108,155 +2125,240 @@ fun WordwayPillBottomBar(
             )
         }
 
-    Box(
+    val barSurface = if (isDarkSurface) Color(0xE614100D) else WordwayColors.SurfaceElevated
+    val topDivider = if (isDarkSurface) Color.White.copy(alpha = 0.14f) else WordwayColors.BorderCrisp
+    val badgeBorderColor = if (isDarkSurface) Color(0xFF14100D) else WordwayColors.SurfaceElevated
+
+    Column(
         modifier =
             modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        contentAlignment = Alignment.BottomCenter,
+                .background(barSurface),
     ) {
-        // Hard 4dp tactile lip under the floating capsule
         Box(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .height(68.dp)
-                    .offset(y = 4.dp)
-                    .clip(outerShape)
-                    .background(WordwayColors.LipNeutral),
+                    .height(2.dp)
+                    .background(topDivider),
+        )
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(62.dp)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            visibleTabs.forEach { tab ->
+                val selected = tab == activeTab
+                val iconScale by animateFloatAsState(
+                    targetValue = if (selected) 1.08f else 1.0f,
+                    animationSpec = spring(dampingRatio = 0.55f, stiffness = 480f),
+                    label = "navIconPop_${tab.name}",
+                )
+                val tileShape = RoundedCornerShape(14.dp)
+                val activeFill =
+                    when {
+                        !selected -> Color.Transparent
+                        isDarkSurface -> WordwayColors.BrandTangerine.copy(alpha = 0.22f)
+                        else -> WordwayColors.SurfaceWarmActive
+                    }
+                val activeBorder =
+                    when {
+                        !selected -> Color.Transparent
+                        isDarkSurface -> WordwayColors.BrandTangerine
+                        else -> WordwayColors.ActionOrangePrimary
+                    }
+                val labelColor =
+                    when {
+                        isDarkSurface && selected -> WordwayColors.BrandTangerine
+                        isDarkSurface -> Color(0xCCFAF5EE)
+                        selected -> WordwayColors.ActionOrangeInk
+                        else -> WordwayColors.InkTertiary
+                    }
+
+                Box(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(tileShape)
+                            .background(activeFill)
+                            .then(
+                                if (selected) {
+                                    Modifier.border(2.dp, activeBorder, tileShape)
+                                } else {
+                                    Modifier
+                                },
+                            ).semantics { contentDescription = tab.shortLabel }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectTab(tab)
+                                },
+                            ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier.scale(iconScale),
+                            contentAlignment = Alignment.TopEnd,
+                        ) {
+                            when (tab) {
+                                WordwayNavTab.HOME ->
+                                    WordwayTabHomeIcon(
+                                        selected = selected,
+                                        isDarkSurface = isDarkSurface,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                WordwayNavTab.CARDS ->
+                                    WordwayTabReviewIcon(
+                                        selected = selected,
+                                        isDarkSurface = isDarkSurface,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                WordwayNavTab.CAMERA ->
+                                    WordwayTabCameraIcon(
+                                        selected = selected,
+                                        isDarkSurface = isDarkSurface,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                WordwayNavTab.PLAY ->
+                                    WordwayTabPlayIcon(
+                                        selected = selected,
+                                        isDarkSurface = isDarkSurface,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                WordwayNavTab.MOMENTS ->
+                                    WordwayTabMomentsIcon(
+                                        selected = selected,
+                                        isDarkSurface = isDarkSurface,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                WordwayNavTab.SETTINGS ->
+                                    WordwayTabSettingsIcon(
+                                        selected = selected,
+                                        isDarkSurface = isDarkSurface,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                            }
+                            if (tab == WordwayNavTab.CARDS && dueReviewCount > 0) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .offset(x = 3.dp, y = (-2).dp)
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(WordwayColors.ActionGreenPrimary)
+                                            .border(1.5.dp, badgeBorderColor, CircleShape),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        WordwayText(
+                            text = tab.shortLabel,
+                            style = WordwayDesign.typography.labelNav.copy(fontSize = 11.sp),
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                            color = labelColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Clip,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Tactile crisp white 3D Google Sign-In button featuring the authentic 4-color Google "G" emblem.
+ */
+@Composable
+fun WordwayGoogleSignInButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val lipDepth = 3.5.dp
+    val faceHeight = 48.dp
+    val pressOffset by animateDpAsState(
+        targetValue = if (isPressed && enabled) 2.5.dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 520f),
+        label = "googleBtnPress",
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) 0.98f else 1f,
+        animationSpec = spring(dampingRatio = 0.52f, stiffness = 500f),
+        label = "googleBtnScale",
+    )
+    val shape = RoundedCornerShape(16.dp)
+    val faceColor =
+        when {
+            !enabled -> WordwayColors.SurfaceMuted
+            isPressed -> Color(0xFFF6F8FA)
+            else -> Color.White
+        }
+
+    Box(
+        modifier =
+            modifier
+                .scale(pressScale)
+                .height(faceHeight + lipDepth)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    },
+                ),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(faceHeight)
+                    .align(Alignment.BottomCenter)
+                    .clip(shape)
+                    .background(Color(0xFFD0D5DD)),
         )
         Box(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .height(68.dp)
-                    .clip(outerShape)
-                    .background(WordwayColors.SurfaceElevated)
-                    .border(1.8.dp, WordwayColors.BorderCrisp, outerShape),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxSize().padding(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                visibleTabs.forEach { tab ->
-                    if (tab == WordwayNavTab.CAMERA) {
-                        Spacer(Modifier.width(66.dp))
-                    } else {
-                        val selected = tab == activeTab
-                        val activeBg = if (selected) WordwayColors.SurfaceWarmActive else Color.Transparent
-                        val activeInk = if (selected) WordwayColors.ActionOrangeInk else WordwayColors.InkTertiary
-                        val glyph =
-                            when (tab) {
-                                WordwayNavTab.HOME -> WordwayIconGlyph.HOME
-                                WordwayNavTab.CARDS -> WordwayIconGlyph.LIBRARY
-                                WordwayNavTab.CAMERA -> WordwayIconGlyph.CAMERA
-                                WordwayNavTab.PLAY -> WordwayIconGlyph.GAMEPAD
-                                WordwayNavTab.MOMENTS -> WordwayIconGlyph.HEART
-                                WordwayNavTab.SETTINGS -> WordwayIconGlyph.SETTINGS
-                            }
-                        Box(
-                            modifier =
-                                Modifier
-                                    .weight(1f)
-                                    .height(56.dp)
-                                    .clip(RoundedCornerShape(28.dp))
-                                    .background(activeBg)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSelectTab(tab)
-                                        },
-                                    ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Box(contentAlignment = Alignment.TopEnd) {
-                                    WordwayIcon(
-                                        glyph = glyph,
-                                        tint = activeInk,
-                                        filled = selected,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                    if (tab == WordwayNavTab.CARDS && dueReviewCount > 0) {
-                                        Box(
-                                            modifier =
-                                                Modifier
-                                                    .offset(x = 5.dp, y = (-3).dp)
-                                                    .size(10.dp)
-                                                    .clip(CircleShape)
-                                                    .background(WordwayColors.ActionGreenPrimary)
-                                                    .border(1.5.dp, WordwayColors.SurfaceElevated, CircleShape),
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(3.dp))
-                                WordwayText(
-                                    text = tab.shortLabel,
-                                    style = WordwayDesign.typography.labelNav,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                    color = activeInk,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Elevated centered tactile circular Camera CTA with crisp warm-white halo
-        val isCameraActive = activeTab == WordwayNavTab.CAMERA
-        val cameraFace = if (isCameraActive) WordwayColors.ActionOrangePrimary else WordwayColors.BrandTangerine
-        val cameraLip = if (isCameraActive) WordwayColors.ActionOrangeLip else WordwayColors.BrandTangerineLip
-        val cameraGlyph = if (isCameraActive) WordwayColors.InkOnDark else WordwayColors.InkPrimary
-
-        Box(
-            modifier =
-                Modifier
-                    .offset(y = (-5).dp)
-                    .size(62.dp)
-                    .clip(CircleShape)
-                    .background(WordwayColors.SurfaceElevated)
-                    .border(1.8.dp, WordwayColors.BorderCrisp, CircleShape)
-                    .padding(4.dp)
-                    .semantics { contentDescription = WordwayNavTab.CAMERA.shortLabel }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectTab(WordwayNavTab.CAMERA)
-                        },
-                    ),
+                    .height(faceHeight)
+                    .offset(y = pressOffset)
+                    .clip(shape)
+                    .background(faceColor)
+                    .border(1.5.dp, Color(0xFFDADCE0), shape)
+                    .padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .padding(top = 3.dp)
-                        .clip(CircleShape)
-                        .background(cameraLip),
-            )
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .padding(bottom = 3.dp)
-                        .clip(CircleShape)
-                        .background(cameraFace),
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                WordwayIcon(
-                    glyph = WordwayIconGlyph.CAMERA,
-                    tint = cameraGlyph,
-                    modifier = Modifier.size(26.dp),
+                WordwayGoogleLogoIcon(modifier = Modifier.size(20.dp))
+                WordwayText(
+                    text = text,
+                    style = WordwayDesign.typography.labelButton,
+                    color = if (enabled) Color(0xFF1F1F1F) else WordwayColors.InkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

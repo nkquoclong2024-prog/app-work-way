@@ -194,7 +194,7 @@ fun PacksAndSettingsScreen(
                     start = 16.dp,
                     top = 16.dp,
                     end = 16.dp,
-                    bottom = if (showBackButton) 24.dp else 110.dp,
+                    bottom = 24.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -837,10 +837,12 @@ private fun OfflineModelPackRowCard(
     val sizeLabel = WordwayDisplayLabels.formatBytesVi(desc.sizeBytes)
     val extractedSizeLabel = desc.extractedSizeBytes?.let(WordwayDisplayLabels::formatBytesVi)
     val speechSizeSummary =
-        if (extractedSizeLabel != null) {
-            "Tải $sizeLabel · Giải nén ~$extractedSizeLabel"
-        } else {
-            sizeLabel
+        when {
+            desc.archiveFormat == ModelPackArchiveFormat.MULTI_FILE_MANIFEST && desc.remoteFiles.isNotEmpty() ->
+                "$sizeLabel · ${desc.remoteFiles.size} tệp"
+            desc.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE && extractedSizeLabel != null ->
+                "Tải $sizeLabel · Giải nén ~$extractedSizeLabel"
+            else -> sizeLabel
         }
     val stage = item.stage
     val isSpeechPack = ModelPackCatalog.isSpeechPack(desc)
@@ -971,10 +973,13 @@ private fun OfflineModelPackRowCard(
             is PackStage.Verifying -> {
                 val totalLabel = WordwayDisplayLabels.formatBytesVi(stage.totalBytes)
                 val verifyText =
-                    if (desc.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
-                        "Đang xác minh & giải nén ($totalLabel)..."
-                    } else {
-                        "Đang xác minh tệp tải về ($totalLabel)..."
+                    when (desc.archiveFormat) {
+                        ModelPackArchiveFormat.ZIP_ARCHIVE ->
+                            "Đang xác minh & giải nén ($totalLabel)..."
+                        ModelPackArchiveFormat.MULTI_FILE_MANIFEST ->
+                            "Đang xác minh & hoàn tất gói ($totalLabel)..."
+                        ModelPackArchiveFormat.SINGLE_FILE ->
+                            "Đang xác minh tệp tải về ($totalLabel)..."
                     }
                 WordwayProgressBar(
                     progress = 1f,
@@ -1124,8 +1129,14 @@ private fun OfflineModelPackRowCard(
                     )
                 }
                 PackStage.NotDownloaded -> {
+                    val downloadCtaLabel =
+                        when {
+                            isSpeechPack && !desc.requiresCustomMirror -> "Tải về"
+                            allowCellularDownload -> "Tải xuống"
+                            else -> "Tải qua Wi-Fi"
+                        }
                     WordwayPrimaryButton(
-                        text = if (allowCellularDownload) "Tải xuống" else "Tải qua Wi-Fi",
+                        text = downloadCtaLabel,
                         tone = WordwayButtonTone.TANGERINE,
                         compact = true,
                         modifier = Modifier.weight(1f),

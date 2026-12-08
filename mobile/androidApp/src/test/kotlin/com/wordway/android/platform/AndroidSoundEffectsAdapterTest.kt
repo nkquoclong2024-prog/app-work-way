@@ -231,36 +231,63 @@ class AndroidSoundEffectsAdapterTest {
     }
 
     @Test
-    fun managesLoopingBgmStartDuckResumeStopAndRelease() {
+    fun managesLoopingBgmStartSoftDuckResumeStopAndRelease() {
         val backend = FakeAudioBackend()
         val adapter = AndroidSoundEffectsAdapter(backend)
+
+        assertEquals(0.25f, AndroidSoundEffectsAdapter.DEFAULT_BGM_VOLUME)
+        assertEquals(0.05f, AndroidSoundEffectsAdapter.DUCKED_BGM_VOLUME)
 
         adapter.setBackgroundMusicPlaying(true)
         assertEquals(R.raw.ww_upbeat_bgm_loop, backend.bgmStartedRawId)
         assertTrue(backend.bgmPlaying)
         assertEquals(AndroidSoundEffectsAdapter.DEFAULT_BGM_VOLUME, backend.currentBgmVolume)
 
-        // Ducking mutes and pauses BGM cleanly
+        // Soft 20% TTS ducking lowers volume to 0.05f while keeping BGM playing seamlessly (no pause!)
         adapter.duckBackgroundMusic(true)
-        assertEquals(0f, backend.currentBgmVolume)
-        assertFalse(backend.bgmPlaying)
-        assertTrue(backend.bgmPaused)
+        assertEquals(0.05f, backend.currentBgmVolume)
+        assertTrue(backend.bgmPlaying)
+        assertFalse(backend.bgmPaused)
 
-        // Unducking restores volume and resumes BGM because BGM is still requested
+        // Unducking restores normal volume seamlessly
         adapter.duckBackgroundMusic(false)
         assertEquals(AndroidSoundEffectsAdapter.DEFAULT_BGM_VOLUME, backend.currentBgmVolume)
         assertTrue(backend.bgmPlaying)
         assertFalse(backend.bgmPaused)
 
-        // Stopping BGM pauses/stops without releasing SoundPool
+        // Pausing BGM (e.g. Mic ASR or backgrounding) pauses without releasing SoundPool, then resumes cleanly
         adapter.setBackgroundMusicPlaying(false)
         assertFalse(backend.bgmPlaying)
+        assertTrue(backend.bgmPaused)
         assertEquals(0, backend.releaseCount)
+
+        adapter.setBackgroundMusicPlaying(true)
+        assertTrue(backend.bgmPlaying)
+        assertFalse(backend.bgmPaused)
+        assertEquals(AndroidSoundEffectsAdapter.DEFAULT_BGM_VOLUME, backend.currentBgmVolume)
 
         // stopAll stops BGM and releases backend resources
         adapter.stopAll()
         assertEquals(1, backend.releaseCount)
         assertFalse(backend.bgmPlaying)
+    }
+
+    @Test
+    fun parsesBundledUpbeatBgmLoopWavPcmAndRejectsMalformedHeaders() {
+        val bgmFile = File("src/main/res/raw/ww_upbeat_bgm_loop.wav")
+        assertTrue(bgmFile.isFile, "Expected bundled BGM WAV at ${bgmFile.absolutePath}")
+        val parsed = parseWavPcm(bgmFile.readBytes())
+        assertTrue(parsed != null, "Bundled ww_upbeat_bgm_loop.wav must parse cleanly")
+        assertEquals(11_025, parsed.sampleRateHz)
+        assertEquals(1, parsed.channelCount)
+        assertEquals(16, parsed.bitsPerSample)
+        assertEquals(151_200, parsed.totalFrames)
+        assertEquals(302_400, parsed.pcmBytes.size)
+
+        // Reject malformed/truncated/non-RIFF buffers cleanly without throwing
+        assertEquals(null, parseWavPcm(ByteArray(0)))
+        assertEquals(null, parseWavPcm("NOT_A_WAV_FILE_HEADER_12345678901234567890123456".toByteArray()))
+        assertEquals(null, parseWavPcm(bgmFile.readBytes().copyOf(40)))
     }
 
     @Test

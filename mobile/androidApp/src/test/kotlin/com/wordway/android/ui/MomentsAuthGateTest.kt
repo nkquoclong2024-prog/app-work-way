@@ -260,4 +260,22 @@ class MomentsAuthGateTest {
             assertTrue(core.moments.state.value.account.isSignedIn)
             assertNotNull(tokenStorage.read()?.accessToken)
         }
+
+    @Test
+    fun `formatDateOfBirthIso pads valid calendar dates and rejects invalid calendar dates`() {
+        assertEquals("2002-09-05", formatDateOfBirthIso("5", "9", "2002"))
+        assertEquals("2000-02-29", formatDateOfBirthIso("29", "2", "2000"))
+        assertEquals("1999-12-31", formatDateOfBirthIso("31", "12", "1999"))
+
+        assertNull(formatDateOfBirthIso("31", "2", "2000"))
+        assertNull(formatDateOfBirthIso("29", "2", "2001"))
+        assertNull(formatDateOfBirthIso("0", "5", "2000"))
+        assertNull(formatDateOfBirthIso("5", "13", "2000"))
+        assertNull(formatDateOfBirthIso("5", "9", "02"))
+        assertNull(formatDateOfBirthIso("", "9", "2002"))
+        assertNull(formatDateOfBirthIso("ab", "9", "2002"))
+
+        assertEquals("Đăng ký (16+)", MomentsAuthTab.SIGN_UP.shortTabLabelVi)
+        assertEquals("Đăng nhập", MomentsAuthTab.SIGN_IN.shortTabLabelVi)
+    }
 }

@@ -6,17 +6,52 @@ import com.wordway.shared.core.MomentsAccountOutcome
 import com.wordway.shared.core.MomentsSignUpEligibilityOutcome
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.moments.MomentAuthProvider
+import java.util.Locale
 
 enum class MomentsAuthTab(
     val labelVi: String,
+    val shortTabLabelVi: String,
 ) {
-    SIGN_UP("Tạo tài khoản Moments (16+)"),
-    SIGN_IN("Đăng nhập"),
+    SIGN_UP(
+        labelVi = "Tạo tài khoản Moments (16+)",
+        shortTabLabelVi = "Đăng ký (16+)",
+    ),
+    SIGN_IN(
+        labelVi = "Đăng nhập",
+        shortTabLabelVi = "Đăng nhập",
+    ),
 }
 
-enum class EmailOtpStep {
-    ENTER_EMAIL,
-    VERIFY_CODE,
+/**
+ * Formats separate Vietnamese numeric day / month / year fields into canonical ISO `YYYY-MM-DD`,
+ * validating real calendar dates including leap years (`ADR-0011`). Returns `null` when invalid.
+ */
+fun formatDateOfBirthIso(
+    day: String,
+    month: String,
+    year: String,
+): String? {
+    val dText = day.trim()
+    val mText = month.trim()
+    val yText = year.trim()
+    if (dText.isEmpty() || mText.isEmpty() || yText.length != 4) return null
+    if (!dText.all { it.isDigit() } || !mText.all { it.isDigit() } || !yText.all { it.isDigit() }) {
+        return null
+    }
+    val d = dText.toIntOrNull() ?: return null
+    val m = mText.toIntOrNull() ?: return null
+    val y = yText.toIntOrNull() ?: return null
+    if (y !in 1900..2100 || m !in 1..12) return null
+    val isLeapYear = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+    val maxDay =
+        when (m) {
+            1, 3, 5, 7, 8, 10, 12 -> 31
+            4, 6, 9, 11 -> 30
+            2 -> if (isLeapYear) 29 else 28
+            else -> return null
+        }
+    if (d !in 1..maxDay) return null
+    return String.format(Locale.US, "%04d-%02d-%02d", y, m, d)
 }
 
 data class MomentsAuthDraft(

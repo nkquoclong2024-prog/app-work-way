@@ -75,6 +75,8 @@ fun ReviewScreen(
     onOpenCreateCard: () -> Unit = {},
     onOpenPlay: () -> Unit = {},
     onCelebrationChanged: (Boolean) -> Unit = {},
+    onActiveReviewSessionChanged: (Boolean) -> Unit = {},
+    onExitReviewSession: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val view = LocalView.current
@@ -104,6 +106,7 @@ fun ReviewScreen(
             core.setMicrophoneDucking(false)
             audioRecorder.cancelAndRelease()
             onCelebrationChanged(false)
+            onActiveReviewSessionChanged(false)
         }
     }
 
@@ -229,9 +232,13 @@ fun ReviewScreen(
     val currentCard = queue.firstOrNull()
     val totalInSession = (reviewedInSession + queue.size).coerceAtLeast(1)
     val isCelebrating = currentCard == null && completedSummary != null
+    val isActiveReviewLesson = currentCard != null && completedSummary == null
 
     LaunchedEffect(isCelebrating) {
         onCelebrationChanged(isCelebrating)
+    }
+    LaunchedEffect(isActiveReviewLesson) {
+        onActiveReviewSessionChanged(isActiveReviewLesson)
     }
 
     LaunchedEffect(currentCard?.id) {
@@ -307,7 +314,7 @@ fun ReviewScreen(
         } else if (currentCard == null) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 116.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (reviewedInSession > 0) {
@@ -440,29 +447,32 @@ fun ReviewScreen(
             }
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Slim session progress strip
+                // Duolingo-style focused lesson header: left × exit + glossy 3D progress bar + tnum counter
                 Row(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    WordwayText(
-                        text = "$reviewedInSession/$totalInSession",
-                        style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
-                        color = WordwayColors.InkSecondary,
+                    WordwayIconButton(
+                        glyph = WordwayIconGlyph.CLOSE,
+                        onClick = onExitReviewSession,
+                        size = 44.dp,
+                        cornerRadius = 14.dp,
+                        contentDescription = "Thoát phiên ôn tập",
                     )
                     WordwayProgressBar(
                         progress = reviewedInSession.toFloat() / totalInSession.toFloat(),
                         fillColor = WordwayColors.ActionGreenPrimary,
-                        height = 10.dp,
+                        height = 14.dp,
                         modifier = Modifier.weight(1f),
                     )
                     WordwayText(
-                        text = "Còn ${queue.size}",
+                        text = "$reviewedInSession/$totalInSession",
                         style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
                         color = WordwayColors.ActionOrangeInk,
                     )
                 }
@@ -805,13 +815,13 @@ fun ReviewScreen(
                     }
                 }
 
-                // Pinned bottom decision bar (always thumb-reachable above bottom pill nav)
+                // Pinned bottom decision bar (generous breathing room while bottom nav bar is hidden during focused review)
                 Box(
                     modifier =
                         Modifier
                             .fillMaxWidth()
                             .background(WordwayColors.SunlitCream)
-                            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 106.dp),
+                            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 18.dp),
                 ) {
                     if (!revealed) {
                         WordwayPrimaryButton(
