@@ -144,6 +144,7 @@ sealed interface BenchmarkUiState {
 data class ModelPacksUiState(
     val items: List<ModelPackItemUi> = emptyList(),
     val visibleV1Items: List<ModelPackItemUi> = emptyList(),
+    val speechPackItems: List<ModelPackItemUi> = emptyList(),
     val packs: List<ModelPack> = emptyList(),
     val catalog: List<ModelPackEntry> = emptyList(),
     val activeCorePackId: String = ModelPackCatalog.CORE_OFFLINE_PACK_ID,

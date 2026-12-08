@@ -126,7 +126,7 @@ class WordwayModelPacksAndDeviceTest {
             val pamDesc =
                 requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.PRONUNCIATION_PAM_EN_PACK_ID))
 
-            assertEquals(8, core.modelPacks.catalog().size)
+            assertEquals(12, core.modelPacks.catalog().size)
             assertFalse(core.modelPacks.isOfflineCoreReady())
             assertFalse(core.modelPacks.isTargetLanguagePackReady(TargetLanguage.EN))
             assertFalse(core.modelPacks.isPronunciationPamReady())

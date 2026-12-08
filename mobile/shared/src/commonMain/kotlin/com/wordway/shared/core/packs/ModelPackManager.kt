@@ -3,6 +3,7 @@ package com.wordway.shared.core.packs
 import com.wordway.shared.core.Clock
 import com.wordway.shared.core.CoreError
 import com.wordway.shared.core.CoreResult
+import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.ModelPack
 import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.ModelPackTier
@@ -11,6 +12,20 @@ import com.wordway.shared.core.WordwayEndpointConfig
 import com.wordway.shared.db.WordwayDatabase
 import kotlinx.serialization.Serializable
 import kotlin.concurrent.Volatile
+
+@Serializable
+enum class ModelPackRole {
+    CORE_LLM,
+    SPEECH_TTS,
+    SPEECH_ASR,
+    PRONUNCIATION_PAM,
+}
+
+@Serializable
+enum class ModelPackArchiveFormat {
+    SINGLE_FILE,
+    ZIP_ARCHIVE,
+}
 
 @Serializable
 data class ModelPackDescriptor(
@@ -28,7 +43,19 @@ data class ModelPackDescriptor(
     val requiresCustomMirror: Boolean = false,
     val customMirrorNoticeVi: String? = null,
     val recommendedMinRamMb: Int? = null,
+    val packRole: ModelPackRole =
+        when (tier) {
+            ModelPackTier.CORE_OFFLINE -> ModelPackRole.CORE_LLM
+            ModelPackTier.PRONUNCIATION_PAM -> ModelPackRole.PRONUNCIATION_PAM
+            ModelPackTier.TARGET_LANGUAGE -> ModelPackRole.SPEECH_TTS
+        },
+    val archiveFormat: ModelPackArchiveFormat = ModelPackArchiveFormat.SINGLE_FILE,
+    val extractedSizeBytes: Long? = null,
+    val supportedLanguages: Set<LanguageCode> = emptySet(),
 ) {
+    val requiredFreeBytesForInstall: Long
+        get() = sizeBytes + (extractedSizeBytes ?: 0L)
+
     /**
      * Resolves the effective download URL for this pack.
      * When a valid HTTP(S) [mirrorBaseUrl] is configured, overrides the default URL with
@@ -94,8 +121,14 @@ object ModelPackCatalog {
     const val CORE_OFFLINE_PACK_ID = "core-offline-v1"
     const val CORE_OFFLINE_E4B_PACK_ID = "core-offline-e4b-v1"
     const val PRONUNCIATION_PAM_EN_PACK_ID = "pam-en-v1"
+    const val SPEECH_TTS_SUPERTONIC3_PACK_ID = "tts-supertonic3-multilang-v1"
+    const val SPEECH_TTS_VIENEU_NANO_PACK_ID = "tts-vieneu-v3-nano-vi-v1"
+    const val SPEECH_ASR_ZIPFORMER_VI_PACK_ID = "asr-zipformer-vi-30m-v1"
+    const val SPEECH_ASR_WHISPER_BASE_PACK_ID = "asr-whisper-base-multilang-v1"
     const val PAM_CUSTOM_MIRROR_NOTICE_VI =
         "Gói chấm phát âm ngoại tuyến chưa khả dụng; bạn có thể bật AI đám mây."
+    const val SPEECH_CUSTOM_MIRROR_NOTICE_VI =
+        "Gói giọng nói ONNX cần máy chủ mirror nội bộ để tải về; ứng dụng tự dùng giọng hệ thống khi chưa tải."
 
     private const val MEGABYTE = 1024L * 1024L
 
@@ -227,6 +260,98 @@ object ModelPackCatalog {
                 requiresCustomMirror = true,
                 customMirrorNoticeVi = PAM_CUSTOM_MIRROR_NOTICE_VI,
             ),
+            ModelPackDescriptor(
+                id = SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                tier = ModelPackTier.TARGET_LANGUAGE,
+                targetLanguage = null,
+                displayName = "Giọng đọc đa ngôn ngữ · 6 ngôn ngữ (Supertonic 3)",
+                version = "1.0.0",
+                sizeBytes = 240_000_000L,
+                checksumSha256 = "pending-supertonic3-mirror-v1",
+                fileName = "tts-supertonic3-multilang-v1.zip",
+                localFileName = "tts-supertonic3-multilang-v1",
+                downloadUrl = "",
+                licenseSpdx = "OpenRAIL-M",
+                requiresCustomMirror = true,
+                customMirrorNoticeVi = SPEECH_CUSTOM_MIRROR_NOTICE_VI,
+                packRole = ModelPackRole.SPEECH_TTS,
+                archiveFormat = ModelPackArchiveFormat.ZIP_ARCHIVE,
+                extractedSizeBytes = 280_000_000L,
+                supportedLanguages =
+                    setOf(
+                        LanguageCode.VI,
+                        LanguageCode.EN,
+                        LanguageCode.JA,
+                        LanguageCode.KO,
+                        LanguageCode.ZH,
+                        LanguageCode.FR,
+                    ),
+            ),
+            ModelPackDescriptor(
+                id = SPEECH_TTS_VIENEU_NANO_PACK_ID,
+                tier = ModelPackTier.TARGET_LANGUAGE,
+                targetLanguage = null,
+                displayName = "Giọng đọc Việt–Anh tự nhiên (VieNeu-TTS Nano)",
+                version = "1.0.0",
+                sizeBytes = 280_000_000L,
+                checksumSha256 = "pending-vieneu-nano-mirror-v1",
+                fileName = "tts-vieneu-v3-nano-vi-v1.zip",
+                localFileName = "tts-vieneu-v3-nano-vi-v1",
+                downloadUrl = "",
+                licenseSpdx = "Apache-2.0",
+                requiresCustomMirror = true,
+                customMirrorNoticeVi = SPEECH_CUSTOM_MIRROR_NOTICE_VI,
+                packRole = ModelPackRole.SPEECH_TTS,
+                archiveFormat = ModelPackArchiveFormat.ZIP_ARCHIVE,
+                extractedSizeBytes = 320_000_000L,
+                supportedLanguages = setOf(LanguageCode.VI, LanguageCode.EN),
+            ),
+            ModelPackDescriptor(
+                id = SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
+                tier = ModelPackTier.TARGET_LANGUAGE,
+                targetLanguage = null,
+                displayName = "Nhận dạng giọng Việt siêu nhẹ (Zipformer)",
+                version = "1.0.0",
+                sizeBytes = 72_000_000L,
+                checksumSha256 = "pending-zipformer-vi-mirror-v1",
+                fileName = "asr-zipformer-vi-30m-v1.zip",
+                localFileName = "asr-zipformer-vi-30m-v1",
+                downloadUrl = "",
+                licenseSpdx = "Apache-2.0",
+                requiresCustomMirror = true,
+                customMirrorNoticeVi = SPEECH_CUSTOM_MIRROR_NOTICE_VI,
+                packRole = ModelPackRole.SPEECH_ASR,
+                archiveFormat = ModelPackArchiveFormat.ZIP_ARCHIVE,
+                extractedSizeBytes = 85_000_000L,
+                supportedLanguages = setOf(LanguageCode.VI),
+            ),
+            ModelPackDescriptor(
+                id = SPEECH_ASR_WHISPER_BASE_PACK_ID,
+                tier = ModelPackTier.TARGET_LANGUAGE,
+                targetLanguage = null,
+                displayName = "Nhận dạng giọng nói 6 ngôn ngữ (Whisper Base)",
+                version = "1.0.0",
+                sizeBytes = 105_000_000L,
+                checksumSha256 = "pending-whisper-base-mirror-v1",
+                fileName = "asr-whisper-base-multilang-v1.zip",
+                localFileName = "asr-whisper-base-multilang-v1",
+                downloadUrl = "",
+                licenseSpdx = "MIT",
+                requiresCustomMirror = true,
+                customMirrorNoticeVi = SPEECH_CUSTOM_MIRROR_NOTICE_VI,
+                packRole = ModelPackRole.SPEECH_ASR,
+                archiveFormat = ModelPackArchiveFormat.ZIP_ARCHIVE,
+                extractedSizeBytes = 125_000_000L,
+                supportedLanguages =
+                    setOf(
+                        LanguageCode.VI,
+                        LanguageCode.EN,
+                        LanguageCode.JA,
+                        LanguageCode.KO,
+                        LanguageCode.ZH,
+                        LanguageCode.FR,
+                    ),
+            ),
         )
 
     fun targetLanguagePackId(targetLanguage: TargetLanguage): String = "lang-${targetLanguage.isoCode}-v1"
@@ -240,6 +365,12 @@ object ModelPackCatalog {
     fun isVisibleInV1Release(descriptor: ModelPackDescriptor): Boolean = descriptor.tier == ModelPackTier.CORE_OFFLINE
 
     fun v1ProductionDescriptors(): List<ModelPackDescriptor> = entries.filter(::isVisibleInV1Release)
+
+    fun isSpeechPack(descriptor: ModelPackDescriptor): Boolean =
+        descriptor.packRole == ModelPackRole.SPEECH_TTS || descriptor.packRole == ModelPackRole.SPEECH_ASR
+
+    fun speechPackDescriptors(): List<ModelPackDescriptor> =
+        entries.filter { isSpeechPack(it) && it.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE }
 }
 
 /**
@@ -309,11 +440,18 @@ internal class ModelPackManager(
             }
 
         val remainingBytes = (descriptor.sizeBytes - resumedBytes).coerceAtLeast(0L)
-        if (freeStorageBytes < remainingBytes) {
+        val requiredFreeBytes =
+            remainingBytes +
+                if (descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
+                    descriptor.extractedSizeBytes ?: 0L
+                } else {
+                    0L
+                }
+        if (freeStorageBytes < requiredFreeBytes) {
             return CoreResult.Failure(
                 CoreError.InsufficientStorageForModelPack(
                     packId = packId,
-                    requiredBytes = remainingBytes,
+                    requiredBytes = requiredFreeBytes,
                     availableBytes = freeStorageBytes,
                 ),
             )

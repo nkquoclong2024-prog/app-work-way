@@ -31,6 +31,7 @@ import com.wordway.shared.core.speech.NoOpSoundEffectsPort
 import com.wordway.shared.core.speech.NoOpSpeechRecognizerPort
 import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.SoundEffectsPort
+import com.wordway.shared.core.speech.SpeechMemoryGate
 import com.wordway.shared.core.speech.SpeechRecognitionResult
 import com.wordway.shared.core.speech.SpeechRecognizerPort
 import com.wordway.shared.core.speech.TextToSpeechPort
@@ -69,6 +70,7 @@ class WordwayCore(
     sessionScope: CoroutineScope? = null,
     soundEffectsPort: SoundEffectsPort = NoOpSoundEffectsPort,
     speechRecognizerPort: SpeechRecognizerPort = NoOpSpeechRecognizerPort,
+    speechMemoryGate: SpeechMemoryGate? = null,
 ) : AutoCloseable {
     constructor(
         driver: SqlDriver,
@@ -92,6 +94,7 @@ class WordwayCore(
         sessionScope: CoroutineScope? = null,
         soundEffectsPort: SoundEffectsPort = NoOpSoundEffectsPort,
         speechRecognizerPort: SpeechRecognizerPort = NoOpSpeechRecognizerPort,
+        speechMemoryGate: SpeechMemoryGate? = null,
     ) : this(
         database = WordwayDatabase(driver),
         clock = clock,
@@ -114,6 +117,7 @@ class WordwayCore(
         sessionScope = sessionScope,
         soundEffectsPort = soundEffectsPort,
         speechRecognizerPort = speechRecognizerPort,
+        speechMemoryGate = speechMemoryGate,
     )
 
     private val invalidator = SliceInvalidator()
@@ -121,6 +125,7 @@ class WordwayCore(
     private var removeTtsAudioDuckingListener: (() -> Unit)? = null
     val ttsOrchestrator: TtsOrchestrator?
     val speechRecognizer: SpeechRecognizerPort
+    val speechMemoryGate: SpeechMemoryGate
 
     val learner: LearnerModule
     val modelPacks: ModelPacksModule
@@ -175,6 +180,20 @@ class WordwayCore(
         lateinit var askSessionRef: AskSession
         lateinit var cardsModuleRef: CardsModule
         lateinit var momentsModuleRef: MomentsModule
+
+        this.speechMemoryGate =
+            speechMemoryGate
+                ?: SpeechMemoryGate(
+                    isLowRamConstrained = {
+                        val assessed = learnerModuleRef.state.value.deviceAssessment
+                        when {
+                            assessed != null ->
+                                assessed.capabilities.totalRamMb <= SpeechMemoryGate.LOW_RAM_CONSTRAINED_THRESHOLD_MB
+                            learnerModuleRef.current().deviceTier == DeviceTier.A -> false
+                            else -> true
+                        }
+                    },
+                )
 
         audioCoordinator =
             AudioFeedbackCoordinator(

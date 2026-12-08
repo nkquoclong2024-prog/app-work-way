@@ -42,6 +42,8 @@ class LiteRtOnDeviceInferencePort(
     private val clock: Clock = systemClock(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onRuntimeFallback: (Throwable) -> Unit = {},
+    private val onBeforeNativeInference: () -> Unit = {},
+    private val onAfterNativeInference: () -> Unit = {},
 ) : OnDeviceInferencePort,
     AutoCloseable {
     private val stateLock = SessionLock()
@@ -123,6 +125,7 @@ class LiteRtOnDeviceInferencePort(
                             send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                             return@channelFlow
                         }
+                        runCatching { onBeforeNativeInference() }
                         try {
                             withContext(ioDispatcher + childJob) {
                                 nativeRuntime.generateStreaming(
@@ -145,6 +148,7 @@ class LiteRtOnDeviceInferencePort(
                                 )
                             }
                         } finally {
+                            runCatching { onAfterNativeInference() }
                             stateLock.withLock {
                                 if (activeJobs[req.askId] === childJob) {
                                     activeJobs.remove(req.askId)
@@ -222,17 +226,7 @@ class LiteRtOnDeviceInferencePort(
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?: return
-        withContext(ioDispatcher) {
-            if (!closed) {
-                try {
-                    nativeRuntime.prewarm(modelPath)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // Prewarm is best-effort.
-                }
-            }
-        }
+        prewarm(modelPath)
     }
 
     suspend fun prewarm(modelPath: String) {
@@ -241,12 +235,15 @@ class LiteRtOnDeviceInferencePort(
         if (normalized.isEmpty()) return
         withContext(ioDispatcher) {
             if (!closed) {
+                runCatching { onBeforeNativeInference() }
                 try {
                     nativeRuntime.prewarm(normalized)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     // Prewarm is best-effort.
+                } finally {
+                    runCatching { onAfterNativeInference() }
                 }
             }
         }
@@ -262,6 +259,7 @@ class LiteRtOnDeviceInferencePort(
         val askId = "benchmark-$packId-${clock.utcMs}"
         val sample =
             withContext(ioDispatcher) {
+                runCatching { onBeforeNativeInference() }
                 try {
                     nativeRuntime.runBenchmark(
                         modelPath = normalizedPath,
@@ -272,6 +270,8 @@ class LiteRtOnDeviceInferencePort(
                     throw cancelled
                 } catch (_: Exception) {
                     null
+                } finally {
+                    runCatching { onAfterNativeInference() }
                 }
             } ?: return null
 

@@ -136,7 +136,15 @@ interface PartFileWriter : AutoCloseable {
 }
 
 /**
- * Narrow OS filesystem & hardware SHA-256 seam behind ADR-0008.
+ * Marker file written inside an extracted `ZIP_ARCHIVE` [ModelPackDescriptor] directory after
+ * SHA-256 verification and atomic extraction. Contains the lowercase 64-character hex SHA-256 of
+ * the verified archive so startup reconciliation can validate extracted directories without
+ * attempting to hash a directory handle.
+ */
+const val VERIFIED_ARCHIVE_MARKER_FILE: String = ".wordway-verified-sha256"
+
+/**
+ * Narrow OS filesystem & hardware SHA-256 seam behind ADR-0008 and ADR-0010.
  */
 interface ModelPackStoragePort {
     fun freeStorageBytes(): Long
@@ -147,6 +155,12 @@ interface ModelPackStoragePort {
 
     fun installedFilePath(descriptor: ModelPackDescriptor): String?
 
+    /**
+     * Returns the absolute path to the verified extracted directory for a `ZIP_ARCHIVE` pack,
+     * or `null` when not installed or when the descriptor is a `SINGLE_FILE` pack.
+     */
+    fun installedDirectoryPath(descriptor: ModelPackDescriptor): String? = null
+
     fun openPartWriter(
         descriptor: ModelPackDescriptor,
         startOffset: Long,
@@ -156,6 +170,9 @@ interface ModelPackStoragePort {
      * Streams SHA-256 natively (`MessageDigest` on JVM/Android, `CryptoKit.SHA256` on iOS) so zero
      * model bytes cross the Kotlin/Swift boundary during verification. Returns lowercase 64-char hex,
      * or `null` when cancelled or when the target file does not exist.
+     *
+     * When [fromPartFile] is `false` for a `ZIP_ARCHIVE` descriptor, reads the verified SHA-256
+     * digest recorded in [VERIFIED_ARCHIVE_MARKER_FILE] inside the extracted directory.
      */
     fun computeSha256Hex(
         descriptor: ModelPackDescriptor,
@@ -164,8 +181,13 @@ interface ModelPackStoragePort {
     ): String?
 
     /**
-     * Atomically replaces `<localFileName>` with `<localFileName>.part` and returns the absolute
-     * installed file path.
+     * Atomically commits `<localFileName>.part`:
+     * - For `SINGLE_FILE`: atomically replaces `<localFileName>` with `<localFileName>.part` and
+     *   returns the absolute installed file path.
+     * - For `ZIP_ARCHIVE`: validates entries against zip-slip traversal, extracts into a staging
+     *   directory (`<localFileName>.extracting`), writes [VERIFIED_ARCHIVE_MARKER_FILE], excludes
+     *   from OS cloud backup where applicable, atomically moves into `<localFileName>`, deletes
+     *   `.part`, and returns the installed directory path (rolling back staging on any failure).
      */
     fun atomicCommitPart(descriptor: ModelPackDescriptor): String
 
@@ -174,6 +196,11 @@ interface ModelPackStoragePort {
         deleteInstalled: Boolean = true,
         deletePart: Boolean = true,
     )
+
+    companion object {
+        const val VERIFIED_ARCHIVE_MARKER_FILE: String =
+            com.wordway.shared.core.packs.VERIFIED_ARCHIVE_MARKER_FILE
+    }
 }
 
 /**
@@ -210,6 +237,8 @@ object NoOpModelPackStoragePort : ModelPackStoragePort {
     override fun partFileSize(descriptor: ModelPackDescriptor): Long = 0L
 
     override fun installedFilePath(descriptor: ModelPackDescriptor): String? = null
+
+    override fun installedDirectoryPath(descriptor: ModelPackDescriptor): String? = null
 
     override fun openPartWriter(
         descriptor: ModelPackDescriptor,

@@ -1,0 +1,187 @@
+package com.wordway.shared.core.packs
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.zip.ZipInputStream
+
+internal open class InMemoryModelPackStoragePort(
+    var freeBytes: Long = 10L * 1024L * 1024L * 1024L,
+) : ModelPackStoragePort {
+    val installedFiles = mutableMapOf<String, ByteArray>()
+    val installedDirectories = mutableMapOf<String, Map<String, ByteArray>>()
+    val partFiles = mutableMapOf<String, ByteArray>()
+
+    override fun freeStorageBytes(): Long = freeBytes
+
+    override fun scanFiles(descriptors: List<ModelPackDescriptor>): ModelPackDiskScan {
+        val installedIds = mutableSetOf<String>()
+        val partials = mutableMapOf<String, Long>()
+        for (desc in descriptors) {
+            val isInstalled =
+                when (desc.archiveFormat) {
+                    ModelPackArchiveFormat.SINGLE_FILE ->
+                        installedFiles[desc.localFileName]?.isNotEmpty() == true
+                    ModelPackArchiveFormat.ZIP_ARCHIVE ->
+                        installedDirectories[desc.localFileName]?.containsKey(VERIFIED_ARCHIVE_MARKER_FILE) == true
+                }
+            if (isInstalled) {
+                installedIds.add(desc.id)
+            } else {
+                val part = partFiles[desc.localFileName]
+                if (part != null && part.isNotEmpty()) {
+                    partials[desc.id] = part.size.toLong()
+                }
+            }
+        }
+        return ModelPackDiskScan(installedPackIds = installedIds, partialBytesByPackId = partials)
+    }
+
+    override fun partFileSize(descriptor: ModelPackDescriptor): Long =
+        partFiles[descriptor.localFileName]?.size?.toLong() ?: 0L
+
+    override fun installedFilePath(descriptor: ModelPackDescriptor): String? =
+        if (descriptor.archiveFormat == ModelPackArchiveFormat.SINGLE_FILE &&
+            installedFiles[descriptor.localFileName]?.isNotEmpty() == true
+        ) {
+            "/virtual/model_packs/${descriptor.localFileName}"
+        } else {
+            null
+        }
+
+    override fun installedDirectoryPath(descriptor: ModelPackDescriptor): String? =
+        if (descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE &&
+            installedDirectories[descriptor.localFileName]?.containsKey(VERIFIED_ARCHIVE_MARKER_FILE) == true
+        ) {
+            "/virtual/model_packs/${descriptor.localFileName}"
+        } else {
+            null
+        }
+
+    override fun openPartWriter(
+        descriptor: ModelPackDescriptor,
+        startOffset: Long,
+    ): PartFileWriter {
+        val existing = partFiles[descriptor.localFileName] ?: ByteArray(0)
+        val prefixLen = startOffset.toInt().coerceIn(0, existing.size)
+        val out = ByteArrayOutputStream()
+        if (prefixLen > 0) {
+            out.write(existing, 0, prefixLen)
+        }
+        return object : PartFileWriter {
+            override fun write(
+                bytes: ByteArray,
+                offset: Int,
+                length: Int,
+            ) {
+                out.write(bytes, offset, length)
+                partFiles[descriptor.localFileName] = out.toByteArray()
+            }
+
+            override fun sync() {
+                partFiles[descriptor.localFileName] = out.toByteArray()
+            }
+
+            override fun close() {
+                partFiles[descriptor.localFileName] = out.toByteArray()
+            }
+        }
+    }
+
+    override fun computeSha256Hex(
+        descriptor: ModelPackDescriptor,
+        fromPartFile: Boolean,
+        cancellation: TransferCancellationToken,
+    ): String? {
+        if (cancellation.isCancelled) return null
+        if (!fromPartFile && descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
+            return installedDirectories[descriptor.localFileName]
+                ?.get(VERIFIED_ARCHIVE_MARKER_FILE)
+                ?.decodeToString()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        }
+        val data =
+            if (fromPartFile) {
+                partFiles[descriptor.localFileName]
+            } else {
+                installedFiles[descriptor.localFileName]
+            } ?: return null
+        return sha256Hex(data)
+    }
+
+    override fun atomicCommitPart(descriptor: ModelPackDescriptor): String {
+        val part =
+            requireNotNull(partFiles[descriptor.localFileName]) {
+                "Missing part file for ${descriptor.localFileName}"
+            }
+        return when (descriptor.archiveFormat) {
+            ModelPackArchiveFormat.SINGLE_FILE -> {
+                installedFiles[descriptor.localFileName] = part
+                partFiles.remove(descriptor.localFileName)
+                "/virtual/model_packs/${descriptor.localFileName}"
+            }
+            ModelPackArchiveFormat.ZIP_ARCHIVE -> {
+                val extracted = extractZipSafely(part)
+                extracted[VERIFIED_ARCHIVE_MARKER_FILE] = sha256Hex(part).encodeToByteArray()
+                installedDirectories[descriptor.localFileName] = extracted.toMap()
+                partFiles.remove(descriptor.localFileName)
+                "/virtual/model_packs/${descriptor.localFileName}"
+            }
+        }
+    }
+
+    override fun deletePackFiles(
+        descriptor: ModelPackDescriptor,
+        deleteInstalled: Boolean,
+        deletePart: Boolean,
+    ) {
+        if (deleteInstalled) {
+            installedFiles.remove(descriptor.localFileName)
+            installedDirectories.remove(descriptor.localFileName)
+        }
+        if (deletePart) {
+            partFiles.remove(descriptor.localFileName)
+        }
+    }
+
+    private fun extractZipSafely(archiveBytes: ByteArray): MutableMap<String, ByteArray> {
+        if (archiveBytes.size < 4 ||
+            archiveBytes[0] != 'P'.code.toByte() ||
+            archiveBytes[1] != 'K'.code.toByte()
+        ) {
+            throw IllegalArgumentException("Corrupt ZIP archive header")
+        }
+        val staged = mutableMapOf<String, ByteArray>()
+        ZipInputStream(ByteArrayInputStream(archiveBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val rawName = entry.name
+                val normalized = rawName.replace('\\', '/')
+                if (normalized.isBlank() ||
+                    normalized.startsWith("/") ||
+                    normalized.contains(":") ||
+                    normalized.split('/').any { segment -> segment == ".." }
+                ) {
+                    throw IllegalArgumentException("Zip-slip entry rejected: $rawName")
+                }
+                if (!entry.isDirectory) {
+                    staged[normalized] = zis.readBytes()
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        if (staged.isEmpty()) {
+            throw IllegalArgumentException("ZIP archive contained no extractable files")
+        }
+        return staged
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest
+            .getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { b -> "%02x".format(Locale.US, b) }
+}
