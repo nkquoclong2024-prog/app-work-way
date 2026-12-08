@@ -2,8 +2,14 @@ from __future__ import annotations
 
 import base64
 import io
+import json
+import struct
+import sys
+import types
 import wave
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,7 +34,10 @@ from wordway_inference.speech import (
     SpeechSynthesizeResult,
     SpeechTranscribeResult,
     TtsBackendKind,
+    _OnnxRuntimeTtsSession,
+    _SherpaOnnxAsrSession,
     build_speech_backend_from_env,
+    encode_pcm_samples_to_wav,
     synthesize_pcm_wav_buffer,
 )
 from wordway_inference.worker import WorkerConfig
@@ -56,6 +65,7 @@ class _StubTtsSession:
         self.label = label
         self.closed = False
         self.emitted_buffers: list[bytearray] = []
+        self.seen_voice_ids: list[str | None] = []
 
     def synthesize(
         self,
@@ -65,7 +75,7 @@ class _StubTtsSession:
         speech_rate: float,
         voice_id: str | None,
     ) -> tuple[bytearray, int]:
-        _ = (voice_id,)
+        self.seen_voice_ids.append(voice_id)
         wav = synthesize_pcm_wav_buffer(text, language=language, speech_rate=speech_rate)
         self.emitted_buffers.append(wav)
         return (wav, 16_000)
@@ -481,3 +491,162 @@ def test_asgi_speech_routes_enforce_body_size_cap_and_sanitized_400_errors() -> 
         assert bad_tts.status_code == 400
         assert bad_tts.json()["code"] == "BAD_REQUEST"
         assert "xxxx" not in bad_tts.text
+
+
+@dataclass(frozen=True)
+class _FakeOrtInputMeta:
+    name: str
+    type: str
+
+
+def test_onnx_runtime_tts_session_invokes_real_session_run_and_encodes_returned_pcm(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model_dir = tmp_path / "supertonic3"
+    weights_dir = model_dir / "weights"
+    weights_dir.mkdir(parents=True)
+    model_file = weights_dir / "acoustic.onnx"
+    model_file.write_bytes(b"fake-onnx-model")
+    (model_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "pack_id": "tts-supertonic3-multilang-v1",
+                "onnx_files": ["weights/acoustic.onnx"],
+                "sample_rate_hz": 24_000,
+                "entry_model": "weights/acoustic.onnx",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    recorded_runs: list[dict[str, Any]] = []
+    expected_pcm = [0.25, -0.5, 0.75, -0.25, 0.0, 0.5]
+    fail_next_run = False
+
+    class _FakeInferenceSession:
+        def __init__(self, path: str, providers: list[str]) -> None:
+            assert Path(path).resolve() == model_file.resolve()
+            assert providers == ["CPUExecutionProvider"]
+
+        def get_inputs(self) -> list[_FakeOrtInputMeta]:
+            return [
+                _FakeOrtInputMeta(name="input_ids", type="tensor(int64)"),
+                _FakeOrtInputMeta(name="speech_rate", type="tensor(float)"),
+                _FakeOrtInputMeta(name="language", type="tensor(string)"),
+                _FakeOrtInputMeta(name="voice_id", type="tensor(string)"),
+            ]
+
+        def run(self, output_names: Any, feed_dict: dict[str, Any]) -> list[Any]:
+            assert output_names is None
+            recorded_runs.append(feed_dict)
+            if fail_next_run:
+                raise RuntimeError("ORT runtime execution crash")
+            return [[expected_pcm]]
+
+    fake_ort = types.SimpleNamespace(InferenceSession=_FakeInferenceSession)
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
+
+    session = _OnnxRuntimeTtsSession("supertonic3", model_dir)
+    wav_buf, sample_rate = session.synthesize(
+        "Xin chào",
+        language="vi",
+        speech_rate=1.25,
+        voice_id="vi-female-1",
+    )
+    assert sample_rate == 24_000
+    assert len(recorded_runs) == 1
+    feed = recorded_runs[0]
+    assert list(feed["input_ids"][0]) == [ord(ch) for ch in "Xin chào"]
+    assert pytest.approx(float(feed["speech_rate"][0]), rel=1e-5) == 1.25
+    assert list(feed["language"]) == ["vi"]
+    assert list(feed["voice_id"]) == ["vi-female-1"]
+
+    with wave.open(io.BytesIO(bytes(wav_buf)), "rb") as reader:
+        assert reader.getnchannels() == 1
+        assert reader.getsampwidth() == 2
+        assert reader.getframerate() == 24_000
+        assert reader.getnframes() == len(expected_pcm)
+        raw_frames = reader.readframes(len(expected_pcm))
+        decoded_int16 = struct.unpack(f"<{len(expected_pcm)}h", raw_frames)
+        expected_int16 = tuple(round(s * 32_767.0) for s in expected_pcm)
+        assert decoded_int16 == expected_int16
+
+    # Runtime failure raises 503 SERVICE_UNAVAILABLE — never silently returns a fake sine wave.
+    fail_next_run = True
+    with pytest.raises(WorkerDomainError) as exc_info:
+        session.synthesize(
+            "Xin chào",
+            language="vi",
+            speech_rate=1.0,
+            voice_id=None,
+        )
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.code == "SERVICE_UNAVAILABLE"
+
+    # encode_pcm_samples_to_wav rejects empty outputs fail-closed.
+    with pytest.raises(ValueError):
+        encode_pcm_samples_to_wav([])
+
+    session.close()
+
+
+def test_sherpa_onnx_whisper_asr_session_passes_language_per_recognizer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model_dir = tmp_path / "whisper-base"
+    model_dir.mkdir()
+    (model_dir / "tokens.txt").write_text("a 1\n", encoding="utf-8")
+    (model_dir / "whisper-encoder.onnx").write_bytes(b"enc")
+    (model_dir / "whisper-decoder.onnx").write_bytes(b"dec")
+
+    created_languages: list[str] = []
+
+    class _FakeStream:
+        def __init__(self, lang: str) -> None:
+            self.result = types.SimpleNamespace(text=f"decoded-{lang}")
+
+        def accept_waveform(self, sample_rate: int, samples: list[float]) -> None:
+            assert sample_rate == 16_000
+            assert len(samples) > 0
+
+    class _FakeRecognizer:
+        def __init__(self, lang: str) -> None:
+            self._lang = lang
+
+        def create_stream(self) -> _FakeStream:
+            return _FakeStream(self._lang)
+
+        def decode_stream(self, stream: _FakeStream) -> None:
+            assert isinstance(stream, _FakeStream)
+
+    class _FakeOfflineRecognizerFactory:
+        @staticmethod
+        def from_whisper(
+            *,
+            encoder: str,
+            decoder: str,
+            tokens: str,
+            language: str,
+        ) -> _FakeRecognizer:
+            assert encoder.endswith("whisper-encoder.onnx")
+            assert decoder.endswith("whisper-decoder.onnx")
+            assert tokens.endswith("tokens.txt")
+            created_languages.append(language)
+            return _FakeRecognizer(language)
+
+    fake_sherpa = types.SimpleNamespace(OfflineRecognizer=_FakeOfflineRecognizerFactory)
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", fake_sherpa)
+
+    session = _SherpaOnnxAsrSession("whisper_base", model_dir)
+    pcm = bytearray(struct.pack("<160h", *([1000] * 160)))
+    ja_text, _ = session.transcribe(pcm, language="ja")
+    vi_text, _ = session.transcribe(pcm, language="vi")
+    ja_cached_text, _ = session.transcribe(pcm, language="ja")
+
+    assert ja_text == "decoded-ja"
+    assert vi_text == "decoded-vi"
+    assert ja_cached_text == "decoded-ja"
+    assert created_languages == ["ja", "vi"]
+    session.close()

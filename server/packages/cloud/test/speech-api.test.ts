@@ -9,6 +9,7 @@ import {
   createDeterministicBackend,
   createHmacAttestationVerifier,
   createHttpWorkerBackend,
+  InMemoryCloudStateStore,
   signTestAttestationToken,
 } from "../src/index.js";
 import type {
@@ -16,6 +17,7 @@ import type {
   CloudConfigResponse,
   CloudErrorResponse,
   CloudInferenceBackend,
+  CloudStateStore,
   SpeechTranscribeResponse,
 } from "../src/index.js";
 
@@ -63,6 +65,7 @@ describe("@wordway/cloud /speech/transcribe & /speech/synthesize endpoints", () 
 
   function makeService(options?: {
     backend?: CloudInferenceBackend;
+    stateStore?: CloudStateStore;
     defaultDailySpeech?: number;
     maxRequestBytes?: number;
   }): CloudService {
@@ -73,6 +76,7 @@ describe("@wordway/cloud /speech/transcribe & /speech/synthesize endpoints", () 
         [ADMIN_TOKEN]: { subject: "admin@wordway.app", role: "ADMIN" },
       }),
       ...(options?.backend ? { backend: options.backend } : {}),
+      ...(options?.stateStore ? { stateStore: options.stateStore } : {}),
       initialConfig: {
         ...base,
         default_daily_speech: options?.defaultDailySpeech ?? 60,
@@ -521,5 +525,152 @@ describe("@wordway/cloud /speech/transcribe & /speech/synthesize endpoints", () 
     ).json()) as CloudConfigResponse;
     expect(cfgAfterAdmin.daily_quota.speech_limit).toBe(90);
     expect(cfgAfterAdmin.daily_quota.speech_remaining).toBe(90);
+  });
+
+  it("enforces ADR-0003 zero-retention TTS idempotency (zero audio in store, 400 on param mismatch) and zeroes response buffer only after socket flush", async () => {
+    const fixedNow = new Date("2026-12-05T08:00:00Z");
+    const stateStore = new InMemoryCloudStateStore();
+    const defaultBackend = createDeterministicBackend();
+    const emittedBuffers: Buffer[] = [];
+    let synthCalls = 0;
+
+    // Build a large 128 KiB RIFF/WAVE payload with non-zero PCM tail so any synchronous
+    // post-res.end zeroing race would corrupt bytes delivered over loopback TCP.
+    const buildLargeWav = (): Buffer => {
+      const pcmBytes = 128 * 1024;
+      const wav = Buffer.alloc(44 + pcmBytes);
+      wav.write("RIFF", 0, "ascii");
+      wav.writeUInt32LE(36 + pcmBytes, 4);
+      wav.write("WAVE", 8, "ascii");
+      wav.write("fmt ", 12, "ascii");
+      wav.writeUInt32LE(16, 16);
+      wav.writeUInt16LE(1, 20);
+      wav.writeUInt16LE(1, 22);
+      wav.writeUInt32LE(16_000, 24);
+      wav.writeUInt32LE(32_000, 28);
+      wav.writeUInt16LE(2, 32);
+      wav.writeUInt16LE(16, 34);
+      wav.write("data", 36, "ascii");
+      wav.writeUInt32LE(pcmBytes, 40);
+      for (let i = 44; i < wav.byteLength; i += 1) {
+        wav[i] = ((i % 251) + 1) & 0xff;
+      }
+      return wav;
+    };
+    const expectedWavSnapshot = buildLargeWav();
+
+    const spyBackend: CloudInferenceBackend = {
+      runAsk: (input) => defaultBackend.runAsk(input),
+      runPronunciationAssessment: (input) => defaultBackend.runPronunciationAssessment(input),
+      runSpeechTranscribe: (input) => defaultBackend.runSpeechTranscribe(input),
+      async runSpeechSynthesize(input) {
+        synthCalls += 1;
+        const freshBuf = buildLargeWav();
+        emittedBuffers.push(freshBuf);
+        return {
+          audioBuffer: freshBuf,
+          contentType: "audio/wav",
+          sampleRateHz: 16_000,
+          backendKind: input.ttsBackend ?? "supertonic3",
+          modelVersion: "supertonic-3-multilang-v1",
+          estimatedCostUsd: 0.0003,
+        };
+      },
+    };
+
+    const service = makeService({
+      backend: spyBackend,
+      stateStore,
+      defaultDailySpeech: 1,
+    });
+    const baseUrl = await startCloudServer(service);
+
+    // 1. First request consumes daily speech quota (1 -> 0) and streams full non-zero WAV.
+    const firstRes = await fetch(`${baseUrl}/api/cloud/v1/speech/synthesize`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-zero-ret-1"),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        text: "Cà phê sữa đá",
+        language: "vi",
+        speech_rate: 1.0,
+        tts_backend: "supertonic3",
+      }),
+    });
+    expect(firstRes.status).toBe(200);
+    const firstWav = Buffer.from(await firstRes.arrayBuffer());
+    expect(firstWav.byteLength).toBe(expectedWavSnapshot.byteLength);
+    expect(firstWav.subarray(0, 4).toString("ascii")).toBe("RIFF");
+    expect(firstWav.subarray(8, 12).toString("ascii")).toBe("WAVE");
+    expect(firstWav.equals(expectedWavSnapshot)).toBe(true);
+
+    // Wait one event-loop turn for socket flush callback, then assert server buffer was zeroed.
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(emittedBuffers).toHaveLength(1);
+    expect(emittedBuffers[0]?.every((byte) => byte === 0)).toBe(true);
+
+    // 2. Verify stateStore stores ONLY non-media metadata (zero audio_b64 / WAV bytes).
+    const storedRecord = await stateStore.getIdempotentSpeechSynthesize(
+      `${DEVICE_A}:idem-zero-ret-1`,
+      fixedNow,
+    );
+    expect(storedRecord).not.toBeNull();
+    expect(storedRecord).toMatchObject({
+      statusCode: 200,
+      backendKind: "supertonic3",
+      modelVersion: "supertonic-3-multilang-v1",
+    });
+    expect(storedRecord?.requestHash).toMatch(/^[0-9a-f]{64}$/);
+    const serializedRecord = JSON.stringify(storedRecord);
+    expect(serializedRecord).not.toContain("audio_b64");
+    expect(serializedRecord).not.toContain("RIFF");
+    expect(serializedRecord.length).toBeLessThan(256);
+
+    // 3. Matching replay re-synthesizes fresh ephemeral audio without double-charging quota.
+    const replayRes = await fetch(`${baseUrl}/api/cloud/v1/speech/synthesize`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-zero-ret-1"),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        text: "Cà phê sữa đá",
+        language: "vi",
+        speech_rate: 1.0,
+        tts_backend: "supertonic3",
+      }),
+    });
+    expect(replayRes.status).toBe(200);
+    const replayWav = Buffer.from(await replayRes.arrayBuffer());
+    expect(replayWav.equals(expectedWavSnapshot)).toBe(true);
+    expect(synthCalls).toBe(2);
+
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(emittedBuffers).toHaveLength(2);
+    expect(emittedBuffers[1]?.every((byte) => byte === 0)).toBe(true);
+
+    const cfgAfterReplay = (await (
+      await fetch(`${baseUrl}/api/cloud/v1/config`, { headers: deviceHeaders(DEVICE_A) })
+    ).json()) as CloudConfigResponse;
+    expect(cfgAfterReplay.daily_quota.speech_remaining).toBe(0);
+
+    // 4. Reusing same Idempotency-Key with different parameters returns 400 BAD_REQUEST.
+    const mismatchRes = await fetch(`${baseUrl}/api/cloud/v1/speech/synthesize`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-zero-ret-1"),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        text: "Trà đào cam sả",
+        language: "vi",
+        speech_rate: 1.0,
+        tts_backend: "supertonic3",
+      }),
+    });
+    expect(mismatchRes.status).toBe(400);
+    expect(((await mismatchRes.json()) as CloudErrorResponse).code).toBe("BAD_REQUEST");
   });
 });

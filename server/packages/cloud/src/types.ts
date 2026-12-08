@@ -196,12 +196,11 @@ export interface SpeechSynthesizeRequest {
   readonly tts_backend?: CloudTtsBackendKind;
 }
 
-export interface CachedSpeechSynthesizePayload {
-  readonly audio_b64: string;
-  readonly content_type: "audio/wav";
-  readonly sample_rate_hz: number;
-  readonly backend_kind: TtsBackendKind;
-  readonly model_version: string;
+export interface CloudSpeechSynthesizeIdempotencyRecord {
+  readonly statusCode: 200;
+  readonly requestHash: string;
+  readonly backendKind: TtsBackendKind;
+  readonly modelVersion: string;
 }
 
 export interface CloudSpeechTranscribeJobInput {

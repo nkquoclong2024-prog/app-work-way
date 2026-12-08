@@ -81,6 +81,7 @@ final class WordwayStore {
         let speechBridge = IosSpeechRecognizerBridgeAdapter(adapter: speechAdapter)
         let neuralTtsBridge = IosNeuralTtsBridgeAdapter()
         let neuralAsrBridge = IosNeuralAsrBridgeAdapter()
+        weak var coreRef: WordwayCore? = nil
         weak var inferencePortRef: LiteRtOnDeviceInferencePort? = nil
         #if DEBUG
         let allowDemoMomentsFallback = true
@@ -123,9 +124,10 @@ final class WordwayStore {
             speechMemoryGate: nil,
             neuralTtsBridge: neuralTtsBridge,
             neuralAsrBridge: neuralAsrBridge,
-            preferredTtsPackIdProvider: { nil }
+            preferredTtsPackIdProvider: { coreRef?.learner.current().preferredTtsPackId }
         )
         let core = handle.core
+        coreRef = core
         let inferencePort = handle.inferencePort
         inferencePortRef = inferencePort
         self.endpointConfig = handle.endpointConfig

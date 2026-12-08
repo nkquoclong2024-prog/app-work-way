@@ -52,6 +52,7 @@ import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.packs.BenchmarkTriggerOutcome
 import com.wordway.shared.core.packs.BenchmarkUiState
+import com.wordway.shared.core.packs.ModelPackArchiveFormat
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackItemUi
 import com.wordway.shared.core.packs.ModelPackRole
@@ -512,6 +513,7 @@ fun PacksAndSettingsScreen(
                                 OfflineModelPackRowCard(
                                     item = packItem,
                                     isRecommended = packItem.descriptor.id == learnerState.recommendedOfflinePackId,
+                                    isPreferredTts = false,
                                     allowCellularDownload = modelPacksState.allowCellularDownload,
                                     onDownload = { startPackDownload(packItem.descriptor.id) },
                                     onPause = { core.modelPacks.pauseDownload(packItem.descriptor.id) },
@@ -537,18 +539,26 @@ fun PacksAndSettingsScreen(
                             WordwayText(
                                 text =
                                     "Tùy chọn tải giọng đọc và nhận dạng giọng nói ngay trên máy. " +
-                                        "Khi chưa tải, ứng dụng tự động dùng giọng đọc và nhận dạng giọng nói hệ thống.",
+                                        "Khi chưa tải hoặc bộ nhớ thấp, ứng dụng tự động dùng giọng đọc và nhận dạng hệ thống.",
                                 style = WordwayDesign.typography.bodySmall,
                                 color = WordwayColors.InkSecondary,
                             )
                             modelPacksState.speechPackItems.forEach { speechItem ->
+                                val isTtsPack = speechItem.descriptor.packRole == ModelPackRole.SPEECH_TTS
                                 OfflineModelPackRowCard(
                                     item = speechItem,
                                     isRecommended = false,
+                                    isPreferredTts =
+                                        isTtsPack && learner.preferredTtsPackId == speechItem.descriptor.id,
                                     allowCellularDownload = modelPacksState.allowCellularDownload,
                                     onDownload = { startPackDownload(speechItem.descriptor.id) },
                                     onPause = { core.modelPacks.pauseDownload(speechItem.descriptor.id) },
-                                    onActivate = {},
+                                    onActivate = {
+                                        if (isTtsPack) {
+                                            playTapFeedback()
+                                            core.learner.setPreferredTtsPackId(speechItem.descriptor.id)
+                                        }
+                                    },
                                     onRemove = { removePack(speechItem.descriptor.id) },
                                 )
                             }
@@ -816,6 +826,7 @@ fun PacksAndSettingsScreen(
 private fun OfflineModelPackRowCard(
     item: ModelPackItemUi,
     isRecommended: Boolean,
+    isPreferredTts: Boolean,
     allowCellularDownload: Boolean,
     onDownload: () -> Unit,
     onPause: () -> Unit,
@@ -824,15 +835,17 @@ private fun OfflineModelPackRowCard(
 ) {
     val desc = item.descriptor
     val sizeLabel = WordwayDisplayLabels.formatBytesVi(desc.sizeBytes)
+    val extractedSizeLabel = desc.extractedSizeBytes?.let(WordwayDisplayLabels::formatBytesVi)
+    val speechSizeSummary =
+        if (extractedSizeLabel != null) {
+            "Tải $sizeLabel · Giải nén ~$extractedSizeLabel"
+        } else {
+            sizeLabel
+        }
     val stage = item.stage
     val isSpeechPack = ModelPackCatalog.isSpeechPack(desc)
     val friendlyTitle = WordwayDisplayLabels.offlinePackFriendlyTitleVi(desc.id)
-    val friendlySubtitle =
-        if (isSpeechPack) {
-            WordwayDisplayLabels.offlinePackFriendlySubtitleVi(desc.id)
-        } else {
-            "$sizeLabel · ${WordwayDisplayLabels.offlinePackFriendlySubtitleVi(desc.id)}"
-        }
+    val friendlySubtitle = WordwayDisplayLabels.offlinePackFriendlySubtitleVi(desc.id)
 
     Column(
         modifier =
@@ -855,6 +868,28 @@ private fun OfflineModelPackRowCard(
                 contentColor = WordwayColors.PamGoodInk,
                 borderColor = null,
             )
+        } else if (isSpeechPack) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val isAsr = desc.packRole == ModelPackRole.SPEECH_ASR
+                WordwayPillTag(
+                    text = if (isAsr) "Nhận dạng ASR" else "Giọng đọc TTS",
+                    icon = if (isAsr) WordwayIconGlyph.MIC else WordwayIconGlyph.SPEAKER,
+                    background = WordwayColors.HeroMintBg,
+                    contentColor = WordwayColors.PamGoodInk,
+                    borderColor = null,
+                )
+                if (desc.licenseSpdx.isNotBlank()) {
+                    WordwayPillTag(
+                        text = desc.licenseSpdx,
+                        background = WordwayColors.SurfaceTonal,
+                        contentColor = WordwayColors.ActionOrangeInk,
+                        borderColor = null,
+                    )
+                }
+            }
         }
 
         Row(
@@ -867,11 +902,24 @@ private fun OfflineModelPackRowCard(
                     text = friendlyTitle,
                     style = WordwayDesign.typography.titleSmall,
                 )
-                WordwayText(
-                    text = friendlySubtitle,
-                    style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
-                    color = WordwayColors.InkSecondary,
-                )
+                if (isSpeechPack) {
+                    WordwayText(
+                        text = speechSizeSummary,
+                        style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                        color = WordwayColors.InkSecondary,
+                    )
+                    WordwayText(
+                        text = friendlySubtitle,
+                        style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
+                        color = WordwayColors.InkSecondary,
+                    )
+                } else {
+                    WordwayText(
+                        text = "$sizeLabel · $friendlySubtitle",
+                        style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
+                        color = WordwayColors.InkSecondary,
+                    )
+                }
             }
             val statusVi =
                 when (stage) {
@@ -880,7 +928,7 @@ private fun OfflineModelPackRowCard(
                     is PackStage.Downloading -> "Đang tải"
                     is PackStage.Paused -> "Tạm dừng"
                     is PackStage.Failed -> "Lỗi tải"
-                    is PackStage.MirrorUnavailable -> "Chưa tải"
+                    is PackStage.MirrorUnavailable -> "Chưa khả dụng"
                     PackStage.NotDownloaded -> "Chưa tải"
                 }
             val pillBg =
@@ -903,50 +951,6 @@ private fun OfflineModelPackRowCard(
             )
         }
 
-        if (isSpeechPack) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val roleLabel =
-                    when (desc.packRole) {
-                        ModelPackRole.SPEECH_TTS -> "Giọng đọc TTS"
-                        ModelPackRole.SPEECH_ASR -> "Nhận dạng ASR"
-                        ModelPackRole.CORE_LLM,
-                        ModelPackRole.PRONUNCIATION_PAM,
-                        -> "ONNX"
-                    }
-                val roleIcon =
-                    if (desc.packRole == ModelPackRole.SPEECH_ASR) {
-                        WordwayIconGlyph.MIC
-                    } else {
-                        WordwayIconGlyph.SPEAKER
-                    }
-                WordwayPillTag(
-                    text = roleLabel,
-                    icon = roleIcon,
-                    background = WordwayColors.HeroMintBg,
-                    contentColor = WordwayColors.PamGoodInk,
-                    borderColor = null,
-                )
-                WordwayPillTag(
-                    text = sizeLabel,
-                    background = WordwayColors.SurfaceElevated,
-                    contentColor = WordwayColors.InkSecondary,
-                    borderColor = WordwayColors.BorderCrisp,
-                    tabularNums = true,
-                )
-                if (desc.licenseSpdx.isNotBlank()) {
-                    WordwayPillTag(
-                        text = desc.licenseSpdx,
-                        background = WordwayColors.SurfaceTonal,
-                        contentColor = WordwayColors.ActionOrangeInk,
-                        borderColor = null,
-                    )
-                }
-            }
-        }
-
         when (stage) {
             is PackStage.Downloading -> {
                 WordwayProgressBar(
@@ -965,13 +969,20 @@ private fun OfflineModelPackRowCard(
                 )
             }
             is PackStage.Verifying -> {
+                val totalLabel = WordwayDisplayLabels.formatBytesVi(stage.totalBytes)
+                val verifyText =
+                    if (desc.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
+                        "Đang xác minh & giải nén ($totalLabel)..."
+                    } else {
+                        "Đang xác minh tệp tải về ($totalLabel)..."
+                    }
                 WordwayProgressBar(
-                    progress = item.progressFraction,
+                    progress = 1f,
                     fillColor = WordwayColors.ActionGreenPrimary,
                 )
                 WordwayText(
-                    text = "Đang xác minh tệp tải về...",
-                    style = WordwayDesign.typography.labelChip,
+                    text = verifyText,
+                    style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.PamGoodInk,
                 )
             }
@@ -1060,9 +1071,26 @@ private fun OfflineModelPackRowCard(
                                     onClick = onActivate,
                                 )
                             }
-                        } else if (isSpeechPack) {
+                        } else if (desc.packRole == ModelPackRole.SPEECH_TTS) {
+                            if (isPreferredTts) {
+                                WordwayPillTag(
+                                    text = "Đang chọn",
+                                    icon = WordwayIconGlyph.CHECK,
+                                    background = WordwayColors.ActionGreenSoft,
+                                    contentColor = WordwayColors.PamGoodInk,
+                                    borderColor = WordwayColors.ActionGreenPrimary,
+                                )
+                            } else {
+                                WordwayPrimaryButton(
+                                    text = "Chọn giọng đọc",
+                                    tone = WordwayButtonTone.SUCCESS,
+                                    compact = true,
+                                    onClick = onActivate,
+                                )
+                            }
+                        } else if (desc.packRole == ModelPackRole.SPEECH_ASR) {
                             WordwayPillTag(
-                                text = "Tự động kích hoạt",
+                                text = "Sẵn sàng",
                                 icon = WordwayIconGlyph.CHECK,
                                 background = WordwayColors.ActionGreenSoft,
                                 contentColor = WordwayColors.PamGoodInk,
@@ -1086,9 +1114,16 @@ private fun OfflineModelPackRowCard(
                         onClick = onDownload,
                     )
                 }
-                is PackStage.MirrorUnavailable,
-                PackStage.NotDownloaded,
-                -> {
+                is PackStage.MirrorUnavailable -> {
+                    WordwaySecondaryButton(
+                        text = "Chưa khả dụng",
+                        compact = true,
+                        enabled = false,
+                        modifier = Modifier.weight(1f),
+                        onClick = {},
+                    )
+                }
+                PackStage.NotDownloaded -> {
                     WordwayPrimaryButton(
                         text = if (allowCellularDownload) "Tải xuống" else "Tải qua Wi-Fi",
                         tone = WordwayButtonTone.TANGERINE,

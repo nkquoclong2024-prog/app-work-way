@@ -53,19 +53,22 @@ private struct ZipTestEntry {
     let compressionMethod: UInt16
     let unixExternalAttributes: UInt32
     let overrideCrc32: UInt32?
+    let overrideUncompressedSize: UInt32?
 
     init(
         path: String,
         payload: Data,
         compressionMethod: UInt16 = 0,
         unixExternalAttributes: UInt32 = 0,
-        overrideCrc32: UInt32? = nil
+        overrideCrc32: UInt32? = nil,
+        overrideUncompressedSize: UInt32? = nil
     ) {
         self.path = path
         self.payload = payload
         self.compressionMethod = compressionMethod
         self.unixExternalAttributes = unixExternalAttributes
         self.overrideCrc32 = overrideCrc32
+        self.overrideUncompressedSize = overrideUncompressedSize
     }
 }
 
@@ -150,6 +153,8 @@ private enum TestZipBuilder {
                 compressedPayload = entry.payload
             }
 
+            let declaredUncompressedSize = entry.overrideUncompressedSize ?? UInt32(entry.payload.count)
+
             // Local File Header
             appendUInt32LE(&archive, 0x0403_4B50)
             appendUInt16LE(&archive, 20)
@@ -159,7 +164,7 @@ private enum TestZipBuilder {
             appendUInt16LE(&archive, 0)
             appendUInt32LE(&archive, checksum)
             appendUInt32LE(&archive, UInt32(compressedPayload.count))
-            appendUInt32LE(&archive, UInt32(entry.payload.count))
+            appendUInt32LE(&archive, declaredUncompressedSize)
             appendUInt16LE(&archive, UInt16(nameData.count))
             appendUInt16LE(&archive, 0)
             archive.append(nameData)
@@ -175,7 +180,7 @@ private enum TestZipBuilder {
             appendUInt16LE(&centralDirectory, 0)
             appendUInt32LE(&centralDirectory, checksum)
             appendUInt32LE(&centralDirectory, UInt32(compressedPayload.count))
-            appendUInt32LE(&centralDirectory, UInt32(entry.payload.count))
+            appendUInt32LE(&centralDirectory, declaredUncompressedSize)
             appendUInt16LE(&centralDirectory, UInt16(nameData.count))
             appendUInt16LE(&centralDirectory, 0)
             appendUInt16LE(&centralDirectory, 0)
@@ -235,7 +240,13 @@ private final class LockedRecorder: @unchecked Sendable {
 
 @main
 struct VerifyIosOnnxSpeech {
+    private static let ttsSupertonic3PackId = "tts-supertonic3-multilang-v1"
+    private static let asrZipformerViPackId = "asr-zipformer-vi-30m-v1"
+    private static let asrWhisperBasePackId = "asr-whisper-base-multilang-v1"
+
     static func main() {
+        let repoRootPath = CommandLine.arguments.dropFirst().first ?? FileManager.default.currentDirectoryPath
+        let repoRootUrl = URL(fileURLWithPath: repoRootPath, isDirectory: true)
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("wordway-ios-onnx-speech-\(UUID().uuidString)", isDirectory: true)
         do {
@@ -249,9 +260,9 @@ struct VerifyIosOnnxSpeech {
 
         verifyValidStoredAndDeflateExtraction(in: tempRoot)
         verifyFailClosedZipSecurityAndCorruption(in: tempRoot)
-        verifyManifestValidation(in: tempRoot)
-        verifyPackRouterAndSessionRegistry(in: tempRoot)
-        print("iOS ONNX speech ZIP extraction, backup exclusion, manifest & session eviction checks passed.")
+        verifyManifestValidation(in: tempRoot, repoRootUrl: repoRootUrl)
+        verifySessionRegistry(in: tempRoot)
+        print("iOS ONNX speech streaming ZIP extraction, ZIP-bomb guards, shared manifest & session eviction checks passed.")
     }
 
     private static func verifyValidStoredAndDeflateExtraction(in root: URL) {
@@ -346,11 +357,13 @@ struct VerifyIosOnnxSpeech {
             fail("Stored ZIP extraction threw unexpected error: \(error)")
         }
 
-        // Valid Deflate (8) ZIP extraction + atomic replacement over existing directory.
+        // Valid Deflate (8) multi-chunk (> 256 KB across multiple 64 KB chunks) streaming ZIP extraction
+        // + atomic replacement over existing directory.
         let deflateSha = String(repeating: "b", count: 64)
         let deflatePayload = Data(
-            String(repeating: "WORDWAY-DEFLATE-ZIPFORMER-VI-ENCODER-WEIGHTS-", count: 1500).utf8
+            String(repeating: "WORDWAY-DEFLATE-ZIPFORMER-VI-ENCODER-WEIGHTS-STREAM-", count: 6000).utf8
         )
+        assertTrue(deflatePayload.count > 256 * 1024, "Streaming deflate payload must span multiple 64 KB chunks")
         let asrManifest = Data(
             """
             {
@@ -569,13 +582,187 @@ struct VerifyIosOnnxSpeech {
         expectRejected(name: "blank-digest", bytes: validBytes, verifiedSha256: "   ") {
             $0 == .invalidVerifiedDigest
         }
+
+        // 10. Dot-prefixed marker file smuggling (`./.wordway-verified-sha256`)
+        let dotMarkerSmuggleBytes = TestZipBuilder.buildArchive(
+            entries: [
+                ZipTestEntry(
+                    path: "./\(IosZipArchiveExtractor.verifiedMarkerFileName)",
+                    payload: Data("fake-sha\n".utf8),
+                    compressionMethod: 0
+                ),
+            ]
+        )
+        expectRejected(name: "dot-marker-smuggle", bytes: dotMarkerSmuggleBytes) {
+            if case .unsafeEntryPath = $0 { return true }
+            return false
+        }
+
+        // 11. ZIP-bomb uncompressed size limit (honest header exceeding maxExtractedBytes)
+        let bombPayload = Data(repeating: 0x41, count: 256 * 1024)
+        let honestBombBytes = TestZipBuilder.buildArchive(
+            entries: [
+                ZipTestEntry(path: "bomb.onnx", payload: bombPayload, compressionMethod: 8),
+            ]
+        )
+        let honestBombUrl = badDir.appendingPathComponent("honest-bomb.zip")
+        let honestBombDest = badDir.appendingPathComponent("dest-honest-bomb", isDirectory: true)
+        let honestBombStaging = badDir.appendingPathComponent(
+            "dest-honest-bomb\(IosZipArchiveExtractor.stagingSuffix)",
+            isDirectory: true
+        )
+        do {
+            try honestBombBytes.write(to: honestBombUrl)
+        } catch {
+            fail("Failed writing honest-bomb fixture: \(error)")
+        }
+        assertThrows("Reject ZIP-bomb exceeding maxExtractedBytes", match: { (err: IosZipArchiveError) in
+            if case .quotaExceeded = err { return true }
+            return false
+        }) {
+            try IosZipArchiveExtractor.extractArchiveAtomically(
+                archiveUrl: honestBombUrl,
+                destinationDir: honestBombDest,
+                verifiedSha256: sha,
+                maxExtractedBytes: 128 * 1024
+            )
+        }
+        assertFalse(fm.fileExists(atPath: honestBombStaging.path), "ZIP-bomb cleans staging dir")
+        assertFalse(fm.fileExists(atPath: honestBombDest.path), "ZIP-bomb never creates destination dir")
+
+        // 12. Spoofed-header streaming Deflate ZIP-bomb:
+        // (a) declared 1 KiB < 128 KiB quota -> rejected immediately on chunk 1 by declared-size guard
+        let spoofedSmallBombBytes = TestZipBuilder.buildArchive(
+            entries: [
+                ZipTestEntry(
+                    path: "spoofed-small.onnx",
+                    payload: bombPayload,
+                    compressionMethod: 8,
+                    overrideUncompressedSize: 1024
+                ),
+            ]
+        )
+        let spoofedSmallUrl = badDir.appendingPathComponent("spoofed-small.zip")
+        let spoofedSmallDest = badDir.appendingPathComponent("dest-spoofed-small", isDirectory: true)
+        let spoofedSmallStaging = badDir.appendingPathComponent(
+            "dest-spoofed-small\(IosZipArchiveExtractor.stagingSuffix)",
+            isDirectory: true
+        )
+        do {
+            try spoofedSmallBombBytes.write(to: spoofedSmallUrl)
+        } catch {
+            fail("Failed writing spoofed-small fixture: \(error)")
+        }
+        assertThrows("Reject spoofed-small Deflate stream", match: { (err: IosZipArchiveError) in
+            if case .decompressionFailed = err { return true }
+            return false
+        }) {
+            try IosZipArchiveExtractor.extractArchiveAtomically(
+                archiveUrl: spoofedSmallUrl,
+                destinationDir: spoofedSmallDest,
+                verifiedSha256: sha,
+                maxExtractedBytes: 128 * 1024
+            )
+        }
+        assertFalse(fm.fileExists(atPath: spoofedSmallStaging.path), "Spoofed-small cleans staging dir")
+        assertFalse(fm.fileExists(atPath: spoofedSmallDest.path), "Spoofed-small never creates dest dir")
+
+        // (b) declared 100 KiB == 100 KiB quota, actual 256 KiB -> chunk 2 exceeds quotaExceeded mid-stream
+        let spoofedQuotaBombBytes = TestZipBuilder.buildArchive(
+            entries: [
+                ZipTestEntry(
+                    path: "spoofed-quota.onnx",
+                    payload: bombPayload,
+                    compressionMethod: 8,
+                    overrideUncompressedSize: 100 * 1024
+                ),
+            ]
+        )
+        let spoofedQuotaUrl = badDir.appendingPathComponent("spoofed-quota.zip")
+        let spoofedQuotaDest = badDir.appendingPathComponent("dest-spoofed-quota", isDirectory: true)
+        let spoofedQuotaStaging = badDir.appendingPathComponent(
+            "dest-spoofed-quota\(IosZipArchiveExtractor.stagingSuffix)",
+            isDirectory: true
+        )
+        do {
+            try spoofedQuotaBombBytes.write(to: spoofedQuotaUrl)
+        } catch {
+            fail("Failed writing spoofed-quota fixture: \(error)")
+        }
+        assertThrows("Reject spoofed-quota streaming Deflate ZIP-bomb", match: { (err: IosZipArchiveError) in
+            if case .quotaExceeded = err { return true }
+            return false
+        }) {
+            try IosZipArchiveExtractor.extractArchiveAtomically(
+                archiveUrl: spoofedQuotaUrl,
+                destinationDir: spoofedQuotaDest,
+                verifiedSha256: sha,
+                maxExtractedBytes: 100 * 1024
+            )
+        }
+        assertFalse(fm.fileExists(atPath: spoofedQuotaStaging.path), "Spoofed-quota cleans staging dir")
+        assertFalse(fm.fileExists(atPath: spoofedQuotaDest.path), "Spoofed-quota never creates dest dir")
+
+        // 13. Entry-count bomb (> defaultMaxEntryCount == 512)
+        assertEqual(IosZipArchiveExtractor.defaultMaxEntryCount, 512, "Default max ZIP entries is 512")
+        let manyEntries = (0..<515).map { idx in
+            ZipTestEntry(path: "f\(idx).txt", payload: Data([1]), compressionMethod: 0)
+        }
+        let manyEntriesBytes = TestZipBuilder.buildArchive(entries: manyEntries)
+        expectRejected(name: "entry-count-bomb", bytes: manyEntriesBytes) {
+            if case .quotaExceeded = $0 { return true }
+            return false
+        }
     }
 
-    private static func verifyManifestValidation(in root: URL) {
+    private static func verifyManifestValidation(in root: URL, repoRootUrl: URL) {
         let fm = FileManager.default
         let manifestsRoot = root.appendingPathComponent("manifests", isDirectory: true)
 
-        // Valid manifest directory
+        // Shared cross-stack canonical snake_case fixture (contracts/fixtures/onnx-speech-manifest.json)
+        let sharedFixtureUrl = repoRootUrl.appendingPathComponent("contracts/fixtures/onnx-speech-manifest.json")
+        guard fm.fileExists(atPath: sharedFixtureUrl.path) else {
+            fail("Missing shared canonical manifest fixture at \(sharedFixtureUrl.path)")
+        }
+        let sharedFixtureDir = manifestsRoot.appendingPathComponent("shared-fixture", isDirectory: true)
+        do {
+            try fm.createDirectory(
+                at: sharedFixtureDir.appendingPathComponent("weights", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+            let fixtureData = try Data(contentsOf: sharedFixtureUrl)
+            try fixtureData.write(to: sharedFixtureDir.appendingPathComponent("manifest.json"))
+            try Data("acoustic-onnx".utf8).write(
+                to: sharedFixtureDir.appendingPathComponent("weights/acoustic.onnx")
+            )
+            try Data("vocoder-onnx".utf8).write(
+                to: sharedFixtureDir.appendingPathComponent("weights/vocoder.onnx")
+            )
+            try Data("a 1\n".utf8).write(to: sharedFixtureDir.appendingPathComponent("tokens.txt"))
+
+            let sharedParsed = try IosOnnxSpeechPackManifest.loadAndValidate(
+                in: sharedFixtureDir,
+                expectedPackId: ttsSupertonic3PackId
+            )
+            assertEqual(sharedParsed.packId, ttsSupertonic3PackId, "Shared fixture pack_id")
+            assertEqual(
+                sharedParsed.onnxFiles,
+                ["weights/acoustic.onnx", "weights/vocoder.onnx"],
+                "Shared fixture onnx_files"
+            )
+            assertEqual(sharedParsed.sampleRateHz, 24_000, "Shared fixture sample_rate_hz")
+            assertEqual(sharedParsed.tokensFile, "tokens.txt", "Shared fixture tokens_file")
+            assertEqual(sharedParsed.entryModel, "weights/acoustic.onnx", "Shared fixture entry_model")
+            assertEqual(
+                sharedParsed.orderedOnnxFiles,
+                ["weights/acoustic.onnx", "weights/vocoder.onnx"],
+                "Shared fixture orderedOnnxFiles"
+            )
+        } catch {
+            fail("Shared canonical manifest fixture failed validation: \(error)")
+        }
+
+        // Valid manifest directory with entry_model ordering
         let validDir = manifestsRoot.appendingPathComponent("valid", isDirectory: true)
         do {
             try fm.createDirectory(
@@ -599,9 +786,9 @@ struct VerifyIosOnnxSpeech {
 
             let parsed = try IosOnnxSpeechPackManifest.loadAndValidate(
                 in: validDir,
-                expectedPackId: IosOnnxSpeechPackRouter.asrWhisperBasePackId
+                expectedPackId: asrWhisperBasePackId
             )
-            assertEqual(parsed.packId, IosOnnxSpeechPackRouter.asrWhisperBasePackId, "Manifest packId")
+            assertEqual(parsed.packId, asrWhisperBasePackId, "Manifest packId")
             assertEqual(parsed.onnxFiles, ["models/decoder.onnx"], "Manifest onnxFiles")
             assertEqual(parsed.sampleRateHz, 16000, "Manifest sampleRateHz")
             assertEqual(parsed.tokensFile, "tokens.txt", "Manifest tokensFile")
@@ -625,7 +812,7 @@ struct VerifyIosOnnxSpeech {
         }) {
             _ = try IosOnnxSpeechPackManifest.loadAndValidate(
                 in: validDir,
-                expectedPackId: IosOnnxSpeechPackRouter.ttsSupertonic3PackId
+                expectedPackId: ttsSupertonic3PackId
             )
         }
 
@@ -705,76 +892,15 @@ struct VerifyIosOnnxSpeech {
         }
     }
 
-    private static func verifyPackRouterAndSessionRegistry(in root: URL) {
-        // Router role and language matrix
-        assertEqual(
-            IosOnnxSpeechPackRouter.role(forPackId: IosOnnxSpeechPackRouter.ttsSupertonic3PackId),
-            .tts,
-            "supertonic3 role is .tts"
-        )
-        assertEqual(
-            IosOnnxSpeechPackRouter.role(forPackId: IosOnnxSpeechPackRouter.ttsVieneuNanoPackId),
-            .tts,
-            "vieneu-nano role is .tts"
-        )
-        assertEqual(
-            IosOnnxSpeechPackRouter.role(forPackId: IosOnnxSpeechPackRouter.asrZipformerViPackId),
-            .asr,
-            "zipformer-vi role is .asr"
-        )
-        assertEqual(
-            IosOnnxSpeechPackRouter.role(forPackId: IosOnnxSpeechPackRouter.asrWhisperBasePackId),
-            .asr,
-            "whisper-base role is .asr"
-        )
-        assertNil(
-            IosOnnxSpeechPackRouter.role(forPackId: "unknown-pack"),
-            "unknown pack returns nil role"
-        )
-        assertTrue(
-            IosOnnxSpeechPackRouter.supportsLanguage(
-                packId: IosOnnxSpeechPackRouter.ttsSupertonic3PackId,
-                isoCode: "fr-FR"
-            ),
-            "supertonic3 supports all 6 languages including fr-FR"
-        )
-        assertTrue(
-            IosOnnxSpeechPackRouter.supportsLanguage(
-                packId: IosOnnxSpeechPackRouter.ttsVieneuNanoPackId,
-                isoCode: "vi-VN"
-            ),
-            "vieneu-nano supports vi-VN"
-        )
-        assertFalse(
-            IosOnnxSpeechPackRouter.supportsLanguage(
-                packId: IosOnnxSpeechPackRouter.ttsVieneuNanoPackId,
-                isoCode: "ja"
-            ),
-            "vieneu-nano does not support ja"
-        )
-        assertTrue(
-            IosOnnxSpeechPackRouter.supportsLanguage(
-                packId: IosOnnxSpeechPackRouter.asrZipformerViPackId,
-                isoCode: "vi"
-            ),
-            "zipformer-vi supports vi"
-        )
-        assertFalse(
-            IosOnnxSpeechPackRouter.supportsLanguage(
-                packId: IosOnnxSpeechPackRouter.asrZipformerViPackId,
-                isoCode: "en"
-            ),
-            "zipformer-vi does not support en"
-        )
-
+    private static func verifySessionRegistry(in root: URL) {
         // Session registry loadPack / evictPack / evictAllSessions
         let fm = FileManager.default
         let ttsDir = root.appendingPathComponent("registry/tts-pack", isDirectory: true)
         let asrDir = root.appendingPathComponent("registry/asr-pack", isDirectory: true)
         do {
             for (dir, packId) in [
-                (ttsDir, IosOnnxSpeechPackRouter.ttsSupertonic3PackId),
-                (asrDir, IosOnnxSpeechPackRouter.asrZipformerViPackId),
+                (ttsDir, ttsSupertonic3PackId),
+                (asrDir, asrZipformerViPackId),
             ] {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
                 try Data("onnx-session-bytes".utf8).write(
@@ -803,21 +929,21 @@ struct VerifyIosOnnxSpeech {
 
         do {
             let loadedTts = try registry.loadPack(
-                packId: IosOnnxSpeechPackRouter.ttsSupertonic3PackId,
+                packId: ttsSupertonic3PackId,
                 directoryPath: ttsDir.path
             )
             assertEqual(
                 loadedTts.packId,
-                IosOnnxSpeechPackRouter.ttsSupertonic3PackId,
+                ttsSupertonic3PackId,
                 "loadPack returns loaded TTS pack"
             )
             let loadedAsr = try registry.loadPack(
-                packId: IosOnnxSpeechPackRouter.asrZipformerViPackId,
+                packId: asrZipformerViPackId,
                 directoryPath: asrDir.path
             )
             assertEqual(
                 loadedAsr.packId,
-                IosOnnxSpeechPackRouter.asrZipformerViPackId,
+                asrZipformerViPackId,
                 "loadPack returns loaded ASR pack"
             )
         } catch {
@@ -827,13 +953,13 @@ struct VerifyIosOnnxSpeech {
         assertEqual(
             registry.activePackIds,
             Set([
-                IosOnnxSpeechPackRouter.ttsSupertonic3PackId,
-                IosOnnxSpeechPackRouter.asrZipformerViPackId,
+                ttsSupertonic3PackId,
+                asrZipformerViPackId,
             ]),
             "Registry tracks both active packs"
         )
         assertTrue(
-            registry.loadedPack(for: IosOnnxSpeechPackRouter.ttsSupertonic3PackId) != nil,
+            registry.loadedPack(for: ttsSupertonic3PackId) != nil,
             "loadedPack returns tracked TTS pack"
         )
 
@@ -843,7 +969,7 @@ struct VerifyIosOnnxSpeech {
             return false
         }) {
             _ = try registry.loadPack(
-                packId: IosOnnxSpeechPackRouter.asrWhisperBasePackId,
+                packId: asrWhisperBasePackId,
                 directoryPath: root.appendingPathComponent("does-not-exist").path
             )
         }
@@ -856,13 +982,13 @@ struct VerifyIosOnnxSpeech {
         assertEqual(
             Set(evictedRecorder.snapshot),
             Set([
-                IosOnnxSpeechPackRouter.ttsSupertonic3PackId,
-                IosOnnxSpeechPackRouter.asrZipformerViPackId,
+                ttsSupertonic3PackId,
+                asrZipformerViPackId,
             ]),
             "evictAllSessions notifies onEvictPack for all active packs"
         )
         assertNil(
-            registry.loadedPack(for: IosOnnxSpeechPackRouter.ttsSupertonic3PackId),
+            registry.loadedPack(for: ttsSupertonic3PackId),
             "loadedPack returns nil after eviction"
         )
 

@@ -185,12 +185,14 @@ class WordwayCore(
             speechMemoryGate
                 ?: SpeechMemoryGate(
                     isLowRamConstrained = {
-                        val assessed = learnerModuleRef.state.value.deviceAssessment
-                        when {
-                            assessed != null ->
-                                assessed.capabilities.totalRamMb <= SpeechMemoryGate.LOW_RAM_CONSTRAINED_THRESHOLD_MB
-                            learnerModuleRef.current().deviceTier == DeviceTier.A -> false
-                            else -> true
+                        val assessedRamMb =
+                            learnerModuleRef.state.value.deviceAssessment
+                                ?.capabilities
+                                ?.totalRamMb
+                        if (assessedRamMb != null) {
+                            SpeechMemoryGate.isLowRamConstrained(assessedRamMb)
+                        } else {
+                            learnerModuleRef.current().deviceTier != DeviceTier.A
                         }
                     },
                 )
@@ -496,6 +498,7 @@ class WordwayCore(
             haptics_enabled = 1L,
             tts_speech_rate = 1.0,
             tts_auto_play = 1L,
+            preferred_tts_pack_id = null,
         )
         return Learner(
             id = newId,
@@ -519,6 +522,7 @@ class WordwayCore(
             hapticsEnabled = true,
             ttsSpeechRate = 1.0f,
             ttsAutoPlay = true,
+            preferredTtsPackId = null,
         )
     }
 

@@ -20,11 +20,17 @@ import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.io.path.exists
+import kotlin.io.path.readText
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -84,7 +90,9 @@ class AndroidArchiveStorageAndSpeechTest {
         val tempDir = Files.createTempDirectory("wordway-zip-valid").toFile()
         try {
             val storage = AndroidModelPackStorageAdapter(storageDir = tempDir)
-            val manifestBytes = """{"packId":"tts-supertonic3-multilang-v1","models":["acoustic.onnx"]}""".toByteArray()
+            val manifestBytes =
+                """{"pack_id":"tts-supertonic3-multilang-v1","onnx_files":["weights/acoustic.onnx"],"sample_rate_hz":24000}"""
+                    .toByteArray()
             val modelBytes = byteArrayOf(0x08, 0x09, 0x10, 0x11, 0x12, 0x13)
             val zipBytes =
                 buildZipBytes(
@@ -278,11 +286,9 @@ class AndroidArchiveStorageAndSpeechTest {
                 File(packDir, "manifest.json").writeText(
                     """
                     {
-                      "packId": "${ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID}",
-                      "role": "tts",
-                      "architecture": "supertonic3",
-                      "sampleRateHz": 24000,
-                      "models": ["supertonic3.onnx"]
+                      "pack_id": "${ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID}",
+                      "onnx_files": ["supertonic3.onnx"],
+                      "sample_rate_hz": 24000
                     }
                     """.trimIndent(),
                 )
@@ -360,7 +366,7 @@ class AndroidArchiveStorageAndSpeechTest {
             try {
                 // Missing referenced .onnx file
                 File(packDir, "manifest.json").writeText(
-                    """{"packId":"${ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID}","models":["missing.onnx"]}""",
+                    """{"pack_id":"${ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID}","onnx_files":["missing.onnx"],"sample_rate_hz":24000}""",
                 )
                 val fakeEngine = FakeOnnxSessionEngine(shouldThrowOnCreate = true)
                 val fakePlayer = FakePcmAudioPlayer()
@@ -419,12 +425,10 @@ class AndroidArchiveStorageAndSpeechTest {
                 File(packDir, "manifest.json").writeText(
                     """
                     {
-                      "packId": "${ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID}",
-                      "role": "asr",
-                      "architecture": "zipformer",
-                      "sampleRateHz": 16000,
-                      "models": ["encoder.onnx"],
-                      "tokensFile": "tokens.txt"
+                      "pack_id": "${ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID}",
+                      "onnx_files": ["encoder.onnx"],
+                      "sample_rate_hz": 16000,
+                      "tokens_file": "tokens.txt"
                     }
                     """.trimIndent(),
                 )
@@ -526,12 +530,10 @@ class AndroidArchiveStorageAndSpeechTest {
                 File(packDir, "manifest.json").writeText(
                     """
                     {
-                      "packId": "${ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID}",
-                      "role": "asr",
-                      "architecture": "whisper",
-                      "sampleRateHz": 16000,
-                      "models": ["whisper.onnx"],
-                      "tokensFile": "tokens.txt"
+                      "pack_id": "${ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID}",
+                      "onnx_files": ["whisper.onnx"],
+                      "sample_rate_hz": 16000,
+                      "tokens_file": "tokens.txt"
                     }
                     """.trimIndent(),
                 )
@@ -607,6 +609,283 @@ class AndroidArchiveStorageAndSpeechTest {
         assertTrue(noticeText.contains("Whisper-base INT8"))
         val bannedGplFrontend = listOf("es", "peak").joinToString("")
         assertFalse(noticeText.lowercase(Locale.US).contains(bannedGplFrontend))
+    }
+
+    @Test
+    fun `Android manifest loader parses shared canonical snake_case fixture and rejects camelCase`() {
+        var current = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+        while (!current.resolve("contracts/fixtures/onnx-speech-manifest.json").exists()) {
+            current = current.parent
+                ?: error("Could not locate contracts/fixtures/onnx-speech-manifest.json")
+        }
+        val fixtureJson = current.resolve("contracts/fixtures/onnx-speech-manifest.json").readText()
+        val packDir = Files.createTempDirectory("wordway-shared-manifest").toFile()
+        try {
+            File(packDir, "weights").mkdirs()
+            File(packDir, "weights/acoustic.onnx").writeBytes(byteArrayOf(1, 2, 3))
+            File(packDir, "weights/vocoder.onnx").writeBytes(byteArrayOf(4, 5, 6))
+            File(packDir, "tokens.txt").writeText("a 1\n")
+            File(packDir, "manifest.json").writeText(fixtureJson)
+
+            val resolved =
+                assertNotNull(
+                    OnnxSpeechManifestLoader.loadAndValidate(
+                        packDirectory = packDir,
+                        expectedPackId = ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                    ),
+                )
+            assertEquals(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID, resolved.manifest.packId)
+            assertEquals(24_000, resolved.manifest.sampleRateHz)
+            assertEquals(2, resolved.modelFiles.size)
+            assertEquals("acoustic.onnx", resolved.primaryModelFile.name)
+            assertEquals("tokens.txt", resolved.tokensFile?.name)
+
+            // Rejects mismatched expectedPackId and legacy camelCase manifest
+            assertNull(
+                OnnxSpeechManifestLoader.loadAndValidate(
+                    packDirectory = packDir,
+                    expectedPackId = ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID,
+                ),
+            )
+            File(packDir, "manifest.json").writeText(
+                """{"packId":"tts-supertonic3-multilang-v1","models":["weights/acoustic.onnx"],"sampleRateHz":24000}""",
+            )
+            assertNull(
+                OnnxSpeechManifestLoader.loadAndValidate(
+                    packDirectory = packDir,
+                    expectedPackId = ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                ),
+            )
+        } finally {
+            packDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `dot-prefixed marker smuggle and ZIP-bomb overflow fail closed and clean staging dir`() {
+        val tempDir = Files.createTempDirectory("wordway-zip-security").toFile()
+        try {
+            val storage = AndroidModelPackStorageAdapter(storageDir = tempDir)
+
+            // 1. "./.wordway-verified-sha256" marker smuggle rejected by canonical name check
+            val smuggleZip =
+                buildZipBytes(
+                    linkedMapOf(
+                        "./${ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE}" to "a".repeat(64).toByteArray(),
+                        "model.onnx" to byteArrayOf(1, 2, 3),
+                    ),
+                )
+            val smuggleDesc =
+                archiveSpeechDescriptor(
+                    id = "marker-smuggle-pack",
+                    checksumSha256 = computeSha256(smuggleZip),
+                    sizeBytes = smuggleZip.size.toLong(),
+                )
+            storage.openPartWriter(smuggleDesc, 0L).use { it.write(smuggleZip, 0, smuggleZip.size) }
+            assertFailsWith<SecurityException> {
+                storage.atomicCommitPart(smuggleDesc)
+            }
+            assertFalse(File(tempDir, smuggleDesc.localFileName).exists())
+            assertFalse(File(tempDir, "${smuggleDesc.localFileName}.extracting").exists())
+
+            // 2. ZIP-bomb exceeding 64 MiB default safety limit fails closed incrementally
+            val bombBytes =
+                ByteArrayOutputStream()
+                    .also { baos ->
+                        ZipOutputStream(baos).use { zos ->
+                            zos.putNextEntry(ZipEntry("bomb.onnx"))
+                            val zeroChunk = ByteArray(1024 * 1024)
+                            // 66 MiB uncompressed zeros (~66 KiB compressed) exceeds 64 MiB limit
+                            repeat(66) { zos.write(zeroChunk) }
+                            zos.closeEntry()
+                        }
+                    }.toByteArray()
+            val bombDesc =
+                archiveSpeechDescriptor(
+                    id = "zip-bomb-pack",
+                    checksumSha256 = computeSha256(bombBytes),
+                    sizeBytes = bombBytes.size.toLong(),
+                )
+            storage.openPartWriter(bombDesc, 0L).use { it.write(bombBytes, 0, bombBytes.size) }
+            assertFailsWith<SecurityException> {
+                storage.atomicCommitPart(bombDesc)
+            }
+            assertFalse(File(tempDir, bombDesc.localFileName).exists())
+            assertFalse(File(tempDir, "${bombDesc.localFileName}.extracting").exists())
+
+            // 3. Entry-count bomb (> 512 entries) fails closed before extraction
+            val manyEntries = LinkedHashMap<String, ByteArray>(520)
+            for (idx in 0 until 515) {
+                manyEntries["entry_$idx.txt"] = byteArrayOf(1)
+            }
+            val manyEntriesZip = buildZipBytes(manyEntries)
+            val manyDesc =
+                archiveSpeechDescriptor(
+                    id = "zip-entries-pack",
+                    checksumSha256 = computeSha256(manyEntriesZip),
+                    sizeBytes = manyEntriesZip.size.toLong(),
+                )
+            storage.openPartWriter(manyDesc, 0L).use { it.write(manyEntriesZip, 0, manyEntriesZip.size) }
+            assertFailsWith<SecurityException> {
+                storage.atomicCommitPart(manyDesc)
+            }
+            assertFalse(File(tempDir, manyDesc.localFileName).exists())
+            assertFalse(File(tempDir, "${manyDesc.localFileName}.extracting").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `concurrent ONNX session run vs evict never overlaps close with active inference`() {
+        val packDir = Files.createTempDirectory("wordway-onnx-concurrency").toFile()
+        try {
+            val modelFile = File(packDir, "model.onnx").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            val runEntered = CountDownLatch(1)
+            val allowRunFinish = CountDownLatch(1)
+            val inRun = AtomicBoolean(false)
+            val closed = AtomicBoolean(false)
+            val overlapDetected = AtomicBoolean(false)
+            val runAfterCloseDetected = AtomicBoolean(false)
+
+            val racingEngine =
+                object : OnnxSessionEngine {
+                    override fun createSession(modelFile: File): OnnxSessionHandle =
+                        object : OnnxSessionHandle {
+                            override val modelPath: String = modelFile.absolutePath
+                            override val inputNames: Set<String> = setOf("input_ids")
+                            override val outputNames: Set<String> = setOf("audio")
+
+                            override fun runFloatInference(
+                                inputs: Map<String, OnnxFloatTensor>,
+                            ): Map<String, OnnxFloatTensor> = runInt64Inference(emptyMap(), inputs)
+
+                            override fun runInt64Inference(
+                                int64Inputs: Map<String, OnnxInt64Tensor>,
+                                floatInputs: Map<String, OnnxFloatTensor>,
+                            ): Map<String, OnnxFloatTensor> {
+                                if (closed.get()) {
+                                    runAfterCloseDetected.set(true)
+                                }
+                                inRun.set(true)
+                                runEntered.countDown()
+                                try {
+                                    allowRunFinish.await(2, TimeUnit.SECONDS)
+                                } finally {
+                                    inRun.set(false)
+                                }
+                                return mapOf("audio" to OnnxFloatTensor(floatArrayOf(0.1f), longArrayOf(1)))
+                            }
+
+                            override fun close() {
+                                if (inRun.get()) {
+                                    overlapDetected.set(true)
+                                }
+                                closed.set(true)
+                            }
+                        }
+
+                    override fun close() = Unit
+                }
+
+            val cache = OnnxSessionCache(racingEngine)
+            val handle = cache.getOrLoad(modelFile)
+
+            val runDone = CountDownLatch(1)
+            val runThread =
+                Thread {
+                    handle.runInt64Inference(
+                        int64Inputs = mapOf("input_ids" to OnnxInt64Tensor(longArrayOf(65L), longArrayOf(1, 1))),
+                    )
+                    runDone.countDown()
+                }
+            runThread.start()
+            assertTrue(runEntered.await(2, TimeUnit.SECONDS))
+
+            val evictDone = CountDownLatch(1)
+            val evictThread =
+                Thread {
+                    cache.evictAll()
+                    evictDone.countDown()
+                }
+            evictThread.start()
+
+            // Give evict thread time to reach the handle lock — it MUST block until run finishes!
+            Thread.sleep(40)
+            assertFalse(closed.get(), "Session close must wait for active run() to finish")
+            allowRunFinish.countDown()
+
+            assertTrue(runDone.await(2, TimeUnit.SECONDS))
+            assertTrue(evictDone.await(2, TimeUnit.SECONDS))
+            assertTrue(closed.get())
+            assertFalse(overlapDetected.get(), "close() must never overlap run()")
+            assertFalse(runAfterCloseDetected.get(), "run() must never execute after close()")
+
+            // Subsequent run on evicted handle fails closed without touching delegate
+            assertFailsWith<IllegalStateException> {
+                handle.runInt64Inference(
+                    int64Inputs = mapOf("input_ids" to OnnxInt64Tensor(longArrayOf(65L), longArrayOf(1, 1))),
+                )
+            }
+            assertFalse(runAfterCloseDetected.get())
+        } finally {
+            packDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `awaitAudioTrackPlaybackDrain waits for full frame playback respects stop and enforces bounded timeout`() {
+        // 1. Polls in 15ms steps until playbackHeadPosition reaches totalFrames (no premature truncation)
+        var clockMs = 1_000L
+        val headSequence = ArrayDeque(listOf(0, 800, 1_600, 2_400))
+        val sleptSteps = mutableListOf<Long>()
+        val drained =
+            awaitAudioTrackPlaybackDrain(
+                totalFrames = 2_400,
+                sampleRateHz = 24_000,
+                isStopped = { false },
+                readPlaybackHeadFrames = { headSequence.removeFirstOrNull() ?: 2_400 },
+                nowMs = { clockMs },
+                sleepMs = { step ->
+                    sleptSteps.add(step)
+                    clockMs += step
+                },
+            )
+        assertTrue(drained)
+        assertEquals(listOf(15L, 15L, 15L), sleptSteps)
+
+        // 2. Exits immediately when stopRequested flips true mid-playback
+        var stopRequested = false
+        var stopPolls = 0
+        val stoppedEarly =
+            awaitAudioTrackPlaybackDrain(
+                totalFrames = 4_800,
+                sampleRateHz = 24_000,
+                isStopped = { stopRequested },
+                readPlaybackHeadFrames = {
+                    stopPolls += 1
+                    if (stopPolls >= 2) stopRequested = true
+                    100
+                },
+                nowMs = { clockMs },
+                sleepMs = { step -> clockMs += step },
+            )
+        assertFalse(stoppedEarly)
+        assertEquals(2, stopPolls)
+
+        // 3. Stalled playback head exits cleanly once durationMs + 500ms timeout expires
+        var stalledClockMs = 10_000L
+        val timedOut =
+            awaitAudioTrackPlaybackDrain(
+                totalFrames = 2_400, // 100ms duration + 500ms grace = 600ms timeout
+                sampleRateHz = 24_000,
+                isStopped = { false },
+                readPlaybackHeadFrames = { 0 },
+                nowMs = { stalledClockMs },
+                sleepMs = { step -> stalledClockMs += step },
+            )
+        assertFalse(timedOut)
+        assertEquals(10_600L, stalledClockMs)
     }
 }
 

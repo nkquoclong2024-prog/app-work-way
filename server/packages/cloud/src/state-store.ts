@@ -9,8 +9,8 @@ import {
 import type {
   AdminRuntimeConfig,
   AdminRuntimeConfigResponse,
-  CachedSpeechSynthesizePayload,
   CloudAskJobResult,
+  CloudSpeechSynthesizeIdempotencyRecord,
   DailyQuotaStatus,
   FeedbackAcceptedResponse,
   SpeechTranscribeResponse,
@@ -93,10 +93,10 @@ export interface CloudStateStore {
   getIdempotentSpeechSynthesize(
     key: string,
     now: Date,
-  ): Promise<CachedSpeechSynthesizePayload | null>;
+  ): Promise<CloudSpeechSynthesizeIdempotencyRecord | null>;
   setIdempotentSpeechSynthesize(
     key: string,
-    value: CachedSpeechSynthesizePayload,
+    value: CloudSpeechSynthesizeIdempotencyRecord,
     ttlSeconds: number,
     now: Date,
   ): Promise<void>;
@@ -302,7 +302,7 @@ export class InMemoryCloudStateStore implements CloudStateStore {
   >();
   private readonly idempotentSpeechSynthesize = new Map<
     string,
-    TimedEntry<CachedSpeechSynthesizePayload>
+    TimedEntry<CloudSpeechSynthesizeIdempotencyRecord>
   >();
   private readonly idempotentFeedback = new Map<string, TimedEntry<FeedbackAcceptedResponse>>();
   private readonly idempotentConfigs = new Map<string, TimedEntry<AdminRuntimeConfigResponse>>();
@@ -556,13 +556,13 @@ export class InMemoryCloudStateStore implements CloudStateStore {
   async getIdempotentSpeechSynthesize(
     key: string,
     now: Date,
-  ): Promise<CachedSpeechSynthesizePayload | null> {
+  ): Promise<CloudSpeechSynthesizeIdempotencyRecord | null> {
     return this.getTimedEntry(this.idempotentSpeechSynthesize, key, now);
   }
 
   async setIdempotentSpeechSynthesize(
     key: string,
-    value: CachedSpeechSynthesizePayload,
+    value: CloudSpeechSynthesizeIdempotencyRecord,
     ttlSeconds: number,
     now: Date,
   ): Promise<void> {
@@ -969,11 +969,13 @@ export class RedisCloudStateStore implements CloudStateStore {
     });
   }
 
-  async getIdempotentSpeechSynthesize(key: string): Promise<CachedSpeechSynthesizePayload | null> {
+  async getIdempotentSpeechSynthesize(
+    key: string,
+  ): Promise<CloudSpeechSynthesizeIdempotencyRecord | null> {
     const raw = await this.client.get(this.idempotentSpeechSynthesizeKey(key));
     if (!raw) return null;
     try {
-      return JSON.parse(raw) as CachedSpeechSynthesizePayload;
+      return JSON.parse(raw) as CloudSpeechSynthesizeIdempotencyRecord;
     } catch {
       return null;
     }
@@ -981,7 +983,7 @@ export class RedisCloudStateStore implements CloudStateStore {
 
   async setIdempotentSpeechSynthesize(
     key: string,
-    value: CachedSpeechSynthesizePayload,
+    value: CloudSpeechSynthesizeIdempotencyRecord,
     ttlSeconds: number,
   ): Promise<void> {
     await this.client.set(this.idempotentSpeechSynthesizeKey(key), JSON.stringify(value), {

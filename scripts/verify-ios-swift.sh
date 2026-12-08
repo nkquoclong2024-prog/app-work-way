@@ -44,4 +44,4 @@ swiftc -parse-as-library \
   "$ROOT_DIR/mobile/iosApp/WordwayApp/IosOnnxSpeechRuntime.swift" \
   "$ROOT_DIR/scripts/verify-ios-onnx-speech.swift" \
   -o "$SWIFT_ONNX_SPEECH_BIN"
-"$SWIFT_ONNX_SPEECH_BIN"
+"$SWIFT_ONNX_SPEECH_BIN" "$ROOT_DIR"

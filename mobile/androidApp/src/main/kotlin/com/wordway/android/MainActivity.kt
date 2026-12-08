@@ -141,7 +141,7 @@ class MainActivity : ComponentActivity() {
         val probe = AndroidDeviceCapabilityProbe(applicationContext)
         val deviceCapabilities = probe.probe()
         val isLowRamConstrained = {
-            deviceCapabilities.totalRamMb <= SpeechMemoryGate.LOW_RAM_CONSTRAINED_THRESHOLD_MB
+            SpeechMemoryGate.isLowRamConstrained(deviceCapabilities.totalRamMb)
         }
         val speechMemoryGate = SpeechMemoryGate(isLowRamConstrained = isLowRamConstrained)
         val adapter = AndroidTextToSpeechAdapter(applicationContext)
@@ -188,6 +188,7 @@ class MainActivity : ComponentActivity() {
                 fallbackPort = adapter,
                 directoryLookup = speechDirectoryLookup,
                 speechMemoryGate = speechMemoryGate,
+                preferredPackIdProvider = { core?.learner?.current()?.preferredTtsPackId },
             )
         val compositeAsrPort =
             CompositeNeuralSpeechRecognizerPort(

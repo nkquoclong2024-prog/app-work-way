@@ -469,15 +469,16 @@ describe.each<{ readonly label: string; readonly createStore: (clock: () => Date
     expect(await store.getIdempotentSpeechTranscribe(`${DEVICE_A}:asr-1`, now)).toEqual(sampleAsr);
 
     const sampleTts = {
-      audio_b64: Buffer.from("RIFF-stub").toString("base64"),
-      content_type: "audio/wav" as const,
-      sample_rate_hz: 16_000,
-      backend_kind: "supertonic3" as const,
-      model_version: "supertonic-3-multilang-v1",
+      statusCode: 200 as const,
+      requestHash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      backendKind: "supertonic3" as const,
+      modelVersion: "supertonic-3-multilang-v1",
     };
     expect(await store.getIdempotentSpeechSynthesize(`${DEVICE_A}:tts-1`, now)).toBeNull();
     await store.setIdempotentSpeechSynthesize(`${DEVICE_A}:tts-1`, sampleTts, 60, now);
-    expect(await store.getIdempotentSpeechSynthesize(`${DEVICE_A}:tts-1`, now)).toEqual(sampleTts);
+    const storedTts = await store.getIdempotentSpeechSynthesize(`${DEVICE_A}:tts-1`, now);
+    expect(storedTts).toEqual(sampleTts);
+    expect(storedTts).not.toHaveProperty("audio_b64");
 
     // After TTL expires, entries are gone.
     now = new Date("2026-12-05T10:01:01Z");

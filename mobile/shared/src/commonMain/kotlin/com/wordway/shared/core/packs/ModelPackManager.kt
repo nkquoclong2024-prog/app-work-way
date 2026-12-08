@@ -54,7 +54,16 @@ data class ModelPackDescriptor(
     val supportedLanguages: Set<LanguageCode> = emptySet(),
 ) {
     val requiredFreeBytesForInstall: Long
-        get() = sizeBytes + (extractedSizeBytes ?: 0L)
+        get() =
+            sizeBytes +
+                if (archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
+                    extractedSizeBytes ?: 0L
+                } else {
+                    0L
+                }
+
+    fun requiredFreeBytesForResume(alreadyDownloadedBytes: Long): Long =
+        (requiredFreeBytesForInstall - alreadyDownloadedBytes.coerceIn(0L, sizeBytes)).coerceAtLeast(0L)
 
     /**
      * Resolves the effective download URL for this pack.
@@ -439,14 +448,7 @@ internal class ModelPackManager(
                 0L
             }
 
-        val remainingBytes = (descriptor.sizeBytes - resumedBytes).coerceAtLeast(0L)
-        val requiredFreeBytes =
-            remainingBytes +
-                if (descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
-                    descriptor.extractedSizeBytes ?: 0L
-                } else {
-                    0L
-                }
+        val requiredFreeBytes = descriptor.requiredFreeBytesForResume(resumedBytes)
         if (freeStorageBytes < requiredFreeBytes) {
             return CoreResult.Failure(
                 CoreError.InsufficientStorageForModelPack(

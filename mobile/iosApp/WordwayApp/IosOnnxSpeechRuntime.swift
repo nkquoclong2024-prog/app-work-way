@@ -2,7 +2,7 @@ import Compression
 import Foundation
 
 /// Pure-Swift, zero-SPM ZIP archive extractor, ONNX speech pack manifest validator,
-/// speech pack router, and session lifecycle registry for Wordway iOS (ADR-0010).
+/// and session lifecycle registry for Wordway iOS (ADR-0010).
 ///
 /// Kept strictly free of UIKit, SwiftUI, AVFoundation, Speech, and WordwayShared imports
 /// so macOS CI can run `swiftc -typecheck -swift-version 6` plus standalone runtime tests.
@@ -43,7 +43,18 @@ enum IosZipArchiveExtractor {
     static let verifiedMarkerFileName = ".wordway-verified-sha256"
     static let stagingSuffix = ".extracting"
     static let defaultMaxExtractedBytes: Int = 2 * 1024 * 1024 * 1024
-    static let defaultMaxEntryCount: Int = 4096
+    static let minUncompressedLimitBytes: Int = 64 * 1024 * 1024
+    static let defaultMaxEntryCount: Int = 512
+
+    static func maxUncompressedBytes(
+        declaredExtractedBytes: Int64?,
+        archiveSizeBytes: Int64
+    ) -> Int {
+        let base = max(Int64(0), declaredExtractedBytes ?? archiveSizeBytes)
+        let doubled = base > Int64.max / 2 ? Int64.max : base * 2
+        let withFloor = max(doubled, Int64(minUncompressedLimitBytes))
+        return Int(min(withFloor, Int64(defaultMaxExtractedBytes)))
+    }
 
     private static let localHeaderSignature: UInt32 = 0x0403_4B50
     private static let centralHeaderSignature: UInt32 = 0x0201_4B50
@@ -151,24 +162,10 @@ enum IosZipArchiveExtractor {
                     throw IosZipArchiveError.quotaExceeded("Dung lượng giải nén vượt giới hạn cho phép.")
                 }
 
-                let compressedSlice = try locateEntryPayload(
+                let payloadRange = try locateEntryPayloadRange(
                     archiveData: archiveData,
                     entry: entry
                 )
-                let extractedBytes = try decodeEntryPayload(
-                    compressedSlice: compressedSlice,
-                    entry: entry,
-                    maxOutputBytes: maxExtractedBytes - totalExtractedBytes
-                )
-                guard extractedBytes.count == entry.uncompressedSize else {
-                    throw IosZipArchiveError.decompressionFailed(
-                        "Kích thước giải nén không khớp cho \(entry.relativePath)."
-                    )
-                }
-                let actualCrc = computeCrc32(extractedBytes)
-                guard actualCrc == entry.crc32 else {
-                    throw IosZipArchiveError.checksumMismatch(entry.relativePath)
-                }
 
                 let entryParent = targetUrl.deletingLastPathComponent()
                 try fileManager.createDirectory(at: entryParent, withIntermediateDirectories: true)
@@ -180,8 +177,14 @@ enum IosZipArchiveExtractor {
                     rawEntryPath: entry.relativePath
                 )
 
-                try extractedBytes.write(to: targetUrl, options: [.atomic])
-                totalExtractedBytes += extractedBytes.count
+                let writtenBytes = try extractEntryToFile(
+                    archiveData: archiveData,
+                    payloadRange: payloadRange,
+                    entry: entry,
+                    targetUrl: targetUrl,
+                    maxRemainingArchiveBytes: maxExtractedBytes - totalExtractedBytes
+                )
+                totalExtractedBytes += writtenBytes
                 extractedFileCount += 1
             }
 
@@ -268,7 +271,7 @@ enum IosZipArchiveExtractor {
             }
         }
 
-        if components.count == 1 && components[0] == verifiedMarkerFileName {
+        if components.contains(where: { $0 == verifiedMarkerFileName }) {
             throw IosZipArchiveError.unsafeEntryPath(rawPath)
         }
 
@@ -404,10 +407,10 @@ enum IosZipArchiveExtractor {
         throw IosZipArchiveError.invalidArchive("Không tìm thấy tiêu đề kết thúc Central Directory (EOCD).")
     }
 
-    private static func locateEntryPayload(
+    private static func locateEntryPayloadRange(
         archiveData: Data,
         entry: CentralDirectoryEntry
-    ) throws -> Data {
+    ) throws -> Range<Int> {
         let localOffset = entry.localHeaderOffset
         guard localOffset >= 0, localOffset + 30 <= archiveData.count else {
             throw IosZipArchiveError.invalidArchive("Tiêu đề Local File Header bị cắt cụt.")
@@ -423,31 +426,52 @@ enum IosZipArchiveExtractor {
         guard !overflow, dataStart >= 0, dataEnd <= archiveData.count else {
             throw IosZipArchiveError.invalidArchive("Dữ liệu tệp nén bị cắt cụt.")
         }
-        return archiveData.subdata(in: dataStart..<dataEnd)
+        return dataStart..<dataEnd
     }
 
-    private static func decodeEntryPayload(
-        compressedSlice: Data,
+    private static func extractEntryToFile(
+        archiveData: Data,
+        payloadRange: Range<Int>,
         entry: CentralDirectoryEntry,
-        maxOutputBytes: Int
-    ) throws -> Data {
-        guard entry.uncompressedSize <= maxOutputBytes else {
+        targetUrl: URL,
+        maxRemainingArchiveBytes: Int
+    ) throws -> Int {
+        guard entry.uncompressedSize <= maxRemainingArchiveBytes else {
             throw IosZipArchiveError.quotaExceeded("Tệp giải nén vượt giới hạn bộ nhớ.")
         }
+        let fileManager = FileManager.default
+        if fileManager.fileExists(atPath: targetUrl.path) {
+            try fileManager.removeItem(at: targetUrl)
+        }
+        guard fileManager.createFile(atPath: targetUrl.path, contents: nil) else {
+            throw IosZipArchiveError.decompressionFailed("Không thể tạo tệp giải nén cho \(entry.relativePath).")
+        }
+        let fileHandle = try FileHandle(forWritingTo: targetUrl)
+        var handleClosed = false
+        defer {
+            if !handleClosed {
+                try? fileHandle.close()
+            }
+        }
+
+        let (writtenBytes, actualCrc): (Int, UInt32)
         switch entry.compressionMethod {
         case methodStored:
-            guard compressedSlice.count == entry.uncompressedSize else {
-                throw IosZipArchiveError.invalidArchive(
-                    "Kích thước mục Stored không khớp cho \(entry.relativePath)."
-                )
-            }
-            return compressedSlice
+            (writtenBytes, actualCrc) = try streamStoredEntry(
+                archiveData: archiveData,
+                payloadRange: payloadRange,
+                entry: entry,
+                fileHandle: fileHandle,
+                maxRemainingArchiveBytes: maxRemainingArchiveBytes
+            )
 
         case methodDeflate:
-            return try inflateRawDeflate(
-                compressedSlice,
-                expectedUncompressedSize: entry.uncompressedSize,
-                entryPath: entry.relativePath
+            (writtenBytes, actualCrc) = try streamDeflateEntry(
+                archiveData: archiveData,
+                payloadRange: payloadRange,
+                entry: entry,
+                fileHandle: fileHandle,
+                maxRemainingArchiveBytes: maxRemainingArchiveBytes
             )
 
         default:
@@ -455,15 +479,73 @@ enum IosZipArchiveExtractor {
                 "Phương thức nén không hỗ trợ (\(entry.compressionMethod))."
             )
         }
+
+        try fileHandle.close()
+        handleClosed = true
+
+        guard writtenBytes == entry.uncompressedSize else {
+            throw IosZipArchiveError.decompressionFailed(
+                "Kích thước giải nén không khớp cho \(entry.relativePath)."
+            )
+        }
+        guard actualCrc == entry.crc32 else {
+            throw IosZipArchiveError.checksumMismatch(entry.relativePath)
+        }
+        return writtenBytes
     }
 
-    private static func inflateRawDeflate(
-        _ compressedData: Data,
-        expectedUncompressedSize: Int,
-        entryPath: String
-    ) throws -> Data {
-        guard !compressedData.isEmpty else {
-            throw IosZipArchiveError.decompressionFailed("Luồng DEFLATE rỗng cho \(entryPath).")
+    private static func streamStoredEntry(
+        archiveData: Data,
+        payloadRange: Range<Int>,
+        entry: CentralDirectoryEntry,
+        fileHandle: FileHandle,
+        maxRemainingArchiveBytes: Int
+    ) throws -> (writtenBytes: Int, crc32: UInt32) {
+        guard payloadRange.count == entry.uncompressedSize else {
+            throw IosZipArchiveError.invalidArchive(
+                "Kích thước mục Stored không khớp cho \(entry.relativePath)."
+            )
+        }
+        guard payloadRange.count <= maxRemainingArchiveBytes else {
+            throw IosZipArchiveError.quotaExceeded("Dung lượng giải nén vượt giới hạn cho phép.")
+        }
+        var runningCrc: UInt32 = 0xFFFF_FFFF
+        var written = 0
+        try archiveData.withUnsafeBytes { rawArchive in
+            guard let basePtr = rawArchive.bindMemory(to: UInt8.self).baseAddress else {
+                if payloadRange.isEmpty {
+                    return
+                }
+                throw IosZipArchiveError.invalidArchive("Không thể đọc dữ liệu Stored cho \(entry.relativePath).")
+            }
+            var offset = payloadRange.lowerBound
+            let end = payloadRange.upperBound
+            while offset < end {
+                let chunkLen = min(deflateChunkBytes, end - offset)
+                let chunkPtr = basePtr.advanced(by: offset)
+                runningCrc = updateCrc32(runningCrc, pointer: chunkPtr, count: chunkLen)
+                let view = Data(
+                    bytesNoCopy: UnsafeMutableRawPointer(mutating: chunkPtr),
+                    count: chunkLen,
+                    deallocator: .none
+                )
+                try fileHandle.write(contentsOf: view)
+                written += chunkLen
+                offset += chunkLen
+            }
+        }
+        return (written, runningCrc ^ 0xFFFF_FFFF)
+    }
+
+    private static func streamDeflateEntry(
+        archiveData: Data,
+        payloadRange: Range<Int>,
+        entry: CentralDirectoryEntry,
+        fileHandle: FileHandle,
+        maxRemainingArchiveBytes: Int
+    ) throws -> (writtenBytes: Int, crc32: UInt32) {
+        guard !payloadRange.isEmpty else {
+            throw IosZipArchiveError.decompressionFailed("Luồng DEFLATE rỗng cho \(entry.relativePath).")
         }
 
         let streamPtr = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
@@ -479,18 +561,20 @@ enum IosZipArchiveExtractor {
         }
         defer { compression_stream_destroy(streamPtr) }
 
-        var output = Data()
-        output.reserveCapacity(min(expectedUncompressedSize, 4 * 1024 * 1024))
-
         let dstBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: deflateChunkBytes)
         defer { dstBuffer.deallocate() }
 
-        try compressedData.withUnsafeBytes { rawSrc in
-            guard let srcBase = rawSrc.bindMemory(to: UInt8.self).baseAddress else {
-                throw IosZipArchiveError.decompressionFailed("Không thể đọc bộ đệm nén cho \(entryPath).")
+        var written = 0
+        var runningCrc: UInt32 = 0xFFFF_FFFF
+
+        try archiveData.withUnsafeBytes { rawArchive in
+            guard let basePtr = rawArchive.bindMemory(to: UInt8.self).baseAddress else {
+                throw IosZipArchiveError.decompressionFailed(
+                    "Không thể đọc bộ đệm nén cho \(entry.relativePath)."
+                )
             }
-            streamPtr.pointee.src_ptr = srcBase
-            streamPtr.pointee.src_size = compressedData.count
+            streamPtr.pointee.src_ptr = basePtr.advanced(by: payloadRange.lowerBound)
+            streamPtr.pointee.src_size = payloadRange.count
 
             while true {
                 streamPtr.pointee.dst_ptr = dstBuffer
@@ -502,12 +586,24 @@ enum IosZipArchiveExtractor {
                 )
                 let produced = deflateChunkBytes - streamPtr.pointee.dst_size
                 if produced > 0 {
-                    guard output.count + produced <= expectedUncompressedSize else {
-                        throw IosZipArchiveError.decompressionFailed(
-                            "Dữ liệu giải nén vượt kích thước khai báo cho \(entryPath)."
+                    guard written + produced <= maxRemainingArchiveBytes else {
+                        throw IosZipArchiveError.quotaExceeded(
+                            "Dung lượng giải nén vượt giới hạn cho phép."
                         )
                     }
-                    output.append(dstBuffer, count: produced)
+                    guard written + produced <= entry.uncompressedSize else {
+                        throw IosZipArchiveError.decompressionFailed(
+                            "Dữ liệu giải nén vượt kích thước khai báo cho \(entry.relativePath)."
+                        )
+                    }
+                    runningCrc = updateCrc32(runningCrc, pointer: dstBuffer, count: produced)
+                    let chunkView = Data(
+                        bytesNoCopy: UnsafeMutableRawPointer(dstBuffer),
+                        count: produced,
+                        deallocator: .none
+                    )
+                    try fileHandle.write(contentsOf: chunkView)
+                    written += produced
                 }
 
                 switch status {
@@ -516,18 +612,18 @@ enum IosZipArchiveExtractor {
                 case COMPRESSION_STATUS_OK:
                     if produced == 0 && streamPtr.pointee.src_size == 0 {
                         throw IosZipArchiveError.decompressionFailed(
-                            "Luồng DEFLATE bị cắt cụt cho \(entryPath)."
+                            "Luồng DEFLATE bị cắt cụt cho \(entry.relativePath)."
                         )
                     }
                 default:
                     throw IosZipArchiveError.decompressionFailed(
-                        "Luồng DEFLATE bị hỏng cho \(entryPath)."
+                        "Luồng DEFLATE bị hỏng cho \(entry.relativePath)."
                     )
                 }
             }
         }
 
-        return output
+        return (written, runningCrc ^ 0xFFFF_FFFF)
     }
 
     private static func assertWithinCanonicalRoot(
@@ -594,13 +690,17 @@ enum IosZipArchiveExtractor {
         }
     }()
 
-    private static func computeCrc32(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in data {
-            let lookupIndex = Int((crc ^ UInt32(byte)) & 0xFF)
+    private static func updateCrc32(
+        _ initialCrc: UInt32,
+        pointer: UnsafePointer<UInt8>,
+        count: Int
+    ) -> UInt32 {
+        var crc = initialCrc
+        for idx in 0..<count {
+            let lookupIndex = Int((crc ^ UInt32(pointer[idx])) & 0xFF)
             crc = crc32Table[lookupIndex] ^ (crc >> 8)
         }
-        return crc ^ 0xFFFF_FFFF
+        return crc
     }
 }
 
@@ -636,20 +736,37 @@ enum IosOnnxSpeechManifestError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
-/// Decodes and validates `manifest.json` inside an extracted ONNX speech pack directory (ADR-0010).
+/// Decodes and validates canonical `snake_case` `manifest.json` inside an extracted ONNX speech
+/// pack directory (matching KMP `OnnxSpeechPackManifest`, ADR-0010).
 struct IosOnnxSpeechPackManifest: Codable, Equatable, Sendable {
     static let manifestFileName = "manifest.json"
+    static let minSampleRateHz = 8_000
+    static let maxSampleRateHz = 48_000
 
     let packId: String
     let onnxFiles: [String]
     let sampleRateHz: Int
     let tokensFile: String?
+    let entryModel: String?
 
     enum CodingKeys: String, CodingKey {
         case packId = "pack_id"
         case onnxFiles = "onnx_files"
         case sampleRateHz = "sample_rate_hz"
         case tokensFile = "tokens_file"
+        case entryModel = "entry_model"
+    }
+
+    var orderedOnnxFiles: [String] {
+        var seen = Set<String>()
+        var ordered: [String] = []
+        if let entryModel, seen.insert(entryModel).inserted {
+            ordered.append(entryModel)
+        }
+        for file in onnxFiles where seen.insert(file).inserted {
+            ordered.append(file)
+        }
+        return ordered
     }
 
     static func loadAndValidate(
@@ -698,7 +815,7 @@ struct IosOnnxSpeechPackManifest: Codable, Equatable, Sendable {
                 actual: normalizedPackId
             )
         }
-        guard decoded.sampleRateHz > 0 else {
+        guard (minSampleRateHz...maxSampleRateHz).contains(decoded.sampleRateHz) else {
             throw IosOnnxSpeechManifestError.invalidSampleRate(decoded.sampleRateHz)
         }
         guard !decoded.onnxFiles.isEmpty else {
@@ -717,11 +834,30 @@ struct IosOnnxSpeechPackManifest: Codable, Equatable, Sendable {
             normalizedOnnxFiles.append(safePath)
         }
 
+        let normalizedEntryModel: String?
+        if let rawEntry = decoded.entryModel {
+            let trimmedEntry = rawEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedEntry.isEmpty else {
+                throw IosOnnxSpeechManifestError.unsafeRelativePath(rawEntry)
+            }
+            normalizedEntryModel = try validateManifestFilePath(
+                trimmedEntry,
+                requireOnnxExtension: true,
+                canonicalDir: canonicalDir,
+                canonicalPrefix: canonicalPrefix
+            )
+        } else {
+            normalizedEntryModel = nil
+        }
+
         let normalizedTokensFile: String?
-        if let rawTokens = decoded.tokensFile?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawTokens.isEmpty {
+        if let rawTokens = decoded.tokensFile {
+            let trimmedTokens = rawTokens.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedTokens.isEmpty else {
+                throw IosOnnxSpeechManifestError.unsafeRelativePath(rawTokens)
+            }
             normalizedTokensFile = try validateManifestFilePath(
-                rawTokens,
+                trimmedTokens,
                 requireOnnxExtension: false,
                 canonicalDir: canonicalDir,
                 canonicalPrefix: canonicalPrefix
@@ -734,13 +870,14 @@ struct IosOnnxSpeechPackManifest: Codable, Equatable, Sendable {
             packId: normalizedPackId,
             onnxFiles: normalizedOnnxFiles,
             sampleRateHz: decoded.sampleRateHz,
-            tokensFile: normalizedTokensFile
+            tokensFile: normalizedTokensFile,
+            entryModel: normalizedEntryModel
         )
     }
 
     func resolvedOnnxFileUrls(in directoryUrl: URL) -> [URL] {
         let base = directoryUrl.resolvingSymlinksInPath().standardizedFileURL
-        return onnxFiles.map { base.appendingPathComponent($0, isDirectory: false) }
+        return orderedOnnxFiles.map { base.appendingPathComponent($0, isDirectory: false) }
     }
 
     func resolvedTokensFileUrl(in directoryUrl: URL) -> URL? {
@@ -785,52 +922,6 @@ struct IosOnnxSpeechPackManifest: Codable, Equatable, Sendable {
             throw IosOnnxSpeechManifestError.missingReferencedFile(safePath)
         }
         return safePath
-    }
-}
-
-enum IosOnnxSpeechPackRole: String, Equatable, Sendable {
-    case tts
-    case asr
-}
-
-/// Pure-Swift mirror of canonical ONNX speech pack IDs and routing roles (ADR-0010).
-enum IosOnnxSpeechPackRouter {
-    static let ttsSupertonic3PackId = "tts-supertonic3-multilang-v1"
-    static let ttsVieneuNanoPackId = "tts-vieneu-v3-nano-vi-v1"
-    static let asrZipformerViPackId = "asr-zipformer-vi-30m-v1"
-    static let asrWhisperBasePackId = "asr-whisper-base-multilang-v1"
-
-    private static let allLanguages: Set<String> = ["vi", "en", "ja", "ko", "zh", "fr"]
-    private static let viEnLanguages: Set<String> = ["vi", "en"]
-
-    static func role(forPackId packId: String) -> IosOnnxSpeechPackRole? {
-        switch packId {
-        case ttsSupertonic3PackId, ttsVieneuNanoPackId:
-            return .tts
-        case asrZipformerViPackId, asrWhisperBasePackId:
-            return .asr
-        default:
-            return nil
-        }
-    }
-
-    static func supportsLanguage(packId: String, isoCode: String) -> Bool {
-        let normalized = isoCode
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .split(whereSeparator: { $0 == "-" || $0 == "_" })
-            .first
-            .map(String.init) ?? ""
-        switch packId {
-        case ttsSupertonic3PackId, asrWhisperBasePackId:
-            return allLanguages.contains(normalized)
-        case ttsVieneuNanoPackId:
-            return viEnLanguages.contains(normalized)
-        case asrZipformerViPackId:
-            return normalized == "vi"
-        default:
-            return false
-        }
     }
 }
 

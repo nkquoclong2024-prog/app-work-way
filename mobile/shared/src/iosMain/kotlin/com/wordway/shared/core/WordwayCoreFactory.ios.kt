@@ -1007,7 +1007,7 @@ object WordwayIosFactory {
         speechMemoryGate: SpeechMemoryGate? = null,
         neuralTtsBridge: IosNeuralTtsBridge? = null,
         neuralAsrBridge: IosNeuralAsrBridge? = null,
-        preferredTtsPackIdProvider: () -> String? = { null },
+        preferredTtsPackIdProvider: (() -> String?)? = null,
     ): WordwayIosBackendHandle {
         var readyCheck: () -> Boolean = { false }
         var coreRef: WordwayCore? = null
@@ -1026,11 +1026,10 @@ object WordwayIosFactory {
                         val probedRamMb =
                             runCatching { deviceCapabilitiesProvider?.invoke()?.totalRamMb }.getOrNull()
                         val effectiveRamMb = assessedRamMb ?: probedRamMb
-                        when {
-                            effectiveRamMb != null ->
-                                effectiveRamMb <= SpeechMemoryGate.LOW_RAM_CONSTRAINED_THRESHOLD_MB
-                            coreRef?.learner?.current()?.deviceTier == DeviceTier.A -> false
-                            else -> true
+                        if (effectiveRamMb != null) {
+                            SpeechMemoryGate.isLowRamConstrained(effectiveRamMb)
+                        } else {
+                            coreRef?.learner?.current()?.deviceTier != DeviceTier.A
                         }
                     },
                 )
@@ -1112,7 +1111,9 @@ object WordwayIosFactory {
                         fallbackPort = osTextToSpeechPort,
                         directoryLookup = { packId -> coreRef?.modelPacks?.installedDirectoryPath(packId) },
                         speechMemoryGate = effectiveSpeechMemoryGate,
-                        preferredPackIdProvider = preferredTtsPackIdProvider,
+                        preferredPackIdProvider = {
+                            preferredTtsPackIdProvider?.invoke() ?: coreRef?.learner?.current()?.preferredTtsPackId
+                        },
                     )
                 else -> osTextToSpeechPort
             }

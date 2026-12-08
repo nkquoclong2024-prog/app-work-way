@@ -118,10 +118,10 @@ class WordwaySpecAGuidedUxAudioTest {
     }
 
     @Test
-    fun `SQLite v3 to v4 migration marks upgrading learner with active track as onboarded with defaults`() {
-        assertEquals(4L, WordwayDatabase.Schema.version)
+    fun `SQLite v3 to v5 migration marks upgrading learner with active track as onboarded with defaults`() {
+        assertEquals(5L, WordwayDatabase.Schema.version)
         createV3DriverWithLegacyProfile(includeActiveTrack = true).use { driver ->
-            WordwayDatabase.Schema.migrate(driver, oldVersion = 3L, newVersion = 4L)
+            WordwayDatabase.Schema.migrate(driver, oldVersion = 3L, newVersion = 5L)
 
             WordwayCore(driver = driver, clock = FakeClock(utcMs = baseUtcMs)).use { core ->
                 val learner = core.learner.current()
@@ -140,9 +140,9 @@ class WordwaySpecAGuidedUxAudioTest {
     }
 
     @Test
-    fun `SQLite v3 to v4 migration keeps learner without active track un-onboarded`() {
+    fun `SQLite v3 to v5 migration keeps learner without active track un-onboarded`() {
         createV3DriverWithLegacyProfile(includeActiveTrack = false).use { driver ->
-            WordwayDatabase.Schema.migrate(driver, oldVersion = 3L, newVersion = 4L)
+            WordwayDatabase.Schema.migrate(driver, oldVersion = 3L, newVersion = 5L)
 
             WordwayCore(driver = driver, clock = FakeClock(utcMs = baseUtcMs)).use { core ->
                 val learner = core.learner.current()
@@ -158,7 +158,7 @@ class WordwaySpecAGuidedUxAudioTest {
     }
 
     @Test
-    fun `SQLite v2 to v4 migration preserves legacy Moments tokens and backfills onboarding`() {
+    fun `SQLite v2 to v5 migration preserves legacy Moments tokens and backfills onboarding`() {
         createV3DriverWithLegacyProfile(
             includeActiveTrack = true,
             seedLegacyMomentsTokens = true,
@@ -167,7 +167,7 @@ class WordwaySpecAGuidedUxAudioTest {
             WordwayDatabaseMigrations.migratePreservingLegacyTokens(
                 driver = driver,
                 oldVersion = 2L,
-                newVersion = 4L,
+                newVersion = 5L,
                 secureTokenStorage = tokenStorage,
             )
 

@@ -301,13 +301,7 @@ class ModelPacksModule internal constructor(
                 0L
             }
         val remainingBytes = (descriptor.sizeBytes - expectedResumeBytes).coerceAtLeast(0L)
-        val requiredFreeBytes =
-            remainingBytes +
-                if (descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
-                    descriptor.extractedSizeBytes ?: 0L
-                } else {
-                    0L
-                }
+        val requiredFreeBytes = descriptor.requiredFreeBytesForResume(expectedResumeBytes)
 
         // Non-destructive guard prompts (do NOT flip persisted status to FAILED)
         if (!onWifi && !effectiveAllowCellular) {
@@ -523,22 +517,36 @@ class ModelPacksModule internal constructor(
                 }
                 invalidator.batch {
                     val removed = modelPackManager.removePack(packId)
-                    if (removed is CoreResult.Success && currentLearner().activeCorePackId == packId) {
-                        val remaining = loadPersistedModelPacks()
-                        val nextInstalledCoreId =
-                            remaining
-                                .firstOrNull {
-                                    it.tier == ModelPackTier.CORE_OFFLINE &&
-                                        it.status == ModelPackStatus.INSTALLED &&
-                                        it.id != packId
-                                }?.id
-                                ?: ModelPackCatalog.CORE_OFFLINE_PACK_ID
-                        database.learnerProfileQueries.updateActiveCorePackId(
-                            active_core_pack_id = nextInstalledCoreId,
-                            updated_at_utc_ms = clock.utcMs,
-                            id = learnerId,
-                        )
-                        invalidator.invalidate(DomainChange.LEARNER_PROFILE)
+                    if (removed is CoreResult.Success) {
+                        var profileMutated = false
+                        if (currentLearner().activeCorePackId == packId) {
+                            val remaining = loadPersistedModelPacks()
+                            val nextInstalledCoreId =
+                                remaining
+                                    .firstOrNull {
+                                        it.tier == ModelPackTier.CORE_OFFLINE &&
+                                            it.status == ModelPackStatus.INSTALLED &&
+                                            it.id != packId
+                                    }?.id
+                                    ?: ModelPackCatalog.CORE_OFFLINE_PACK_ID
+                            database.learnerProfileQueries.updateActiveCorePackId(
+                                active_core_pack_id = nextInstalledCoreId,
+                                updated_at_utc_ms = clock.utcMs,
+                                id = learnerId,
+                            )
+                            profileMutated = true
+                        }
+                        if (currentLearner().preferredTtsPackId == packId) {
+                            database.learnerProfileQueries.updatePreferredTtsPackId(
+                                preferred_tts_pack_id = null,
+                                updated_at_utc_ms = clock.utcMs,
+                                id = learnerId,
+                            )
+                            profileMutated = true
+                        }
+                        if (profileMutated) {
+                            invalidator.invalidate(DomainChange.LEARNER_PROFILE)
+                        }
                     }
                     removed
                 }
@@ -595,7 +603,11 @@ class ModelPacksModule internal constructor(
             for (descriptor in catalogDescriptors) {
                 if (descriptor.id in scan.installedPackIds) {
                     val existing = persistedById[descriptor.id]
-                    if (existing == null || existing.status != ModelPackStatus.INSTALLED) {
+                    val shouldVerifyInstalled =
+                        existing == null ||
+                            existing.status != ModelPackStatus.INSTALLED ||
+                            descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE
+                    if (shouldVerifyInstalled) {
                         val actualSha =
                             storagePort.computeSha256Hex(
                                 descriptor = descriptor,
@@ -604,7 +616,9 @@ class ModelPacksModule internal constructor(
                         if (actualSha != null &&
                             actualSha.trim().equals(descriptor.checksumSha256.trim(), ignoreCase = true)
                         ) {
-                            modelPackManager.completeDownload(descriptor.id, actualSha)
+                            if (existing == null || existing.status != ModelPackStatus.INSTALLED) {
+                                modelPackManager.completeDownload(descriptor.id, actualSha)
+                            }
                             runCatching {
                                 storagePort.deletePackFiles(
                                     descriptor = descriptor,
@@ -615,14 +629,35 @@ class ModelPacksModule internal constructor(
                             partialBytes.remove(descriptor.id)
                         } else {
                             validInstalledIds.remove(descriptor.id)
+                            val deletePart = descriptor.archiveFormat != ModelPackArchiveFormat.ZIP_ARCHIVE
                             runCatching {
                                 storagePort.deletePackFiles(
                                     descriptor = descriptor,
                                     deleteInstalled = true,
-                                    deletePart = true,
+                                    deletePart = deletePart,
                                 )
                             }
-                            partialBytes.remove(descriptor.id)
+                            if (deletePart) {
+                                partialBytes.remove(descriptor.id)
+                            }
+                        }
+                    }
+                } else if (descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
+                    val markerSha =
+                        storagePort.computeSha256Hex(
+                            descriptor = descriptor,
+                            fromPartFile = false,
+                        )
+                    val hasValidMarker =
+                        markerSha != null &&
+                            markerSha.trim().equals(descriptor.checksumSha256.trim(), ignoreCase = true)
+                    if (!hasValidMarker) {
+                        runCatching {
+                            storagePort.deletePackFiles(
+                                descriptor = descriptor,
+                                deleteInstalled = true,
+                                deletePart = false,
+                            )
                         }
                     }
                 }

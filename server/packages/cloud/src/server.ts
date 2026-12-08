@@ -449,6 +449,14 @@ async function handleRequest(
 
     let rawBuffer: Buffer | undefined;
     let synthAudioBuffer: Buffer | undefined;
+    let responseBufferPurged = false;
+    let responseBufferHandedOff = false;
+    const purgeResponseOnce = (): void => {
+      if (!responseBufferPurged) {
+        responseBufferPurged = true;
+        purgeMediaBuffers(synthAudioBuffer);
+      }
+    };
     try {
       rawBuffer = await readRawBody(req, maxBytes, "Synthesize payload exceeded max_request_bytes.");
       const parsed = parseSpeechSynthesizePayload(rawBuffer);
@@ -485,11 +493,16 @@ async function handleRequest(
         "x-wordway-speech-backend": synthResult.backendKind,
         "x-wordway-speech-model": synthResult.modelVersion,
       });
-      res.end(synthResult.audioBuffer);
+      res.once("close", purgeResponseOnce);
+      res.end(synthAudioBuffer, purgeResponseOnce);
+      responseBufferHandedOff = true;
       return;
     } finally {
       res.off("close", onClose);
-      purgeMediaBuffers(rawBuffer, synthAudioBuffer);
+      purgeMediaBuffers(rawBuffer);
+      if (!responseBufferHandedOff) {
+        purgeResponseOnce();
+      }
     }
   }
 

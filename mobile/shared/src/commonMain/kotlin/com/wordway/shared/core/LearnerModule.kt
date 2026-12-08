@@ -390,6 +390,24 @@ class LearnerModule internal constructor(
         return _state.value.learner
     }
 
+    fun setPreferredTtsPackId(packId: String?): Learner {
+        val normalized = packId?.trim()?.takeIf { it.isNotEmpty() }
+        require(
+            normalized == null ||
+                normalized == ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID ||
+                normalized == ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID,
+        ) {
+            "Unsupported preferred TTS packId: $normalized"
+        }
+        database.learnerProfileQueries.updatePreferredTtsPackId(
+            preferred_tts_pack_id = normalized,
+            updated_at_utc_ms = clock.utcMs,
+            id = learnerId,
+        )
+        invalidator.invalidate(DomainChange.LEARNER_PROFILE)
+        return _state.value.learner
+    }
+
     fun recommendedOfflinePackId(): String = _state.value.recommendedOfflinePackId
 
     fun recordDeviceTier(
@@ -692,6 +710,7 @@ internal fun Learner_profile.toDomain(): Learner =
                 .toFloat()
                 .coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE),
         ttsAutoPlay = tts_auto_play != 0L,
+        preferredTtsPackId = preferred_tts_pack_id?.trim()?.takeIf { it.isNotEmpty() },
     )
 
 internal fun Tracks.toDomain(): Track =

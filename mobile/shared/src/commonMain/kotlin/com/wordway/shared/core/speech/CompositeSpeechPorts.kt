@@ -69,22 +69,35 @@ class CompositeNeuralTextToSpeechPort(
         speechRate: Float,
         voiceId: String?,
     ) {
-        val resolved = resolveIfAllowed(language)
-        if (resolved != null) {
+        if (speechMemoryGate.tryAcquireSpeechExecution()) {
+            var spokenByNeural = false
             try {
-                neuralRunner.speak(
-                    pack = resolved,
-                    text = text,
-                    language = language,
-                    speechRate = speechRate,
-                    voiceId = voiceId,
-                )
-                return
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                runCatching { neuralRunner.evictSessions() }
+                val resolved =
+                    OnnxSpeechPackRouter.resolveTtsPack(
+                        language = language,
+                        preferredPackId = preferredPackIdProvider(),
+                        directoryLookup = directoryLookup,
+                    )
+                if (resolved != null) {
+                    try {
+                        neuralRunner.speak(
+                            pack = resolved,
+                            text = text,
+                            language = language,
+                            speechRate = speechRate,
+                            voiceId = voiceId,
+                        )
+                        spokenByNeural = true
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        runCatching { neuralRunner.evictSessions() }
+                    }
+                }
+            } finally {
+                speechMemoryGate.releaseSpeechExecution()
             }
+            if (spokenByNeural) return
         }
         fallbackPort.speak(
             text = text,
@@ -138,34 +151,44 @@ class CompositeNeuralSpeechRecognizerPort(
         onRmsChanged: (Float) -> Unit,
     ): SpeechRecognitionResult {
         val language = OnnxSpeechPackRouter.parseLanguageTag(languageTag)
-        if (language != null) {
-            val resolved = resolveIfAllowed(language)
-            if (resolved != null) {
-                val neuralOutcome =
-                    try {
-                        neuralRunner.listenOnce(
-                            pack = resolved,
+        if (language != null && speechMemoryGate.tryAcquireSpeechExecution()) {
+            val neuralOutcome =
+                try {
+                    val resolved =
+                        OnnxSpeechPackRouter.resolveAsrPack(
                             language = language,
-                            languageTag = languageTag,
-                            onPartial = onPartial,
-                            onRmsChanged = onRmsChanged,
+                            directoryLookup = directoryLookup,
                         )
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Throwable) {
-                        runCatching { neuralRunner.evictSessions() }
+                    if (resolved == null) {
                         null
+                    } else {
+                        try {
+                            neuralRunner.listenOnce(
+                                pack = resolved,
+                                language = language,
+                                languageTag = languageTag,
+                                onPartial = onPartial,
+                                onRmsChanged = onRmsChanged,
+                            )
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Throwable) {
+                            runCatching { neuralRunner.evictSessions() }
+                            null
+                        }
                     }
-                when (neuralOutcome) {
-                    is SpeechRecognitionResult.Transcript,
-                    SpeechRecognitionResult.Cancelled,
-                    is SpeechRecognitionResult.Failed,
-                    -> return neuralOutcome
-
-                    is SpeechRecognitionResult.Unavailable,
-                    null,
-                    -> Unit
+                } finally {
+                    speechMemoryGate.releaseSpeechExecution()
                 }
+            when (neuralOutcome) {
+                is SpeechRecognitionResult.Transcript,
+                SpeechRecognitionResult.Cancelled,
+                is SpeechRecognitionResult.Failed,
+                -> return neuralOutcome
+
+                is SpeechRecognitionResult.Unavailable,
+                null,
+                -> Unit
             }
         }
         return fallbackPort.listenOnce(

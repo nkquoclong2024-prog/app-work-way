@@ -83,6 +83,7 @@ data class Learner(
     val hapticsEnabled: Boolean = true,
     val ttsSpeechRate: Float = TtsPreferences.DEFAULT_SPEECH_RATE,
     val ttsAutoPlay: Boolean = true,
+    val preferredTtsPackId: String? = null,
 ) {
     val recommendedProcessingMode: ProcessingMode
         get() = recommendProcessingMode(deviceTier, offlineBenchmarkPassed)

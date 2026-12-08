@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   LanguageCode,
   Level,
@@ -160,6 +160,23 @@ function percentile(values: readonly number[], pct: number): number {
   const sorted = [...values].sort((a, b) => a - b);
   const idx = Math.max(0, Math.min(sorted.length - 1, Math.ceil((pct / 100) * sorted.length) - 1));
   return sorted[idx] ?? 0;
+}
+
+function hashSpeechSynthesizeRequest(
+  trimmedText: string,
+  input: Omit<CloudSpeechSynthesizeJobInput, "signal">,
+): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        text: trimmedText,
+        language: input.language,
+        speech_rate: input.speechRate,
+        voice_id: input.voiceId?.trim() ?? null,
+        tts_backend: input.ttsBackend ?? null,
+      }),
+    )
+    .digest("hex");
 }
 
 /**
@@ -521,65 +538,92 @@ export class CloudService {
     }
   }
 
-  async handleSpeechTranscribe(
+  private async prepareSpeechEndpointRequest(
+    endpoint: "/speech/transcribe" | "/speech/synthesize",
     headers: Partial<DeviceHeaders>,
-    input: Omit<CloudSpeechTranscribeJobInput, "signal">,
     payloadBytes: number,
-    options: AskExecutionOptions = {},
-  ): Promise<ServiceResult<SpeechTranscribeResponse>> {
-    const startMs = Date.now();
-    try {
-      const activeConfig = (await this.loadRuntimeConfig()).config;
-      if (!options.preAuthorized) {
-        const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
-        if (authErr) {
-          this.recordMetric(
-            "/speech/transcribe",
-            "gateway",
-            headers.appVersion ?? null,
-            Date.now() - startMs,
-            true,
-            0,
-          );
-          return authErr;
-        }
+    preAuthorized: boolean,
+    startMs: number,
+  ): Promise<
+    | { readonly ok: false; readonly error: ServiceResult<never> }
+    | {
+        readonly ok: true;
+        readonly activeConfig: AdminRuntimeConfig;
+        readonly deviceId: string;
+        readonly idempotencyKey: string;
+        readonly now: Date;
       }
-
-      if (payloadBytes > activeConfig.max_request_bytes) {
+  > {
+    const activeConfig = (await this.loadRuntimeConfig()).config;
+    if (!preAuthorized) {
+      const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
+      if (authErr) {
         this.recordMetric(
-          "/speech/transcribe",
+          endpoint,
           "gateway",
           headers.appVersion ?? null,
           Date.now() - startMs,
           true,
           0,
         );
-        return errorResult(
+        return { ok: false, error: authErr };
+      }
+    }
+
+    if (payloadBytes > activeConfig.max_request_bytes) {
+      this.recordMetric(
+        endpoint,
+        "gateway",
+        headers.appVersion ?? null,
+        Date.now() - startMs,
+        true,
+        0,
+      );
+      return {
+        ok: false,
+        error: errorResult(
           413,
           "PAYLOAD_TOO_LARGE",
           `Payload ${payloadBytes} exceeds max_request_bytes (${activeConfig.max_request_bytes}).`,
-        );
-      }
+        ),
+      };
+    }
 
-      if (input.audioBuffer.byteLength === 0) {
-        return errorResult(400, "BAD_REQUEST", "Non-empty audio payload is required.");
-      }
+    const now = this.clock();
+    const deviceId = (headers.deviceId ?? "").trim().toLowerCase();
+    const idempotencyKey = `${deviceId}:${(headers.idempotencyKey ?? "").trim()}`;
+    return { ok: true, activeConfig, deviceId, idempotencyKey, now };
+  }
 
-      const now = this.clock();
-      const deviceId = (headers.deviceId ?? "").trim().toLowerCase();
-      const idempotencyKey = `${deviceId}:${(headers.idempotencyKey ?? "").trim()}`;
-      const cached = await this.stateStore.getIdempotentSpeechTranscribe(idempotencyKey, now);
-      if (cached) {
-        return { statusCode: 200, body: cached };
-      }
-
-      const quotaCheck = await this.stateStore.consumeDailySpeechQuota(deviceId, activeConfig, now);
+  private async executeMeteredSpeechBackend<TRaw, TBody>(params: {
+    readonly endpoint: "/speech/transcribe" | "/speech/synthesize";
+    readonly errorModelLabel: "speech-asr" | "speech-tts";
+    readonly unavailableMessage: string;
+    readonly appVersion: string | null;
+    readonly deviceId: string;
+    readonly activeConfig: AdminRuntimeConfig;
+    readonly now: Date;
+    readonly startMs: number;
+    readonly consumeQuota: boolean;
+    readonly run: () => Promise<TRaw>;
+    readonly onSuccess: (result: TRaw) => Promise<{
+      readonly body: TBody;
+      readonly modelVersion: string;
+      readonly estimatedCostUsd: number;
+    }>;
+  }): Promise<ServiceResult<TBody>> {
+    if (params.consumeQuota) {
+      const quotaCheck = await this.stateStore.consumeDailySpeechQuota(
+        params.deviceId,
+        params.activeConfig,
+        params.now,
+      );
       if (!quotaCheck.allowed) {
         this.recordMetric(
-          "/speech/transcribe",
+          params.endpoint,
           "gateway",
-          headers.appVersion ?? null,
-          Date.now() - startMs,
+          params.appVersion,
+          Date.now() - params.startMs,
           true,
           0,
         );
@@ -591,42 +635,99 @@ export class CloudService {
           quotaCheck.retryAfterSeconds,
         );
       }
+    }
 
-      try {
-        const result = await this.backend.runSpeechTranscribe({
-          ...input,
-          ...(options.signal ? { signal: options.signal } : {}),
-        });
-        await this.stateStore.setIdempotentSpeechTranscribe(
-          idempotencyKey,
-          result.response,
-          this.idempotencyTtlSeconds,
-          now,
-        );
-        this.recordMetric(
-          "/speech/transcribe",
-          result.response.model_version,
-          headers.appVersion ?? null,
-          Date.now() - startMs,
-          false,
-          result.estimatedCostUsd,
-        );
-        return { statusCode: 200, body: result.response };
-      } catch (err) {
-        await this.stateStore.refundDailySpeechQuota(deviceId, now);
-        this.recordMetric(
-          "/speech/transcribe",
-          "speech-asr",
-          headers.appVersion ?? null,
-          Date.now() - startMs,
-          true,
-          0,
-        );
-        if (err instanceof CloudInferenceError) {
-          return errorResult(err.statusCode, err.code, err.message, null, err.retryAfterSeconds);
-        }
-        return errorResult(503, "SERVICE_UNAVAILABLE", "Speech ASR worker unavailable.", null, 15);
+    try {
+      const result = await params.run();
+      const handled = await params.onSuccess(result);
+      this.recordMetric(
+        params.endpoint,
+        handled.modelVersion,
+        params.appVersion,
+        Date.now() - params.startMs,
+        false,
+        handled.estimatedCostUsd,
+      );
+      return { statusCode: 200, body: handled.body };
+    } catch (err) {
+      if (params.consumeQuota) {
+        await this.stateStore.refundDailySpeechQuota(params.deviceId, params.now);
       }
+      this.recordMetric(
+        params.endpoint,
+        params.errorModelLabel,
+        params.appVersion,
+        Date.now() - params.startMs,
+        true,
+        0,
+      );
+      if (err instanceof CloudInferenceError) {
+        return errorResult(err.statusCode, err.code, err.message, null, err.retryAfterSeconds);
+      }
+      return errorResult(503, "SERVICE_UNAVAILABLE", params.unavailableMessage, null, 15);
+    }
+  }
+
+  async handleSpeechTranscribe(
+    headers: Partial<DeviceHeaders>,
+    input: Omit<CloudSpeechTranscribeJobInput, "signal">,
+    payloadBytes: number,
+    options: AskExecutionOptions = {},
+  ): Promise<ServiceResult<SpeechTranscribeResponse>> {
+    const startMs = Date.now();
+    try {
+      const prepared = await this.prepareSpeechEndpointRequest(
+        "/speech/transcribe",
+        headers,
+        payloadBytes,
+        options.preAuthorized === true,
+        startMs,
+      );
+      if (!prepared.ok) {
+        return prepared.error;
+      }
+
+      if (input.audioBuffer.byteLength === 0) {
+        return errorResult(400, "BAD_REQUEST", "Non-empty audio payload is required.");
+      }
+
+      const cached = await this.stateStore.getIdempotentSpeechTranscribe(
+        prepared.idempotencyKey,
+        prepared.now,
+      );
+      if (cached) {
+        return { statusCode: 200, body: cached };
+      }
+
+      return await this.executeMeteredSpeechBackend({
+        endpoint: "/speech/transcribe",
+        errorModelLabel: "speech-asr",
+        unavailableMessage: "Speech ASR worker unavailable.",
+        appVersion: headers.appVersion ?? null,
+        deviceId: prepared.deviceId,
+        activeConfig: prepared.activeConfig,
+        now: prepared.now,
+        startMs,
+        consumeQuota: true,
+        run: () =>
+          this.backend.runSpeechTranscribe({
+            ...input,
+            ...(options.signal ? { signal: options.signal } : {}),
+          }),
+        onSuccess: async (result) => {
+          await this.stateStore.setIdempotentSpeechTranscribe(
+            prepared.idempotencyKey,
+            result.response,
+            this.idempotencyTtlSeconds,
+            prepared.now,
+          );
+          return {
+            body: result.response,
+            modelVersion: result.response.model_version,
+            estimatedCostUsd: result.estimatedCostUsd,
+          };
+        },
+      });
     } finally {
       purgeMediaBuffers(input.audioBuffer);
     }
@@ -639,36 +740,15 @@ export class CloudService {
     options: AskExecutionOptions = {},
   ): Promise<ServiceResult<CloudSpeechSynthesizeJobResult>> {
     const startMs = Date.now();
-    const activeConfig = (await this.loadRuntimeConfig()).config;
-    if (!options.preAuthorized) {
-      const authErr = await this.validateDeviceHeaders(headers, true, activeConfig);
-      if (authErr) {
-        this.recordMetric(
-          "/speech/synthesize",
-          "gateway",
-          headers.appVersion ?? null,
-          Date.now() - startMs,
-          true,
-          0,
-        );
-        return authErr;
-      }
-    }
-
-    if (payloadBytes > activeConfig.max_request_bytes) {
-      this.recordMetric(
-        "/speech/synthesize",
-        "gateway",
-        headers.appVersion ?? null,
-        Date.now() - startMs,
-        true,
-        0,
-      );
-      return errorResult(
-        413,
-        "PAYLOAD_TOO_LARGE",
-        `Payload ${payloadBytes} exceeds max_request_bytes (${activeConfig.max_request_bytes}).`,
-      );
+    const prepared = await this.prepareSpeechEndpointRequest(
+      "/speech/synthesize",
+      headers,
+      payloadBytes,
+      options.preAuthorized === true,
+      startMs,
+    );
+    if (!prepared.ok) {
+      return prepared.error;
     }
 
     const trimmedText = input.text.trim();
@@ -690,85 +770,58 @@ export class CloudService {
       return errorResult(400, "BAD_REQUEST", "voice_id must be 1..64 non-blank characters.");
     }
 
-    const now = this.clock();
-    const deviceId = (headers.deviceId ?? "").trim().toLowerCase();
-    const idempotencyKey = `${deviceId}:${(headers.idempotencyKey ?? "").trim()}`;
-    const cached = await this.stateStore.getIdempotentSpeechSynthesize(idempotencyKey, now);
-    if (cached) {
-      return {
-        statusCode: 200,
-        body: {
-          audioBuffer: Buffer.from(cached.audio_b64, "base64"),
-          contentType: cached.content_type,
-          sampleRateHz: cached.sample_rate_hz,
-          backendKind: cached.backend_kind,
-          modelVersion: cached.model_version,
-          estimatedCostUsd: 0,
-        },
-      };
-    }
-
-    const quotaCheck = await this.stateStore.consumeDailySpeechQuota(deviceId, activeConfig, now);
-    if (!quotaCheck.allowed) {
-      this.recordMetric(
-        "/speech/synthesize",
-        "gateway",
-        headers.appVersion ?? null,
-        Date.now() - startMs,
-        true,
-        0,
-      );
+    const requestHash = hashSpeechSynthesizeRequest(trimmedText, input);
+    const existingRecord = await this.stateStore.getIdempotentSpeechSynthesize(
+      prepared.idempotencyKey,
+      prepared.now,
+    );
+    if (existingRecord && existingRecord.requestHash !== requestHash) {
       return errorResult(
-        429,
-        "QUOTA_EXCEEDED",
-        "Daily Cloud speech quota exceeded.",
-        null,
-        quotaCheck.retryAfterSeconds,
+        400,
+        "BAD_REQUEST",
+        "Idempotency-Key reused with different speech synthesize request parameters.",
       );
     }
 
-    try {
-      const result = await this.backend.runSpeechSynthesize({
-        ...input,
-        text: trimmedText,
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      await this.stateStore.setIdempotentSpeechSynthesize(
-        idempotencyKey,
-        {
-          audio_b64: result.audioBuffer.toString("base64"),
-          content_type: result.contentType,
-          sample_rate_hz: result.sampleRateHz,
-          backend_kind: result.backendKind,
-          model_version: result.modelVersion,
-        },
-        this.idempotencyTtlSeconds,
-        now,
-      );
-      this.recordMetric(
-        "/speech/synthesize",
-        result.modelVersion,
-        headers.appVersion ?? null,
-        Date.now() - startMs,
-        false,
-        result.estimatedCostUsd,
-      );
-      return { statusCode: 200, body: result };
-    } catch (err) {
-      await this.stateStore.refundDailySpeechQuota(deviceId, now);
-      this.recordMetric(
-        "/speech/synthesize",
-        "speech-tts",
-        headers.appVersion ?? null,
-        Date.now() - startMs,
-        true,
-        0,
-      );
-      if (err instanceof CloudInferenceError) {
-        return errorResult(err.statusCode, err.code, err.message, null, err.retryAfterSeconds);
-      }
-      return errorResult(503, "SERVICE_UNAVAILABLE", "Speech TTS worker unavailable.", null, 15);
-    }
+    const isQuotaIdempotentReplay = existingRecord !== null;
+    return this.executeMeteredSpeechBackend({
+      endpoint: "/speech/synthesize",
+      errorModelLabel: "speech-tts",
+      unavailableMessage: "Speech TTS worker unavailable.",
+      appVersion: headers.appVersion ?? null,
+      deviceId: prepared.deviceId,
+      activeConfig: prepared.activeConfig,
+      now: prepared.now,
+      startMs,
+      consumeQuota: !isQuotaIdempotentReplay,
+      run: () =>
+        this.backend.runSpeechSynthesize({
+          ...input,
+          text: trimmedText,
+          ...(options.signal ? { signal: options.signal } : {}),
+        }),
+      onSuccess: async (result) => {
+        if (!isQuotaIdempotentReplay) {
+          // ADR-0003 zero-retention: persist ONLY non-media metadata (never WAV/audio bytes).
+          await this.stateStore.setIdempotentSpeechSynthesize(
+            prepared.idempotencyKey,
+            {
+              statusCode: 200,
+              requestHash,
+              backendKind: result.backendKind,
+              modelVersion: result.modelVersion,
+            },
+            this.idempotencyTtlSeconds,
+            prepared.now,
+          );
+        }
+        return {
+          body: isQuotaIdempotentReplay ? { ...result, estimatedCostUsd: 0 } : result,
+          modelVersion: result.modelVersion,
+          estimatedCostUsd: isQuotaIdempotentReplay ? 0 : result.estimatedCostUsd,
+        };
+      },
+    });
   }
 
   async submitFeedback(

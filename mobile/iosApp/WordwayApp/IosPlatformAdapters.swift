@@ -2120,7 +2120,11 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
                 let extractedPath = try IosZipArchiveExtractor.extractArchiveAtomically(
                     archiveUrl: partUrl,
                     destinationDir: finalUrl,
-                    verifiedSha256: partSha256
+                    verifiedSha256: partSha256,
+                    maxExtractedBytes: IosZipArchiveExtractor.maxUncompressedBytes(
+                        declaredExtractedBytes: descriptor.extractedSizeBytes?.int64Value,
+                        archiveSizeBytes: descriptor.sizeBytes
+                    )
                 )
                 try? FileManager.default.removeItem(at: partUrl)
                 return IosAtomicCommitResult(installedPath: extractedPath, errorMessage: nil)

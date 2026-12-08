@@ -50,6 +50,8 @@ import java.util.zip.ZipInputStream
 private const val STREAM_BUFFER_BYTES = 64 * 1024
 private const val READ_POLL_INTERVAL_MS = 250
 private const val MODEL_PACKS_STORAGE_SUBDIR = "model_packs"
+private const val MAX_ZIP_ARCHIVE_ENTRIES = 512
+private const val MIN_ZIP_UNCOMPRESSED_LIMIT_BYTES = 64L * 1024L * 1024L
 
 /**
  * Checks whether the device currently has an unmetered Wi-Fi (or bridged Ethernet) connection.
@@ -438,7 +440,15 @@ class AndroidModelPackStorageAdapter(
         }
 
         try {
-            extractZipSafely(archiveFile = source, stagingDir = staging)
+            val baseExpectedBytes = (descriptor.extractedSizeBytes ?: descriptor.sizeBytes).coerceAtLeast(0L)
+            val doubledLimit =
+                if (baseExpectedBytes > Long.MAX_VALUE / 2L) Long.MAX_VALUE else baseExpectedBytes * 2L
+            val maxUncompressedBytes = maxOf(doubledLimit, MIN_ZIP_UNCOMPRESSED_LIMIT_BYTES)
+            extractZipSafely(
+                archiveFile = source,
+                stagingDir = staging,
+                maxUncompressedBytes = maxUncompressedBytes,
+            )
             val markerFile = File(staging, ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE)
             FileOutputStream(markerFile).use { out ->
                 out.write(partSha256.toByteArray(Charsets.UTF_8))
@@ -458,22 +468,37 @@ class AndroidModelPackStorageAdapter(
     private fun extractZipSafely(
         archiveFile: File,
         stagingDir: File,
+        maxUncompressedBytes: Long,
     ) {
         // Validate EOCD + Central Directory up front so truncated or non-ZIP payloads fail closed.
         ZipFile(archiveFile).use { zipFile ->
-            if (zipFile.size() <= 0) {
+            val declaredEntries = zipFile.size()
+            if (declaredEntries <= 0) {
                 throw IllegalArgumentException("ZIP archive contains no entries: ${archiveFile.name}")
+            }
+            if (declaredEntries > MAX_ZIP_ARCHIVE_ENTRIES) {
+                throw SecurityException(
+                    "ZIP archive entry count ($declaredEntries) exceeded safety limit ($MAX_ZIP_ARCHIVE_ENTRIES)",
+                )
             }
         }
 
         val stagingCanonical = stagingDir.canonicalFile
         val stagingPrefix = stagingCanonical.path + File.separator
         val buffer = ByteArray(STREAM_BUFFER_BYTES)
+        var entryCount = 0
         var extractedFiles = 0
+        var totalUncompressedBytes = 0L
 
         ZipInputStream(FileInputStream(archiveFile)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
+                entryCount += 1
+                if (entryCount > MAX_ZIP_ARCHIVE_ENTRIES) {
+                    throw SecurityException(
+                        "ZIP archive entry count exceeded safety limit ($MAX_ZIP_ARCHIVE_ENTRIES)",
+                    )
+                }
                 val rawName = entry.name
                 val normalizedName = rawName.replace('\\', '/')
                 if (normalizedName.isBlank() ||
@@ -485,11 +510,6 @@ class AndroidModelPackStorageAdapter(
                     throw SecurityException("Zip-slip entry rejected: $rawName")
                 }
 
-                val trimmedRelative = normalizedName.trimStart('/')
-                if (trimmedRelative == ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE) {
-                    throw SecurityException("Reserved marker file entry rejected: $rawName")
-                }
-
                 val destFile = File(stagingCanonical, normalizedName)
                 val destCanonical = destFile.canonicalFile
                 val isInsideStaging =
@@ -497,6 +517,13 @@ class AndroidModelPackStorageAdapter(
                         destCanonical.path.startsWith(stagingPrefix)
                 if (!isInsideStaging) {
                     throw SecurityException("Zip-slip canonical path escaped staging dir: $rawName")
+                }
+                if (destCanonical.name == ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE ||
+                    normalizedName.split('/').any { segment ->
+                        segment == ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE
+                    }
+                ) {
+                    throw SecurityException("Reserved marker file entry rejected: $rawName")
                 }
 
                 if (entry.isDirectory) {
@@ -516,6 +543,13 @@ class AndroidModelPackStorageAdapter(
                             val read = zis.read(buffer)
                             if (read == -1) break
                             if (read > 0) {
+                                totalUncompressedBytes += read.toLong()
+                                if (totalUncompressedBytes > maxUncompressedBytes) {
+                                    throw SecurityException(
+                                        "ZIP archive uncompressed size exceeded safety limit " +
+                                            "($maxUncompressedBytes bytes)",
+                                    )
+                                }
                                 out.write(buffer, 0, read)
                             }
                         }

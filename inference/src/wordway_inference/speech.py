@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import importlib
 import io
+import json
 import math
 import os
 import struct
 import wave
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -88,6 +89,15 @@ _LANGUAGE_TONE_HZ: dict[LanguageCode, float] = {
     "ko": 587.33,
     "zh": 659.25,
     "fr": 392.0,
+}
+
+_LANGUAGE_IDS: dict[LanguageCode, int] = {
+    "vi": 0,
+    "en": 1,
+    "ja": 2,
+    "ko": 3,
+    "zh": 4,
+    "fr": 5,
 }
 
 
@@ -284,6 +294,121 @@ def _validate_model_dir(model_dir: Path | str, *, env_var_label: str) -> Path:
     return resolved
 
 
+def _flatten_pcm_samples(raw: Any, out: list[float]) -> None:
+    if hasattr(raw, "tolist"):
+        raw = raw.tolist()
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        val = float(raw)
+        if not math.isfinite(val):
+            raise ValueError("ONNX TTS output contains non-finite PCM sample")
+        out.append(val)
+        return
+    if isinstance(raw, (str, bytes, bytearray)):
+        raise ValueError("ONNX TTS output must be numeric PCM samples, not bytes or str")
+    if isinstance(raw, Sequence):
+        for item in raw:
+            _flatten_pcm_samples(item, out)
+        return
+    raise ValueError(f"Unsupported ONNX TTS output element type: {type(raw).__name__}")
+
+
+def encode_pcm_samples_to_wav(
+    samples: Any,
+    *,
+    sample_rate_hz: int = DEFAULT_SPEECH_SAMPLE_RATE_HZ,
+) -> bytearray:
+    """Encode numeric mono PCM samples in [-1.0, 1.0] into 16-bit mono RIFF/WAVE bytes."""
+    if sample_rate_hz < 8_000 or sample_rate_hz > 48_000:
+        raise ValueError(f"Invalid sample_rate_hz: {sample_rate_hz}")
+    flat: list[float] = []
+    _flatten_pcm_samples(samples, flat)
+    if not flat:
+        raise ValueError("ONNX TTS output produced zero PCM samples")
+
+    pcm_frames = bytearray(len(flat) * 2)
+    try:
+        for idx, raw_sample in enumerate(flat):
+            clamped = max(-1.0, min(1.0, raw_sample))
+            scaled = max(-32_768, min(32_767, round(clamped * 32_767.0)))
+            struct.pack_into("<h", pcm_frames, idx * 2, scaled)
+
+        with io.BytesIO() as mem:
+            with wave.open(mem, "wb") as wav_out:
+                wav_out.setnchannels(1)
+                wav_out.setsampwidth(2)
+                wav_out.setframerate(sample_rate_hz)
+                wav_out.writeframes(pcm_frames)
+            return bytearray(mem.getvalue())
+    finally:
+        for idx in range(len(pcm_frames)):
+            pcm_frames[idx] = 0
+
+
+def _resolve_speaker_id(voice_id: str | None) -> int:
+    if voice_id is None:
+        return 0
+    normalized = voice_id.strip()
+    if not normalized:
+        return 0
+    if normalized.isdigit():
+        return int(normalized)
+    return sum(ord(ch) for ch in normalized) % 1024
+
+
+def _coerce_ort_tensor(value: Any, tensor_type: str) -> Any:
+    try:
+        np: Any = importlib.import_module("numpy")
+    except ImportError:
+        return value
+    lower_type = tensor_type.lower()
+    if "string" in lower_type:
+        return np.asarray(value, dtype=object)
+    if "float" in lower_type or "double" in lower_type:
+        return np.asarray(value, dtype=np.float32)
+    if "int" in lower_type or "bool" in lower_type:
+        return np.asarray(value, dtype=np.int64)
+    return np.asarray(value)
+
+
+def _read_tts_manifest_hints(model_dir: Path) -> tuple[Path | None, int]:
+    manifest_path = model_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return (None, DEFAULT_SPEECH_SAMPLE_RATE_HZ)
+    try:
+        parsed = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return (None, DEFAULT_SPEECH_SAMPLE_RATE_HZ)
+    if not isinstance(parsed, dict):
+        return (None, DEFAULT_SPEECH_SAMPLE_RATE_HZ)
+
+    sample_rate = DEFAULT_SPEECH_SAMPLE_RATE_HZ
+    raw_rate = parsed.get("sample_rate_hz")
+    if isinstance(raw_rate, int) and 8_000 <= raw_rate <= 48_000:
+        sample_rate = raw_rate
+
+    candidate_names: list[str] = []
+    entry_model = parsed.get("entry_model")
+    if isinstance(entry_model, str) and entry_model.strip():
+        candidate_names.append(entry_model.strip())
+    onnx_files = parsed.get("onnx_files")
+    if isinstance(onnx_files, list):
+        for item in onnx_files:
+            if isinstance(item, str) and item.strip():
+                candidate_names.append(item.strip())
+
+    resolved_root = model_dir.resolve()
+    for rel_name in candidate_names:
+        candidate = (resolved_root / rel_name).resolve()
+        try:
+            candidate.relative_to(resolved_root)
+        except ValueError:
+            continue
+        if candidate.is_file() and candidate.suffix.lower() == ".onnx":
+            return (candidate, sample_rate)
+
+    return (None, sample_rate)
+
+
 def synthesize_pcm_wav_buffer(
     text: str,
     *,
@@ -447,6 +572,14 @@ class _SherpaOnnxAsrSession:
                 f"ASR model directory '{model_dir.name}' is missing tokens.txt.",
             )
 
+        self._backend_kind: OnnxAsrBackendKind = backend_kind
+        self._sherpa_onnx: Any = sherpa_onnx
+        self._tokens_path: Path = tokens_path
+        self._whisper_encoder: Path | None = None
+        self._whisper_decoder: Path | None = None
+        self._whisper_recognizers: dict[LanguageCode, Any] = {}
+        self._recognizer: Any = None
+
         if backend_kind == "whisper_base":
             encoder = next(model_dir.glob("*encoder*.onnx"), None)
             decoder = next(model_dir.glob("*decoder*.onnx"), None)
@@ -456,11 +589,8 @@ class _SherpaOnnxAsrSession:
                     "SERVICE_UNAVAILABLE",
                     "Whisper ONNX directory requires encoder and decoder .onnx files.",
                 )
-            self._recognizer: Any = sherpa_onnx.OfflineRecognizer.from_whisper(
-                encoder=str(encoder),
-                decoder=str(decoder),
-                tokens=str(tokens_path),
-            )
+            self._whisper_encoder = encoder
+            self._whisper_decoder = decoder
         elif backend_kind == "zipformer_vi":
             encoder = next(model_dir.glob("*encoder*.onnx"), None)
             decoder = next(model_dir.glob("*decoder*.onnx"), None)
@@ -490,24 +620,54 @@ class _SherpaOnnxAsrSession:
                 tokens=str(tokens_path),
             )
 
+    def _recognizer_for_language(self, language: LanguageCode) -> Any:
+        _validate_asr_language(self._backend_kind, language)
+        if self._backend_kind == "whisper_base":
+            recognizer = self._whisper_recognizers.get(language)
+            if recognizer is None:
+                if self._whisper_encoder is None or self._whisper_decoder is None:
+                    raise WorkerDomainError(
+                        503,
+                        "SERVICE_UNAVAILABLE",
+                        "Whisper ONNX ASR session is closed.",
+                    )
+                recognizer = self._sherpa_onnx.OfflineRecognizer.from_whisper(
+                    encoder=str(self._whisper_encoder),
+                    decoder=str(self._whisper_decoder),
+                    tokens=str(self._tokens_path),
+                    language=language,
+                )
+                self._whisper_recognizers[language] = recognizer
+            return recognizer
+        if self._recognizer is None:
+            raise WorkerDomainError(
+                503,
+                "SERVICE_UNAVAILABLE",
+                f"ASR ONNX session '{self._backend_kind}' is closed.",
+            )
+        return self._recognizer
+
     def transcribe(self, audio_buf: bytearray, *, language: LanguageCode) -> tuple[str, int]:
-        _ = (language,)
+        recognizer = self._recognizer_for_language(language)
         samples, sample_rate = _decode_audio_to_float_samples(audio_buf)
         if not samples:
             raise WorkerDomainError(422, "AUDIO_QUALITY_LOW", "Audio sample contains no frames.")
-        stream = self._recognizer.create_stream()
+        stream = recognizer.create_stream()
         stream.accept_waveform(sample_rate, samples)
-        self._recognizer.decode_stream(stream)
+        recognizer.decode_stream(stream)
         text = str(getattr(stream.result, "text", "")).strip()
         duration_ms = max(1, int((len(samples) * 1000) / max(1, sample_rate)))
         return (text, duration_ms)
 
     def close(self) -> None:
+        self._whisper_recognizers.clear()
+        self._whisper_encoder = None
+        self._whisper_decoder = None
         self._recognizer = None
 
 
 class _OnnxRuntimeTtsSession:
-    """Lazy-imported onnxruntime / sherpa-onnx TTS session wrapper (zero hard dep in CI)."""
+    """Lazy-imported onnxruntime TTS session wrapper executing real graph inference."""
 
     def __init__(self, backend_kind: OnnxTtsBackendKind, model_dir: Path) -> None:
         try:
@@ -519,7 +679,8 @@ class _OnnxRuntimeTtsSession:
                 f"Optional ONNX TTS runtime 'onnxruntime' is not installed for '{backend_kind}'.",
             ) from exc
 
-        model_file = next(model_dir.glob("*.onnx"), None)
+        manifest_model, sample_rate_hz = _read_tts_manifest_hints(model_dir)
+        model_file = manifest_model or next(model_dir.glob("*.onnx"), None)
         if model_file is None:
             raise WorkerDomainError(
                 503,
@@ -531,6 +692,75 @@ class _OnnxRuntimeTtsSession:
             providers=["CPUExecutionProvider"],
         )
         self._backend_kind = backend_kind
+        self._sample_rate_hz = sample_rate_hz
+
+    def _build_feed_dict(
+        self,
+        text: str,
+        *,
+        language: LanguageCode,
+        speech_rate: float,
+        voice_id: str | None,
+    ) -> dict[str, Any]:
+        cleaned_text = text.strip()
+        token_ids = [ord(ch) for ch in cleaned_text]
+        session_inputs = list(self._session.get_inputs())
+        if not session_inputs:
+            raise WorkerDomainError(
+                503,
+                "SERVICE_UNAVAILABLE",
+                f"ONNX TTS graph for '{self._backend_kind}' declared zero inputs.",
+            )
+
+        feed_dict: dict[str, Any] = {}
+        assigned_text = False
+        resolved_voice = voice_id.strip() if voice_id else "default"
+        speaker_id = _resolve_speaker_id(voice_id)
+
+        for meta in session_inputs:
+            input_name = str(getattr(meta, "name", "")).strip()
+            input_type = str(getattr(meta, "type", "")).lower()
+            lower_name = input_name.lower()
+            if not input_name:
+                continue
+
+            if lower_name in {"input_ids", "tokens", "text_ids", "text", "x"}:
+                raw_text_val: Any = [cleaned_text] if "string" in input_type else [token_ids]
+                feed_dict[input_name] = _coerce_ort_tensor(raw_text_val, input_type)
+                assigned_text = True
+            elif lower_name in {"input_lengths", "text_lengths", "tokens_length", "x_length"}:
+                feed_dict[input_name] = _coerce_ort_tensor([len(token_ids)], input_type or "int64")
+            elif lower_name in {"speech_rate", "length_scale", "speed", "rate"}:
+                feed_dict[input_name] = _coerce_ort_tensor(
+                    [float(speech_rate)], input_type or "float"
+                )
+            elif lower_name in {"language", "lang", "language_id", "lang_id"}:
+                raw_lang_val: Any = (
+                    [language]
+                    if (
+                        "string" in input_type
+                        or (not input_type and not lower_name.endswith("_id"))
+                    )
+                    else [_LANGUAGE_IDS[language]]
+                )
+                feed_dict[input_name] = _coerce_ort_tensor(raw_lang_val, input_type)
+            elif lower_name in {"voice_id", "speaker_id", "sid", "speaker"}:
+                raw_voice_val: Any = (
+                    [resolved_voice]
+                    if ("string" in input_type or (not input_type and lower_name == "voice_id"))
+                    else [speaker_id]
+                )
+                feed_dict[input_name] = _coerce_ort_tensor(raw_voice_val, input_type)
+
+        if not assigned_text:
+            first_meta = session_inputs[0]
+            first_name = str(getattr(first_meta, "name", "")).strip()
+            first_type = str(getattr(first_meta, "type", "")).lower()
+            if first_name:
+                raw_fallback: Any = [cleaned_text] if "string" in first_type else [token_ids]
+                feed_dict[first_name] = _coerce_ort_tensor(raw_fallback, first_type)
+
+        return feed_dict
 
     def synthesize(
         self,
@@ -540,16 +770,31 @@ class _OnnxRuntimeTtsSession:
         speech_rate: float,
         voice_id: str | None,
     ) -> tuple[bytearray, int]:
-        _ = (voice_id,)
         if self._session is None:
             raise WorkerDomainError(503, "SERVICE_UNAVAILABLE", "TTS ONNX session is closed.")
-        wav_buf = synthesize_pcm_wav_buffer(
+        feed_dict = self._build_feed_dict(
             text,
             language=language,
             speech_rate=speech_rate,
-            sample_rate_hz=DEFAULT_SPEECH_SAMPLE_RATE_HZ,
+            voice_id=voice_id,
         )
-        return (wav_buf, DEFAULT_SPEECH_SAMPLE_RATE_HZ)
+        try:
+            outputs = self._session.run(None, feed_dict)
+            if not isinstance(outputs, Sequence) or len(outputs) == 0:
+                raise ValueError("ONNX TTS session returned zero outputs")
+            wav_buf = encode_pcm_samples_to_wav(
+                outputs[0],
+                sample_rate_hz=self._sample_rate_hz,
+            )
+            return (wav_buf, self._sample_rate_hz)
+        except WorkerDomainError:
+            raise
+        except Exception as exc:
+            raise WorkerDomainError(
+                503,
+                "SERVICE_UNAVAILABLE",
+                f"ONNX TTS execution failed for '{self._backend_kind}'.",
+            ) from exc
 
     def close(self) -> None:
         self._session = None

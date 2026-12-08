@@ -1,0 +1,10 @@
+{
+  "pack_id": "tts-supertonic3-multilang-v1",
+  "onnx_files": [
+    "weights/acoustic.onnx",
+    "weights/vocoder.onnx"
+  ],
+  "sample_rate_hz": 24000,
+  "tokens_file": "tokens.txt",
+  "entry_model": "weights/acoustic.onnx"
+}

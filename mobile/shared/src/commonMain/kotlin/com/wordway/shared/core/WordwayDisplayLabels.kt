@@ -104,7 +104,7 @@ object WordwayDisplayLabels {
             ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID ->
                 "Nhận dạng câu hỏi tiếng Việt nhanh và nhẹ khi ngoại tuyến · ~72 MB · Apache-2.0"
             ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID ->
-                "Nhận dạng phát âm 6 ngôn ngữ cho Ask và WordCheck · ~105 MB · MIT"
+                "Nhận dạng phát âm 6 ngôn ngữ cho Lượt hỏi và Kiểm tra nhận từ · ~105 MB · MIT"
             else -> "Hỗ trợ học ngoại tuyến riêng tư ngay trên thiết bị"
         }
 

@@ -1,5 +1,6 @@
 package com.wordway.shared.core
 
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.wordway.shared.core.engine.EngineAskEvent
 import com.wordway.shared.core.engine.EngineAskRequest
 import com.wordway.shared.core.engine.LiteRtOnDeviceInferencePort
@@ -26,12 +27,14 @@ import com.wordway.shared.core.speech.CompositeNeuralSpeechRecognizerPort
 import com.wordway.shared.core.speech.CompositeNeuralTextToSpeechPort
 import com.wordway.shared.core.speech.NeuralAsrRunner
 import com.wordway.shared.core.speech.NeuralTtsRunner
+import com.wordway.shared.core.speech.OnnxSpeechPackManifest
 import com.wordway.shared.core.speech.OnnxSpeechPackRouter
 import com.wordway.shared.core.speech.ResolvedSpeechPack
 import com.wordway.shared.core.speech.SpeechMemoryGate
 import com.wordway.shared.core.speech.SpeechRecognitionResult
 import com.wordway.shared.core.speech.SpeechRecognizerPort
 import com.wordway.shared.core.speech.TextToSpeechPort
+import com.wordway.shared.db.WordwayDatabase
 import com.wordway.shared.db.createInMemorySqlDriver
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,12 +44,17 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import java.io.ByteArrayOutputStream
+import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.Properties
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.io.path.exists
+import kotlin.io.path.readText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -986,6 +994,225 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     neuralBehavior = { _, _ -> SpeechRecognitionResult.Failed("Không nghe thấy giọng nói") }
                     assertIs<SpeechRecognitionResult.Failed>(core.speechRecognizer.listenOnce("vi-VN"))
                     assertTrue(osFallbackCalls.isEmpty())
+                }
+            }
+        }
+
+    @Test
+    fun `canonical snake_case OnnxSpeechPackManifest parses shared fixture and rejects traversal or camelCase`() {
+        var current = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+        while (!current.resolve("contracts/fixtures/onnx-speech-manifest.json").exists()) {
+            current = current.parent
+                ?: error("Could not locate contracts/fixtures/onnx-speech-manifest.json")
+        }
+        val fixtureJson = current.resolve("contracts/fixtures/onnx-speech-manifest.json").readText()
+        val parsed =
+            assertNotNull(
+                OnnxSpeechPackManifest.parseJson(
+                    raw = fixtureJson,
+                    expectedPackId = ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                ),
+            )
+        assertEquals(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID, parsed.packId)
+        assertEquals(listOf("weights/acoustic.onnx", "weights/vocoder.onnx"), parsed.onnxFiles)
+        assertEquals(24_000, parsed.sampleRateHz)
+        assertEquals("tokens.txt", parsed.tokensFile)
+        assertEquals("weights/acoustic.onnx", parsed.entryModel)
+        assertEquals(listOf("weights/acoustic.onnx", "weights/vocoder.onnx"), parsed.orderedOnnxFiles)
+
+        // Rejects camelCase legacy keys, traversal, non-.onnx entries, blank pack_id, and invalid sample rate
+        assertNull(
+            OnnxSpeechPackManifest.parseJson(
+                """{"packId":"tts-supertonic3-multilang-v1","models":["a.onnx"],"sampleRateHz":24000}""",
+            ),
+        )
+        assertNull(
+            OnnxSpeechPackManifest.parseJson(
+                """{"pack_id":"tts-supertonic3-multilang-v1","onnx_files":["../escape.onnx"],"sample_rate_hz":24000}""",
+            ),
+        )
+        assertNull(
+            OnnxSpeechPackManifest.parseJson(
+                """{"pack_id":"tts-supertonic3-multilang-v1","onnx_files":["./.wordway-verified-sha256"],"sample_rate_hz":24000}""",
+            ),
+        )
+        assertNull(
+            OnnxSpeechPackManifest.parseJson(
+                """{"pack_id":"   ","onnx_files":["a.onnx"],"sample_rate_hz":24000}""",
+            ),
+        )
+        assertNull(
+            OnnxSpeechPackManifest.parseJson(
+                """{"pack_id":"tts-supertonic3-multilang-v1","onnx_files":["a.bin"],"sample_rate_hz":24000}""",
+            ),
+        )
+        assertNull(
+            OnnxSpeechPackManifest.parseJson(
+                """{"pack_id":"tts-supertonic3-multilang-v1","onnx_files":["a.onnx"],"sample_rate_hz":1000}""",
+            ),
+        )
+    }
+
+    @Test
+    fun `SQLite v4 to v5 migration adds preferred_tts_pack_id and persists TTS selector choice`() {
+        assertEquals(5L, WordwayDatabase.Schema.version)
+        val properties = Properties().apply { put("foreign_keys", "true") }
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, properties).use { driver ->
+            WordwayDatabase.Schema.create(driver)
+            driver.execute(null, "PRAGMA foreign_keys = OFF;", 0)
+            driver.execute(null, "DROP TABLE learner_profile;", 0)
+            driver.execute(
+                null,
+                """
+                CREATE TABLE learner_profile (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    native_language TEXT NOT NULL DEFAULT 'vi' CHECK (native_language = 'vi'),
+                    active_track_id TEXT REFERENCES tracks(id) ON DELETE SET NULL,
+                    processing_mode TEXT NOT NULL DEFAULT 'OFFLINE' CHECK (processing_mode IN ('OFFLINE', 'CLOUD')),
+                    device_tier TEXT CHECK (device_tier IS NULL OR device_tier IN ('A', 'B', 'C')),
+                    offline_benchmark_passed INTEGER CHECK (offline_benchmark_passed IS NULL OR offline_benchmark_passed IN (0, 1)),
+                    auto_save_enabled INTEGER NOT NULL DEFAULT 0 CHECK (auto_save_enabled IN (0, 1)),
+                    battery_saver_enabled INTEGER NOT NULL DEFAULT 0 CHECK (battery_saver_enabled IN (0, 1)),
+                    hands_free_enabled INTEGER NOT NULL DEFAULT 0 CHECK (hands_free_enabled IN (0, 1)),
+                    persona TEXT NOT NULL DEFAULT 'BUDDY' CHECK (persona IN ('BUDDY', 'COACH', 'TRAVELER')),
+                    active_core_pack_id TEXT NOT NULL DEFAULT 'core-offline-v1',
+                    last_benchmark_json TEXT,
+                    created_at_utc_ms INTEGER NOT NULL,
+                    updated_at_utc_ms INTEGER NOT NULL,
+                    onboarding_completed INTEGER NOT NULL DEFAULT 0 CHECK (onboarding_completed IN (0, 1)),
+                    daily_goal_minutes INTEGER NOT NULL DEFAULT 10 CHECK (daily_goal_minutes IN (5, 10, 15, 20)),
+                    sound_effects_enabled INTEGER NOT NULL DEFAULT 1 CHECK (sound_effects_enabled IN (0, 1)),
+                    background_music_enabled INTEGER NOT NULL DEFAULT 1 CHECK (background_music_enabled IN (0, 1)),
+                    haptics_enabled INTEGER NOT NULL DEFAULT 1 CHECK (haptics_enabled IN (0, 1)),
+                    tts_speech_rate REAL NOT NULL DEFAULT 1.0 CHECK (tts_speech_rate >= 0.5 AND tts_speech_rate <= 1.5),
+                    tts_auto_play INTEGER NOT NULL DEFAULT 1 CHECK (tts_auto_play IN (0, 1))
+                );
+                """.trimIndent(),
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO learner_profile VALUES ('learner-v4','vi',NULL,'OFFLINE','B',1,0,0,0,'BUDDY','core-offline-v1',NULL,1000,1000,1,10,1,1,1,1.0,1);",
+                0,
+            )
+            driver.execute(null, "PRAGMA foreign_keys = ON;", 0)
+
+            WordwayDatabase.Schema.migrate(driver, oldVersion = 4L, newVersion = 5L)
+
+            WordwayCore(driver = driver, clock = FakeClock(utcMs = baseUtcMs)).use { core ->
+                assertNull(core.learner.current().preferredTtsPackId)
+                val updated =
+                    core.learner.setPreferredTtsPackId(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID)
+                assertEquals(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID, updated.preferredTtsPackId)
+
+                assertFailsWith<IllegalArgumentException> {
+                    core.learner.setPreferredTtsPackId(ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID)
+                }
+            }
+
+            // Restart confirms persistence in SQLite
+            WordwayCore(driver = driver, clock = FakeClock(utcMs = baseUtcMs + 10_000L)).use { restarted ->
+                assertEquals(
+                    ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                    restarted.learner.current().preferredTtsPackId,
+                )
+                assertEquals(
+                    ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID,
+                    restarted.learner
+                        .setPreferredTtsPackId(ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID)
+                        .preferredTtsPackId,
+                )
+                assertNull(restarted.learner.setPreferredTtsPackId(null).preferredTtsPackId)
+            }
+        }
+    }
+
+    @Test
+    fun `reconcileOnStartup deletes orphaned or corrupted-marker ZIP archive directories and keeps canonical copy`() =
+        runTest(StandardTestDispatcher()) {
+            val supertonicZip = buildZipBytes(mapOf("model.onnx" to ByteArray(512) { 9 }))
+            val zipformerZip = buildZipBytes(mapOf("encoder.onnx" to ByteArray(512) { 4 }))
+            val supertonicDesc =
+                speechZipDescriptor(
+                    id = ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                    role = ModelPackRole.SPEECH_TTS,
+                    payload = supertonicZip,
+                    licenseSpdx = "OpenRAIL-M",
+                )
+            val zipformerDesc =
+                speechZipDescriptor(
+                    id = ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
+                    role = ModelPackRole.SPEECH_ASR,
+                    payload = zipformerZip,
+                    supportedLanguages = setOf(LanguageCode.VI),
+                )
+            val storage = InMemoryModelPackStoragePort()
+            val transfer =
+                staticTransferPort(
+                    mapOf(
+                        supertonicDesc.fileName to supertonicZip,
+                        zipformerDesc.fileName to zipformerZip,
+                    ),
+                )
+
+            // Verify canonical GLOSSARY Vietnamese terms for Whisper Base subtitle
+            val whisperSubtitle =
+                WordwayDisplayLabels.offlinePackFriendlySubtitleVi(ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID)
+            assertTrue(whisperSubtitle.contains("Lượt hỏi"))
+            assertTrue(whisperSubtitle.contains("Kiểm tra nhận từ"))
+            assertFalse(whisperSubtitle.contains("WordCheck"))
+
+            // Verify SpeechMemoryGate atomic acquire/release + isLowRamConstrained helper
+            assertTrue(SpeechMemoryGate.isLowRamConstrained(null))
+            assertTrue(SpeechMemoryGate.isLowRamConstrained(6144))
+            assertFalse(SpeechMemoryGate.isLowRamConstrained(8192))
+            val gate = SpeechMemoryGate(isLowRamConstrained = { true })
+            assertTrue(gate.tryAcquireSpeechExecution())
+            assertTrue(gate.isSpeechExecutionActive)
+            gate.releaseSpeechExecution()
+            assertFalse(gate.isSpeechExecutionActive)
+            gate.onBeforeCoreInference()
+            assertFalse(gate.tryAcquireSpeechExecution())
+            gate.onAfterCoreInference()
+            assertTrue(gate.tryAcquireSpeechExecution())
+            gate.releaseSpeechExecution()
+
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(
+                    driver = driver,
+                    clock = FakeClock(utcMs = baseUtcMs),
+                    modelPackTransferPort = transfer,
+                    modelPackStoragePort = storage,
+                    modelPackMirrorBaseUrl = "https://mirror.wordway.test/speech",
+                    modelPackCatalogDescriptors = listOf(supertonicDesc, zipformerDesc),
+                    sessionScope = this,
+                ).use { core ->
+                    // 1. Install supertonic cleanly, then corrupt its marker digest on disk
+                    assertIs<PackDownloadOutcome.Started>(core.modelPacks.downloadPack(supertonicDesc.id))
+                    advanceUntilIdle()
+                    assertNotNull(core.modelPacks.installedDirectoryPath(supertonicDesc.id))
+                    storage.installedDirectories[supertonicDesc.localFileName] =
+                        mapOf(
+                            "model.onnx" to ByteArray(512) { 9 },
+                            VERIFIED_ARCHIVE_MARKER_FILE to "0".repeat(64).encodeToByteArray(),
+                        )
+
+                    // 2. Seed an orphaned zipformer directory WITHOUT a marker alongside a valid .part file
+                    storage.installedDirectories[zipformerDesc.localFileName] =
+                        mapOf("encoder.onnx" to ByteArray(512) { 4 })
+                    storage.partFiles[zipformerDesc.localFileName] = ByteArray(128) { 2 }
+
+                    // Startup reconcile deletes BOTH corrupted/markerless directories while preserving .part
+                    core.modelPacks.reconcileOnStartup()
+                    assertNull(storage.installedDirectories[supertonicDesc.localFileName])
+                    assertNull(storage.installedDirectories[zipformerDesc.localFileName])
+                    assertNotNull(storage.partFiles[zipformerDesc.localFileName])
+                    assertEquals(
+                        ModelPackStatus.NOT_DOWNLOADED,
+                        core.modelPacks.state.value.speechPackItems
+                            .first { it.descriptor.id == supertonicDesc.id }
+                            .status,
+                    )
                 }
             }
         }

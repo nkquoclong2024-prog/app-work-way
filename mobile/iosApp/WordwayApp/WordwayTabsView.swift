@@ -3542,9 +3542,8 @@ private struct ModelPackSettingsSectionView: View {
 
     private func statusBadge(for stage: PackStage) -> (text: String, bg: Color, fg: Color) {
         switch onEnum(of: stage) {
-        case .installed(let installed):
-            let sizeText = WordwayDisplayLabels.shared.formatBytesVi(bytes: installed.totalBytes)
-            return ("Đã cài · \(sizeText)", WordwayColors.actionGreenSoft, WordwayColors.pamGoodInk)
+        case .installed:
+            return ("Đã cài", WordwayColors.actionGreenSoft, WordwayColors.pamGoodInk)
         case .verifying:
             return ("Đang xác minh", WordwayColors.surfaceTonal, WordwayColors.actionOrangeInk)
         case .downloading:
@@ -3642,16 +3641,18 @@ private struct ModelPackSettingsSectionView: View {
                     WordwayPillTag(
                         text: isAsr ? "Nhận dạng ASR" : "Giọng đọc TTS",
                         icon: isAsr ? .mic : .speaker,
-                        background: WordwayColors.heroPeachBg,
-                        foreground: WordwayColors.actionOrangeInk,
-                        borderColor: WordwayColors.borderTonal
+                        background: WordwayColors.heroMintBg,
+                        foreground: WordwayColors.pamGoodInk,
+                        borderColor: nil
                     )
-                    WordwayPillTag(
-                        text: desc.licenseSpdx,
-                        background: WordwayColors.surfaceTonal,
-                        foreground: WordwayColors.inkSecondary,
-                        borderColor: WordwayColors.borderCrisp
-                    )
+                    if !desc.licenseSpdx.isEmpty {
+                        WordwayPillTag(
+                            text: desc.licenseSpdx,
+                            background: WordwayColors.surfaceTonal,
+                            foreground: WordwayColors.actionOrangeInk,
+                            borderColor: nil
+                        )
+                    }
                 }
             }
 
@@ -3725,7 +3726,7 @@ private struct ModelPackSettingsSectionView: View {
                 let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: verifying.totalBytes)
                 let verifyPrompt = desc.archiveFormat == ModelPackArchiveFormat.zipArchive
                     ? "Đang xác minh & giải nén (\(totalLabel))..."
-                    : "Đang kiểm tra tệp tải về (\(totalLabel))..."
+                    : "Đang xác minh tệp tải về (\(totalLabel))..."
                 WordwayProgressBar(
                     progress: 1.0,
                     fillColor: WordwayColors.actionGreenPrimary
@@ -3778,7 +3779,23 @@ private struct ModelPackSettingsSectionView: View {
                                 activateCorePack(packId: desc.id)
                             }
                         }
-                    } else if isSpeechPack {
+                    } else if desc.packRole == ModelPackRole.speechTts {
+                        let isSelectedTts = store.learnerState.learner.preferredTtsPackId == desc.id
+                        if isSelectedTts {
+                            WordwayPillTag(
+                                text: "Đang chọn",
+                                icon: .check,
+                                background: WordwayColors.actionGreenSoft,
+                                foreground: WordwayColors.pamGoodInk,
+                                borderColor: WordwayColors.actionGreenPrimary
+                            )
+                        } else {
+                            WordwayPrimaryButton(text: "Chọn giọng đọc", tone: .success, compact: true) {
+                                _ = store.core.learner.setPreferredTtsPackId(packId: desc.id)
+                                store.statusNotice = "Đã chọn giọng đọc ngoại tuyến."
+                            }
+                        }
+                    } else if desc.packRole == ModelPackRole.speechAsr {
                         WordwayPillTag(
                             text: "Sẵn sàng",
                             icon: .check,
@@ -3855,7 +3872,7 @@ private struct ModelPackSettingsSectionView: View {
                     Text("Gói giọng nói ngoại tuyến (ONNX)")
                         .font(WordwayFonts.titleSmall)
                         .foregroundColor(WordwayColors.inkSecondary)
-                    Text("Tùy chọn tải thêm giọng đọc và nhận dạng giọng nói ngoại tuyến chất lượng cao. Khi chưa tải hoặc bộ nhớ thiết bị thấp, ứng dụng tự động chuyển sang giọng đọc và nhận dạng hệ thống ngay lập tức.")
+                    Text("Tùy chọn tải giọng đọc và nhận dạng giọng nói ngay trên máy. Khi chưa tải hoặc bộ nhớ thấp, ứng dụng tự động dùng giọng đọc và nhận dạng hệ thống.")
                         .font(WordwayFonts.labelNav)
                         .foregroundColor(WordwayColors.inkSecondary)
                 }
