@@ -2,14 +2,13 @@ package com.wordway.android.platform
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
 import android.os.Build
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.wordway.shared.core.moments.SquarePhotoPayload
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -17,6 +16,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -33,13 +33,33 @@ data class PixelRect(
     val isEmpty: Boolean get() = width <= 0 || height <= 0
 }
 
-data class PrivacyBlurResult(
-    val payload: SquarePhotoPayload,
-    val facesDetected: Int,
-    val platesDetected: Int,
-    val totalRegionsBlurred: Int,
-    val usedDemoFallback: Boolean,
-)
+sealed interface PrivacyBlurOutcome {
+    data class Ready(
+        val payload: SquarePhotoPayload,
+        val facesDetected: Int,
+        val platesDetected: Int,
+        val totalRegionsBlurred: Int,
+        val usedDemoFallback: Boolean,
+    ) : PrivacyBlurOutcome
+
+    data class Failed(
+        val messageVi: String,
+        val cause: Throwable? = null,
+    ) : PrivacyBlurOutcome
+}
+
+internal sealed interface PixelBlurExecution {
+    data class Completed(
+        val facesDetected: Int,
+        val platesDetected: Int,
+        val totalRegionsBlurred: Int,
+    ) : PixelBlurExecution
+
+    data class Failed(
+        val messageVi: String,
+        val cause: Throwable,
+    ) : PixelBlurExecution
+}
 
 /**
  * Pure Kotlin geometry, license-plate band heuristic, and pixelation engine for on-device
@@ -327,6 +347,57 @@ object PrivacyBlurEngine {
         }
     }
 
+    internal suspend fun applyFailClosedBlur(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        detectFaces: suspend () -> List<PixelRect>,
+    ): PixelBlurExecution {
+        val rawFaceBoxes =
+            try {
+                detectFaces()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                return PixelBlurExecution.Failed(
+                    messageVi =
+                        "Không thể chạy bộ nhận diện khuôn mặt để làm mờ ảnh bảo mật. " +
+                            "Ảnh chưa được tải lên.",
+                    cause = err,
+                )
+            }
+
+        val faceBoxes =
+            rawFaceBoxes.map { box ->
+                expandAndClamp(
+                    rect = box,
+                    imageWidth = width,
+                    imageHeight = height,
+                    paddingRatio = 0.14f,
+                )
+            }
+        val plateBoxes = detectLicensePlateRegions(pixels, width, height)
+        val merged =
+            mergeOverlappingRegions(
+                regions = faceBoxes + plateBoxes,
+                imageWidth = width,
+                imageHeight = height,
+            )
+        if (merged.isNotEmpty()) {
+            pixelateRegions(
+                pixels = pixels,
+                width = width,
+                height = height,
+                regions = merged,
+            )
+        }
+        return PixelBlurExecution.Completed(
+            facesDetected = faceBoxes.size,
+            platesDetected = plateBoxes.size,
+            totalRegionsBlurred = merged.size,
+        )
+    }
+
     fun buildDemoFallbackPayload(
         cardId: String,
         applyPrivacyBlur: Boolean,
@@ -361,7 +432,9 @@ object PrivacyBlurEngine {
 
 /**
  * On-device ML Kit Face Detection + license-plate heuristic blur processor for Android Moments.
- * Runs locally on device before PublicMoment or DirectMoment uploads and strips all EXIF metadata.
+ * Fails closed on ML Kit errors (never stamps `facePlateBlurApplied = true` on unblurred photos),
+ * applies EXIF orientation and `inSampleSize` downsampling before detection, and stores temporary
+ * uploads in bounded app cache storage (PRD §8.3, F-81, F-82).
  */
 class AndroidPrivacyBlurProcessor(
     private val context: Context,
@@ -370,11 +443,11 @@ class AndroidPrivacyBlurProcessor(
         sourceUriString: String?,
         fallbackCardId: String,
         applyPrivacyBlur: Boolean = true,
-    ): PrivacyBlurResult =
+    ): PrivacyBlurOutcome =
         withContext(Dispatchers.IO) {
-            val decoded = decodeSourceBitmap(sourceUriString)
-            if (decoded == null) {
-                return@withContext PrivacyBlurResult(
+            val trimmed = sourceUriString?.trim().orEmpty()
+            if (trimmed.isEmpty() || trimmed.startsWith("demo://", ignoreCase = true)) {
+                return@withContext PrivacyBlurOutcome.Ready(
                     payload =
                         PrivacyBlurEngine.buildDemoFallbackPayload(
                             cardId = fallbackCardId,
@@ -386,6 +459,16 @@ class AndroidPrivacyBlurProcessor(
                     usedDemoFallback = true,
                 )
             }
+
+            val decoded =
+                AndroidBitmapLoader.decodeDownsampledUpright(
+                    context = context,
+                    sourceUriString = trimmed,
+                    maxLongEdgePx = AndroidMomentPhotoProcessor.MAX_SQUARE_SIDE_PX,
+                )
+                    ?: return@withContext PrivacyBlurOutcome.Failed(
+                        messageVi = "Không thể đọc ảnh gốc để xử lý bảo mật. Hãy chọn ảnh chụp khác.",
+                    )
 
             val spec = AndroidMomentPhotoProcessor.computeSquareCropSpec(decoded.width, decoded.height)
             val cropped = Bitmap.createBitmap(decoded, spec.left, spec.top, spec.side, spec.side)
@@ -416,53 +499,58 @@ class AndroidPrivacyBlurProcessor(
                     val pixels = IntArray(width * height)
                     mutable.getPixels(pixels, 0, width, 0, 0, width, height)
 
-                    val faceBoxes =
-                        detectFacesOnDevice(mutable).map { face ->
-                            val box = face.boundingBox
-                            PrivacyBlurEngine.expandAndClamp(
-                                rect = PixelRect(box.left, box.top, box.right, box.bottom),
-                                imageWidth = width,
-                                imageHeight = height,
-                                paddingRatio = 0.14f,
+                    when (
+                        val blurExecution =
+                            PrivacyBlurEngine.applyFailClosedBlur(
+                                pixels = pixels,
+                                width = width,
+                                height = height,
+                                detectFaces = {
+                                    detectFacesOnDevice(mutable).map { face ->
+                                        val box = face.boundingBox
+                                        PixelRect(box.left, box.top, box.right, box.bottom)
+                                    }
+                                },
                             )
+                    ) {
+                        is PixelBlurExecution.Failed ->
+                            return@withContext PrivacyBlurOutcome.Failed(
+                                messageVi = blurExecution.messageVi,
+                                cause = blurExecution.cause,
+                            )
+                        is PixelBlurExecution.Completed -> {
+                            facesDetected = blurExecution.facesDetected
+                            platesDetected = blurExecution.platesDetected
+                            totalBlurred = blurExecution.totalRegionsBlurred
+                            if (totalBlurred > 0) {
+                                mutable.setPixels(pixels, 0, width, 0, 0, width, height)
+                            }
                         }
-                    facesDetected = faceBoxes.size
-
-                    val plateBoxes = PrivacyBlurEngine.detectLicensePlateRegions(pixels, width, height)
-                    platesDetected = plateBoxes.size
-
-                    val merged =
-                        PrivacyBlurEngine.mergeOverlappingRegions(
-                            regions = faceBoxes + plateBoxes,
-                            imageWidth = width,
-                            imageHeight = height,
-                        )
-                    totalBlurred = merged.size
-                    if (merged.isNotEmpty()) {
-                        PrivacyBlurEngine.pixelateRegions(
-                            pixels = pixels,
-                            width = width,
-                            height = height,
-                            regions = merged,
-                        )
-                        mutable.setPixels(pixels, 0, width, 0, 0, width, height)
                     }
                 }
 
-                val dir = File(context.filesDir, "moments_photos").apply { mkdirs() }
+                val dir = File(context.cacheDir, BLUR_CACHE_DIR_NAME).apply { mkdirs() }
                 val useWebp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                 val format = if (useWebp) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.JPEG
                 val ext = if (useWebp) "webp" else "jpg"
                 val contentType = if (useWebp) "image/webp" else "image/jpeg"
-                val outFile = File(dir, "moment-blur-${UUID.randomUUID()}.$ext")
+                val outFile = File(dir, "$BLUR_FILE_PREFIX${UUID.randomUUID()}.$ext")
 
                 FileOutputStream(outFile).use { out ->
                     mutable.compress(format, AndroidMomentPhotoProcessor.COMPRESSION_QUALITY, out)
                 }
                 val bytes = outFile.readBytes()
                 val sha256 = AndroidMomentPhotoProcessor.sha256Hex(bytes)
+                val outCanonical = runCatching { outFile.canonicalPath }.getOrDefault(outFile.absolutePath)
+                TempMediaCachePruner.pruneDirectory(
+                    directory = dir,
+                    maxFiles = MAX_BLUR_CACHE_FILES,
+                    maxAgeMs = BLUR_CACHE_TTL_MS,
+                    prefixFilter = BLUR_FILE_PREFIX,
+                    protectedPaths = setOf(outCanonical),
+                )
 
-                PrivacyBlurResult(
+                PrivacyBlurOutcome.Ready(
                     payload =
                         SquarePhotoPayload(
                             localUri = outFile.toURI().toString(),
@@ -485,47 +573,48 @@ class AndroidPrivacyBlurProcessor(
             }
         }
 
-    private fun decodeSourceBitmap(sourceUriString: String?): Bitmap? {
-        if (sourceUriString.isNullOrBlank() || sourceUriString.startsWith("demo://")) {
-            return null
-        }
-        return runCatching {
-            val uri = Uri.parse(sourceUriString)
-            when (uri.scheme) {
-                "content" ->
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
-                    }
-                "file" -> uri.path?.let { BitmapFactory.decodeFile(it) }
-                null -> File(sourceUriString).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.absolutePath) }
-                else -> null
-            }
-        }.getOrNull()
+    fun pruneStaleUploads() {
+        TempMediaCachePruner.pruneDirectory(
+            directory = File(context.cacheDir, BLUR_CACHE_DIR_NAME),
+            maxFiles = MAX_BLUR_CACHE_FILES,
+            maxAgeMs = BLUR_CACHE_TTL_MS,
+            prefixFilter = BLUR_FILE_PREFIX,
+        )
     }
 
-    private suspend fun detectFacesOnDevice(bitmap: Bitmap): List<Face> =
-        runCatching {
-            val options =
-                FaceDetectorOptions
-                    .Builder()
-                    .setMinFaceSize(0.08f)
-                    .build()
-            val detector = FaceDetection.getClient(options)
-            try {
-                val inputImage = InputImage.fromBitmap(bitmap, 0)
-                suspendCancellableCoroutine<List<Face>> { continuation ->
-                    detector
-                        .process(inputImage)
-                        .addOnSuccessListener { faces ->
-                            if (continuation.isActive) continuation.resume(faces)
-                        }.addOnFailureListener {
-                            if (continuation.isActive) continuation.resume(emptyList())
-                        }.addOnCanceledListener {
-                            if (continuation.isActive) continuation.resume(emptyList())
+    private suspend fun detectFacesOnDevice(bitmap: Bitmap): List<Face> {
+        val options =
+            FaceDetectorOptions
+                .Builder()
+                .setMinFaceSize(0.08f)
+                .build()
+        val detector = FaceDetection.getClient(options)
+        try {
+            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            return suspendCancellableCoroutine { continuation ->
+                detector
+                    .process(inputImage)
+                    .addOnSuccessListener { faces ->
+                        if (continuation.isActive) continuation.resume(faces)
+                    }.addOnFailureListener { err ->
+                        if (continuation.isActive) continuation.resumeWithException(err)
+                    }.addOnCanceledListener {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(
+                                IllegalStateException("ML Kit face detection task cancelled"),
+                            )
                         }
-                }
-            } finally {
-                detector.close()
+                    }
             }
-        }.getOrDefault(emptyList())
+        } finally {
+            detector.close()
+        }
+    }
+
+    companion object {
+        private const val BLUR_CACHE_DIR_NAME = "moments_blur_uploads"
+        private const val BLUR_FILE_PREFIX = "moment-blur-"
+        private const val MAX_BLUR_CACHE_FILES = 16
+        private const val BLUR_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
+    }
 }

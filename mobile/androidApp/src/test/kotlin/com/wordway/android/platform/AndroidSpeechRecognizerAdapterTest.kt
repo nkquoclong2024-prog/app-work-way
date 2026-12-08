@@ -65,6 +65,19 @@ class AndroidSpeechRecognizerAdapterTest {
                 partialTranscript = "Cái cốc này tiếng Anh là gì",
             ),
         )
+        // Permission and busy errors must NOT silently fall back to raw microphone recording
+        assertFalse(
+            SpeechDictationPolicy.shouldFallbackToMultimodalAudio(
+                errorCode = SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
+                partialTranscript = "",
+            ),
+        )
+        assertFalse(
+            SpeechDictationPolicy.shouldFallbackToMultimodalAudio(
+                errorCode = SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                partialTranscript = "",
+            ),
+        )
     }
 
     @Test

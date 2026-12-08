@@ -167,8 +167,8 @@ class AndroidCameraController(
             )
         }
 
-        val tempDir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
-        val tempFile = File(tempDir, "capture-${UUID.randomUUID()}.jpg")
+        val tempDir = File(context.cacheDir, CAMERA_CAPTURE_CACHE_DIR).apply { mkdirs() }
+        val tempFile = File(tempDir, "$CAMERA_CAPTURE_PREFIX${UUID.randomUUID()}.jpg")
 
         val captureOutcome =
             suspendCancellableCoroutine<Result<File>> { continuation ->
@@ -226,8 +226,18 @@ class AndroidCameraController(
                 }
             } finally {
                 runCatching { tempFile.delete() }
+                pruneStaleCaptures()
             }
         }
+    }
+
+    fun pruneStaleCaptures() {
+        TempMediaCachePruner.pruneDirectory(
+            directory = File(context.cacheDir, CAMERA_CAPTURE_CACHE_DIR),
+            maxFiles = MAX_CAMERA_CAPTURE_FILES,
+            maxAgeMs = CAMERA_CAPTURE_TTL_MS,
+            prefixFilter = CAMERA_CAPTURE_PREFIX,
+        )
     }
 
     fun unbind() {
@@ -238,6 +248,13 @@ class AndroidCameraController(
     fun shutdown() {
         unbind()
         runCatching { captureExecutor.shutdownNow() }
+    }
+
+    companion object {
+        private const val CAMERA_CAPTURE_CACHE_DIR = "camera_captures"
+        private const val CAMERA_CAPTURE_PREFIX = "capture-"
+        private const val MAX_CAMERA_CAPTURE_FILES = 8
+        private const val CAMERA_CAPTURE_TTL_MS = 60L * 60L * 1000L
     }
 }
 

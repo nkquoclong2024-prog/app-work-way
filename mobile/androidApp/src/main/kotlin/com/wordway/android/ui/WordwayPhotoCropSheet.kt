@@ -1,6 +1,5 @@
 package com.wordway.android.ui
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -37,16 +36,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.wordway.android.platform.AndroidBitmapLoader
 import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.NormalizedCropRect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.net.URI
 
 /**
  * Storybook Tactile interactive 1:1 circular-spotlight object crop sheet launched from the
@@ -63,6 +62,7 @@ fun WordwayPhotoCropSheet(
     onCropApplied: (croppedUri: String, appliedRect: NormalizedCropRect) -> Unit,
     onStickerApplied: ((stickerUri: String, appliedRect: NormalizedCropRect) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var zoom by remember(sourcePhotoUri) { mutableFloatStateOf(initialCrop.zoom) }
     var centerX by remember(sourcePhotoUri) { mutableFloatStateOf(initialCrop.centerX) }
@@ -74,23 +74,18 @@ fun WordwayPhotoCropSheet(
     val decodedBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = sourcePhotoUri) {
         value =
             withContext(Dispatchers.IO) {
-                val file =
-                    if (sourcePhotoUri.startsWith("file:", ignoreCase = true)) {
-                        runCatching { File(URI(sourcePhotoUri)) }.getOrNull()
-                    } else {
-                        File(sourcePhotoUri)
-                    }
-                if (file != null && file.isFile && file.canRead()) {
-                    runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
-                } else {
-                    null
-                }
+                AndroidBitmapLoader
+                    .decodeDownsampledUpright(
+                        context = context,
+                        sourceUriString = sourcePhotoUri,
+                        maxLongEdgePx = AndroidPhotoCompressor.DEFAULT_MAX_LONG_EDGE_PX,
+                    )?.asImageBitmap()
             }
     }
 
     WordwayBottomSheet(
-        title = "Chỉnh sticker vật thể",
-        subtitle = "Đặt đồ vật vào giữa vòng tròn rồi tách sticker MagicTouch hoặc cắt ảnh tròn",
+        title = "Chỉnh nhãn dán vật thể",
+        subtitle = "Đặt đồ vật vào giữa vòng tròn rồi tách nhãn dán vật thể hoặc cắt ảnh tròn",
         onDismissRequest = { if (!isSaving) onDismiss() },
         badgePose = WordwayMascotPose.CAMERA,
         headerTint = WordwayColors.HeroPeachBg,
@@ -101,7 +96,7 @@ fun WordwayPhotoCropSheet(
             ) {
                 if (stickerProcessor != null && onStickerApplied != null) {
                     WordwayPrimaryButton(
-                        text = if (isSaving) "Đang tách sticker..." else "Tách sticker MagicTouch",
+                        text = if (isSaving) "Đang tách nhãn dán..." else "Tách nhãn dán vật thể",
                         icon = WordwayIconGlyph.SPARKLE,
                         tone = WordwayButtonTone.BURNT_ORANGE,
                         compact = true,
@@ -112,13 +107,16 @@ fun WordwayPhotoCropSheet(
                                 isSaving = true
                                 cropError = null
                                 val result =
-                                    stickerProcessor.segmentToSticker(
-                                        sourceUriString = sourcePhotoUri,
-                                        tapNormalizedX = centerX,
-                                        tapNormalizedY = centerY,
-                                        batterySaver = batterySaver,
-                                    )
-                                isSaving = false
+                                    try {
+                                        stickerProcessor.segmentToSticker(
+                                            sourceUriString = sourcePhotoUri,
+                                            tapNormalizedX = centerX,
+                                            tapNormalizedY = centerY,
+                                            batterySaver = batterySaver,
+                                        )
+                                    } finally {
+                                        isSaving = false
+                                    }
                                 val stickerUri = result.stickerUri
                                 if (stickerUri != null) {
                                     onStickerApplied(stickerUri, targetRect)
@@ -158,14 +156,17 @@ fun WordwayPhotoCropSheet(
                                 isSaving = true
                                 cropError = null
                                 val croppedUri =
-                                    withContext(Dispatchers.IO) {
-                                        photoCompressor.cropSquareObjectPhoto(
-                                            sourceUriString = sourcePhotoUri,
-                                            rect = targetRect,
-                                            batterySaver = batterySaver,
-                                        )
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            photoCompressor.cropSquareObjectPhoto(
+                                                sourceUriString = sourcePhotoUri,
+                                                rect = targetRect,
+                                                batterySaver = batterySaver,
+                                            )
+                                        }
+                                    } finally {
+                                        isSaving = false
                                     }
-                                isSaving = false
                                 if (croppedUri != null) {
                                     onCropApplied(croppedUri, targetRect)
                                 } else {

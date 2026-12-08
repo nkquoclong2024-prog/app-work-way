@@ -12,10 +12,19 @@ import com.wordway.shared.core.moments.MomentsRawHttpRequest
 import com.wordway.shared.core.moments.MomentsRawHttpResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
@@ -43,61 +52,76 @@ class AndroidHttpTransport(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val localFileBytesLoader: (String) -> ByteArray? = ::readLocalUriBytes,
 ) : CloudHttpTransport,
-    MomentsRawHttpClient {
+    MomentsRawHttpClient,
+    AutoCloseable {
+    private val disconnectScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
     private val cloudOrigin: String =
         WordwayEndpointConfig.normalizeCloudBaseUrl(cloudBaseUrl)
             ?: cloudBaseUrl.trim().trimEnd('/')
 
+    override fun close() {
+        disconnectScope.cancel()
+    }
+
     override fun streamAsk(request: CloudHttpRequest): Flow<CloudSseFrame> =
         flow {
-            val targetUrl = resolveCloudUrl(request.path)
-            val connection = openCloudConnection(targetUrl, request.method, request.headers)
+            var connection: HttpURLConnection? = null
             try {
-                if (request.jsonBody != null) {
-                    writeJsonBody(connection, request.jsonBody!!)
-                } else {
-                    writeMultipartBody(connection, request)
-                }
-
-                val statusCode = connection.responseCode
-                if (statusCode !in 200..299) {
-                    val errorBody = readBodyText(connection.errorStream ?: connection.inputStream)
-                    emit(CloudSseFrame.HttpError(statusCode = statusCode, body = errorBody))
-                    return@flow
-                }
-
-                val stream = connection.inputStream
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
-                    var currentEvent: String? = null
-                    val dataLines = mutableListOf<String>()
-
-                    suspend fun flushEvent() {
-                        val ev = currentEvent
-                        if (!ev.isNullOrBlank() && dataLines.isNotEmpty()) {
-                            emit(
-                                CloudSseFrame.Event(
-                                    event = ev,
-                                    data = dataLines.joinToString("\n"),
-                                ),
-                            )
-                        }
-                        currentEvent = null
-                        dataLines.clear()
+                val targetUrl = resolveCloudUrl(request.path)
+                val conn = openCloudConnection(targetUrl, request.method, request.headers)
+                connection = conn
+                withCancellationDisconnect(conn) {
+                    val jsonBody = request.jsonBody
+                    if (jsonBody != null) {
+                        writeJsonBody(conn, jsonBody)
+                    } else {
+                        writeMultipartBody(conn, request)
                     }
 
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        when {
-                            line.isEmpty() -> flushEvent()
-                            line.startsWith("event:") -> currentEvent = line.removePrefix("event:").trim()
-                            line.startsWith("data:") -> dataLines.add(line.removePrefix("data:").trim())
+                    val statusCode = conn.responseCode
+                    if (statusCode !in 200..299) {
+                        val errorBody = readBodyText(conn.errorStream ?: conn.inputStream)
+                        emit(CloudSseFrame.HttpError(statusCode = statusCode, body = errorBody))
+                        return@withCancellationDisconnect
+                    }
+
+                    val stream = conn.inputStream
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                        var currentEvent: String? = null
+                        val dataLines = mutableListOf<String>()
+
+                        suspend fun flushEvent() {
+                            val ev = currentEvent
+                            if (!ev.isNullOrBlank() && dataLines.isNotEmpty()) {
+                                emit(
+                                    CloudSseFrame.Event(
+                                        event = ev,
+                                        data = dataLines.joinToString("\n"),
+                                    ),
+                                )
+                            }
+                            currentEvent = null
+                            dataLines.clear()
+                        }
+
+                        while (currentCoroutineContext().isActive) {
+                            val line = reader.readLine() ?: break
+                            when {
+                                line.isEmpty() -> flushEvent()
+                                line.startsWith("event:") -> currentEvent = line.removePrefix("event:").trim()
+                                line.startsWith("data:") -> dataLines.add(line.removePrefix("data:").trim())
+                            }
+                        }
+                        if (currentCoroutineContext().isActive) {
+                            flushEvent()
                         }
                     }
-                    flushEvent()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (timeout: SocketTimeoutException) {
+                if (!currentCoroutineContext().isActive) throw CancellationException("Cloud SSE cancelled")
                 emit(
                     CloudSseFrame.TransportError(
                         kind = CloudTransportErrorKind.TIMEOUT,
@@ -105,91 +129,123 @@ class AndroidHttpTransport(
                     ),
                 )
             } catch (io: IOException) {
+                if (!currentCoroutineContext().isActive) throw CancellationException("Cloud SSE cancelled")
                 emit(
                     CloudSseFrame.TransportError(
                         kind = CloudTransportErrorKind.NETWORK_UNAVAILABLE,
                         message = io.message ?: "Cloud network unavailable",
                     ),
                 )
+            } catch (invalid: IllegalArgumentException) {
+                emit(
+                    CloudSseFrame.TransportError(
+                        kind = CloudTransportErrorKind.NETWORK_UNAVAILABLE,
+                        message = invalid.message ?: "Invalid Cloud URL",
+                    ),
+                )
             } finally {
-                connection.disconnect()
+                connection?.let { conn -> runCatching { conn.disconnect() } }
             }
         }.flowOn(ioDispatcher)
 
     override suspend fun cancelAsk(request: CloudHttpRequest): CloudHttpResponse =
         withContext(ioDispatcher) {
-            val connection = openCloudConnection(resolveCloudUrl(request.path), request.method, request.headers)
+            var connection: HttpURLConnection? = null
             try {
-                val statusCode = connection.responseCode
-                val body = readResponseBody(connection, statusCode)
-                CloudHttpResponse(statusCode = statusCode, body = body)
+                val conn = openCloudConnection(resolveCloudUrl(request.path), request.method, request.headers)
+                connection = conn
+                withCancellationDisconnect(conn) {
+                    val statusCode = conn.responseCode
+                    val body = readResponseBody(conn, statusCode)
+                    CloudHttpResponse(statusCode = statusCode, body = body)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (io: IOException) {
+                if (!currentCoroutineContext().isActive) throw CancellationException("Cloud cancelAsk cancelled")
                 CloudHttpResponse(
                     statusCode = 0,
                     body = """{"code":"SERVICE_UNAVAILABLE","message":"${escapeJson(
                         io.message ?: "Network error",
                     )}"}""",
                 )
+            } catch (invalid: IllegalArgumentException) {
+                CloudHttpResponse(
+                    statusCode = 0,
+                    body = """{"code":"SERVICE_UNAVAILABLE","message":"${escapeJson(
+                        invalid.message ?: "Invalid URL",
+                    )}"}""",
+                )
             } finally {
-                connection.disconnect()
+                connection?.let { conn -> runCatching { conn.disconnect() } }
             }
         }
 
     override suspend fun assessPronunciation(request: CloudHttpRequest): CloudHttpResponse =
         withContext(ioDispatcher) {
-            val connection = openCloudConnection(resolveCloudUrl(request.path), request.method, request.headers)
+            var connection: HttpURLConnection? = null
             try {
-                if (request.jsonBody != null) {
-                    writeJsonBody(connection, request.jsonBody!!)
-                } else {
-                    writeMultipartBody(connection, request)
+                val conn = openCloudConnection(resolveCloudUrl(request.path), request.method, request.headers)
+                connection = conn
+                withCancellationDisconnect(conn) {
+                    val jsonBody = request.jsonBody
+                    if (jsonBody != null) {
+                        writeJsonBody(conn, jsonBody)
+                    } else {
+                        writeMultipartBody(conn, request)
+                    }
+                    val statusCode = conn.responseCode
+                    val body = readResponseBody(conn, statusCode)
+                    CloudHttpResponse(statusCode = statusCode, body = body)
                 }
-                val statusCode = connection.responseCode
-                val body = readResponseBody(connection, statusCode)
-                CloudHttpResponse(statusCode = statusCode, body = body)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (io: IOException) {
+                if (!currentCoroutineContext().isActive) throw CancellationException("Cloud pronunciation cancelled")
                 CloudHttpResponse(
                     statusCode = 503,
                     body = """{"code":"SERVICE_UNAVAILABLE","message":"${escapeJson(
                         io.message ?: "Network error",
                     )}"}""",
                 )
+            } catch (invalid: IllegalArgumentException) {
+                CloudHttpResponse(
+                    statusCode = 503,
+                    body = """{"code":"SERVICE_UNAVAILABLE","message":"${escapeJson(
+                        invalid.message ?: "Invalid URL",
+                    )}"}""",
+                )
             } finally {
-                connection.disconnect()
+                connection?.let { conn -> runCatching { conn.disconnect() } }
             }
         }
 
     override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse =
         withContext(ioDispatcher) {
-            val connection =
-                try {
-                    openConnection(request.url, request.method, request.headers)
-                } catch (ex: IOException) {
-                    return@withContext MomentsRawHttpResponse.NetworkError(ex.message ?: "Invalid URL")
-                } catch (ex: IllegalArgumentException) {
-                    return@withContext MomentsRawHttpResponse.NetworkError(ex.message ?: "Invalid URL")
-                }
-
+            var connection: HttpURLConnection? = null
             try {
-                val binaryBody = request.binaryBody
-                val jsonBody = request.jsonBody
-                when {
-                    binaryBody != null -> writeBinaryBody(connection, binaryBody)
-                    jsonBody != null -> writeJsonBody(connection, jsonBody)
+                val conn = openConnection(request.url, request.method, request.headers)
+                connection = conn
+                withCancellationDisconnect(conn) {
+                    val binaryBody = request.binaryBody
+                    val jsonBody = request.jsonBody
+                    when {
+                        binaryBody != null -> writeBinaryBody(conn, binaryBody)
+                        jsonBody != null -> writeJsonBody(conn, jsonBody)
+                    }
+                    val statusCode = conn.responseCode
+                    val body = if (statusCode == 204) "" else readResponseBody(conn, statusCode)
+                    MomentsRawHttpResponse.Http(statusCode = statusCode, body = body)
                 }
-                val statusCode = connection.responseCode
-                val body = if (statusCode == 204) "" else readResponseBody(connection, statusCode)
-                MomentsRawHttpResponse.Http(statusCode = statusCode, body = body)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (io: IOException) {
+                if (!currentCoroutineContext().isActive) throw CancellationException("Moments HTTP cancelled")
                 MomentsRawHttpResponse.NetworkError(io.message ?: "Moments network unavailable")
+            } catch (invalid: IllegalArgumentException) {
+                MomentsRawHttpResponse.NetworkError(invalid.message ?: "Invalid URL")
             } finally {
-                connection.disconnect()
+                connection?.let { conn -> runCatching { conn.disconnect() } }
             }
         }
 
@@ -233,7 +289,10 @@ class AndroidHttpTransport(
         method: String,
         headers: Map<String, String>,
     ): HttpURLConnection {
-        val connection = URL(url).openConnection() as HttpURLConnection
+        val opened = URL(url).openConnection()
+        val connection =
+            (opened as? HttpURLConnection)
+                ?: throw IllegalArgumentException("Unsupported URL scheme for HTTP transport: $url")
         connection.connectTimeout = connectTimeoutMs
         connection.readTimeout = readTimeoutMs
         connection.useCaches = false
@@ -253,6 +312,41 @@ class AndroidHttpTransport(
             connection.setRequestProperty(key, value)
         }
         return connection
+    }
+
+    private suspend inline fun <T> withCancellationDisconnect(
+        connection: HttpURLConnection,
+        crossinline block: suspend () -> T,
+    ): T =
+        coroutineScope {
+            var completedNormally = false
+            val cancelWatcher =
+                launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (!completedNormally) {
+                            disconnectAsync(connection)
+                        }
+                    }
+                }
+            try {
+                val result = block()
+                completedNormally = true
+                result
+            } finally {
+                cancelWatcher.cancel()
+            }
+        }
+
+    private fun disconnectAsync(connection: HttpURLConnection) {
+        if (disconnectScope.isActive) {
+            disconnectScope.launch {
+                runCatching { connection.disconnect() }
+            }
+        } else {
+            runCatching { connection.disconnect() }
+        }
     }
 
     private fun writeBinaryBody(

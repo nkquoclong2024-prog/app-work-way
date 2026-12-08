@@ -2,10 +2,6 @@ package com.wordway.android.platform
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.ExifInterface
-import android.net.Uri
 import android.os.Build
 import android.util.Log
 import com.google.mediapipe.framework.image.BitmapImageBuilder
@@ -15,11 +11,11 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.interactivesegmenterlegacy.InteractiveSegmenterLegacy
 import com.wordway.shared.core.ask.ObjectCutoutPort
 import com.wordway.shared.core.ask.ObjectStickerResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.net.URI
 import java.nio.ByteOrder
 import java.util.UUID
 import kotlin.math.floor
@@ -540,6 +536,8 @@ class AndroidMagicTouchStickerProcessor(
                 } finally {
                     stickerBitmap.recycle()
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (err: Throwable) {
                 Log.w(TAG, "MagicTouch segmentation failed: ${err.javaClass.simpleName}: ${err.message}", err)
                 StickerCutoutResult(stickerUri = null, usedMagicTouch = false)
@@ -548,55 +546,45 @@ class AndroidMagicTouchStickerProcessor(
             }
         }
 
+    fun pruneOrphanedStickers(
+        retainedUris: Set<String>,
+        maxFiles: Int = MAX_ORPHAN_STICKER_FILES,
+        maxAgeMs: Long = TempMediaCachePruner.DEFAULT_MAX_AGE_MS,
+    ): Int {
+        val photosDir = File(context.filesDir, "photos")
+        return TempMediaCachePruner.pruneDirectory(
+            directory = photosDir,
+            maxFiles = maxFiles,
+            maxAgeMs = maxAgeMs,
+            prefixFilter = STICKER_FILE_PREFIX,
+            protectedPaths = TempMediaCachePruner.canonicalPathsForUris(retainedUris),
+        )
+    }
+
+    fun deleteUnreferencedSticker(
+        uriString: String?,
+        retainedUris: Set<String> = emptySet(),
+    ): Boolean {
+        val target = TempMediaCachePruner.resolveLocalFile(uriString) ?: return false
+        if (!target.name.startsWith(STICKER_FILE_PREFIX)) return false
+        val photosRoot = runCatching { File(context.filesDir, "photos").canonicalFile }.getOrNull() ?: return false
+        val canonicalTarget = runCatching { target.canonicalFile }.getOrNull() ?: return false
+        if (canonicalTarget.parentFile != photosRoot) return false
+        if (canonicalTarget.canonicalPath in TempMediaCachePruner.canonicalPathsForUris(retainedUris)) return false
+        return runCatching { canonicalTarget.delete() }.getOrDefault(false)
+    }
+
     private fun decodeWorkingBitmap(
         sourceUriString: String,
         maxLongEdgePx: Int,
     ): Bitmap? {
-        val uri = runCatching { Uri.parse(sourceUriString) }.getOrNull() ?: return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        val localFile: File? =
-            when {
-                sourceUriString.startsWith("content:", ignoreCase = true) -> null
-                sourceUriString.startsWith("file:", ignoreCase = true) ->
-                    runCatching { File(URI(sourceUriString)) }.getOrNull()
-                else -> File(sourceUriString)
-            }
-
-        if (localFile != null) {
-            if (!localFile.isFile || !localFile.canRead()) return null
-            BitmapFactory.decodeFile(localFile.absolutePath, bounds)
-        } else {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            }
-        }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        val decodeOpts =
-            BitmapFactory.Options().apply {
-                inSampleSize =
-                    AndroidPhotoCompressor.computeInSampleSize(
-                        width = bounds.outWidth,
-                        height = bounds.outHeight,
-                        maxLongEdgePx = maxLongEdgePx,
-                    )
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-        val decoded =
-            if (localFile != null) {
-                BitmapFactory.decodeFile(localFile.absolutePath, decodeOpts)
-            } else {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, decodeOpts)
-                }
-            } ?: return null
-
         val upright =
-            if (sourceUriString.startsWith("content:", ignoreCase = true)) {
-                applyExifRotation(uri, decoded)
-            } else {
-                decoded
-            }
+            AndroidBitmapLoader.decodeDownsampledUpright(
+                context = context,
+                sourceUriString = sourceUriString,
+                maxLongEdgePx = maxLongEdgePx,
+                preferredConfig = Bitmap.Config.ARGB_8888,
+            ) ?: return null
         val target =
             AndroidPhotoCompressor.computeTargetDimensions(
                 width = upright.width,
@@ -616,35 +604,6 @@ class AndroidMagicTouchStickerProcessor(
         } else {
             scaled.copy(Bitmap.Config.ARGB_8888, false).also { scaled.recycle() }
         }
-    }
-
-    private fun applyExifRotation(
-        uri: Uri,
-        bitmap: Bitmap,
-    ): Bitmap {
-        val degrees =
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    when (
-                        ExifInterface(stream).getAttributeInt(
-                            ExifInterface.TAG_ORIENTATION,
-                            ExifInterface.ORIENTATION_NORMAL,
-                        )
-                    ) {
-                        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                        else -> 0f
-                    }
-                } ?: 0f
-            }.getOrDefault(0f)
-        if (degrees == 0f) return bitmap
-        val matrix = Matrix().apply { postRotate(degrees) }
-        return runCatching {
-            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true).also {
-                if (it !== bitmap) bitmap.recycle()
-            }
-        }.getOrDefault(bitmap)
     }
 
     fun asObjectCutoutPort(): ObjectCutoutPort =
@@ -680,6 +639,8 @@ class AndroidMagicTouchStickerProcessor(
     companion object {
         private const val TAG = "WordwayMagicTouch"
         const val MAGIC_TOUCH_ASSET_PATH = "magic_touch.tflite"
+        private const val STICKER_FILE_PREFIX = "sticker-obj-"
+        private const val MAX_ORPHAN_STICKER_FILES = 40
         private const val MAGIC_TOUCH_INPUT_MAX_EDGE_PX = 512
         private const val STICKER_OUTPUT_SIZE_PX = 512
         private const val STICKER_OUTPUT_BATTERY_SAVER_PX = 384

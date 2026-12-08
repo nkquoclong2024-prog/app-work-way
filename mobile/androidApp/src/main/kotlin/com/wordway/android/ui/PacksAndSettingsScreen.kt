@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -43,7 +44,6 @@ import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.packs.BenchmarkTriggerOutcome
 import com.wordway.shared.core.packs.BenchmarkUiState
-import com.wordway.shared.core.packs.DeviceLimitation
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.PackDownloadOutcome
 import com.wordway.shared.core.packs.PackPrompt
@@ -284,7 +284,7 @@ fun PacksAndSettingsScreen(
 
             items(modelPacksState.visibleV1Items, key = { it.descriptor.id }) { item ->
                 val desc = item.descriptor
-                val sizeMb = desc.sizeBytes / (1024L * 1024L)
+                val sizeLabel = WordwayDisplayLabels.formatBytesVi(desc.sizeBytes)
                 val stage = item.stage
 
                 WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp), showBottomLip = true) {
@@ -300,19 +300,19 @@ fun PacksAndSettingsScreen(
                             )
                             if (desc.id == ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID) {
                                 WordwayText(
-                                    text = "$sizeMb MB · Phù hợp máy cấu hình mạnh (từ 8 GB RAM)",
+                                    text = "$sizeLabel · Phù hợp máy cấu hình mạnh (từ 8 GB RAM)",
                                     style = WordwayDesign.typography.labelNav,
                                     color = WordwayColors.InkSecondary,
                                 )
                             } else if (desc.id == ModelPackCatalog.CORE_OFFLINE_PACK_ID) {
                                 WordwayText(
-                                    text = "$sizeMb MB · Nhẹ và nhanh, hỗ trợ ảnh, giọng nói và chữ",
+                                    text = "$sizeLabel · Nhẹ và nhanh, hỗ trợ ảnh, giọng nói và chữ",
                                     style = WordwayDesign.typography.labelNav,
                                     color = WordwayColors.InkSecondary,
                                 )
                             } else {
                                 WordwayText(
-                                    text = "$sizeMb MB · ${modelPackTierVi(desc.tier)}",
+                                    text = "$sizeLabel · ${WordwayDisplayLabels.modelPackTierVi(desc.tier)}",
                                     style = WordwayDesign.typography.labelNav,
                                     color = WordwayColors.InkSecondary,
                                 )
@@ -364,13 +364,15 @@ fun PacksAndSettingsScreen(
                                 progress = item.progressFraction,
                                 fillColor = WordwayColors.BrandTangerine,
                             )
-                            val etaText = item.etaSeconds?.let { " · còn ${formatEtaVi(it)}" }.orEmpty()
+                            val etaLabel = WordwayDisplayLabels.formatEtaVi(item.etaSeconds)
+                            val etaText = if (etaLabel.isNotEmpty()) " · còn $etaLabel" else ""
+                            val downloadedLabel = WordwayDisplayLabels.formatBytesVi(item.downloadedBytes)
+                            val totalLabel = WordwayDisplayLabels.formatBytesVi(item.totalBytes)
+                            val speedLabel = WordwayDisplayLabels.formatTransferSpeedVi(item.speedBytesPerSec)
                             WordwayText(
                                 text =
-                                    "${item.percent}% · ${formatMb(item.downloadedBytes)} / " +
-                                        "${formatMb(item.totalBytes)} MB · " +
-                                        "${formatSpeed(item.speedBytesPerSec)}$etaText",
-                                style = WordwayDesign.typography.labelChip,
+                                    "${item.percent}% · $downloadedLabel / $totalLabel · $speedLabel$etaText",
+                                style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                                 color = WordwayColors.InkSecondary,
                             )
                         }
@@ -392,9 +394,10 @@ fun PacksAndSettingsScreen(
                             )
                             WordwayText(
                                 text =
-                                    "${item.percent}% · Đã lưu ${formatMb(item.downloadedBytes)} / " +
-                                        "${formatMb(item.totalBytes)} MB",
-                                style = WordwayDesign.typography.labelChip,
+                                    "${item.percent}% · Đã lưu " +
+                                        "${WordwayDisplayLabels.formatBytesVi(item.downloadedBytes)} / " +
+                                        WordwayDisplayLabels.formatBytesVi(item.totalBytes),
+                                style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                                 color = WordwayColors.InkSecondary,
                             )
                         }
@@ -520,6 +523,7 @@ fun PacksAndSettingsScreen(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 44.dp)
                                 .clickable { showDiagnostics = !showDiagnostics },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -557,7 +561,9 @@ fun PacksAndSettingsScreen(
                             )
                             if (assessment.limitations.isNotEmpty()) {
                                 val friendlyLimitations =
-                                    assessment.limitations.joinToString(", ") { deviceLimitationVi(it) }
+                                    assessment.limitations.joinToString(", ") {
+                                        WordwayDisplayLabels.deviceLimitationVi(it)
+                                    }
                                 WordwayText(
                                     text = "Lưu ý: $friendlyLimitations.",
                                     style = WordwayDesign.typography.bodySmall,
@@ -572,7 +578,7 @@ fun PacksAndSettingsScreen(
                                     "Lần đo gần nhất: ${lastBench.ttftMs} ms · " +
                                         "${String.format(Locale.US, "%.1f", lastBench.decodeTokensPerSec)} tok/s · " +
                                         "RAM ~${lastBench.ramUsedMb} MB (${if (passed) "mượt" else "hơi chậm"})",
-                                style = WordwayDesign.typography.bodySmall,
+                                style = WordwayDesign.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                 color = WordwayColors.InkPrimary,
                             )
                         }
@@ -750,7 +756,7 @@ internal fun ModelPackPromptDialog(
     when (prompt) {
         null -> Unit
         is PackPrompt.WifiRequired -> {
-            val remainingMb = formatMb(prompt.remainingBytes)
+            val remainingLabel = WordwayDisplayLabels.formatBytesVi(prompt.remainingBytes)
             WordwayDialog(
                 title = "Chưa kết nối Wi-Fi",
                 onDismissRequest = { onResolve(PackPromptChoice.DISMISS) },
@@ -767,15 +773,15 @@ internal fun ModelPackPromptDialog(
                     color = WordwayColors.InkPrimary,
                 )
                 WordwayText(
-                    text = "Gói ${prompt.displayName} còn cần tải khoảng $remainingMb MB.",
+                    text = "Gói ${prompt.displayName} còn cần tải khoảng $remainingLabel.",
                     style = WordwayDesign.typography.bodySmall,
                     color = WordwayColors.InkSecondary,
                 )
             }
         }
         is PackPrompt.InsufficientStorage -> {
-            val requiredMb = formatMb(prompt.requiredBytes)
-            val availableMb = formatMb(prompt.availableBytes)
+            val requiredLabel = WordwayDisplayLabels.formatBytesVi(prompt.requiredBytes)
+            val availableLabel = WordwayDisplayLabels.formatBytesVi(prompt.availableBytes)
             WordwayDialog(
                 title = "Bộ nhớ trống chưa đủ",
                 onDismissRequest = { onResolve(PackPromptChoice.DISMISS) },
@@ -792,7 +798,9 @@ internal fun ModelPackPromptDialog(
                     color = WordwayColors.InkPrimary,
                 )
                 WordwayText(
-                    text = "Gói ${prompt.displayName} cần $requiredMb MB, hiện thiết bị còn $availableMb MB trống.",
+                    text =
+                        "Gói ${prompt.displayName} cần $requiredLabel, " +
+                            "hiện thiết bị còn $availableLabel trống.",
                     style = WordwayDesign.typography.bodySmall,
                     color = WordwayColors.InkSecondary,
                 )
@@ -818,47 +826,5 @@ private fun ToggleRow(
             modifier = Modifier.weight(1f),
         )
         WordwayToggle(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-private fun deviceLimitationVi(limitation: DeviceLimitation): String =
-    when (limitation) {
-        DeviceLimitation.INSUFFICIENT_RAM -> "RAM chưa đủ cho AI trên máy"
-        DeviceLimitation.INSUFFICIENT_JETSAM_HEADROOM -> "Bộ nhớ khả dụng thấp"
-        DeviceLimitation.INSUFFICIENT_STORAGE -> "Dung lượng trống chưa đủ"
-        DeviceLimitation.NO_NPU_ACCELERATOR -> "Chưa có bộ tăng tốc NPU"
-        DeviceLimitation.BENCHMARK_LATENCY_HIGH -> "Tốc độ xử lý trên máy còn chậm"
-        DeviceLimitation.OS_VERSION_UNSUPPORTED -> "Phiên bản hệ điều hành chưa hỗ trợ"
-    }
-
-private fun modelPackTierVi(tier: ModelPackTier): String =
-    when (tier) {
-        ModelPackTier.CORE_OFFLINE -> "Gói lõi ngoại tuyến"
-        ModelPackTier.TARGET_LANGUAGE -> "Gói ngôn ngữ"
-        ModelPackTier.PRONUNCIATION_PAM -> "Gói chấm phát âm"
-    }
-
-private fun formatMb(bytes: Long): String {
-    val mb = bytes.coerceAtLeast(0L).toDouble() / (1024.0 * 1024.0)
-    return String.format(Locale.US, "%.1f", mb)
-}
-
-private fun formatSpeed(bytesPerSecond: Long): String =
-    when {
-        bytesPerSecond <= 0L -> "Đang kết nối..."
-        bytesPerSecond >= 1024L * 1024L ->
-            String.format(Locale.US, "%.1f MB/s", bytesPerSecond.toDouble() / (1024.0 * 1024.0))
-        else ->
-            String.format(Locale.US, "%.0f KB/s", bytesPerSecond.toDouble() / 1024.0)
-    }
-
-internal fun formatEtaVi(etaSeconds: Long): String {
-    val clamped = etaSeconds.coerceAtLeast(1L)
-    val minutes = clamped / 60L
-    val seconds = clamped % 60L
-    return when {
-        minutes >= 60L -> "${minutes / 60L}g ${minutes % 60L}p"
-        minutes > 0L -> "${minutes}p ${seconds}s"
-        else -> "${seconds}s"
     }
 }

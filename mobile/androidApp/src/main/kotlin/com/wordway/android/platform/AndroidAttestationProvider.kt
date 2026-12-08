@@ -168,38 +168,3 @@ class AndroidPlayIntegrityProvider(
         }
     }
 }
-
-/**
- * Backward-compatible convenience wrapper delegating to [AndroidPlayIntegrityProvider].
- */
-class AndroidAttestationProvider(
-    playIntegrityTokenFetcher: (suspend (deviceId: String) -> String?)? = null,
-    devAttestationSecret: String? = null,
-    isDebugBuild: Boolean = BuildConfig.DEBUG,
-) : AppAttestationProvider {
-    private val delegate =
-        AndroidPlayIntegrityProvider(
-            playIntegrityBridge =
-                playIntegrityTokenFetcher?.let { fetcher ->
-                    object : PlayIntegrityTokenBridge {
-                        override suspend fun requestIntegrityToken(
-                            deviceId: String,
-                            requestNonce: String,
-                        ): String? = fetcher(deviceId)
-                    }
-                },
-            devAttestationSecret = devAttestationSecret,
-            isDebugBuild = isDebugBuild,
-        )
-
-    val attestationPlatform: String = delegate.attestationPlatform
-
-    override suspend fun attestationToken(deviceId: String): String? = delegate.attestationToken(deviceId)
-
-    companion object {
-        fun signHmacAttestationToken(
-            deviceId: String,
-            secret: String,
-        ): String = AndroidPlayIntegrityProvider.signHmacAttestationToken(deviceId, secret)
-    }
-}

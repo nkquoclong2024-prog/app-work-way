@@ -48,7 +48,6 @@ import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.LocalDate
 
 @Composable
 fun CollectionScreen(
@@ -475,7 +474,7 @@ fun CollectionScreen(
     }
 
     if (showTripDialog) {
-        val todayIso = remember { LocalDate.now().toString() }
+        val todayIso = remember { core.currentLocalDateIso() }
         val trips = remember(cardsState.activeTrackId, cardsState.revision) { core.cards.trips() }
         var name by remember { mutableStateOf("") }
         var startDate by remember { mutableStateOf(todayIso) }

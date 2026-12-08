@@ -49,6 +49,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private var core: WordwayCore? = null
@@ -58,7 +59,9 @@ class MainActivity : ComponentActivity() {
     private var audioRecorder: AndroidAudioRecorder? = null
     private var speechRecognizer: AndroidSpeechRecognizerAdapter? = null
     private var stickerProcessor: AndroidMagicTouchStickerProcessor? = null
-    private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var modelPackTransferAdapter: AndroidModelPackTransferAdapter? = null
+    private val httpTransports = mutableListOf<AndroidHttpTransport>()
+    private val activityIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prewarmLock = Any()
     private var prewarmJob: Job? = null
     private val selectedPhotoUriState = mutableStateOf<String?>(null)
@@ -74,9 +77,13 @@ class MainActivity : ComponentActivity() {
                         ?.learner
                         ?.current()
                         ?.batterySaver == true
-                val compressedUri = photoCompressor.compressAndStripExif(uri, batterySaver = batterySaver)
-                if (compressedUri != null) {
-                    selectedPhotoUriState.value = compressedUri
+                activityIoScope.launch {
+                    val compressedUri = photoCompressor.compressAndStripExif(uri, batterySaver = batterySaver)
+                    if (compressedUri != null) {
+                        withContext(Dispatchers.Main) {
+                            selectedPhotoUriState.value = compressedUri
+                        }
+                    }
                 }
             }
         }
@@ -117,6 +124,7 @@ class MainActivity : ComponentActivity() {
                 modelPackBaseUrl = BuildConfig.WORDWAY_MODEL_PACK_BASE_URL,
             )
         val transferAdapter = AndroidModelPackTransferAdapter(applicationContext)
+        modelPackTransferAdapter = transferAdapter
         val storageAdapter = AndroidModelPackStorageAdapter(applicationContext)
 
         val inferencePort =
@@ -179,6 +187,7 @@ class MainActivity : ComponentActivity() {
                 deviceIdProvider = { deviceIdStore.getOrCreateDeviceId() },
                 isDebugBuild = BuildConfig.DEBUG,
                 attestationProvider = attestationProvider,
+                onTransportCreated = { transport -> httpTransports.add(transport) },
             )
 
         val connectivityPort =
@@ -211,8 +220,6 @@ class MainActivity : ComponentActivity() {
         readyCheck = { wordwayCore.modelPacks.isOfflineCoreReady() }
         val ttsOrchestrator = requireNotNull(wordwayCore.ttsOrchestrator)
 
-        wordwayCore.modelPacks.reconcileOnStartup()
-
         if (wordwayCore.learner.activeTrack() == null) {
             wordwayCore.learner.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
         }
@@ -223,8 +230,25 @@ class MainActivity : ComponentActivity() {
                 ?.ttftMs
         wordwayCore.learner.assessDevice(probe.probe().copy(benchmarkLatencyMs = savedBenchmarkTtftMs))
 
-        // Background pre-warm eliminates cold-start weight loading on the first photo capture.
-        launchPrewarm()
+        // Run pack startup reconciliation, stale temp-media pruning, and offline pre-warm off the UI thread.
+        activityIoScope.launch {
+            runCatching { wordwayCore.modelPacks.reconcileOnStartup() }
+            runCatching { camera.pruneStaleCaptures() }
+            runCatching { recorder.pruneStaleCaptures() }
+            runCatching { privacyBlurProcessor.pruneStaleUploads() }
+            runCatching {
+                if (wordwayCore.learner.state.value.tracks.size <= 1) {
+                    val retainedPhotoUris =
+                        wordwayCore.cards
+                            .collection()
+                            .flatMap { card -> card.photos.map { photo -> photo.uri } }
+                            .toSet()
+                    photoCompressor.pruneOrphanedPhotos(retainedPhotoUris)
+                    magicTouchProcessor.pruneOrphanedStickers(retainedPhotoUris)
+                }
+            }
+            launchPrewarm()
+        }
 
         setContent {
             WordwayAppShell(
@@ -262,18 +286,22 @@ class MainActivity : ComponentActivity() {
         synchronized(prewarmLock) {
             if (prewarmJob?.isActive == true) return
             prewarmJob =
-                prewarmScope.launch {
+                activityIoScope.launch {
                     currentInference.prewarmIfReady()
                 }
         }
     }
 
     override fun onDestroy() {
-        prewarmScope.cancel()
+        activityIoScope.cancel()
         synchronized(prewarmLock) {
             prewarmJob?.cancel()
             prewarmJob = null
         }
+        modelPackTransferAdapter?.close()
+        modelPackTransferAdapter = null
+        httpTransports.forEach { transport -> runCatching { transport.close() } }
+        httpTransports.clear()
         core?.close()
         core = null
         liteRtInferencePort?.close()

@@ -3,8 +3,6 @@ package com.wordway.android.platform
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import java.io.File
@@ -86,7 +84,7 @@ class AndroidPhotoCompressor(
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: return null
 
-        val upright = applyExifRotationIfNeeded(sourceUri, decoded)
+        val upright = AndroidBitmapLoader.applyExifRotationForContentUri(context, sourceUri, decoded)
         val target = computeTargetDimensions(upright.width, upright.height, maxEdge)
         val scaled =
             if (target.width != upright.width || target.height != upright.height) {
@@ -131,32 +129,22 @@ class AndroidPhotoCompressor(
         if (trimmed.isEmpty() || trimmed.startsWith("demo://", ignoreCase = true)) {
             return null
         }
-        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
         val maxEdge = if (batterySaver) BATTERY_SAVER_LONG_EDGE_PX else OBJECT_CROP_SIDE_PX
-
-        val decoded =
-            when {
-                trimmed.startsWith("content:", ignoreCase = true) ->
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
-                    }
-                trimmed.startsWith("file:", ignoreCase = true) ->
-                    runCatching { File(java.net.URI(trimmed)) }
-                        .getOrNull()
-                        ?.takeIf { it.isFile && it.canRead() }
-                        ?.let { BitmapFactory.decodeFile(it.absolutePath) }
-                else ->
-                    File(trimmed)
-                        .takeIf { it.isFile && it.canRead() }
-                        ?.let { BitmapFactory.decodeFile(it.absolutePath) }
-            } ?: return null
-
         val upright =
-            if (trimmed.startsWith("content:", ignoreCase = true)) {
-                applyExifRotationIfNeeded(uri, decoded)
-            } else {
-                decoded
-            }
+            AndroidBitmapLoader.decodeDownsampledUpright(
+                context = context,
+                sourceUriString = trimmed,
+                maxLongEdgePx = maxEdge,
+                sampleSizeCalculator = { width, height ->
+                    computeCropInSampleSize(
+                        width = width,
+                        height = height,
+                        targetCropSidePx = maxEdge,
+                        zoom = rect.zoom,
+                    )
+                },
+            ) ?: return null
+
         val crop = ObjectCropGeometry.computeSquareCrop(upright.width, upright.height, rect)
         val cropped = Bitmap.createBitmap(upright, crop.left, crop.top, crop.size, crop.size)
         if (cropped !== upright) {
@@ -171,7 +159,7 @@ class AndroidPhotoCompressor(
                 cropped
             }
 
-        val photosDir = File(context.filesDir, "photos").apply { mkdirs() }
+        val photosDir = File(context.filesDir, PHOTOS_DIR_NAME).apply { mkdirs() }
         val outFile = File(photosDir, "card-obj-${UUID.randomUUID()}.jpg")
         return try {
             FileOutputStream(outFile).use { out ->
@@ -183,37 +171,48 @@ class AndroidPhotoCompressor(
         }
     }
 
-    private fun applyExifRotationIfNeeded(
-        sourceUri: Uri,
-        bitmap: Bitmap,
-    ): Bitmap {
-        val rotationDegrees =
-            runCatching {
-                context.contentResolver.openInputStream(sourceUri)?.use { stream ->
-                    when (
-                        ExifInterface(stream).getAttributeInt(
-                            ExifInterface.TAG_ORIENTATION,
-                            ExifInterface.ORIENTATION_NORMAL,
-                        )
-                    ) {
-                        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                        else -> 0f
-                    }
-                } ?: 0f
-            }.getOrDefault(0f)
+    fun pruneOrphanedPhotos(
+        retainedUris: Set<String>,
+        maxFiles: Int = MAX_ORPHAN_PHOTOS_RETAINED,
+        maxAgeMs: Long = TempMediaCachePruner.DEFAULT_MAX_AGE_MS,
+    ): Int {
+        val photosDir = File(context.filesDir, PHOTOS_DIR_NAME)
+        val protected = TempMediaCachePruner.canonicalPathsForUris(retainedUris)
+        val prunedRaw =
+            TempMediaCachePruner.pruneDirectory(
+                directory = photosDir,
+                maxFiles = maxFiles,
+                maxAgeMs = maxAgeMs,
+                prefixFilter = "photo-",
+                protectedPaths = protected,
+            )
+        val prunedCrops =
+            TempMediaCachePruner.pruneDirectory(
+                directory = photosDir,
+                maxFiles = maxFiles,
+                maxAgeMs = maxAgeMs,
+                prefixFilter = "card-obj-",
+                protectedPaths = protected,
+            )
+        return prunedRaw + prunedCrops
+    }
 
-        if (rotationDegrees == 0f) return bitmap
-        val matrix = Matrix().apply { postRotate(rotationDegrees) }
-        return runCatching {
-            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true).also { rotated ->
-                if (rotated != bitmap) bitmap.recycle()
-            }
-        }.getOrDefault(bitmap)
+    fun deleteUnreferencedPhoto(
+        uriString: String?,
+        retainedUris: Set<String> = emptySet(),
+    ) {
+        val file = TempMediaCachePruner.resolveLocalFile(uriString) ?: return
+        val photosDir = File(context.filesDir, PHOTOS_DIR_NAME)
+        val dirCanonical = runCatching { photosDir.canonicalPath }.getOrNull() ?: return
+        val fileCanonical = runCatching { file.canonicalPath }.getOrNull() ?: return
+        if (!fileCanonical.startsWith("$dirCanonical${File.separator}")) return
+        if (fileCanonical in TempMediaCachePruner.canonicalPathsForUris(retainedUris)) return
+        runCatching { file.delete() }
     }
 
     companion object {
+        private const val PHOTOS_DIR_NAME = "photos"
+        private const val MAX_ORPHAN_PHOTOS_RETAINED = 40
         const val DEFAULT_MAX_LONG_EDGE_PX = 1080
         const val BATTERY_SAVER_LONG_EDGE_PX = 720
         const val OBJECT_CROP_SIDE_PX = 960
@@ -249,6 +248,25 @@ class AndroidPhotoCompressor(
             while (currentLongEdge / 2 >= maxLongEdgePx) {
                 sample *= 2
                 currentLongEdge /= 2
+            }
+            return sample
+        }
+
+        fun computeCropInSampleSize(
+            width: Int,
+            height: Int,
+            targetCropSidePx: Int = OBJECT_CROP_SIDE_PX,
+            zoom: Float = NormalizedCropRect.DEFAULT_OBJECT_ZOOM,
+        ): Int {
+            val shortEdge = min(width, height)
+            if (shortEdge <= 0 || targetCropSidePx <= 0) return 1
+            val clampedZoom = zoom.coerceIn(NormalizedCropRect.MIN_ZOOM, NormalizedCropRect.MAX_ZOOM)
+            val requiredShortEdge = (targetCropSidePx * clampedZoom).roundToInt().coerceAtLeast(targetCropSidePx)
+            var sample = 1
+            var currentShortEdge = shortEdge
+            while (currentShortEdge / 2 >= requiredShortEdge) {
+                sample *= 2
+                currentShortEdge /= 2
             }
             return sample
         }
