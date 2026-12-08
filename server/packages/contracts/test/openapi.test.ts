@@ -28,10 +28,13 @@ describe("Seam 2: Canonical OpenAPI 3.1 Specifications (TypeScript)", () => {
       "/asks",
       "/asks/{askId}",
       "/pronunciation-assessments",
+      "/speech/transcribe",
+      "/speech/synthesize",
       "/feedback",
       "/admin/config",
       "/admin/metrics",
     ];
+    expect(Object.keys(paths)).toHaveLength(9);
     for (const p of expectedPaths) {
       expect(paths[p], `Missing required Cloud path ${p}`).toBeDefined();
     }
@@ -71,6 +74,57 @@ describe("Seam 2: Canonical OpenAPI 3.1 Specifications (TypeScript)", () => {
     expect(manifestProps["pack_id"]).toBeUndefined();
     expect(manifestProps["layer"]).toBeUndefined();
     expect(manifestProps["sha256"]).toBeUndefined();
+
+    // Spec B (#110): Cloud Speech ASR/TTS endpoints, daily speech quota, and metrics endpoints
+    const transcribePost = asRecord(asRecord(paths["/speech/transcribe"])["post"]);
+    expect(transcribePost["operationId"]).toBe("transcribeCloudSpeech");
+    const transcribeBodyContent = asRecord(asRecord(transcribePost["requestBody"])["content"]);
+    expect(transcribeBodyContent["multipart/form-data"]).toBeDefined();
+    expect(transcribeBodyContent["application/json"]).toBeDefined();
+    const transcribeResponses = asRecord(transcribePost["responses"]);
+    for (const code of ["200", "400", "401", "403", "413", "422", "426", "429", "503"]) {
+      expect(transcribeResponses[code], `/speech/transcribe missing ${code}`).toBeDefined();
+    }
+
+    const synthesizePost = asRecord(asRecord(paths["/speech/synthesize"])["post"]);
+    expect(synthesizePost["operationId"]).toBe("synthesizeCloudSpeech");
+    const synthesizeResponses = asRecord(synthesizePost["responses"]);
+    for (const code of ["200", "400", "401", "403", "413", "422", "426", "429", "503"]) {
+      expect(synthesizeResponses[code], `/speech/synthesize missing ${code}`).toBeDefined();
+    }
+    const synthesize200 = asRecord(synthesizeResponses["200"]);
+    expect(asRecord(synthesize200["content"])["audio/wav"]).toBeDefined();
+    const synthesizeHeaders = asRecord(synthesize200["headers"]);
+    expect(synthesizeHeaders["X-Wordway-Speech-Backend"]).toBeDefined();
+    expect(synthesizeHeaders["X-Wordway-Speech-Model"]).toBeDefined();
+
+    const transcribeResponseSchema = asRecord(cloudSchemas["SpeechTranscribeResponse"]);
+    expect(transcribeResponseSchema["additionalProperties"]).toBe(false);
+    expect(transcribeResponseSchema["required"]).toEqual(
+      expect.arrayContaining(["text", "language", "backend_kind", "model_version", "duration_ms"]),
+    );
+
+    const synthesizeRequestSchema = asRecord(cloudSchemas["SpeechSynthesizeRequest"]);
+    expect(synthesizeRequestSchema["additionalProperties"]).toBe(false);
+    expect(synthesizeRequestSchema["required"]).toEqual(expect.arrayContaining(["text", "language"]));
+    expect(asRecord(asRecord(synthesizeRequestSchema["properties"])["text"])["maxLength"]).toBe(600);
+
+    const dailyQuotaSchema = asRecord(cloudSchemas["DailyQuotaStatus"]);
+    expect(dailyQuotaSchema["required"]).toEqual(
+      expect.arrayContaining(["speech_limit", "speech_remaining"]),
+    );
+    const adminConfigProps = asRecord(
+      asRecord(cloudSchemas["AdminRuntimeConfigUpdateRequest"])["properties"],
+    );
+    expect(asRecord(adminConfigProps["default_daily_speech"])["default"]).toBe(60);
+
+    const metricsGet = asRecord(asRecord(paths["/admin/metrics"])["get"]);
+    const metricsEndpointParam = (metricsGet["parameters"] as Array<Record<string, unknown>>).find(
+      (param) => param["name"] === "endpoint",
+    );
+    expect(asRecord(metricsEndpointParam?.["schema"])["enum"]).toEqual(
+      expect.arrayContaining(["/speech/transcribe", "/speech/synthesize"]),
+    );
   });
 
   it("validates moments-v1.yaml against OpenAPI 3.1 with zero errors and required Moments/Discover/Moderator contract surface", async () => {

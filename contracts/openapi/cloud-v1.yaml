@@ -192,6 +192,121 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimitError"
 
+  /speech/transcribe:
+    post:
+      operationId: transcribeCloudSpeech
+      summary: Transcribe ephemeral spoken learner audio via pluggable Cloud ONNX ASR (ADR-0003, ADR-0010).
+      description: >-
+        Accepts either multipart/form-data or JSON base64 audio together with the target or native LanguageCode.
+        Audio buffers remain strictly in memory and are zeroed immediately on completion or error (F-41).
+      tags:
+        - DeviceClient
+      security:
+        - DeviceIdHeader: []
+          AppVersionHeader: []
+          AppAttestationHeader: []
+      parameters:
+        - $ref: "#/components/parameters/XDeviceId"
+        - $ref: "#/components/parameters/XAppVersion"
+        - $ref: "#/components/parameters/XAppAttestation"
+        - $ref: "#/components/parameters/XAttestationPlatform"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/SpeechTranscribeMultipartRequest"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SpeechTranscribeJsonRequest"
+      responses:
+        "200":
+          description: Transcribed speech payload from the configured Cloud ASR backend.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SpeechTranscribeResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/AttestationForbiddenError"
+        "413":
+          $ref: "#/components/responses/PayloadTooLargeError"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntityError"
+        "426":
+          $ref: "#/components/responses/UpgradeRequiredError"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+
+  /speech/synthesize:
+    post:
+      operationId: synthesizeCloudSpeech
+      summary: Synthesize ephemeral neural speech WAV audio via pluggable Cloud ONNX TTS (ADR-0003, ADR-0010).
+      description: >-
+        Synthesizes 16-bit mono RIFF/WAVE PCM audio for short learner text (<= 600 chars) across Wordway's
+        6 supported languages (vi, en, ja, ko, zh, fr). Generated audio is streamed with Cache-Control: no-store
+        and wiped from server memory immediately after delivery (F-41).
+      tags:
+        - DeviceClient
+      security:
+        - DeviceIdHeader: []
+          AppVersionHeader: []
+          AppAttestationHeader: []
+      parameters:
+        - $ref: "#/components/parameters/XDeviceId"
+        - $ref: "#/components/parameters/XAppVersion"
+        - $ref: "#/components/parameters/XAppAttestation"
+        - $ref: "#/components/parameters/XAttestationPlatform"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SpeechSynthesizeRequest"
+      responses:
+        "200":
+          description: Synthesized ephemeral 16-bit mono RIFF/WAVE audio payload.
+          headers:
+            X-Wordway-Speech-Backend:
+              required: true
+              description: Cloud TTS backend identifier that produced the audio.
+              schema:
+                $ref: "#/components/schemas/TtsBackendKind"
+            X-Wordway-Speech-Model:
+              required: true
+              description: Versioned Cloud TTS model identifier.
+              schema:
+                type: string
+                minLength: 1
+          content:
+            audio/wav:
+              schema:
+                type: string
+                contentMediaType: audio/wav
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/AttestationForbiddenError"
+        "413":
+          $ref: "#/components/responses/PayloadTooLargeError"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntityError"
+        "426":
+          $ref: "#/components/responses/UpgradeRequiredError"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+
   /feedback:
     post:
       operationId: submitCloudFeedback
@@ -302,6 +417,8 @@ paths:
             enum:
               - /asks
               - /pronunciation-assessments
+              - /speech/transcribe
+              - /speech/synthesize
               - /config
               - /feedback
       responses:
@@ -583,6 +700,8 @@ components:
         - first_day_bonus_asks
         - pam_limit
         - pam_remaining
+        - speech_limit
+        - speech_remaining
         - resets_at_utc
       properties:
         asks_limit:
@@ -598,6 +717,12 @@ components:
           type: integer
           minimum: 0
         pam_remaining:
+          type: integer
+          minimum: 0
+        speech_limit:
+          type: integer
+          minimum: 0
+        speech_remaining:
           type: integer
           minimum: 0
         resets_at_utc:
@@ -795,6 +920,102 @@ components:
         native_language:
           $ref: "#/components/schemas/LanguageCode"
 
+    CloudAsrBackendKind:
+      type: string
+      enum: ["parakeet_vi", "zipformer_vi", "whisper_base"]
+
+    AsrBackendKind:
+      type: string
+      enum: ["fixture", "parakeet_vi", "zipformer_vi", "whisper_base"]
+
+    CloudTtsBackendKind:
+      type: string
+      enum: ["supertonic3", "vieneu_nano"]
+
+    TtsBackendKind:
+      type: string
+      enum: ["fixture", "supertonic3", "vieneu_nano"]
+
+    SpeechTranscribeMultipartRequest:
+      type: object
+      required:
+        - audio
+        - language
+      properties:
+        audio:
+          type: string
+          contentEncoding: binary
+          description: Ephemeral spoken learner audio buffer; purged immediately after transcription (ADR-0003).
+        language:
+          $ref: "#/components/schemas/LanguageCode"
+        asr_backend:
+          $ref: "#/components/schemas/CloudAsrBackendKind"
+
+    SpeechTranscribeJsonRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - audio_b64
+        - language
+      properties:
+        audio_b64:
+          type: string
+          minLength: 1
+          contentEncoding: base64
+          description: Base64-encoded spoken learner audio; decoded into ephemeral RAM and zeroed immediately.
+        language:
+          $ref: "#/components/schemas/LanguageCode"
+        asr_backend:
+          $ref: "#/components/schemas/CloudAsrBackendKind"
+
+    SpeechTranscribeResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - text
+        - language
+        - backend_kind
+        - model_version
+        - duration_ms
+      properties:
+        text:
+          type: string
+        language:
+          $ref: "#/components/schemas/LanguageCode"
+        backend_kind:
+          $ref: "#/components/schemas/AsrBackendKind"
+        model_version:
+          type: string
+          minLength: 1
+        duration_ms:
+          type: integer
+          minimum: 0
+
+    SpeechSynthesizeRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - text
+        - language
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 600
+        language:
+          $ref: "#/components/schemas/LanguageCode"
+        speech_rate:
+          type: number
+          minimum: 0.5
+          maximum: 1.5
+          default: 1.0
+        voice_id:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 64
+        tts_backend:
+          $ref: "#/components/schemas/CloudTtsBackendKind"
+
     FeedbackRequest:
       type: object
       additionalProperties: false
@@ -864,6 +1085,10 @@ components:
         default_daily_pam:
           type: integer
           minimum: 1
+        default_daily_speech:
+          type: integer
+          minimum: 1
+          default: 60
         min_api_version:
           type: string
           minLength: 1
