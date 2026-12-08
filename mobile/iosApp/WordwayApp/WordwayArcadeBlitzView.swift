@@ -17,7 +17,7 @@ struct ArcadeBlitzHeroCard: View {
             lipColor: WordwayColors.brandTangerineLip
         ) {
             HStack(spacing: 12) {
-                WordwayMascotView(pose: .arcade, height: 80, animated: true, showShadow: false)
+                WordwayMascotView(pose: .arcade, height: 80, animated: false, showShadow: false)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         WordwayPillTag(
@@ -58,30 +58,40 @@ struct ArcadeBlitzHeroCard: View {
 }
 
 /// Immersive 60-second Arcade Blitz gameplay view matching Android `ArcadeBlitzPlayStage`.
+/// Delegates all scoring, streak multiplier, and countdown formatting rules to KMP `WordwayCore`.
 struct ArcadeBlitzPlayView: View {
     let initialRound: MinigameRound
     let initialBestScore: Int
     var onLoadNextBatch: () -> MinigameRound
     var onSpeakTerm: (String) -> Void
     var onSubmitAnswer: (MinigameQuestion, Bool) -> Void
+    var onStepArcade: (ArcadeBlitzState, String, Bool) -> ArcadeBlitzStepResult
     var onRecordFinalScore: (Int32) -> Void
     var onCelebration: () -> Void
     var onRequestExit: (Bool) -> Void
 
     @State private var round: MinigameRound
     @State private var questionIndex: Int = 0
-    @State private var remainingSeconds: Int = 60
-    @State private var hearts: Int = 3
-    @State private var score: Int = 0
-    @State private var streak: Int = 0
-    @State private var maxStreak: Int = 0
-    @State private var uniqueCorrectIds: Set<String> = []
+    @State private var remainingSeconds: Int = Int(ArcadeBlitzState.companion.DEFAULT_DURATION_SECONDS)
+    @State private var blitzState: ArcadeBlitzState = Self.freshBlitzState()
     @State private var isMuted: Bool = false
     @State private var selectedChoiceId: String? = nil
     @State private var isLocked: Bool = false
     @State private var hasRecordedFinal: Bool = false
+    @State private var sessionNonce: Int = 0
+    @State private var advanceTask: Task<Void, Never>? = nil
 
-    private let timer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
+    private static func freshBlitzState() -> ArcadeBlitzState {
+        ArcadeBlitzState(
+            score: 0,
+            streak: 0,
+            maxStreak: 0,
+            heartsRemaining: ArcadeBlitzState.companion.DEFAULT_HEARTS,
+            correctCount: 0,
+            totalAnswered: 0,
+            uniqueCorrectCardIds: Set<String>()
+        )
+    }
 
     init(
         initialRound: MinigameRound,
@@ -89,6 +99,7 @@ struct ArcadeBlitzPlayView: View {
         onLoadNextBatch: @escaping () -> MinigameRound,
         onSpeakTerm: @escaping (String) -> Void,
         onSubmitAnswer: @escaping (MinigameQuestion, Bool) -> Void,
+        onStepArcade: @escaping (ArcadeBlitzState, String, Bool) -> ArcadeBlitzStepResult,
         onRecordFinalScore: @escaping (Int32) -> Void,
         onCelebration: @escaping () -> Void,
         onRequestExit: @escaping (Bool) -> Void
@@ -98,31 +109,43 @@ struct ArcadeBlitzPlayView: View {
         self.onLoadNextBatch = onLoadNextBatch
         self.onSpeakTerm = onSpeakTerm
         self.onSubmitAnswer = onSubmitAnswer
+        self.onStepArcade = onStepArcade
         self.onRecordFinalScore = onRecordFinalScore
         self.onCelebration = onCelebration
         self.onRequestExit = onRequestExit
         _round = State(initialValue: initialRound)
     }
 
-    private var isFinished: Bool { remainingSeconds <= 0 || hearts <= 0 }
-    private var multiplier: Int { min(4, 1 + (streak / 3)) }
+    private var isFinished: Bool { remainingSeconds <= 0 || blitzState.isGameOver }
+    private var hearts: Int { Int(blitzState.heartsRemaining) }
+    private var score: Int { Int(blitzState.score) }
+    private var maxStreak: Int { Int(blitzState.maxStreak) }
+    private var multiplier: Int { Int(blitzState.currentMultiplier) }
+    private var uniqueCorrectCount: Int { blitzState.uniqueCorrectCardIds.count }
     private var liveBest: Int { max(initialBestScore, score) }
     private var currentQuestion: MinigameQuestion? {
         questionIndex < round.questions.count ? round.questions[questionIndex] : nil
     }
+    private var timerTaskId: String { "\(sessionNonce)-\(isFinished)" }
+
+    private func recordFinalIfNeeded() {
+        if isFinished && !hasRecordedFinal {
+            hasRecordedFinal = true
+            onRecordFinalScore(blitzState.score)
+        }
+    }
 
     private func restartArcade() {
+        advanceTask?.cancel()
+        advanceTask = nil
         round = onLoadNextBatch()
         questionIndex = 0
-        remainingSeconds = 60
-        hearts = 3
-        score = 0
-        streak = 0
-        maxStreak = 0
-        uniqueCorrectIds = []
+        remainingSeconds = Int(ArcadeBlitzState.companion.DEFAULT_DURATION_SECONDS)
+        blitzState = Self.freshBlitzState()
         selectedChoiceId = nil
         isLocked = false
         hasRecordedFinal = false
+        sessionNonce += 1
     }
 
     private func handleChoiceTap(_ q: MinigameQuestion, choiceId: String) {
@@ -132,26 +155,27 @@ struct ArcadeBlitzPlayView: View {
         let isCorrect = choiceId == q.targetCardId
         onSubmitAnswer(q, isCorrect)
 
-        if isCorrect {
-            let nextStreak = streak + 1
-            let mult = min(4, 1 + (streak / 3))
-            score += 10 * mult
-            streak = nextStreak
-            maxStreak = max(maxStreak, nextStreak)
-            uniqueCorrectIds.insert(q.targetCardId)
+        let step = onStepArcade(blitzState, q.targetCardId, isCorrect)
+        blitzState = step.state
+
+        if step.correct {
             onCelebration()
             if !isMuted {
                 onSpeakTerm(q.targetTerm)
             }
-        } else {
-            streak = 0
-            hearts = max(0, hearts - 1)
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
+        if isFinished {
+            recordFinalIfNeeded()
+        }
+
+        advanceTask?.cancel()
+        advanceTask = Task {
+            try? await Task.sleep(for: .milliseconds(360))
+            guard !Task.isCancelled else { return }
             selectedChoiceId = nil
             isLocked = false
-            if hearts > 0 && remainingSeconds > 0 {
+            if !isFinished {
                 if questionIndex + 1 < round.questions.count {
                     questionIndex += 1
                 } else {
@@ -163,6 +187,8 @@ struct ArcadeBlitzPlayView: View {
     }
 
     var body: some View {
+        let maxHearts = Int(ArcadeBlitzState.companion.DEFAULT_HEARTS)
+
         VStack(spacing: 12) {
             // 1. Arcade Top HUD
             HStack {
@@ -175,13 +201,14 @@ struct ArcadeBlitzPlayView: View {
                     lipColor: WordwayColors.blobPeach,
                     accessibilityLabelText: "Thoát"
                 ) {
+                    advanceTask?.cancel()
                     onRequestExit(isFinished)
                 }
 
                 Spacer()
 
                 let urgent = remainingSeconds <= 10 && !isFinished
-                Text(String(format: "%d:%02d", remainingSeconds / 60, remainingSeconds % 60))
+                Text(MinigameRules.shared.formatCountdown(secondsRemaining: Int32(remainingSeconds)))
                     .font(WordwayFonts.titleLarge)
                     .monospacedDigit()
                     .foregroundColor(urgent ? WordwayColors.dangerInk : WordwayColors.inkPrimary)
@@ -199,15 +226,18 @@ struct ArcadeBlitzPlayView: View {
                 Spacer()
 
                 HStack(spacing: 4) {
-                    ForEach(0..<3, id: \.self) { idx in
+                    ForEach(0..<maxHearts, id: \.self) { idx in
                         WordwayIcon(
                             glyph: .heart,
                             tint: idx < hearts ? WordwayColors.dangerInk : WordwayColors.borderCrisp,
                             size: 21,
+                            filled: idx < hearts,
                             strokeWidth: 2.4
                         )
                     }
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Còn \(hearts) trên \(maxHearts) tim")
 
                 Spacer()
 
@@ -228,7 +258,7 @@ struct ArcadeBlitzPlayView: View {
             // 2. Scoreboard Strip
             HStack(spacing: 8) {
                 arcadeStatCell(label: "Điểm", value: "\(score)", accent: WordwayColors.actionOrangePrimary)
-                arcadeStatCell(label: "Từ đúng", value: "\(uniqueCorrectIds.count)", accent: WordwayColors.actionGreenPrimary)
+                arcadeStatCell(label: "Từ đúng", value: "\(uniqueCorrectCount)", accent: WordwayColors.actionGreenPrimary)
                 arcadeStatCell(label: "Kỷ lục", value: "\(liveBest)", accent: WordwayColors.inkWarmBrown)
                 arcadeStatCell(label: "Chuỗi", value: "\(multiplier)x", accent: multiplier >= 2 ? WordwayColors.actionOrangePrimary : WordwayColors.inkSecondary)
             }
@@ -263,14 +293,16 @@ struct ArcadeBlitzPlayView: View {
                         Text(hearts == 0 ? "Hết 3 tim rồi!" : "Hết giờ 60 giây!")
                             .font(WordwayFonts.headlineSmall)
                             .multilineTextAlignment(.center)
-                        Text("Bạn đạt \(score) điểm · \(uniqueCorrectIds.count) từ chính xác · Chuỗi dài nhất \(maxStreak).")
+                        Text("Bạn đạt \(score) điểm · \(uniqueCorrectCount) từ chính xác · Chuỗi dài nhất \(maxStreak).")
                             .font(WordwayFonts.bodyMedium)
+                            .monospacedDigit()
                             .foregroundColor(WordwayColors.inkSecondary)
                             .multilineTextAlignment(.center)
                         WordwayPrimaryButton(text: "Chơi lại 60s", icon: .refresh, tone: .burntOrange) {
                             restartArcade()
                         }
                         WordwaySecondaryButton(text: "Về danh sách trò chơi", compact: true) {
+                            advanceTask?.cancel()
                             onRequestExit(true)
                         }
                     }
@@ -312,7 +344,7 @@ struct ArcadeBlitzPlayView: View {
                             .clipShape(Circle())
                             .overlay(Circle().stroke(WordwayColors.brandTangerine, lineWidth: 3.5))
 
-                            WordwayMascotView(pose: .arcade, height: 42, animated: true, showShadow: false)
+                            WordwayMascotView(pose: .arcade, height: 42, animated: false, showShadow: false)
                                 .frame(width: 54, height: 54)
                                 .background(WordwayColors.sunlitCream)
                                 .clipShape(Circle())
@@ -377,20 +409,31 @@ struct ArcadeBlitzPlayView: View {
                 }
             }
         }
-        .onReceive(timer) { _ in
-            if !isFinished && remainingSeconds > 0 && hearts > 0 {
-                remainingSeconds -= 1
+        .task(id: timerTaskId) {
+            guard !isFinished else {
+                recordFinalIfNeeded()
+                return
             }
-            if isFinished && !hasRecordedFinal {
-                hasRecordedFinal = true
-                onRecordFinalScore(Int32(score))
+            while !Task.isCancelled && !isFinished {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, !isFinished else { break }
+                if remainingSeconds > 0 {
+                    remainingSeconds -= 1
+                }
+                if isFinished {
+                    recordFinalIfNeeded()
+                    break
+                }
             }
         }
-        .onChange(of: hearts) { _ in
-            if isFinished && !hasRecordedFinal {
-                hasRecordedFinal = true
-                onRecordFinalScore(Int32(score))
+        .onChange(of: isFinished) { _, finished in
+            if finished {
+                recordFinalIfNeeded()
             }
+        }
+        .onDisappear {
+            advanceTask?.cancel()
+            advanceTask = nil
         }
     }
 

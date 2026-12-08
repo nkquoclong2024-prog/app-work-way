@@ -8,18 +8,21 @@ import WordwayShared
 /// Unified Point & Speak camera stage.
 struct AskTabView: View {
     var store: WordwayStore
-    @ObservedObject var cameraController: IosCameraController
-    @ObservedObject var audioRecorder: IosAudioRecorderAdapter
-    @ObservedObject var speechRecognizer: IosSpeechRecognizerAdapter
+    var cameraController: IosCameraController
+    var audioRecorder: IosAudioRecorderAdapter
+    var speechRecognizer: IosSpeechRecognizerAdapter
     var onOpenSettings: () -> Void = {}
     var onDarkStageChanged: (Bool) -> Void = { _ in }
     var onResultsSheetOpenChanged: (Bool) -> Void = { _ in }
     var onSheetPresentedChanged: (Bool) -> Void = { _ in }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var useLiveViewfinder: Bool = true
     @State private var thinkingPulse: Bool = false
     @State private var isRecordingAudioFallback: Bool = false
     @State private var flashActive: Bool = false
+    @State private var flashTask: Task<Void, Never>? = nil
+    @State private var audioFallbackTask: Task<Void, Never>? = nil
     @State private var showKeyboardSheet: Bool = false
     @State private var showScenarioSheet: Bool = false
     @State private var showPersonaSheet: Bool = false
@@ -44,27 +47,31 @@ struct AskTabView: View {
         return WordwayDisplayLabels.shared.targetLanguageNameVi(language: lang)
     }
 
-    private func autoCropObjectPhoto(from rawPhotoUri: String?) -> String? {
+    private static func cropObjectPhotoOffMain(from rawPhotoUri: String?, batterySaver: Bool) async -> String? {
         guard let rawPhotoUri, !rawPhotoUri.isEmpty else { return nil }
         #if canImport(UIKit)
         guard !rawPhotoUri.hasPrefix("demo://") else { return rawPhotoUri }
-        let sourceUrl: URL? = {
-            if let url = URL(string: rawPhotoUri), url.isFileURL { return url }
-            if FileManager.default.fileExists(atPath: rawPhotoUri) { return URL(fileURLWithPath: rawPhotoUri) }
-            return nil
-        }()
-        if let url = sourceUrl,
-           let cropped = IosPhotoCompressor.cropSquareObjectPhoto(
-               sourceUrl: url,
-               centerX: 0.5,
-               centerY: 0.5,
-               zoom: 1.45,
-               batterySaver: store.learnerState.learner.batterySaver
-           ) {
-            return cropped.absoluteString
-        }
-        #endif
+        return await Task.detached(priority: .userInitiated) {
+            let sourceUrl: URL? = {
+                if let url = URL(string: rawPhotoUri), url.isFileURL { return url }
+                if FileManager.default.fileExists(atPath: rawPhotoUri) { return URL(fileURLWithPath: rawPhotoUri) }
+                return nil
+            }()
+            if let url = sourceUrl,
+               let cropped = IosPhotoCompressor.cropSquareObjectPhoto(
+                   sourceUrl: url,
+                   centerX: 0.5,
+                   centerY: 0.5,
+                   zoom: 1.45,
+                   batterySaver: batterySaver
+               ) {
+                return cropped.absoluteString
+            }
+            return rawPhotoUri
+        }.value
+        #else
         return rawPhotoUri
+        #endif
     }
 
     private func submitPointAndSpeakAsk(
@@ -75,32 +82,38 @@ struct AskTabView: View {
     ) {
         let cleaned = question?.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveQuestion = (cleaned?.isEmpty == false) ? cleaned : nil
+        let includePhoto = askState.activeScenarioSession == nil
         if keepCurrentFrame {
             store.core.ask.askFollowUp(
                 questionText: effectiveQuestion,
                 audioUri: audioUri,
-                includePhoto: askState.activeScenarioSession == nil
+                includePhoto: includePhoto
             )
             return
         }
         let rawUri = capturedPhotoUri ?? store.selectedPhotoUri
         if let rawUri {
             store.selectedPhotoUri = rawUri
-            let cropped = autoCropObjectPhoto(from: rawUri)
-            store.core.ask.askPhoto(
-                questionText: effectiveQuestion,
-                audioUri: audioUri,
-                rawPhotoUri: rawUri,
-                croppedPhotoUri: cropped,
-                includePhoto: askState.activeScenarioSession == nil
-            )
+            let batterySaver = store.learnerState.learner.batterySaver
+            Task {
+                let cropped = await Self.cropObjectPhotoOffMain(from: rawUri, batterySaver: batterySaver)
+                await MainActor.run {
+                    store.core.ask.askPhoto(
+                        questionText: effectiveQuestion,
+                        audioUri: audioUri,
+                        rawPhotoUri: rawUri,
+                        croppedPhotoUri: cropped,
+                        includePhoto: includePhoto
+                    )
+                }
+            }
         } else {
             store.core.ask.askPhoto(
                 questionText: effectiveQuestion,
                 audioUri: audioUri,
                 rawPhotoUri: nil,
                 croppedPhotoUri: nil,
-                includePhoto: askState.activeScenarioSession == nil
+                includePhoto: includePhoto
             )
         }
     }
@@ -112,7 +125,12 @@ struct AskTabView: View {
             return
         }
         flashActive = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { flashActive = false }
+        flashTask?.cancel()
+        flashTask = Task {
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            flashActive = false
+        }
         Task {
             let uri = await cameraController.capturePhoto(batterySaver: store.learnerState.learner.batterySaver)
             completion(uri ?? store.selectedPhotoUri)
@@ -142,6 +160,8 @@ struct AskTabView: View {
         }
 
         if isRecordingAudioFallback {
+            audioFallbackTask?.cancel()
+            audioFallbackTask = nil
             isRecordingAudioFallback = false
             let rec = audioRecorder.stopRecording()
             finishVoiceTurn(
@@ -186,10 +206,13 @@ struct AskTabView: View {
     }
 
     private func startAudioFallbackCapture(frameUri: String?, isFollowUp: Bool) {
+        audioFallbackTask?.cancel()
         let startedMic = audioRecorder.startRecording()
         isRecordingAudioFallback = true
-        let waitSec = startedMic ? 3.2 : 0.85
-        DispatchQueue.main.asyncAfter(deadline: .now() + waitSec) {
+        let waitMs = startedMic ? 3200 : 850
+        audioFallbackTask = Task {
+            try? await Task.sleep(for: .milliseconds(waitMs))
+            guard !Task.isCancelled else { return }
             if isRecordingAudioFallback && !askState.isStreaming {
                 isRecordingAudioFallback = false
                 let rec = startedMic ? audioRecorder.stopRecording() : nil
@@ -219,6 +242,10 @@ struct AskTabView: View {
 
     private func resetToLiveCamera() {
         WordwayHaptics.selection()
+        flashTask?.cancel()
+        flashTask = nil
+        audioFallbackTask?.cancel()
+        audioFallbackTask = nil
         speechRecognizer.cancel()
         audioRecorder.cancelAndRelease()
         isRecordingAudioFallback = false
@@ -228,23 +255,16 @@ struct AskTabView: View {
         }
     }
 
-    #if canImport(UIKit)
-    private func loadLocalImage(_ uriString: String?) -> UIImage? {
-        guard let uriString, !uriString.isEmpty, !uriString.hasPrefix("demo://") else { return nil }
-        if let url = URL(string: uriString), url.isFileURL {
-            return UIImage(contentsOfFile: url.path)
-        }
-        if FileManager.default.fileExists(atPath: uriString) {
-            return UIImage(contentsOfFile: uriString)
-        }
-        return nil
-    }
-    #endif
-
     var body: some View {
         let showLive = !showResultOverlay && cameraController.availability == .liveReady && useLiveViewfinder
         let anyModal =
-            showKeyboardSheet || showScenarioSheet || showPersonaSheet || showCropSheet || showCloudConsentDialog
+            showKeyboardSheet ||
+            showScenarioSheet ||
+            showPersonaSheet ||
+            showCropSheet ||
+            showCloudConsentDialog ||
+            askState.pendingDuplicate != nil ||
+            store.modelPacksState.activePrompt != nil
         let needsOfflineCoreSetup =
             store.learnerState.processingMode == ProcessingMode.offline && !store.askState.isOfflineCoreReady
 
@@ -323,26 +343,39 @@ struct AskTabView: View {
                     onDismiss: { showCloudConsentDialog = false }
                 )
             }
-        }
-        .alert(
-            "Từ '\(askState.pendingDuplicate?.existingTerm ?? "")' đã có trong Bộ thẻ",
-            isPresented: Binding(
-                get: { askState.pendingDuplicate != nil },
-                set: { if !$0 { store.core.ask.dismissPendingDuplicate() } }
-            )
-        ) {
-            Button("Tạo thẻ nghĩa mới") {
-                _ = store.core.ask.resolvePendingDuplicate(createSeparateSense: true)
-            }
-            Button("Gộp vào thẻ cũ") {
-                _ = store.core.ask.resolvePendingDuplicate(createSeparateSense: false)
-            }
-            Button("Hủy", role: .cancel) {
-                store.core.ask.dismissPendingDuplicate()
-            }
-        } message: {
             if let dup = askState.pendingDuplicate {
-                Text("Thẻ hiện có mang nghĩa '\(dup.existingSense)'. Bạn muốn tạo thẻ riêng cho nghĩa '\(dup.candidate.sense)' hay gộp ảnh vào thẻ cũ?")
+                WordwayDialogOverlay(
+                    title: "Từ '\(dup.existingTerm)' đã có trong Bộ thẻ",
+                    message: "Thẻ hiện có mang nghĩa '\(dup.existingSense)'. Bạn muốn tạo thẻ riêng cho nghĩa '\(dup.candidate.sense)' hay gộp ảnh vào thẻ cũ?",
+                    confirmText: "Tạo thẻ nghĩa mới",
+                    confirmTone: .burntOrange,
+                    dismissText: "Hủy",
+                    secondaryActionText: "Gộp vào thẻ cũ",
+                    onSecondaryAction: {
+                        _ = store.core.ask.resolvePendingDuplicate(createSeparateSense: false)
+                    },
+                    badgeIcon: .library,
+                    headerTint: WordwayColors.heroPeachBg,
+                    onConfirm: {
+                        _ = store.core.ask.resolvePendingDuplicate(createSeparateSense: true)
+                    },
+                    onDismiss: {
+                        store.core.ask.dismissPendingDuplicate()
+                    }
+                )
+            }
+            if let prompt = store.modelPacksState.activePrompt {
+                WordwayPackPromptDialog(
+                    prompt: prompt,
+                    onAllowCellularAndRetry: {
+                        _ = store.core.modelPacks.resolvePrompt(
+                            choice: PackPromptChoice.allowCellularAndRetry
+                        )
+                    },
+                    onDismiss: {
+                        _ = store.core.modelPacks.resolvePrompt(choice: PackPromptChoice.dismiss)
+                    }
+                )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -357,47 +390,61 @@ struct AskTabView: View {
             }
         }
         .onDisappear {
+            flashTask?.cancel()
+            flashTask = nil
+            audioFallbackTask?.cancel()
+            audioFallbackTask = nil
+            isRecordingAudioFallback = false
             cameraController.stopSession()
             speechRecognizer.cancel()
             audioRecorder.cancelAndRelease()
         }
-        .onChange(of: showResultOverlay) { next in
+        .onChange(of: showResultOverlay) { _, next in
             onResultsSheetOpenChanged(next)
         }
-        .onChange(of: anyModal) { next in
+        .onChange(of: anyModal) { _, next in
             onSheetPresentedChanged(next)
         }
-        .onChange(of: pickedPhotoItem) { newItem in
+        .onChange(of: pickedPhotoItem) { _, newItem in
             guard let newItem else { return }
+            let batterySaver = store.learnerState.learner.batterySaver
             Task {
-                var loaded = false
+                var savedResult: (rawUri: String, croppedUri: String?)? = nil
                 if let data = try? await newItem.loadTransferable(type: Data.self) {
                     #if canImport(UIKit)
-                    if let uiImage = UIImage(data: data),
-                       let savedUrl = IosPhotoCompressor.compressAndStripExif(
-                           image: uiImage,
-                           batterySaver: store.learnerState.learner.batterySaver
-                       ) {
-                        loaded = true
-                        await MainActor.run {
-                            _ = store.core.ask.endScenario()
-                            useLiveViewfinder = false
-                            let uri = savedUrl.absoluteString
-                            store.selectedPhotoUri = uri
-                            let cropped = autoCropObjectPhoto(from: uri)
-                            store.core.ask.attachCapturedPhoto(
-                                rawPhotoUri: uri,
-                                croppedPhotoUri: cropped,
-                                tapNormalizedX: 0.5,
-                                tapNormalizedY: 0.5,
-                                triggerCutout: true
-                            )
+                    savedResult = await Task.detached(priority: .userInitiated) {
+                        guard let uiImage = UIImage(data: data),
+                              let savedUrl = IosPhotoCompressor.compressAndStripExif(
+                                  image: uiImage,
+                                  batterySaver: batterySaver
+                              ) else {
+                            return nil
                         }
-                    }
+                        let rawUri = savedUrl.absoluteString
+                        let cropped = IosPhotoCompressor.cropSquareObjectPhoto(
+                            sourceUrl: savedUrl,
+                            centerX: 0.5,
+                            centerY: 0.5,
+                            zoom: 1.45,
+                            batterySaver: batterySaver
+                        )?.absoluteString ?? rawUri
+                        return (rawUri: rawUri, croppedUri: cropped)
+                    }.value
                     #endif
                 }
                 await MainActor.run {
-                    if !loaded {
+                    if let saved = savedResult {
+                        _ = store.core.ask.endScenario()
+                        useLiveViewfinder = false
+                        store.selectedPhotoUri = saved.rawUri
+                        store.core.ask.attachCapturedPhoto(
+                            rawPhotoUri: saved.rawUri,
+                            croppedPhotoUri: saved.croppedUri,
+                            tapNormalizedX: 0.5,
+                            tapNormalizedY: 0.5,
+                            triggerCutout: true
+                        )
+                    } else {
                         store.core.ask.setStatusNotice(messageVi: "Không đọc được ảnh vừa chọn. Hãy thử ảnh khác.")
                     }
                     pickedPhotoItem = nil
@@ -416,13 +463,12 @@ struct AskTabView: View {
             WordwayColors.cameraDark.ignoresSafeArea()
             #endif
         } else {
-            #if canImport(UIKit)
-            if let img = loadLocalImage(askState.rawPhotoUri ?? store.selectedPhotoUri) {
-                Image(uiImage: img)
+            AskAsyncLocalImage(uriString: askState.rawPhotoUri ?? store.selectedPhotoUri) { image in
+                image
                     .resizable()
                     .scaledToFill()
                     .ignoresSafeArea()
-            } else {
+            } placeholder: {
                 RadialGradient(
                     colors: [Color(hex: 0x2B2019), Color(hex: 0x1A1410), WordwayColors.cameraDark],
                     center: UnitPoint(x: 0.5, y: 0.42),
@@ -431,15 +477,6 @@ struct AskTabView: View {
                 )
                 .ignoresSafeArea()
             }
-            #else
-            RadialGradient(
-                colors: [Color(hex: 0x2B2019), Color(hex: 0x1A1410), WordwayColors.cameraDark],
-                center: UnitPoint(x: 0.5, y: 0.42),
-                startRadius: 20,
-                endRadius: 340
-            )
-            .ignoresSafeArea()
-            #endif
         }
 
         // Top & bottom contrast scrims
@@ -555,7 +592,7 @@ struct AskTabView: View {
 
                 if !showLive {
                     VStack(spacing: 10) {
-                        WordwayMascotView(pose: .camera, height: 84, animated: true, showShadow: false)
+                        WordwayMascotView(pose: .camera, height: 84, animated: false, showShadow: false)
                         Text("Đưa vật vào khung")
                             .font(WordwayFonts.titleSmall)
                             .foregroundColor(WordwayColors.inkOnDark)
@@ -661,6 +698,7 @@ struct AskTabView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Chọn ảnh từ thư viện")
 
                 dockSecondaryButton(
                     glyph: .scenarios,
@@ -682,6 +720,7 @@ struct AskTabView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(isListeningAny ? "Dừng nghe" : "Chạm nói để hỏi")
                     Text(isListeningAny ? "Đang nghe" : "Chạm nói")
                         .font(WordwayFonts.labelNav)
                         .foregroundColor(WordwayColors.inkOnDark)
@@ -720,6 +759,7 @@ struct AskTabView: View {
                 .overlay(Circle().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1.5))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(label)
             Text(label)
                 .font(WordwayFonts.labelNav)
                 .foregroundColor(WordwayColors.inkOnDark.opacity(0.88))
@@ -814,6 +854,7 @@ struct AskTabView: View {
                             .overlay(Circle().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1.5))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Nhập câu hỏi")
 
                     Spacer()
 
@@ -937,25 +978,27 @@ struct AskTabView: View {
                     .frame(width: 66, height: 66)
                     .scaleEffect(thinkingPulse ? 1.08 : 0.94)
 
-                #if canImport(UIKit)
-                if let img = loadLocalImage(stickerUri) {
-                    Image(uiImage: img)
+                AskAsyncLocalImage(uriString: stickerUri) { image in
+                    image
                         .resizable()
                         .scaledToFit()
                         .frame(width: 64, height: 64)
                         .offset(y: thinkingPulse ? -4 : 4)
-                } else {
+                } placeholder: {
                     WordwayMascotView(pose: .thinking, height: 58, animated: true, showShadow: false, showSparkles: true)
                 }
-                #else
-                WordwayMascotView(pose: .thinking, height: 58, animated: true, showShadow: false, showSparkles: true)
-                #endif
             }
             .frame(width: 72, height: 72)
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Text(detected != nil ? "Đã nhận diện \(detected!.term)" : "Đang suy luận")
+                    let headingText: String = {
+                        if let detected {
+                            return "Đã nhận diện \(detected.term)"
+                        }
+                        return "Đang suy luận"
+                    }()
+                    Text(headingText)
                         .font(WordwayFonts.titleMedium)
                         .foregroundColor(WordwayColors.inkOnDark)
                         .lineLimit(1)
@@ -968,26 +1011,32 @@ struct AskTabView: View {
                         }
                     }
                 }
-                Text(
-                    detected != nil
-                        ? "Đang tạo thẻ từ vựng cho “\(detected!.senseVi)”..."
-                        : (stickerUri != nil ? "Đã tách sticker · Đang phân tích song ngữ..." : "Đang tách vật thể thành sticker và phân tích...")
-                )
-                .font(WordwayFonts.bodySmall)
-                .foregroundColor(WordwayColors.inkOnDark.opacity(0.80))
-                .lineLimit(2)
+                let subtitleText: String = {
+                    if let detected {
+                        return "Đang tạo thẻ từ vựng cho “\(detected.senseVi)”..."
+                    }
+                    if stickerUri != nil {
+                        return "Đã tách nhãn dán vật thể · Đang phân tích song ngữ..."
+                    }
+                    return "Đang tách nhãn dán vật thể và phân tích..."
+                }()
+                Text(subtitleText)
+                    .font(WordwayFonts.bodySmall)
+                    .foregroundColor(WordwayColors.inkOnDark.opacity(0.80))
+                    .lineLimit(2)
             }
 
             Spacer(minLength: 4)
 
             Button(action: resetToLiveCamera) {
                 WordwayIcon(glyph: .close, tint: WordwayColors.inkOnDark, size: 15)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 44, height: 44)
                     .background(Color.white.opacity(0.14))
                     .clipShape(Circle())
                     .overlay(Circle().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Hủy và quay lại camera")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
@@ -998,6 +1047,7 @@ struct AskTabView: View {
                 .stroke(WordwayColors.brandTangerine.opacity(0.55), lineWidth: 1.5)
         )
         .onAppear {
+            guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
                 thinkingPulse = true
             }
@@ -1061,6 +1111,7 @@ struct AskTabView: View {
                         .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Căn chỉnh ảnh vật thể")
                     .offset(x: 8, y: 8)
                 }
 
@@ -1090,6 +1141,7 @@ struct AskTabView: View {
                         .overlay(Circle().stroke(WordwayColors.borderTonal, lineWidth: 1.5))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Nghe phát âm")
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -1110,8 +1162,8 @@ struct AskTabView: View {
                 text: isSaved ? "Đã lưu vào Bộ thẻ" : "Lưu vào Bộ thẻ",
                 icon: .check,
                 tone: .success,
-                enabled: !isSaved,
-                compact: true
+                compact: true,
+                enabled: !isSaved
             ) {
                 _ = store.core.ask.saveCandidate(
                     candidate: candidate,
@@ -1125,13 +1177,12 @@ struct AskTabView: View {
     @ViewBuilder
     private func circularObjectThumbnail(photoUri: String?, label: String) -> some View {
         let isSticker = IosMagicTouchStickerProcessor.isStickerPhotoUri(photoUri)
-        #if canImport(UIKit)
-        if let img = loadLocalImage(photoUri) {
+        AskAsyncLocalImage(uriString: photoUri) { image in
             if isSticker {
                 ZStack {
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
                         .fill(WordwayColors.heroPeachBg)
-                    Image(uiImage: img)
+                    image
                         .resizable()
                         .scaledToFit()
                         .padding(4)
@@ -1143,25 +1194,19 @@ struct AskTabView: View {
                         .stroke(WordwayColors.borderTonal, lineWidth: 1.5)
                 )
             } else {
-                Image(uiImage: img)
+                image
                     .resizable()
                     .scaledToFill()
                     .frame(width: 74, height: 74)
                     .clipShape(Circle())
                     .overlay(Circle().stroke(WordwayColors.brandTangerine, lineWidth: 2.5))
             }
-        } else {
+        } placeholder: {
             WordwayPhotoVisual(photoUri: photoUri, label: label, height: 74, cornerRadius: 37)
                 .frame(width: 74, height: 74)
                 .clipShape(Circle())
                 .overlay(Circle().stroke(WordwayColors.brandTangerine, lineWidth: 2.5))
         }
-        #else
-        WordwayPhotoVisual(photoUri: photoUri, label: label, height: 74, cornerRadius: 37)
-            .frame(width: 74, height: 74)
-            .clipShape(Circle())
-            .overlay(Circle().stroke(WordwayColors.brandTangerine, lineWidth: 2.5))
-        #endif
     }
 
     // MARK: - Auxiliary Sheets (Keyboard, Scenarios, Persona)
@@ -1327,54 +1372,6 @@ struct AskTabView: View {
         }
     }
 
-    private static func formatMb(_ bytes: Int64) -> String {
-        String(format: "%.1f", Double(max(0, bytes)) / (1024.0 * 1024.0))
-    }
-
-    private static func formatSpeed(_ bytesPerSecond: Int64) -> String {
-        if bytesPerSecond <= 0 {
-            return "Đang kết nối..."
-        }
-        if bytesPerSecond >= 1024 * 1024 {
-            return String(format: "%.1f MB/s", Double(bytesPerSecond) / (1024.0 * 1024.0))
-        }
-        return String(format: "%.0f KB/s", Double(bytesPerSecond) / 1024.0)
-    }
-
-    private static func formatEta(_ etaSeconds: KotlinLong?) -> String? {
-        guard let secs = etaSeconds?.int64Value, secs > 0 else { return nil }
-        if secs < 60 {
-            return "còn \(secs) giây"
-        }
-        if secs < 3600 {
-            let mins = secs / 60
-            let rem = secs % 60
-            return rem > 0 ? "còn \(mins) phút \(rem) giây" : "còn \(mins) phút"
-        }
-        let hrs = secs / 3600
-        let mins = (secs % 3600) / 60
-        return mins > 0 ? "còn \(hrs) giờ \(mins) phút" : "còn \(hrs) giờ"
-    }
-
-    private static func packPromptTitle(_ prompt: PackPrompt?) -> String {
-        guard let prompt else { return "" }
-        switch onEnum(of: prompt) {
-        case .wifiRequired:
-            return "Cần kết nối Wi-Fi"
-        case .insufficientStorage:
-            return "Không đủ bộ nhớ trống"
-        }
-    }
-
-    private static func packPromptMessage(_ prompt: PackPrompt) -> String {
-        switch onEnum(of: prompt) {
-        case .wifiRequired(let wifi):
-            return wifi.messageVi
-        case .insufficientStorage(let storage):
-            return storage.messageVi
-        }
-    }
-
     @ViewBuilder
     private func cloudFallbackOnboardingButton() -> some View {
         if store.endpointConfig.isCloudEnabled {
@@ -1401,38 +1398,33 @@ struct AskTabView: View {
                 EmptyView()
             case .needsDownload(let banner):
                 let totalBytes = max(1, banner.totalBytes)
-                let sizeGb = Double(totalBytes) / (1024.0 * 1024.0 * 1024.0)
+                let sizeLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: totalBytes)
                 let progress = min(1.0, max(0.0, Double(banner.downloadedBytes) / Double(totalBytes)))
                 let percent = min(100, max(0, Int((progress * 100.0).rounded())))
                 let ctaLabel: String = {
                     if banner.isResume { return "Tiếp tục tải gói AI" }
                     if banner.errorMessageVi != nil { return "Thử tải lại gói AI" }
-                    return String(format: "Tải gói AI ngoại tuyến (~%.1f GB)", sizeGb)
+                    return "Tải gói AI ngoại tuyến (~\(sizeLabel))"
                 }()
 
                 onboardingCardContainer {
-                    WordwayMascotView(pose: .camera, height: 78, animated: true, showShadow: false)
+                    WordwayMascotView(pose: .camera, height: 78, animated: false, showShadow: false)
                     Text("Tải gói AI để học ngoại tuyến")
                         .font(WordwayFonts.titleMedium)
                         .foregroundColor(WordwayColors.inkPrimary)
                         .multilineTextAlignment(.center)
-                    Text(
-                        String(
-                            format: "Tải %@ (~%.1f GB qua Wi-Fi) một lần để chỉ camera hỏi từ mọi lúc không cần mạng.",
-                            banner.displayName,
-                            sizeGb
-                        )
-                    )
-                    .font(WordwayFonts.bodySmall)
-                    .foregroundColor(WordwayColors.inkSecondary)
-                    .multilineTextAlignment(.center)
+                    Text("Tải \(banner.displayName) (~\(sizeLabel) qua Wi-Fi) một lần để chỉ camera hỏi từ mọi lúc không cần mạng.")
+                        .font(WordwayFonts.bodySmall)
+                        .foregroundColor(WordwayColors.inkSecondary)
+                        .multilineTextAlignment(.center)
 
                     if banner.downloadedBytes > 0 {
                         WordwayProgressBar(
                             progress: progress,
                             fillColor: WordwayColors.actionOrangePrimary
                         )
-                        Text("\(Self.formatMb(banner.downloadedBytes)) / \(Self.formatMb(totalBytes)) MB (\(percent)%)")
+                        let downloadedLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: banner.downloadedBytes)
+                        Text("\(downloadedLabel) / \(sizeLabel) (\(percent)%)")
                             .font(WordwayFonts.labelChip)
                             .monospacedDigit()
                             .foregroundColor(WordwayColors.inkSecondary)
@@ -1459,10 +1451,14 @@ struct AskTabView: View {
                     }
                 }
             case .downloading(let banner):
-                let etaSuffix = Self.formatEta(banner.etaSeconds).map { " · \($0)" } ?? ""
+                let etaRaw = WordwayDisplayLabels.shared.formatEtaVi(etaSeconds: banner.etaSeconds)
+                let etaSuffix = etaRaw.isEmpty ? "" : " · còn \(etaRaw)"
+                let downloadedLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: banner.downloadedBytes)
+                let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: banner.totalBytes)
+                let speedLabel = WordwayDisplayLabels.shared.formatTransferSpeedVi(bytesPerSecond: banner.speedBytesPerSec)
 
                 onboardingCardContainer {
-                    WordwayMascotView(pose: .camera, height: 78, animated: true, showShadow: false)
+                    WordwayMascotView(pose: .camera, height: 78, animated: false, showShadow: false)
                     Text("Đang tải gói AI ngoại tuyến")
                         .font(WordwayFonts.titleMedium)
                         .foregroundColor(WordwayColors.inkPrimary)
@@ -1476,13 +1472,11 @@ struct AskTabView: View {
                         progress: min(1.0, max(0.0, Double(banner.progressFraction))),
                         fillColor: WordwayColors.actionOrangePrimary
                     )
-                    Text(
-                        "\(banner.percent)% · \(Self.formatMb(banner.downloadedBytes)) / \(Self.formatMb(banner.totalBytes)) MB · \(Self.formatSpeed(banner.speedBytesPerSec))\(etaSuffix)"
-                    )
-                    .font(WordwayFonts.labelChip)
-                    .monospacedDigit()
-                    .foregroundColor(WordwayColors.inkSecondary)
-                    .multilineTextAlignment(.center)
+                    Text("\(banner.percent)% · \(downloadedLabel) / \(totalLabel) · \(speedLabel)\(etaSuffix)")
+                        .font(WordwayFonts.labelChip)
+                        .monospacedDigit()
+                        .foregroundColor(WordwayColors.inkSecondary)
+                        .multilineTextAlignment(.center)
 
                     WordwaySecondaryButton(text: "Tạm dừng tải", compact: true) {
                         _ = store.core.modelPacks.pauseDownload(packId: banner.packId)
@@ -1495,8 +1489,9 @@ struct AskTabView: View {
                     }
                 }
             case .verifying(let banner):
+                let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: banner.totalBytes)
                 onboardingCardContainer {
-                    WordwayMascotView(pose: .camera, height: 78, animated: true, showShadow: false)
+                    WordwayMascotView(pose: .camera, height: 78, animated: false, showShadow: false)
                     Text("Đang xác minh gói AI")
                         .font(WordwayFonts.titleMedium)
                         .foregroundColor(WordwayColors.inkPrimary)
@@ -1510,7 +1505,7 @@ struct AskTabView: View {
                         progress: 1.0,
                         fillColor: WordwayColors.actionGreenPrimary
                     )
-                    Text("Đang kiểm tra toàn vẹn tệp tải về (\(Self.formatMb(banner.totalBytes)) MB)...")
+                    Text("Đang kiểm tra toàn vẹn tệp tải về (\(totalLabel))...")
                         .font(WordwayFonts.labelChip)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.pamGoodInk)
@@ -1524,39 +1519,6 @@ struct AskTabView: View {
                         onOpenSettings()
                     }
                 }
-            }
-        }
-        .alert(
-            Self.packPromptTitle(store.modelPacksState.activePrompt),
-            isPresented: Binding(
-                get: { store.modelPacksState.activePrompt != nil },
-                set: { presented in
-                    if !presented && store.modelPacksState.activePrompt != nil {
-                        _ = store.core.modelPacks.resolvePrompt(choice: PackPromptChoice.dismiss)
-                    }
-                }
-            )
-        ) {
-            if let prompt = store.modelPacksState.activePrompt {
-                switch onEnum(of: prompt) {
-                case .wifiRequired:
-                    Button("Tải bằng 4G/5G") {
-                        _ = store.core.modelPacks.resolvePrompt(
-                            choice: PackPromptChoice.allowCellularAndRetry
-                        )
-                    }
-                    Button("Để sau", role: .cancel) {
-                        _ = store.core.modelPacks.resolvePrompt(choice: PackPromptChoice.dismiss)
-                    }
-                case .insufficientStorage:
-                    Button("Đã hiểu", role: .cancel) {
-                        _ = store.core.modelPacks.resolvePrompt(choice: PackPromptChoice.dismiss)
-                    }
-                }
-            }
-        } message: {
-            if let prompt = store.modelPacksState.activePrompt {
-                Text(Self.packPromptMessage(prompt))
             }
         }
     }
@@ -1580,5 +1542,38 @@ struct AskTabView: View {
             Spacer()
         }
         .padding(.bottom, 100)
+    }
+}
+
+private struct AskAsyncLocalImage<Content: View, Placeholder: View>: View {
+    let uriString: String?
+    @ViewBuilder let content: (Image) -> Content
+    @ViewBuilder let placeholder: () -> Placeholder
+
+    #if canImport(UIKit)
+    @State private var loaded: UIImage? = nil
+    #endif
+
+    var body: some View {
+        Group {
+            #if canImport(UIKit)
+            if let img = loaded ?? IosAsyncImageCache.shared.cachedImage(uriString: uriString) {
+                content(Image(uiImage: img))
+            } else {
+                placeholder()
+            }
+            #else
+            placeholder()
+            #endif
+        }
+        #if canImport(UIKit)
+        .task(id: uriString) {
+            if let cached = IosAsyncImageCache.shared.cachedImage(uriString: uriString) {
+                loaded = cached
+                return
+            }
+            loaded = await IosAsyncImageCache.shared.loadImage(uriString: uriString)
+        }
+        #endif
     }
 }

@@ -29,6 +29,38 @@ enum WordwayIconGlyph {
     case keyboard
     case heart
     case search
+
+    var defaultAccessibilityLabelVi: String {
+        switch self {
+        case .home: return "Trang chủ"
+        case .library: return "Bộ thẻ"
+        case .camera: return "Camera"
+        case .gamepad: return "Trò chơi"
+        case .sparkle: return "Khám phá"
+        case .settings: return "Cài đặt"
+        case .speaker: return "Nghe phát âm"
+        case .mic: return "Chạm để nói"
+        case .photo: return "Ảnh"
+        case .star: return "Đánh dấu"
+        case .check: return "Xác nhận"
+        case .back: return "Quay lại"
+        case .forward: return "Tiếp tục"
+        case .plus: return "Thêm mới"
+        case .trash: return "Xóa"
+        case .share: return "Gửi thẻ"
+        case .flag: return "Báo cáo"
+        case .refresh: return "Làm mới"
+        case .hint: return "Gợi ý"
+        case .close: return "Đóng"
+        case .scenarios: return "Tình huống"
+        case .chevronDown: return "Mở rộng"
+        case .chevronUp: return "Thu gọn"
+        case .edit: return "Chỉnh sửa"
+        case .keyboard: return "Nhập câu hỏi"
+        case .heart: return "Moments"
+        case .search: return "Tìm kiếm"
+        }
+    }
 }
 
 struct WordwayIcon: View {

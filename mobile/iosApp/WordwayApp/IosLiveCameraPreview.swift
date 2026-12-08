@@ -1,4 +1,5 @@
 import AVFoundation
+import Observation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -11,23 +12,41 @@ enum IosCameraAvailabilityState: Equatable {
     case unavailable
 }
 
+/// Queue-confined configuration flag serialized strictly on `sessionQueue`.
+private final class SessionConfigState {
+    var configured: Bool = false
+}
+
 /// Manages real iOS `AVCaptureSession` + `AVCapturePhotoOutput` capture with graceful fallback
 /// to Bé Cam Studio on Simulator or denied camera permissions.
 @MainActor
-final class IosCameraController: NSObject, ObservableObject {
-    @Published var availability: IosCameraAvailabilityState = .unavailable
-    @Published var isCapturing: Bool = false
+@Observable
+final class IosCameraController: NSObject {
+    var availability: IosCameraAvailabilityState = .unavailable
+    var isCapturing: Bool = false
 
-    let session = AVCaptureSession()
-    private let photoOutput = AVCapturePhotoOutput()
-    private let sessionQueue = DispatchQueue(label: "com.wordway.ios.camera.session")
-    private var isConfigured: Bool = false
-    private var pendingContinuation: CheckedContinuation<String?, Never>?
-    private var pendingBatterySaver: Bool = false
+    @ObservationIgnored let session = AVCaptureSession()
+    @ObservationIgnored private let photoOutput = AVCapturePhotoOutput()
+    @ObservationIgnored private let sessionQueue = DispatchQueue(label: "com.wordway.ios.camera.session")
+    @ObservationIgnored private let configState = SessionConfigState()
+    @ObservationIgnored private var isConfigured: Bool = false
+    @ObservationIgnored private var pendingContinuation: CheckedContinuation<String?, Never>?
+    @ObservationIgnored private var pendingBatterySaver: Bool = false
+    @ObservationIgnored private var captureTimeoutTask: Task<Void, Never>?
+    @ObservationIgnored private var notificationTokens: [NSObjectProtocol] = []
 
     override init() {
         super.init()
+        observeSessionInterruptions()
         refreshAvailability()
+    }
+
+    deinit {
+        for token in notificationTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        captureTimeoutTask?.cancel()
+        stopSessionImmediate()
     }
 
     func refreshAvailability() {
@@ -80,6 +99,11 @@ final class IosCameraController: NSObject, ObservableObject {
     }
 
     func stopSession() {
+        resumePendingCapture(nil)
+        stopSessionImmediate()
+    }
+
+    nonisolated func stopSessionImmediate() {
         let captureSession = session
         sessionQueue.async {
             if captureSession.isRunning {
@@ -99,22 +123,71 @@ final class IosCameraController: NSObject, ObservableObject {
         pendingBatterySaver = batterySaver
         return await withCheckedContinuation { continuation in
             self.pendingContinuation = continuation
+            self.captureTimeoutTask?.cancel()
+            self.captureTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(6))
+                guard !Task.isCancelled else { return }
+                self?.resumePendingCapture(nil)
+            }
+            let captureSession = self.session
             let output = self.photoOutput
             let settings = AVCapturePhotoSettings()
-            self.sessionQueue.async {
+            self.sessionQueue.async { [weak self] in
+                guard captureSession.isRunning,
+                      output.connection(with: .video)?.isActive == true else {
+                    Task { @MainActor [weak self] in
+                        self?.resumePendingCapture(nil)
+                    }
+                    return
+                }
+                guard let self else { return }
                 output.capturePhoto(with: settings, delegate: self)
             }
         }
         #endif
     }
 
+    private func observeSessionInterruptions() {
+        #if os(iOS)
+        let center = NotificationCenter.default
+        let interruptedToken = center.addObserver(
+            forName: .AVCaptureSessionWasInterrupted,
+            object: session,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.resumePendingCapture(nil)
+            }
+        }
+        let errorToken = center.addObserver(
+            forName: .AVCaptureSessionRuntimeError,
+            object: session,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.resumePendingCapture(nil)
+            }
+        }
+        notificationTokens = [interruptedToken, errorToken]
+        #endif
+    }
+
+    fileprivate func resumePendingCapture(_ uri: String?) {
+        captureTimeoutTask?.cancel()
+        captureTimeoutTask = nil
+        isCapturing = false
+        let continuation = pendingContinuation
+        pendingContinuation = nil
+        continuation?.resume(returning: uri)
+    }
+
     private func configureAndStartIfNeeded() {
         #if !targetEnvironment(simulator)
         let captureSession = session
         let output = photoOutput
-        let alreadyConfigured = isConfigured
+        let stateBox = configState
         sessionQueue.async { [weak self] in
-            if !alreadyConfigured {
+            if !stateBox.configured {
                 captureSession.beginConfiguration()
                 captureSession.sessionPreset = .photo
                 do {
@@ -133,6 +206,7 @@ final class IosCameraController: NSObject, ObservableObject {
                         captureSession.addOutput(output)
                     }
                     captureSession.commitConfiguration()
+                    stateBox.configured = true
                     Task { @MainActor [weak self] in
                         self?.isConfigured = true
                     }
@@ -169,19 +243,18 @@ extension IosCameraController: AVCapturePhotoCaptureDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let batterySaver = self.pendingBatterySaver
-            let continuation = self.pendingContinuation
-            self.pendingContinuation = nil
-            self.isCapturing = false
-
-            guard let data = rawData, let image = UIImage(data: data) else {
-                continuation?.resume(returning: nil)
+            guard let data = rawData else {
+                self.resumePendingCapture(nil)
                 return
             }
-            let compressedUrl = IosPhotoCompressor.compressAndStripExif(
-                image: image,
-                batterySaver: batterySaver
-            )
-            continuation?.resume(returning: compressedUrl?.absoluteString)
+            let compressedUri = await Task.detached(priority: .userInitiated) { () -> String? in
+                guard let image = UIImage(data: data) else { return nil }
+                return IosPhotoCompressor.compressAndStripExif(
+                    image: image,
+                    batterySaver: batterySaver
+                )?.absoluteString
+            }.value
+            self.resumePendingCapture(compressedUri)
         }
     }
 }
@@ -191,27 +264,27 @@ private final class CameraPreviewLayerHostView: UIView {
         AVCaptureVideoPreviewLayer.self
     }
 
-    var previewLayer: AVCaptureVideoPreviewLayer {
-        layer as! AVCaptureVideoPreviewLayer
+    var previewLayer: AVCaptureVideoPreviewLayer? {
+        layer as? AVCaptureVideoPreviewLayer
     }
 }
 
 /// Edge-to-edge SwiftUI wrapper around `AVCaptureVideoPreviewLayer`.
 struct IosLiveCameraPreview: UIViewRepresentable {
-    @ObservedObject var controller: IosCameraController
+    var controller: IosCameraController
 
     func makeUIView(context: Context) -> UIView {
         let host = CameraPreviewLayerHostView()
         host.backgroundColor = UIColor(red: 0.078, green: 0.067, blue: 0.059, alpha: 1.0)
-        host.previewLayer.videoGravity = .resizeAspectFill
-        host.previewLayer.session = controller.session
+        host.previewLayer?.videoGravity = .resizeAspectFill
+        host.previewLayer?.session = controller.session
         return host
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
         guard let host = uiView as? CameraPreviewLayerHostView else { return }
-        if host.previewLayer.session !== controller.session {
-            host.previewLayer.session = controller.session
+        if host.previewLayer?.session !== controller.session {
+            host.previewLayer?.session = controller.session
         }
     }
 }

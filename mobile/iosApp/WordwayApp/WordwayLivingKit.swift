@@ -17,27 +17,68 @@ enum WordwayMascotPose: String, CaseIterable {
     case waveBye = "mascot_wave_bye"
 }
 
+#if canImport(UIKit)
+private enum WordwayMascotImageCache {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 16
+        return c
+    }()
+
+    static func image(for pose: WordwayMascotPose) -> UIImage? {
+        let key = pose.rawValue as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        if let named = UIImage(named: pose.rawValue) {
+            cache.setObject(named, forKey: key)
+            return named
+        }
+        if let path = Bundle.main.path(forResource: pose.rawValue, ofType: "png"),
+           let loaded = UIImage(contentsOfFile: path) {
+            cache.setObject(loaded, forKey: key)
+            return loaded
+        }
+        return nil
+    }
+}
+#endif
+
 /// Loads bundled Figma Bé Cam transparent PNG from app bundle or Asset Catalog, with crisp vector fallback.
 struct WordwayMascotView: View {
     let pose: WordwayMascotPose
     var height: CGFloat = 156
-    var animated: Bool = true
+    var animated: Bool = false
     var showShadow: Bool = true
     var showSparkles: Bool = false
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isUp: Bool = false
+
+    private var shouldAnimate: Bool {
+        animated && !reduceMotion && scenePhase == .active
+    }
 
     private func loadBundledImage() -> Image? {
         #if canImport(UIKit)
-        if let path = Bundle.main.path(forResource: pose.rawValue, ofType: "png"),
-           let uiImg = UIImage(contentsOfFile: path) {
-            return Image(uiImage: uiImg)
-        }
-        if let uiImg = UIImage(named: pose.rawValue) {
+        if let uiImg = WordwayMascotImageCache.image(for: pose) {
             return Image(uiImage: uiImg)
         }
         #endif
         return nil
+    }
+
+    private func syncAnimation() {
+        if shouldAnimate {
+            withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
+                isUp = true
+            }
+        } else {
+            withAnimation(.linear(duration: 0.12)) {
+                isUp = false
+            }
+        }
     }
 
     var body: some View {
@@ -46,7 +87,7 @@ struct WordwayMascotView: View {
                 Ellipse()
                     .fill(WordwayColors.sunGold.opacity(0.24))
                     .frame(width: height * 0.92, height: 16)
-                    .scaleEffect(isUp ? 0.84 : 1.0)
+                    .scaleEffect((shouldAnimate && isUp) ? 0.84 : 1.0)
                     .padding(.bottom, 2)
             }
 
@@ -55,19 +96,19 @@ struct WordwayMascotView: View {
                     drawFourPointStar(
                         ctx: &ctx,
                         center: CGPoint(x: size.width * 0.10, y: size.height * 0.24),
-                        radius: isUp ? 9 : 6,
+                        radius: (shouldAnimate && isUp) ? 9 : 6,
                         color: WordwayColors.sunGold
                     )
                     drawFourPointStar(
                         ctx: &ctx,
                         center: CGPoint(x: size.width * 0.90, y: size.height * 0.20),
-                        radius: isUp ? 5.5 : 8,
+                        radius: (shouldAnimate && isUp) ? 5.5 : 8,
                         color: WordwayColors.brandTangerine
                     )
                     drawFourPointStar(
                         ctx: &ctx,
                         center: CGPoint(x: size.width * 0.86, y: size.height * 0.78),
-                        radius: isUp ? 7 : 5,
+                        radius: (shouldAnimate && isUp) ? 7 : 5,
                         color: WordwayColors.brandGreen
                     )
                 }
@@ -85,15 +126,13 @@ struct WordwayMascotView: View {
             }
             .frame(height: height)
             .padding(.bottom, showShadow ? 10 : 0)
-            .offset(y: (animated && isUp) ? -8 : 0)
-            .rotationEffect(.degrees(animated ? (isUp ? 1.6 : -1.6) : 0))
+            .offset(y: (shouldAnimate && isUp) ? -8 : 0)
+            .rotationEffect(.degrees(shouldAnimate ? (isUp ? 1.6 : -1.6) : 0))
         }
-        .onAppear {
-            guard animated else { return }
-            withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
-                isUp = true
-            }
-        }
+        .accessibilityHidden(true)
+        .onAppear { syncAnimation() }
+        .onDisappear { isUp = false }
+        .onChange(of: shouldAnimate) { _, _ in syncAnimation() }
     }
 }
 
@@ -114,8 +153,27 @@ struct WordwaySceneryBackdrop: View {
     var showMeadowHills: Bool = false
     var showCornerBlobs: Bool = true
     var showSparkles: Bool = true
+    var animated: Bool = false
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var pulse: Bool = false
+
+    private var shouldAnimateSparkles: Bool {
+        showSparkles && animated && !reduceMotion && scenePhase == .active
+    }
+
+    private func syncSparkleAnimation() {
+        if shouldAnimateSparkles {
+            withAnimation(.easeInOut(duration: 2.0).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        } else {
+            withAnimation(.linear(duration: 0.12)) {
+                pulse = false
+            }
+        }
+    }
 
     var body: some View {
         Canvas { ctx, size in
@@ -205,11 +263,10 @@ struct WordwaySceneryBackdrop: View {
             }
         }
         .ignoresSafeArea()
-        .onAppear {
-            withAnimation(.easeInOut(duration: 2.0).repeatForever(autoreverses: true)) {
-                pulse = true
-            }
-        }
+        .accessibilityHidden(true)
+        .onAppear { syncSparkleAnimation() }
+        .onDisappear { pulse = false }
+        .onChange(of: shouldAnimateSparkles) { _, _ in syncSparkleAnimation() }
     }
 }
 
@@ -218,9 +275,28 @@ struct WordwayPulsingOrb: View {
     let glyph: WordwayIconGlyph
     var orbSize: CGFloat = 84
     var isPulsing: Bool = true
+    var accessibilityLabelText: String? = nil
     let action: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var expand: Bool = false
+
+    private var shouldPulse: Bool {
+        isPulsing && !reduceMotion && scenePhase == .active
+    }
+
+    private func syncPulse() {
+        if shouldPulse {
+            withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
+                expand = true
+            }
+        } else {
+            withAnimation(.linear(duration: 0.12)) {
+                expand = false
+            }
+        }
+    }
 
     var body: some View {
         Button {
@@ -231,11 +307,11 @@ struct WordwayPulsingOrb: View {
                 Circle()
                     .fill(WordwayColors.surfaceWarmActive.opacity(0.65))
                     .frame(width: orbSize + 34, height: orbSize + 34)
-                    .scaleEffect((isPulsing && expand) ? 1.14 : 0.96)
+                    .scaleEffect((shouldPulse && expand) ? 1.14 : 0.96)
                 Circle()
                     .fill(WordwayColors.brandTangerine.opacity(0.24))
                     .frame(width: orbSize + 16, height: orbSize + 16)
-                    .scaleEffect((isPulsing && expand) ? 1.07 : 0.98)
+                    .scaleEffect((shouldPulse && expand) ? 1.07 : 0.98)
                 ZStack(alignment: .top) {
                     Circle()
                         .fill(WordwayColors.actionOrangePrimary)
@@ -265,12 +341,10 @@ struct WordwayPulsingOrb: View {
             .frame(width: orbSize + 44, height: orbSize + 44)
         }
         .buttonStyle(.plain)
-        .onAppear {
-            guard isPulsing else { return }
-            withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
-                expand = true
-            }
-        }
+        .accessibilityLabel(accessibilityLabelText ?? glyph.defaultAccessibilityLabelVi)
+        .onAppear { syncPulse() }
+        .onDisappear { expand = false }
+        .onChange(of: shouldPulse) { _, _ in syncPulse() }
     }
 }
 
@@ -410,6 +484,7 @@ struct WordwayOrangeCardBack: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Lật thẻ")
     }
 }
 
@@ -446,7 +521,7 @@ struct WordwayCelebrationBurst: View {
                 .allowsHitTesting(false)
             }
         }
-        .onChange(of: triggerKey) { _ in
+        .onChange(of: triggerKey) { _, _ in
             progress = 0.0
             withAnimation(.linear(duration: 0.75)) {
                 progress = 1.0
@@ -520,31 +595,6 @@ struct WordwaySectionStarBadge: View {
                 .fill(WordwayColors.brandTangerine)
                 .frame(width: 28, height: 28)
                 .overlay(WordwayIcon(glyph: .star, tint: WordwayColors.inkOnDark, size: 16, filled: true))
-        }
-    }
-}
-
-struct WordwayMascotThinkingBanner: View {
-    let text: String
-    var pose: WordwayMascotPose = .thinking
-    var progress: Double = 0.72
-
-    var body: some View {
-        WordwayCard(
-            cornerRadius: 20,
-            padding: 14,
-            background: WordwayColors.heroPeachBg,
-            borderColor: WordwayColors.borderTonal
-        ) {
-            HStack(spacing: 12) {
-                WordwayMascotView(pose: pose, height: 64, animated: true, showShadow: false)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(text)
-                        .font(WordwayFonts.titleSmall)
-                        .foregroundColor(WordwayColors.inkWarmBrown)
-                    WordwayProgressBar(progress: progress, fillColor: WordwayColors.brandTangerine, height: 12)
-                }
-            }
         }
     }
 }
