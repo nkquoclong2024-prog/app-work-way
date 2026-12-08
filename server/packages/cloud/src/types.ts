@@ -59,6 +59,8 @@ export interface DailyQuotaStatus {
   readonly first_day_bonus_asks: number;
   readonly pam_limit: number;
   readonly pam_remaining: number;
+  readonly speech_limit: number;
+  readonly speech_remaining: number;
   readonly resets_at_utc: string;
 }
 
@@ -75,6 +77,7 @@ export interface AdminRuntimeConfig {
   readonly default_daily_asks: number;
   readonly first_day_bonus_asks: number;
   readonly default_daily_pam: number;
+  readonly default_daily_speech?: number;
   readonly min_api_version: string;
   readonly min_app_version: string;
   readonly max_request_bytes: number;
@@ -90,6 +93,8 @@ export interface AdminRuntimeConfigResponse {
 export type MetricsEndpointName =
   | "/asks"
   | "/pronunciation-assessments"
+  | "/speech/transcribe"
+  | "/speech/synthesize"
   | "/config"
   | "/feedback";
 
@@ -167,5 +172,64 @@ export interface CloudPamJobInput {
 
 export interface CloudPamJobResult {
   readonly assessment: PronunciationAssessmentContract;
+  readonly estimatedCostUsd: number;
+}
+
+export type CloudAsrBackendKind = "parakeet_vi" | "zipformer_vi" | "whisper_base";
+export type AsrBackendKind = "fixture" | CloudAsrBackendKind;
+export type CloudTtsBackendKind = "supertonic3" | "vieneu_nano";
+export type TtsBackendKind = "fixture" | CloudTtsBackendKind;
+
+export interface SpeechTranscribeResponse {
+  readonly text: string;
+  readonly language: LanguageCode;
+  readonly backend_kind: AsrBackendKind;
+  readonly model_version: string;
+  readonly duration_ms: number;
+}
+
+export interface SpeechSynthesizeRequest {
+  readonly text: string;
+  readonly language: LanguageCode;
+  readonly speech_rate?: number;
+  readonly voice_id?: string | null;
+  readonly tts_backend?: CloudTtsBackendKind;
+}
+
+export interface CachedSpeechSynthesizePayload {
+  readonly audio_b64: string;
+  readonly content_type: "audio/wav";
+  readonly sample_rate_hz: number;
+  readonly backend_kind: TtsBackendKind;
+  readonly model_version: string;
+}
+
+export interface CloudSpeechTranscribeJobInput {
+  readonly audioBuffer: Buffer;
+  readonly language: LanguageCode;
+  readonly asrBackend?: CloudAsrBackendKind;
+  readonly signal?: AbortSignal;
+}
+
+export interface CloudSpeechTranscribeJobResult {
+  readonly response: SpeechTranscribeResponse;
+  readonly estimatedCostUsd: number;
+}
+
+export interface CloudSpeechSynthesizeJobInput {
+  readonly text: string;
+  readonly language: LanguageCode;
+  readonly speechRate: number;
+  readonly voiceId?: string | null;
+  readonly ttsBackend?: CloudTtsBackendKind;
+  readonly signal?: AbortSignal;
+}
+
+export interface CloudSpeechSynthesizeJobResult {
+  readonly audioBuffer: Buffer;
+  readonly contentType: "audio/wav";
+  readonly sampleRateHz: number;
+  readonly backendKind: TtsBackendKind;
+  readonly modelVersion: string;
   readonly estimatedCostUsd: number;
 }

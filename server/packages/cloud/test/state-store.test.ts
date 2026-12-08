@@ -28,6 +28,7 @@ const SAMPLE_CONFIG: AdminRuntimeConfig = {
   default_daily_asks: 2,
   first_day_bonus_asks: 1,
   default_daily_pam: 2,
+  default_daily_speech: 3,
   min_api_version: "1.0.0",
   min_app_version: "1.0.0",
   max_request_bytes: 5 * 1024 * 1024,
@@ -232,12 +233,20 @@ class FakeRedisCommandClient implements RedisCommandClient {
 
     // Atomic daily quota consume script
     if (script.includes("firstSeen") && script.includes("targetLimit")) {
-      const [firstSeenKey = "", asksKey = "", pamKey = ""] = keys;
-      const [today = "", defaultAsksStr = "0", bonusStr = "0", defaultPamStr = "0", ttlStr = "86400", kind = "asks"] =
-        args;
+      const [firstSeenKey = "", asksKey = "", pamKey = "", speechKey = ""] = keys;
+      const [
+        today = "",
+        defaultAsksStr = "0",
+        bonusStr = "0",
+        defaultPamStr = "0",
+        defaultSpeechStr = "60",
+        ttlStr = "86400",
+        kind = "asks",
+      ] = args;
       this.pruneKey(firstSeenKey);
       this.pruneKey(asksKey);
       this.pruneKey(pamKey);
+      if (speechKey) this.pruneKey(speechKey);
 
       let firstSeen = this.strings.get(firstSeenKey)?.value;
       if (!firstSeen) {
@@ -247,9 +256,10 @@ class FakeRedisCommandClient implements RedisCommandClient {
       const bonus = firstSeen === today ? Number.parseInt(bonusStr, 10) || 0 : 0;
       const asksLimit = (Number.parseInt(defaultAsksStr, 10) || 0) + bonus;
       const pamLimit = Number.parseInt(defaultPamStr, 10) || 0;
+      const speechLimit = Number.parseInt(defaultSpeechStr, 10) || 0;
       const ttl = Number.parseInt(ttlStr, 10) || 86400;
-      const targetKey = kind === "pam" ? pamKey : asksKey;
-      const targetLimit = kind === "pam" ? pamLimit : asksLimit;
+      const targetKey = kind === "pam" ? pamKey : kind === "speech" ? speechKey : asksKey;
+      const targetLimit = kind === "pam" ? pamLimit : kind === "speech" ? speechLimit : asksLimit;
 
       const existing = this.strings.get(targetKey);
       let current = existing ? Number.parseInt(existing.value, 10) || 0 : 0;
@@ -264,7 +274,10 @@ class FakeRedisCommandClient implements RedisCommandClient {
       }
       const asksUsed = Number.parseInt(this.strings.get(asksKey)?.value ?? "0", 10) || 0;
       const pamUsed = Number.parseInt(this.strings.get(pamKey)?.value ?? "0", 10) || 0;
-      return [allowed, asksUsed, pamUsed, bonus];
+      const speechUsed = speechKey
+        ? Number.parseInt(this.strings.get(speechKey)?.value ?? "0", 10) || 0
+        : 0;
+      return [allowed, asksUsed, pamUsed, speechUsed, bonus];
     }
 
     // Atomic daily quota refund script
@@ -351,6 +364,8 @@ describe.each<{ readonly label: string; readonly createStore: (clock: () => Date
     expect(initial.first_day_bonus_asks).toBe(1);
     expect(initial.pam_limit).toBe(2);
     expect(initial.pam_remaining).toBe(2);
+    expect(initial.speech_limit).toBe(3);
+    expect(initial.speech_remaining).toBe(3);
 
     // Concurrent burst of 5 ask attempts against limit of 3 -> exactly 3 allowed, 2 denied.
     const burst = await Promise.all(
@@ -374,6 +389,17 @@ describe.each<{ readonly label: string; readonly createStore: (clock: () => Date
     expect(pam2.allowed).toBe(true);
     expect(pam3.allowed).toBe(false);
 
+    // Speech quota enforces limit=3 atomically and supports refund.
+    const speechBurst = await Promise.all(
+      Array.from({ length: 4 }, () => store.consumeDailySpeechQuota(DEVICE_A, SAMPLE_CONFIG, now)),
+    );
+    expect(speechBurst.filter((r) => r.allowed)).toHaveLength(3);
+    expect(speechBurst.filter((r) => !r.allowed)).toHaveLength(1);
+    await store.refundDailySpeechQuota(DEVICE_A, now);
+    const speechAfterRefund = await store.consumeDailySpeechQuota(DEVICE_A, SAMPLE_CONFIG, now);
+    expect(speechAfterRefund.allowed).toBe(true);
+    expect(speechAfterRefund.status.speech_remaining).toBe(0);
+
     // Day 2 UTC rollover: counters reset to 0 and first-day bonus no longer applies (limit = 2).
     now = new Date("2026-12-06T00:01:00Z");
     const day2 = await store.getDailyQuotaStatus(DEVICE_A, SAMPLE_CONFIG, now);
@@ -381,6 +407,8 @@ describe.each<{ readonly label: string; readonly createStore: (clock: () => Date
     expect(day2.asks_limit).toBe(2);
     expect(day2.asks_remaining).toBe(2);
     expect(day2.pam_remaining).toBe(2);
+    expect(day2.speech_limit).toBe(3);
+    expect(day2.speech_remaining).toBe(3);
   });
 
   it("enforces sliding-window rate limits per key and re-opens as old timestamps age out", async () => {
@@ -429,10 +457,34 @@ describe.each<{ readonly label: string; readonly createStore: (clock: () => Date
     await store.setIdempotentPam(`${DEVICE_A}:pam-1`, samplePam, 60, now);
     expect(await store.getIdempotentPam(`${DEVICE_A}:pam-1`, now)).toEqual(samplePam);
 
+    const sampleAsr = {
+      text: "Xin chào",
+      language: "vi" as const,
+      backend_kind: "parakeet_vi" as const,
+      model_version: "parakeet-ctc-0.6b-vi-v1",
+      duration_ms: 320,
+    };
+    expect(await store.getIdempotentSpeechTranscribe(`${DEVICE_A}:asr-1`, now)).toBeNull();
+    await store.setIdempotentSpeechTranscribe(`${DEVICE_A}:asr-1`, sampleAsr, 60, now);
+    expect(await store.getIdempotentSpeechTranscribe(`${DEVICE_A}:asr-1`, now)).toEqual(sampleAsr);
+
+    const sampleTts = {
+      audio_b64: Buffer.from("RIFF-stub").toString("base64"),
+      content_type: "audio/wav" as const,
+      sample_rate_hz: 16_000,
+      backend_kind: "supertonic3" as const,
+      model_version: "supertonic-3-multilang-v1",
+    };
+    expect(await store.getIdempotentSpeechSynthesize(`${DEVICE_A}:tts-1`, now)).toBeNull();
+    await store.setIdempotentSpeechSynthesize(`${DEVICE_A}:tts-1`, sampleTts, 60, now);
+    expect(await store.getIdempotentSpeechSynthesize(`${DEVICE_A}:tts-1`, now)).toEqual(sampleTts);
+
     // After TTL expires, entries are gone.
     now = new Date("2026-12-05T10:01:01Z");
     expect(await store.getIdempotentAsk(`${DEVICE_A}:idem-1`, now)).toBeNull();
     expect(await store.getIdempotentPam(`${DEVICE_A}:pam-1`, now)).toBeNull();
+    expect(await store.getIdempotentSpeechTranscribe(`${DEVICE_A}:asr-1`, now)).toBeNull();
+    expect(await store.getIdempotentSpeechSynthesize(`${DEVICE_A}:tts-1`, now)).toBeNull();
 
     // Runtime configuration persists and updates cleanly.
     expect(await store.getRuntimeConfig()).toBeNull();

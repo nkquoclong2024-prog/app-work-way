@@ -660,6 +660,12 @@ describe("@wordway/cloud stateless /api/cloud/v1 HTTP server", () => {
       runPronunciationAssessment(input) {
         return defaultBackend.runPronunciationAssessment(input);
       },
+      runSpeechTranscribe(input) {
+        return defaultBackend.runSpeechTranscribe(input);
+      },
+      runSpeechSynthesize(input) {
+        return defaultBackend.runSpeechSynthesize(input);
+      },
     };
 
     const service = new CloudService({

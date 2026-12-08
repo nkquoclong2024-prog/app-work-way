@@ -3,6 +3,8 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { extractClientIp } from "@wordway/server-auth";
 import { purgeMediaBuffers } from "./inference.js";
 import {
+  isValidCloudAsrBackend,
+  isValidCloudTtsBackend,
   isValidLanguageCode,
   isValidLevel,
   isValidTargetLanguage,
@@ -11,6 +13,7 @@ import type { CloudService, DeviceHeaders } from "./service.js";
 import type {
   CloudAskJobResult,
   CloudErrorResponse,
+  CloudSpeechSynthesizeJobResult,
   MetricsEndpointName,
 } from "./types.js";
 
@@ -379,6 +382,117 @@ async function handleRequest(
     }
   }
 
+  if (method === "POST" && pathname === `${API_PREFIX}/speech/transcribe`) {
+    const headers = extractDeviceHeaders(req, options);
+    const authErr = await service.authorizeDeviceRequest(headers, true, "/speech/transcribe");
+    if (authErr) {
+      req.pause();
+      sendJson(res, authErr.statusCode, authErr.body, { connection: "close" });
+      return;
+    }
+
+    const maxBytes = (await service.loadRuntimeConfig()).config.max_request_bytes;
+    const contentType = headerValue(req, "content-type") ?? "";
+    const disconnectController = new AbortController();
+    const onClose = (): void => {
+      if (!res.writableEnded) {
+        disconnectController.abort();
+      }
+    };
+    res.once("close", onClose);
+
+    let rawBuffer: Buffer | undefined;
+    let parsed: Awaited<ReturnType<typeof parseSpeechTranscribePayload>> = null;
+    try {
+      rawBuffer = await readRawBody(req, maxBytes, "Audio payload exceeded max_request_bytes.");
+      parsed = await parseSpeechTranscribePayload(contentType, rawBuffer);
+      if (!parsed) {
+        sendJson(res, 400, {
+          code: "BAD_REQUEST",
+          message: "Invalid speech transcribe payload (audio/audio_b64, language, asr_backend).",
+        } satisfies CloudErrorResponse);
+        return;
+      }
+
+      const result = await service.handleSpeechTranscribe(headers, parsed, rawBuffer.byteLength, {
+        signal: disconnectController.signal,
+        preAuthorized: true,
+      });
+      if (disconnectController.signal.aborted || res.destroyed || res.writableEnded) {
+        return;
+      }
+      sendJson(res, result.statusCode, result.body);
+      return;
+    } finally {
+      res.off("close", onClose);
+      purgeMediaBuffers(rawBuffer, parsed?.audioBuffer);
+    }
+  }
+
+  if (method === "POST" && pathname === `${API_PREFIX}/speech/synthesize`) {
+    const headers = extractDeviceHeaders(req, options);
+    const authErr = await service.authorizeDeviceRequest(headers, true, "/speech/synthesize");
+    if (authErr) {
+      req.pause();
+      sendJson(res, authErr.statusCode, authErr.body, { connection: "close" });
+      return;
+    }
+
+    const maxBytes = (await service.loadRuntimeConfig()).config.max_request_bytes;
+    const disconnectController = new AbortController();
+    const onClose = (): void => {
+      if (!res.writableEnded) {
+        disconnectController.abort();
+      }
+    };
+    res.once("close", onClose);
+
+    let rawBuffer: Buffer | undefined;
+    let synthAudioBuffer: Buffer | undefined;
+    try {
+      rawBuffer = await readRawBody(req, maxBytes, "Synthesize payload exceeded max_request_bytes.");
+      const parsed = parseSpeechSynthesizePayload(rawBuffer);
+      if (!parsed) {
+        sendJson(res, 400, {
+          code: "BAD_REQUEST",
+          message:
+            "Invalid speech synthesize payload (text, language, speech_rate, voice_id, tts_backend).",
+        } satisfies CloudErrorResponse);
+        return;
+      }
+
+      const result = await service.handleSpeechSynthesize(headers, parsed, rawBuffer.byteLength, {
+        signal: disconnectController.signal,
+        preAuthorized: true,
+      });
+      if (disconnectController.signal.aborted || res.destroyed || res.writableEnded) {
+        if (result.statusCode === 200) {
+          synthAudioBuffer = (result.body as CloudSpeechSynthesizeJobResult).audioBuffer;
+        }
+        return;
+      }
+      if (result.statusCode !== 200) {
+        sendJson(res, result.statusCode, result.body);
+        return;
+      }
+
+      const synthResult = result.body as CloudSpeechSynthesizeJobResult;
+      synthAudioBuffer = synthResult.audioBuffer;
+      res.writeHead(200, {
+        "content-type": synthResult.contentType,
+        "cache-control": "no-store",
+        "content-length": String(synthResult.audioBuffer.byteLength),
+        "x-wordway-speech-backend": synthResult.backendKind,
+        "x-wordway-speech-model": synthResult.modelVersion,
+      });
+      res.end(synthResult.audioBuffer);
+      return;
+    } finally {
+      res.off("close", onClose);
+      purgeMediaBuffers(rawBuffer, synthAudioBuffer);
+    }
+  }
+
   if (method === "POST" && pathname === `${API_PREFIX}/feedback`) {
     const buffer = await readRawBody(
       req,
@@ -619,6 +733,159 @@ async function parsePamPayload(contentType: string, raw: Buffer) {
       targetLanguage,
       nativeLanguage: nativeLanguageRaw,
       audioBuffer: Buffer.from(audioB64, "base64"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+const SPEECH_TRANSCRIBE_JSON_KEYS = new Set(["audio_b64", "language", "asr_backend"]);
+const SPEECH_SYNTHESIZE_JSON_KEYS = new Set([
+  "text",
+  "language",
+  "speech_rate",
+  "voice_id",
+  "tts_backend",
+]);
+
+async function parseSpeechTranscribePayload(contentType: string, raw: Buffer) {
+  if (contentType.includes("multipart/form-data")) {
+    const bodyBytes = new Uint8Array(raw);
+    let form: FormData;
+    try {
+      const webReq = new Request("http://localhost/speech/transcribe", {
+        method: "POST",
+        headers: { "content-type": contentType },
+        body: bodyBytes,
+      });
+      form = await webReq.formData();
+    } catch {
+      return null;
+    } finally {
+      bodyBytes.fill(0);
+    }
+    const language = String(form.get("language") ?? "").trim();
+    const audioPart = form.get("audio");
+    const asrBackendRaw = form.get("asr_backend");
+    if (!isValidLanguageCode(language) || !(audioPart instanceof Blob)) {
+      return null;
+    }
+    const asrBackendStr =
+      typeof asrBackendRaw === "string" && asrBackendRaw.trim().length > 0
+        ? asrBackendRaw.trim()
+        : undefined;
+    if (asrBackendStr !== undefined && !isValidCloudAsrBackend(asrBackendStr)) {
+      return null;
+    }
+    return {
+      audioBuffer: Buffer.from(await audioPart.arrayBuffer()),
+      language,
+      ...(asrBackendStr ? { asrBackend: asrBackendStr } : {}),
+    };
+  }
+
+  try {
+    const obj = JSON.parse(raw.toString("utf8")) as unknown;
+    if (typeof obj !== "object" || obj === null || Array.isArray(obj)) {
+      return null;
+    }
+    const record = obj as Record<string, unknown>;
+    if (!Object.keys(record).every((k) => SPEECH_TRANSCRIBE_JSON_KEYS.has(k))) {
+      return null;
+    }
+    const language = typeof record["language"] === "string" ? record["language"].trim() : "";
+    const audioB64 = record["audio_b64"];
+    const asrBackendRaw = record["asr_backend"];
+    if (
+      !isValidLanguageCode(language) ||
+      typeof audioB64 !== "string" ||
+      audioB64.trim().length === 0
+    ) {
+      return null;
+    }
+    if (asrBackendRaw !== undefined) {
+      if (typeof asrBackendRaw !== "string") {
+        return null;
+      }
+      const trimmedBackend = asrBackendRaw.trim();
+      if (!isValidCloudAsrBackend(trimmedBackend)) {
+        return null;
+      }
+      return {
+        audioBuffer: Buffer.from(audioB64, "base64"),
+        language,
+        asrBackend: trimmedBackend,
+      };
+    }
+    return {
+      audioBuffer: Buffer.from(audioB64, "base64"),
+      language,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseSpeechSynthesizePayload(raw: Buffer) {
+  try {
+    const obj = JSON.parse(raw.toString("utf8")) as unknown;
+    if (typeof obj !== "object" || obj === null || Array.isArray(obj)) {
+      return null;
+    }
+    const record = obj as Record<string, unknown>;
+    if (!Object.keys(record).every((k) => SPEECH_SYNTHESIZE_JSON_KEYS.has(k))) {
+      return null;
+    }
+    const text = record["text"];
+    const language = typeof record["language"] === "string" ? record["language"].trim() : "";
+    const speechRateRaw = record["speech_rate"];
+    const voiceIdRaw = record["voice_id"];
+    const ttsBackendRaw = record["tts_backend"];
+
+    if (
+      typeof text !== "string" ||
+      text.trim().length === 0 ||
+      text.length > 600 ||
+      !isValidLanguageCode(language)
+    ) {
+      return null;
+    }
+    let speechRate = 1.0;
+    if (speechRateRaw !== undefined) {
+      if (
+        typeof speechRateRaw !== "number" ||
+        !Number.isFinite(speechRateRaw) ||
+        speechRateRaw < 0.5 ||
+        speechRateRaw > 1.5
+      ) {
+        return null;
+      }
+      speechRate = speechRateRaw;
+    }
+    if (
+      voiceIdRaw !== undefined &&
+      voiceIdRaw !== null &&
+      (typeof voiceIdRaw !== "string" || voiceIdRaw.trim().length === 0 || voiceIdRaw.length > 64)
+    ) {
+      return null;
+    }
+    let ttsBackend: "supertonic3" | "vieneu_nano" | undefined;
+    if (ttsBackendRaw !== undefined) {
+      if (typeof ttsBackendRaw !== "string") {
+        return null;
+      }
+      const trimmedBackend = ttsBackendRaw.trim();
+      if (!isValidCloudTtsBackend(trimmedBackend)) {
+        return null;
+      }
+      ttsBackend = trimmedBackend;
+    }
+    return {
+      text,
+      language,
+      speechRate,
+      ...(voiceIdRaw !== undefined ? { voiceId: voiceIdRaw } : {}),
+      ...(ttsBackend !== undefined ? { ttsBackend } : {}),
     };
   } catch {
     return null;

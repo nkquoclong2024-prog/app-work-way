@@ -9,10 +9,18 @@ import {
 import type {
   AdminRuntimeConfig,
   AdminRuntimeConfigResponse,
+  CachedSpeechSynthesizePayload,
   CloudAskJobResult,
   DailyQuotaStatus,
   FeedbackAcceptedResponse,
+  SpeechTranscribeResponse,
 } from "./types.js";
+
+export const DEFAULT_DAILY_SPEECH_LIMIT = 60;
+
+function resolveDailySpeechLimit(config: AdminRuntimeConfig): number {
+  return config.default_daily_speech ?? DEFAULT_DAILY_SPEECH_LIMIT;
+}
 
 export interface QuotaConsumeResult {
   readonly allowed: boolean;
@@ -49,6 +57,12 @@ export interface CloudStateStore {
     now: Date,
   ): Promise<QuotaConsumeResult>;
   refundDailyPamQuota(deviceId: string, now: Date): Promise<void>;
+  consumeDailySpeechQuota(
+    deviceId: string,
+    config: AdminRuntimeConfig,
+    now: Date,
+  ): Promise<QuotaConsumeResult>;
+  refundDailySpeechQuota(deviceId: string, now: Date): Promise<void>;
   checkRateLimit(
     key: string,
     limit: number,
@@ -66,6 +80,23 @@ export interface CloudStateStore {
   setIdempotentPam(
     key: string,
     value: PronunciationAssessmentContract,
+    ttlSeconds: number,
+    now: Date,
+  ): Promise<void>;
+  getIdempotentSpeechTranscribe(key: string, now: Date): Promise<SpeechTranscribeResponse | null>;
+  setIdempotentSpeechTranscribe(
+    key: string,
+    value: SpeechTranscribeResponse,
+    ttlSeconds: number,
+    now: Date,
+  ): Promise<void>;
+  getIdempotentSpeechSynthesize(
+    key: string,
+    now: Date,
+  ): Promise<CachedSpeechSynthesizePayload | null>;
+  setIdempotentSpeechSynthesize(
+    key: string,
+    value: CachedSpeechSynthesizePayload,
     ttlSeconds: number,
     now: Date,
   ): Promise<void>;
@@ -244,6 +275,7 @@ interface DeviceQuotaRecord {
   readonly firstSeenDayUtc: string;
   asksUsed: number;
   pamUsed: number;
+  speechUsed: number;
 }
 
 interface TimedEntry<T> {
@@ -264,6 +296,14 @@ export class InMemoryCloudStateStore implements CloudStateStore {
   private readonly rateWindows = new Map<string, number[]>();
   private readonly idempotentAsks = new Map<string, TimedEntry<CloudAskJobResult>>();
   private readonly idempotentPams = new Map<string, TimedEntry<PronunciationAssessmentContract>>();
+  private readonly idempotentSpeechTranscribe = new Map<
+    string,
+    TimedEntry<SpeechTranscribeResponse>
+  >();
+  private readonly idempotentSpeechSynthesize = new Map<
+    string,
+    TimedEntry<CachedSpeechSynthesizePayload>
+  >();
   private readonly idempotentFeedback = new Map<string, TimedEntry<FeedbackAcceptedResponse>>();
   private readonly idempotentConfigs = new Map<string, TimedEntry<AdminRuntimeConfigResponse>>();
   private runtimeConfig: AdminRuntimeConfigResponse | null = null;
@@ -282,6 +322,7 @@ export class InMemoryCloudStateStore implements CloudStateStore {
         firstSeenDayUtc: today,
         asksUsed: 0,
         pamUsed: 0,
+        speechUsed: 0,
       };
       setBoundedEntry(this.deviceUsage, normalized, created, this.maxEntries);
       return created;
@@ -290,6 +331,7 @@ export class InMemoryCloudStateStore implements CloudStateStore {
       existing.dayUtc = today;
       existing.asksUsed = 0;
       existing.pamUsed = 0;
+      existing.speechUsed = 0;
     }
     setBoundedEntry(this.deviceUsage, normalized, existing, this.maxEntries);
     return existing;
@@ -304,12 +346,15 @@ export class InMemoryCloudStateStore implements CloudStateStore {
     const bonus = isFirstDay ? config.first_day_bonus_asks : 0;
     const asksLimit = config.default_daily_asks + bonus;
     const pamLimit = config.default_daily_pam;
+    const speechLimit = resolveDailySpeechLimit(config);
     return {
       asks_limit: asksLimit,
       asks_remaining: Math.max(0, asksLimit - usage.asksUsed),
       first_day_bonus_asks: bonus,
       pam_limit: pamLimit,
       pam_remaining: Math.max(0, pamLimit - usage.pamUsed),
+      speech_limit: speechLimit,
+      speech_remaining: Math.max(0, speechLimit - usage.speechUsed),
       resets_at_utc: nextUtcMidnightIso(now),
     };
   }
@@ -376,6 +421,33 @@ export class InMemoryCloudStateStore implements CloudStateStore {
   async refundDailyPamQuota(deviceId: string, now: Date): Promise<void> {
     const usage = this.getOrInitUsage(deviceId, now);
     usage.pamUsed = Math.max(0, usage.pamUsed - 1);
+  }
+
+  async consumeDailySpeechQuota(
+    deviceId: string,
+    config: AdminRuntimeConfig,
+    now: Date,
+  ): Promise<QuotaConsumeResult> {
+    const usage = this.getOrInitUsage(deviceId, now);
+    const speechLimit = resolveDailySpeechLimit(config);
+    if (usage.speechUsed >= speechLimit) {
+      return {
+        allowed: false,
+        status: this.buildStatus(usage, config, now),
+        retryAfterSeconds: secondsUntilNextUtcMidnight(now),
+      };
+    }
+    usage.speechUsed += 1;
+    return {
+      allowed: true,
+      status: this.buildStatus(usage, config, now),
+      retryAfterSeconds: 0,
+    };
+  }
+
+  async refundDailySpeechQuota(deviceId: string, now: Date): Promise<void> {
+    const usage = this.getOrInitUsage(deviceId, now);
+    usage.speechUsed = Math.max(0, usage.speechUsed - 1);
   }
 
   async checkRateLimit(
@@ -465,6 +537,38 @@ export class InMemoryCloudStateStore implements CloudStateStore {
     this.setTimedEntry(this.idempotentPams, key, value, ttlSeconds, now);
   }
 
+  async getIdempotentSpeechTranscribe(
+    key: string,
+    now: Date,
+  ): Promise<SpeechTranscribeResponse | null> {
+    return this.getTimedEntry(this.idempotentSpeechTranscribe, key, now);
+  }
+
+  async setIdempotentSpeechTranscribe(
+    key: string,
+    value: SpeechTranscribeResponse,
+    ttlSeconds: number,
+    now: Date,
+  ): Promise<void> {
+    this.setTimedEntry(this.idempotentSpeechTranscribe, key, value, ttlSeconds, now);
+  }
+
+  async getIdempotentSpeechSynthesize(
+    key: string,
+    now: Date,
+  ): Promise<CachedSpeechSynthesizePayload | null> {
+    return this.getTimedEntry(this.idempotentSpeechSynthesize, key, now);
+  }
+
+  async setIdempotentSpeechSynthesize(
+    key: string,
+    value: CachedSpeechSynthesizePayload,
+    ttlSeconds: number,
+    now: Date,
+  ): Promise<void> {
+    this.setTimedEntry(this.idempotentSpeechSynthesize, key, value, ttlSeconds, now);
+  }
+
   async getIdempotentFeedback(key: string, now: Date): Promise<FeedbackAcceptedResponse | null> {
     return this.getTimedEntry(this.idempotentFeedback, key, now);
   }
@@ -525,13 +629,17 @@ if firstSeen == ARGV[1] then
 end
 local asksLimit = (tonumber(ARGV[2]) or 0) + bonus
 local pamLimit = tonumber(ARGV[4]) or 0
-local ttl = tonumber(ARGV[5]) or 86400
-local kind = ARGV[6]
+local speechLimit = tonumber(ARGV[5]) or 60
+local ttl = tonumber(ARGV[6]) or 86400
+local kind = ARGV[7]
 local targetKey = KEYS[2]
 local targetLimit = asksLimit
 if kind == 'pam' then
   targetKey = KEYS[3]
   targetLimit = pamLimit
+elseif kind == 'speech' then
+  targetKey = KEYS[4]
+  targetLimit = speechLimit
 end
 local current = tonumber(redis.call('GET', targetKey) or '0') or 0
 local allowed = 0
@@ -544,7 +652,8 @@ if current < targetLimit then
 end
 local asksUsed = tonumber(redis.call('GET', KEYS[2]) or '0') or 0
 local pamUsed = tonumber(redis.call('GET', KEYS[3]) or '0') or 0
-return { allowed, asksUsed, pamUsed, bonus }
+local speechUsed = tonumber(redis.call('GET', KEYS[4]) or '0') or 0
+return { allowed, asksUsed, pamUsed, speechUsed, bonus }
 `;
 
 const REDIS_REFUND_DAILY_QUOTA_LUA = `
@@ -586,6 +695,10 @@ export class RedisCloudStateStore implements CloudStateStore {
     return `${this.keyPrefix}quota:pam:${deviceId.trim().toLowerCase()}:${dayUtc}`;
   }
 
+  private speechUsageKey(deviceId: string, dayUtc: string): string {
+    return `${this.keyPrefix}quota:speech:${deviceId.trim().toLowerCase()}:${dayUtc}`;
+  }
+
   private rateLimitKey(key: string): string {
     return `${this.keyPrefix}ratelimit:${key}`;
   }
@@ -596,6 +709,14 @@ export class RedisCloudStateStore implements CloudStateStore {
 
   private idempotentPamKey(key: string): string {
     return `${this.keyPrefix}idem:pam:${key}`;
+  }
+
+  private idempotentSpeechTranscribeKey(key: string): string {
+    return `${this.keyPrefix}idem:speech_asr:${key}`;
+  }
+
+  private idempotentSpeechSynthesizeKey(key: string): string {
+    return `${this.keyPrefix}idem:speech_tts:${key}`;
   }
 
   private idempotentFeedbackKey(key: string): string {
@@ -623,15 +744,18 @@ export class RedisCloudStateStore implements CloudStateStore {
   ): Promise<DailyQuotaStatus> {
     const today = utcDateKey(now);
     const firstSeen = await this.resolveFirstSeenDay(deviceId, today);
-    const [asksRaw, pamRaw] = await Promise.all([
+    const [asksRaw, pamRaw, speechRaw] = await Promise.all([
       this.client.get(this.asksUsageKey(deviceId, today)),
       this.client.get(this.pamUsageKey(deviceId, today)),
+      this.client.get(this.speechUsageKey(deviceId, today)),
     ]);
     const asksUsed = parseCounter(asksRaw);
     const pamUsed = parseCounter(pamRaw);
+    const speechUsed = parseCounter(speechRaw);
     const bonus = firstSeen === today ? config.first_day_bonus_asks : 0;
     const asksLimit = config.default_daily_asks + bonus;
     const pamLimit = config.default_daily_pam;
+    const speechLimit = resolveDailySpeechLimit(config);
 
     return {
       asks_limit: asksLimit,
@@ -639,6 +763,8 @@ export class RedisCloudStateStore implements CloudStateStore {
       first_day_bonus_asks: bonus,
       pam_limit: pamLimit,
       pam_remaining: Math.max(0, pamLimit - pamUsed),
+      speech_limit: speechLimit,
+      speech_remaining: Math.max(0, speechLimit - speechUsed),
       resets_at_utc: nextUtcMidnightIso(now),
     };
   }
@@ -647,21 +773,24 @@ export class RedisCloudStateStore implements CloudStateStore {
     deviceId: string,
     config: AdminRuntimeConfig,
     now: Date,
-    kind: "asks" | "pam",
+    kind: "asks" | "pam" | "speech",
   ): Promise<QuotaConsumeResult> {
     const today = utcDateKey(now);
+    const speechLimit = resolveDailySpeechLimit(config);
     const raw = (await this.client.eval(
       REDIS_CONSUME_DAILY_QUOTA_LUA,
       [
         this.firstSeenKey(deviceId),
         this.asksUsageKey(deviceId, today),
         this.pamUsageKey(deviceId, today),
+        this.speechUsageKey(deviceId, today),
       ],
       [
         today,
         String(config.default_daily_asks),
         String(config.first_day_bonus_asks),
         String(config.default_daily_pam),
+        String(speechLimit),
         String(dailyKeyTtlSeconds(now)),
         kind,
       ],
@@ -670,7 +799,8 @@ export class RedisCloudStateStore implements CloudStateStore {
     const allowed = Number(raw[0] ?? 0) === 1;
     const asksUsed = Math.max(0, Number(raw[1] ?? 0));
     const pamUsed = Math.max(0, Number(raw[2] ?? 0));
-    const bonus = Math.max(0, Number(raw[3] ?? 0));
+    const speechUsed = Math.max(0, Number(raw[3] ?? 0));
+    const bonus = Math.max(0, Number(raw[4] ?? 0));
     const asksLimit = config.default_daily_asks + bonus;
     const pamLimit = config.default_daily_pam;
 
@@ -682,6 +812,8 @@ export class RedisCloudStateStore implements CloudStateStore {
         first_day_bonus_asks: bonus,
         pam_limit: pamLimit,
         pam_remaining: Math.max(0, pamLimit - pamUsed),
+        speech_limit: speechLimit,
+        speech_remaining: Math.max(0, speechLimit - speechUsed),
         resets_at_utc: nextUtcMidnightIso(now),
       },
       retryAfterSeconds: allowed ? 0 : secondsUntilNextUtcMidnight(now),
@@ -718,6 +850,23 @@ export class RedisCloudStateStore implements CloudStateStore {
     await this.client.eval(
       REDIS_REFUND_DAILY_QUOTA_LUA,
       [this.pamUsageKey(deviceId, today)],
+      [String(dailyKeyTtlSeconds(now))],
+    );
+  }
+
+  async consumeDailySpeechQuota(
+    deviceId: string,
+    config: AdminRuntimeConfig,
+    now: Date,
+  ): Promise<QuotaConsumeResult> {
+    return this.consumeDailyQuotaAtomic(deviceId, config, now, "speech");
+  }
+
+  async refundDailySpeechQuota(deviceId: string, now: Date): Promise<void> {
+    const today = utcDateKey(now);
+    await this.client.eval(
+      REDIS_REFUND_DAILY_QUOTA_LUA,
+      [this.speechUsageKey(deviceId, today)],
       [String(dailyKeyTtlSeconds(now))],
     );
   }
@@ -796,6 +945,46 @@ export class RedisCloudStateStore implements CloudStateStore {
     ttlSeconds: number,
   ): Promise<void> {
     await this.client.set(this.idempotentPamKey(key), JSON.stringify(value), {
+      exSeconds: ttlSeconds,
+    });
+  }
+
+  async getIdempotentSpeechTranscribe(key: string): Promise<SpeechTranscribeResponse | null> {
+    const raw = await this.client.get(this.idempotentSpeechTranscribeKey(key));
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as SpeechTranscribeResponse;
+    } catch {
+      return null;
+    }
+  }
+
+  async setIdempotentSpeechTranscribe(
+    key: string,
+    value: SpeechTranscribeResponse,
+    ttlSeconds: number,
+  ): Promise<void> {
+    await this.client.set(this.idempotentSpeechTranscribeKey(key), JSON.stringify(value), {
+      exSeconds: ttlSeconds,
+    });
+  }
+
+  async getIdempotentSpeechSynthesize(key: string): Promise<CachedSpeechSynthesizePayload | null> {
+    const raw = await this.client.get(this.idempotentSpeechSynthesizeKey(key));
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as CachedSpeechSynthesizePayload;
+    } catch {
+      return null;
+    }
+  }
+
+  async setIdempotentSpeechSynthesize(
+    key: string,
+    value: CachedSpeechSynthesizePayload,
+    ttlSeconds: number,
+  ): Promise<void> {
+    await this.client.set(this.idempotentSpeechSynthesizeKey(key), JSON.stringify(value), {
       exSeconds: ttlSeconds,
     });
   }
