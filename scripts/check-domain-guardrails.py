@@ -97,9 +97,7 @@ def parse_ts_unions(path: Path) -> dict[str, list[str]]:
 def parse_python_literals(path: Path) -> dict[str, list[str]]:
     text = path.read_text(encoding="utf-8")
     literals: dict[str, list[str]] = {}
-    pattern = re.compile(
-        r"^(\w+)\s*=\s*Literal\[(.*?)\]", re.MULTILINE | re.DOTALL
-    )
+    pattern = re.compile(r"^(\w+)\s*=\s*Literal\[(.*?)\]", re.MULTILINE | re.DOTALL)
     for match in pattern.finditer(text):
         name, body = match.group(1), match.group(2)
         values = re.findall(r'"([^"]+)"', body)
@@ -120,9 +118,7 @@ def parse_openapi_enums(path: Path) -> dict[str, list[str]]:
 
 def parse_sqldelight_check_in(path: Path, column: str) -> list[str]:
     text = path.read_text(encoding="utf-8")
-    pattern = re.compile(
-        rf"\b{re.escape(column)}\s+IN\s*\(([^)]+)\)", re.IGNORECASE | re.DOTALL
-    )
+    pattern = re.compile(rf"\b{re.escape(column)}\s+IN\s*\(([^)]+)\)", re.IGNORECASE | re.DOTALL)
     match = pattern.search(text)
     if not match:
         return []
@@ -235,9 +231,7 @@ def check_single_enum_source_in_kmp(errors: list[str], repo_root: Path = ROOT) -
         return
 
     banned_decl = re.compile(
-        r"\benum\s+class\s+("
-        + "|".join([*CANONICAL_ENUMS, "TargetLanguage"])
-        + r")\b"
+        r"\benum\s+class\s+(" + "|".join([*CANONICAL_ENUMS, "TargetLanguage"]) + r")\b"
     )
     for kt_file in kt_files:
         if kt_file.resolve() == glossary_kt.resolve():
@@ -259,9 +253,7 @@ def check_glossary_bans(errors: list[str], repo_root: Path = ROOT) -> None:
         else []
     )
     if not server_src_dirs:
-        errors.append(
-            "[glossary-ban] Expected server/packages/*/src directories missing or empty"
-        )
+        errors.append("[glossary-ban] Expected server/packages/*/src directories missing or empty")
 
     scan_roots = [
         repo_root / "mobile/shared/src/commonMain",
@@ -349,12 +341,8 @@ def check_glossary_bans(errors: list[str], repo_root: Path = ROOT) -> None:
 def check_seam1_no_internal_core_test_calls(errors: list[str], repo_root: Path = ROOT) -> None:
     internal_fun_owners: dict[str, set[str]] = {}
     internal_prop_owners: dict[str, set[str]] = {}
-    fun_decl = re.compile(
-        r"\binternal\s+(?:suspend\s+)?fun\s+(?:[A-Za-z0-9_<>.,\s]+\.)?(\w+)\s*\("
-    )
-    prop_decl = re.compile(
-        r"\binternal\s+(?:val|var)\s+(?:[A-Za-z0-9_<>.,\s]+\.)?(\w+)\b"
-    )
+    fun_decl = re.compile(r"\binternal\s+(?:suspend\s+)?fun\s+(?:[A-Za-z0-9_<>.,\s]+\.)?(\w+)\s*\(")
+    prop_decl = re.compile(r"\binternal\s+(?:val|var)\s+(?:[A-Za-z0-9_<>.,\s]+\.)?(\w+)\b")
 
     missing_modules = False
     for rel_module in CORE_PUBLIC_MODULE_FILES:
@@ -392,9 +380,7 @@ def check_seam1_no_internal_core_test_calls(errors: list[str], repo_root: Path =
         else None
     )
     prop_pat = (
-        re.compile(
-            r"\.(" + "|".join(re.escape(p) for p in sorted(internal_prop_owners)) + r")\b"
-        )
+        re.compile(r"\.(" + "|".join(re.escape(p) for p in sorted(internal_prop_owners)) + r")\b")
         if internal_prop_owners
         else None
     )

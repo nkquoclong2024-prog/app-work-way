@@ -355,6 +355,14 @@ def _extract_brace_block(text: str, marker: str) -> str | None:
     return None
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
 def _check_ios_project_and_assets(repo_root: Path, errors: list[str]) -> None:
     project_yml = repo_root / "mobile/iosApp/project.yml"
     if not project_yml.is_file():
@@ -371,7 +379,7 @@ def _check_ios_project_and_assets(repo_root: Path, errors: list[str]) -> None:
         errors.append("mobile/iosApp/project.yml must parse to a YAML mapping")
         return
 
-    options = proj.get("options") if isinstance(proj.get("options"), dict) else {}
+    options = _as_dict(proj.get("options"))
     xcode_ver = _parse_version_tuple(options.get("xcodeVersion"))
     if xcode_ver is None or xcode_ver < (16, 2):
         errors.append(
@@ -379,10 +387,10 @@ def _check_ios_project_and_assets(repo_root: Path, errors: list[str]) -> None:
             f"(got {options.get('xcodeVersion')!r})"
         )
 
-    top_settings = proj.get("settings") if isinstance(proj.get("settings"), dict) else {}
-    base_settings = top_settings.get("base") if isinstance(top_settings.get("base"), dict) else {}
-    configs = top_settings.get("configs") if isinstance(top_settings.get("configs"), dict) else {}
-    release_cfg = configs.get("Release") if isinstance(configs.get("Release"), dict) else {}
+    top_settings = _as_dict(proj.get("settings"))
+    base_settings = _as_dict(top_settings.get("base"))
+    configs = _as_dict(top_settings.get("configs"))
+    release_cfg = _as_dict(configs.get("Release"))
     if str(base_settings.get("WORDWAY_ENABLE_MOMENTS", "")).lower() != "false":
         errors.append(
             "mobile/iosApp/project.yml settings.base.WORDWAY_ENABLE_MOMENTS must be 'false'"
@@ -393,13 +401,9 @@ def _check_ios_project_and_assets(repo_root: Path, errors: list[str]) -> None:
             "must be 'false'"
         )
 
-    targets = proj.get("targets") if isinstance(proj.get("targets"), dict) else {}
-    app_target = targets.get("WordwayApp") if isinstance(targets.get("WordwayApp"), dict) else {}
-    app_settings = (
-        app_target.get("settings", {}).get("base", {})
-        if isinstance(app_target.get("settings"), dict)
-        else {}
-    )
+    targets = _as_dict(proj.get("targets"))
+    app_target = _as_dict(targets.get("WordwayApp"))
+    app_settings = _as_dict(_as_dict(app_target.get("settings")).get("base"))
     if str(app_settings.get("TARGETED_DEVICE_FAMILY", "")) != "1":
         errors.append(
             "mobile/iosApp/project.yml WordwayApp TARGETED_DEVICE_FAMILY "
@@ -411,18 +415,14 @@ def _check_ios_project_and_assets(repo_root: Path, errors: list[str]) -> None:
             "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon"
         )
 
-    info_props = (
-        app_target.get("info", {}).get("properties", {})
-        if isinstance(app_target.get("info"), dict)
-        else {}
-    )
+    info_props = _as_dict(_as_dict(app_target.get("info")).get("properties"))
     if info_props.get("ITSAppUsesNonExemptEncryption") is not False:
         errors.append(
             "mobile/iosApp/project.yml WordwayApp info.properties must set "
             "ITSAppUsesNonExemptEncryption: false"
         )
 
-    sources = app_target.get("sources") if isinstance(app_target.get("sources"), list) else []
+    sources = _as_list(app_target.get("sources"))
     source_by_path: dict[str, dict[str, Any]] = {
         entry["path"]: entry
         for entry in sources
@@ -483,24 +483,14 @@ def _check_ios_project_and_assets(repo_root: Path, errors: list[str]) -> None:
                     f"WordwayApp/Assets/{pose}.png"
                 )
 
-    widget_target = (
-        targets.get("WordwayMomentWidgetExtension")
-        if isinstance(targets.get("WordwayMomentWidgetExtension"), dict)
-        else {}
-    )
-    widget_settings = (
-        widget_target.get("settings", {}).get("base", {})
-        if isinstance(widget_target.get("settings"), dict)
-        else {}
-    )
+    widget_target = _as_dict(targets.get("WordwayMomentWidgetExtension"))
+    widget_settings = _as_dict(_as_dict(widget_target.get("settings")).get("base"))
     if str(widget_settings.get("TARGETED_DEVICE_FAMILY", "")) != "1":
         errors.append(
             "mobile/iosApp/project.yml WordwayMomentWidgetExtension "
             "TARGETED_DEVICE_FAMILY must be '1'"
         )
-    widget_sources = (
-        widget_target.get("sources") if isinstance(widget_target.get("sources"), list) else []
-    )
+    widget_sources = _as_list(widget_target.get("sources"))
     widget_source_paths = {
         entry["path"]
         for entry in widget_sources

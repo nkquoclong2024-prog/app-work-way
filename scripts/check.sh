@@ -5,6 +5,10 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 echo "==> [1/4] KMP shared lint, JVM + contract tests, and Android compile (Gradle Wrapper)"
 if [[ -z "${ANDROID_HOME:-}" && -z "${ANDROID_SDK_ROOT:-}" ]]; then
+  if [[ "${CI:-}" == "true" ]]; then
+    echo "ERROR: CI=true requires ANDROID_HOME or ANDROID_SDK_ROOT to run Android checks (fail-closed)." >&2
+    exit 1
+  fi
   for candidate in "$HOME/Library/Android/sdk" "$HOME/Android/Sdk" "/usr/local/lib/android/sdk"; do
     if [[ -d "$candidate" ]]; then
       export ANDROID_HOME="$candidate"
@@ -33,12 +37,12 @@ if [[ ! -d "$ROOT_DIR/server/node_modules" || ! -f "$SERVER_LOCK_STAMP" || "$(ca
 fi
 pnpm --dir "$ROOT_DIR/server" run check
 
-echo "==> [3/4] Python inference worker + contracts/OpenAPI validation (lint, unit tests)"
+echo "==> [3/4] Python inference worker + scripts (ruff format, ruff check, mypy, pytest)"
 VENV_DIR="$ROOT_DIR/inference/.venv"
 STAMP_FILE="$VENV_DIR/.pyproject.sha256"
 PYPROJECT_HASH="$(python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$ROOT_DIR/inference/pyproject.toml")"
 
-if [[ ! -x "$VENV_DIR/bin/pytest" || ! -x "$VENV_DIR/bin/ruff" || ! -f "$STAMP_FILE" || "$(cat "$STAMP_FILE")" != "$PYPROJECT_HASH" ]]; then
+if [[ ! -x "$VENV_DIR/bin/pytest" || ! -x "$VENV_DIR/bin/ruff" || ! -x "$VENV_DIR/bin/mypy" || ! -f "$STAMP_FILE" || "$(cat "$STAMP_FILE")" != "$PYPROJECT_HASH" ]]; then
   if [[ ! -d "$VENV_DIR" ]]; then
     python3 -m venv "$VENV_DIR"
   fi
@@ -46,7 +50,13 @@ if [[ ! -x "$VENV_DIR/bin/pytest" || ! -x "$VENV_DIR/bin/ruff" || ! -f "$STAMP_F
   printf '%s' "$PYPROJECT_HASH" > "$STAMP_FILE"
 fi
 
-(cd "$ROOT_DIR/inference" && "$VENV_DIR/bin/ruff" check . "$ROOT_DIR/scripts" && "$VENV_DIR/bin/pytest" -v)
+(
+  cd "$ROOT_DIR/inference"
+  "$VENV_DIR/bin/ruff" format --check . "$ROOT_DIR/scripts"
+  "$VENV_DIR/bin/ruff" check . "$ROOT_DIR/scripts"
+  "$VENV_DIR/bin/mypy" src tests "$ROOT_DIR/scripts"
+  "$VENV_DIR/bin/pytest" -v
+)
 
 echo "==> [4/4] Cross-stack enum parity, GLOSSARY bans, Seam 1 guardrails, and release readiness"
 "$VENV_DIR/bin/python" "$ROOT_DIR/scripts/check-domain-guardrails.py"

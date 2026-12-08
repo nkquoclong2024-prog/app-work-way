@@ -8,7 +8,7 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol, get_args
+from typing import Any, Literal, Protocol, TypeGuard, get_args
 from urllib.parse import urlparse
 
 import httpx
@@ -513,7 +513,7 @@ def _require_str(mapping: Mapping[str, Any], key: str, path: str) -> str:
     return stripped
 
 
-def _is_valid_token_count(value: object) -> bool:
+def _is_valid_token_count(value: object) -> TypeGuard[int | float]:
     return (
         isinstance(value, (int, float))
         and not isinstance(value, bool)

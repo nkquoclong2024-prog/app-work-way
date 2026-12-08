@@ -1,6 +1,7 @@
 # Wordway UI Kit — Cross-Platform Custom Design System Spec
 
-> **Source of Truth** for Android (`mobile/androidApp/src/main/kotlin/com/wordway/android/ui/kit/`) and iOS (`mobile/iosApp/WordwayApp/WordwayTheme.swift`).  
+> **Source of Truth** for Android (`mobile/androidApp/src/main/kotlin/com/wordway/android/ui/`) and iOS (`mobile/iosApp/WordwayApp/WordwayTheme.swift`).
+>
 > **Architecture Alignment**: Preserves `ADR-0001` (parallel native Compose + SwiftUI shells over KMP `shared`), `GLOSSARY.md` ubiquitous vocabulary, and WCAG 2.2 AA/AAA contrast guarantees (`docs/design/ui-ux-craft-research.md`).
 
 ---
@@ -69,24 +70,24 @@ Wordway uses a single, self-contained visual material across Android and iOS so 
 - **iOS**: Root `ZStack` fills full safe-area background (`CanvasCream` / `CameraDark`) and floats `WordwayPillBottomBar` over scrolling content with matching bottom content padding (`112pt`).
 
 
-## 7. Storybook Living Layer (Figma-Inspired Delight & Motion)
+## 5. Storybook Living Layer (Figma-Inspired Delight & Motion)
 
 Implemented symmetrically in `WordwayLivingKit.kt` (Android) and `WordwayLivingKit.swift` (iOS) while preserving 0% Material 3 / 0% stock UIKit controls and WCAG 2.2 AA/AAA contrast:
 
-- **5 Bundled Figma Mascot Poses** (transparent high-res PNGs in `mobile/androidApp/src/main/res/drawable-nodpi/` & `mobile/iosApp/WordwayApp/Assets/`):
-  - `mascot_cards.png` (holding camera & word flashcards — Play Hub, Match/Flip Loading, Collection Empty, Moments)
-  - `mascot_headphones.png` (wearing headphones — Listen & Pick Loading with floating `A`/`B` tiles)
-  - `mascot_mic.png` (holding microphone — Say the Word Loading & voice streaming)
-  - `mascot_camera.png` (winking with camera — 0.9s tap-to-skip Splash, Object Hunt Loading, Home empty state)
+- **11 Bundled Bé Cam Mascot Poses** (transparent high-res PNGs in `mobile/androidApp/src/main/res/drawable-nodpi/` & `mobile/iosApp/WordwayApp/Assets/`):
+  - `mascot_cards.png` (holding camera & word flashcards — Play Hub, Collection Empty, Moments)
+  - `mascot_headphones.png` (wearing headphones — Listen & Pick prompts)
+  - `mascot_mic.png` (holding microphone — voice Ask stage & pronunciation prompts)
+  - `mascot_camera.png` (winking with camera — Camera studio empty state & Home empty state)
   - `mascot_book.png` (reading green book — Home Hero Progress Card split retention panel & Review completion)
+  - `mascot_arcade.png`, `mascot_celebrate.png`, `mascot_friends.png`, `mascot_explore.png`, `mascot_thinking.png`, `mascot_wave_bye.png` (Play Hub minigames, celebrations, Circle, Discover, sticker cutout thinking state, and account sign-off)
 - **Living Scenery & Micro-Delight Primitives**:
-  - `WordwaySceneryBackdrop`: pastel corner blobs (`#FFF0C7`, `#DCECC4`, `#FFDFC2`), twinkling 4-point gold stars, and layered sunlit meadow hills (`#D5E69C`, `#A9CC64`, `#7DAE44`) with animated swaying sprouts on Loading, Minigames, and Exit Game screens.
-  - `WordwayLoadingScreen`: `WORDWAY ///` + `Play • Learn • Grow` curved sunny underline + animated Bé Cam + glossy tangerine candy progress bar (`0% -> 100%`), always tap-to-skip so launch stays `< 5s` to Camera.
-  - `WordwayPulsingOrb` (concentric pulsing orange Speaker/Mic buttons), `WordwayTurtleSlowButton` (`0.75x` slow playback across Listen, Review & Ask), `WordwayOrangeCardBack` (winking tangerine tiles for Memory Flip), `WordwayExitGameOverlay` (sunlit hills confirmation), and `WordwayCelebrationBurst` (confetti sparkle burst on correct answers & card saves).
+  - `WordwaySceneryBackdrop`: pastel corner blobs (`#FFF0C7`, `#DCECC4`, `#FFDFC2`), twinkling 4-point gold stars, and layered sunlit meadow hills (`#D5E69C`, `#A9CC64`, `#7DAE44`) with animated swaying sprouts on Home, Voice Ask, and Minigame screens.
+  - `WordwayPulsingOrb` (concentric pulsing orange Speaker/Mic buttons), `WordwayTurtleSlowButton` (`0.75x` slow playback across Listen, Review & Ask), `WordwayOrangeCardBack` (winking tangerine tiles for Memory Flip), and `WordwayCelebrationBurst` (confetti sparkle burst on correct answers & card saves).
 
 ---
 
-## 8. Camera 3-Tab Separation & Storybook Modal System
+## 6. Camera 3-Tab Separation & Storybook Modal System
 
 - **Camera (`AskScreen` / `AskTabView`) Fixed Header & Strict 3-Tab Separation**:
   - Top bar anchors the processing status pill (`• Ngoại tuyến` / `• Bản thử ngoại tuyến` / `• AI đám mây`), Track pill (`EN · A2`), and the **`Nói | Ảnh | Gõ`** pill switcher at one fixed top Y coordinate so switching never shifts or collides with the keyboard.
