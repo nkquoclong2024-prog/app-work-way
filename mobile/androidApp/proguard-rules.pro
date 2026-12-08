@@ -92,6 +92,12 @@
 -dontwarn com.google.mediapipe.**
 
 # ------------------------------------------------------------------------------
+# Microsoft ONNX Runtime for Android (MIT License — on-device TTS/ASR)
+# ------------------------------------------------------------------------------
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+
+# ------------------------------------------------------------------------------
 # Android Activity, Jetpack Compose, and AppWidget Components
 # ------------------------------------------------------------------------------
 -keep public class com.wordway.android.MainActivity { *; }

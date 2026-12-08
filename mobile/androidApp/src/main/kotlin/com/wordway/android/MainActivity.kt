@@ -14,6 +14,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
 import com.wordway.android.platform.AndroidAudioRecorder
+import com.wordway.android.platform.AndroidAudioRecorderAsrCapture
 import com.wordway.android.platform.AndroidBackendFactory
 import com.wordway.android.platform.AndroidCameraController
 import com.wordway.android.platform.AndroidDeviceCapabilityProbe
@@ -26,6 +27,8 @@ import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
 import com.wordway.android.platform.AndroidModelPackBenchmarkAdapter
 import com.wordway.android.platform.AndroidModelPackStorageAdapter
 import com.wordway.android.platform.AndroidModelPackTransferAdapter
+import com.wordway.android.platform.AndroidOnnxAsrRunner
+import com.wordway.android.platform.AndroidOnnxTtsRunner
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPlayIntegrityProvider
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
@@ -36,6 +39,7 @@ import com.wordway.android.platform.AndroidTextToSpeechAdapter
 import com.wordway.android.platform.GoogleAiEdgeLiteRtAdapter
 import com.wordway.android.platform.GooglePlayIntegritySdkBridge
 import com.wordway.android.platform.MomentsReleaseGate
+import com.wordway.android.platform.OrtOnnxSessionEngine
 import com.wordway.android.ui.WordwayAppShell
 import com.wordway.android.ui.WordwayNavTab
 import com.wordway.shared.core.Level
@@ -48,6 +52,10 @@ import com.wordway.shared.core.createAndroidWordwayCore
 import com.wordway.shared.core.engine.CloudEngine
 import com.wordway.shared.core.engine.LiteRtOnDeviceInferencePort
 import com.wordway.shared.core.engine.LocalEngine
+import com.wordway.shared.core.packs.ModelPackCatalog
+import com.wordway.shared.core.speech.CompositeNeuralSpeechRecognizerPort
+import com.wordway.shared.core.speech.CompositeNeuralTextToSpeechPort
+import com.wordway.shared.core.speech.SpeechMemoryGate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,6 +67,9 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     private var core: WordwayCore? = null
     private var ttsAdapter: AndroidTextToSpeechAdapter? = null
+    private var onnxSessionEngine: OrtOnnxSessionEngine? = null
+    private var onnxTtsRunner: AndroidOnnxTtsRunner? = null
+    private var onnxAsrRunner: AndroidOnnxAsrRunner? = null
     private var liteRtInferencePort: LiteRtOnDeviceInferencePort? = null
     private var cameraController: AndroidCameraController? = null
     private var audioRecorder: AndroidAudioRecorder? = null
@@ -128,6 +139,11 @@ class MainActivity : ComponentActivity() {
         stickerProcessor = magicTouchProcessor
         val privacyBlurProcessor = AndroidPrivacyBlurProcessor(applicationContext)
         val probe = AndroidDeviceCapabilityProbe(applicationContext)
+        val deviceCapabilities = probe.probe()
+        val isLowRamConstrained = {
+            deviceCapabilities.totalRamMb <= SpeechMemoryGate.LOW_RAM_CONSTRAINED_THRESHOLD_MB
+        }
+        val speechMemoryGate = SpeechMemoryGate(isLowRamConstrained = isLowRamConstrained)
         val adapter = AndroidTextToSpeechAdapter(applicationContext)
         ttsAdapter = adapter
 
@@ -142,6 +158,44 @@ class MainActivity : ComponentActivity() {
         val transferAdapter = AndroidModelPackTransferAdapter(applicationContext)
         modelPackTransferAdapter = transferAdapter
         val storageAdapter = AndroidModelPackStorageAdapter(applicationContext)
+
+        val sessionEngine = OrtOnnxSessionEngine()
+        onnxSessionEngine = sessionEngine
+        val neuralTtsRunner =
+            AndroidOnnxTtsRunner(
+                sessionEngine = sessionEngine,
+                shouldEvictAfterTurn = isLowRamConstrained,
+            )
+        onnxTtsRunner = neuralTtsRunner
+        val neuralAsrRunner =
+            AndroidOnnxAsrRunner(
+                sessionEngine = sessionEngine,
+                audioCapture = AndroidAudioRecorderAsrCapture(recorder),
+                shouldEvictAfterTurn = isLowRamConstrained,
+            )
+        onnxAsrRunner = neuralAsrRunner
+        val speechDirectoryLookup: (String) -> String? = { packId ->
+            val activeCore = core
+            if (activeCore != null) {
+                activeCore.modelPacks.installedDirectoryPath(packId)
+            } else {
+                ModelPackCatalog.descriptorFor(packId)?.let(storageAdapter::installedDirectoryPath)
+            }
+        }
+        val compositeTtsPort =
+            CompositeNeuralTextToSpeechPort(
+                neuralRunner = neuralTtsRunner,
+                fallbackPort = adapter,
+                directoryLookup = speechDirectoryLookup,
+                speechMemoryGate = speechMemoryGate,
+            )
+        val compositeAsrPort =
+            CompositeNeuralSpeechRecognizerPort(
+                neuralRunner = neuralAsrRunner,
+                fallbackPort = speechPortAdapter,
+                directoryLookup = speechDirectoryLookup,
+                speechMemoryGate = speechMemoryGate,
+            )
 
         val inferencePort =
             LiteRtOnDeviceInferencePort(
@@ -162,6 +216,8 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 },
+                onBeforeNativeInference = { speechMemoryGate.onBeforeCoreInference() },
+                onAfterNativeInference = { speechMemoryGate.onAfterCoreInference() },
             )
         liteRtInferencePort = inferencePort
 
@@ -231,7 +287,7 @@ class MainActivity : ComponentActivity() {
                 engine = backendWiring.engine,
                 momentsTransport = backendWiring.momentsTransport,
                 secureTokenStorage = secureTokenStorage,
-                textToSpeechPort = adapter,
+                textToSpeechPort = compositeTtsPort,
                 objectCutoutPort = magicTouchProcessor.asObjectCutoutPort(),
                 connectivityPort = connectivityPort,
                 modelPackTransferPort = transferAdapter,
@@ -240,7 +296,8 @@ class MainActivity : ComponentActivity() {
                 modelPackMirrorBaseUrl = endpointConfig.modelPackBaseUrl,
                 onOfflineCoreInstalled = { _, _ -> launchPrewarm() },
                 soundEffectsPort = soundEffects,
-                speechRecognizerPort = speechPortAdapter,
+                speechRecognizerPort = compositeAsrPort,
+                speechMemoryGate = speechMemoryGate,
             )
         core = wordwayCore
         readyCheck = { wordwayCore.modelPacks.isOfflineCoreReady() }
@@ -255,7 +312,7 @@ class MainActivity : ComponentActivity() {
                 .current()
                 .lastBenchmark
                 ?.ttftMs
-        wordwayCore.learner.assessDevice(probe.probe().copy(benchmarkLatencyMs = savedBenchmarkTtftMs))
+        wordwayCore.learner.assessDevice(deviceCapabilities.copy(benchmarkLatencyMs = savedBenchmarkTtftMs))
 
         // Run pack startup reconciliation, stale temp-media pruning, and offline pre-warm off the UI thread.
         activityIoScope.launch {
@@ -348,6 +405,12 @@ class MainActivity : ComponentActivity() {
         cameraController = null
         audioRecorder?.cancelAndRelease()
         audioRecorder = null
+        onnxTtsRunner?.evictSessions()
+        onnxTtsRunner = null
+        onnxAsrRunner?.evictSessions()
+        onnxAsrRunner = null
+        onnxSessionEngine?.close()
+        onnxSessionEngine = null
         speechRecognizer?.shutdown()
         speechRecognizer = null
         ttsAdapter?.shutdown()
