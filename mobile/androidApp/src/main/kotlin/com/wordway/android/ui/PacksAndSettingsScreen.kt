@@ -52,7 +52,9 @@ import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.packs.BenchmarkTriggerOutcome
 import com.wordway.shared.core.packs.BenchmarkUiState
+import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackItemUi
+import com.wordway.shared.core.packs.ModelPackRole
 import com.wordway.shared.core.packs.PackDownloadOutcome
 import com.wordway.shared.core.packs.PackPrompt
 import com.wordway.shared.core.packs.PackPromptChoice
@@ -128,7 +130,8 @@ fun PacksAndSettingsScreen(
                     .use { it.readText() }
             }.getOrElse {
                 "Wordway sử dụng Gemma 4 (Apache 2.0), Google AI Edge LiteRT-LM (Apache 2.0), " +
-                    "Kotlin Multiplatform, Jetpack Compose, SQLDelight, Nunito & Be Vietnam Pro (SIL OFL 1.1)."
+                    "ONNX Runtime (MIT), Kotlin Multiplatform, Jetpack Compose, SQLDelight, " +
+                    "Nunito & Be Vietnam Pro (SIL OFL 1.1)."
             }
         }
 
@@ -523,6 +526,34 @@ fun PacksAndSettingsScreen(
                             }
                         }
                     }
+
+                    if (modelPacksState.speechPackItems.isNotEmpty()) {
+                        WordwayDivider()
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            WordwayText(
+                                text = "Gói giọng nói ngoại tuyến (ONNX)",
+                                style = WordwayDesign.typography.titleSmall,
+                            )
+                            WordwayText(
+                                text =
+                                    "Tùy chọn tải giọng đọc và nhận dạng giọng nói ngay trên máy. " +
+                                        "Khi chưa tải, ứng dụng tự động dùng giọng đọc và nhận dạng giọng nói hệ thống.",
+                                style = WordwayDesign.typography.bodySmall,
+                                color = WordwayColors.InkSecondary,
+                            )
+                            modelPacksState.speechPackItems.forEach { speechItem ->
+                                OfflineModelPackRowCard(
+                                    item = speechItem,
+                                    isRecommended = false,
+                                    allowCellularDownload = modelPacksState.allowCellularDownload,
+                                    onDownload = { startPackDownload(speechItem.descriptor.id) },
+                                    onPause = { core.modelPacks.pauseDownload(speechItem.descriptor.id) },
+                                    onActivate = {},
+                                    onRemove = { removePack(speechItem.descriptor.id) },
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -742,7 +773,7 @@ fun PacksAndSettingsScreen(
     if (showOssLicensesSheet) {
         WordwayBottomSheet(
             title = "Giấy phép mã nguồn mở",
-            subtitle = "Gemma 4, LiteRT-LM, thư viện mã nguồn mở & bộ chữ",
+            subtitle = "Gemma 4, LiteRT-LM, ONNX Runtime (MIT), mô hình & bộ chữ",
             onDismissRequest = { showOssLicensesSheet = false },
             badgeIcon = WordwayIconGlyph.LIBRARY,
             headerTint = WordwayColors.HeroMintBg,
@@ -794,8 +825,14 @@ private fun OfflineModelPackRowCard(
     val desc = item.descriptor
     val sizeLabel = WordwayDisplayLabels.formatBytesVi(desc.sizeBytes)
     val stage = item.stage
+    val isSpeechPack = ModelPackCatalog.isSpeechPack(desc)
     val friendlyTitle = WordwayDisplayLabels.offlinePackFriendlyTitleVi(desc.id)
-    val friendlySubtitle = "$sizeLabel · ${WordwayDisplayLabels.offlinePackFriendlySubtitleVi(desc.id)}"
+    val friendlySubtitle =
+        if (isSpeechPack) {
+            WordwayDisplayLabels.offlinePackFriendlySubtitleVi(desc.id)
+        } else {
+            "$sizeLabel · ${WordwayDisplayLabels.offlinePackFriendlySubtitleVi(desc.id)}"
+        }
 
     Column(
         modifier =
@@ -864,6 +901,50 @@ private fun OfflineModelPackRowCard(
                 contentColor = pillInk,
                 borderColor = null,
             )
+        }
+
+        if (isSpeechPack) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val roleLabel =
+                    when (desc.packRole) {
+                        ModelPackRole.SPEECH_TTS -> "Giọng đọc TTS"
+                        ModelPackRole.SPEECH_ASR -> "Nhận dạng ASR"
+                        ModelPackRole.CORE_LLM,
+                        ModelPackRole.PRONUNCIATION_PAM,
+                        -> "ONNX"
+                    }
+                val roleIcon =
+                    if (desc.packRole == ModelPackRole.SPEECH_ASR) {
+                        WordwayIconGlyph.MIC
+                    } else {
+                        WordwayIconGlyph.SPEAKER
+                    }
+                WordwayPillTag(
+                    text = roleLabel,
+                    icon = roleIcon,
+                    background = WordwayColors.HeroMintBg,
+                    contentColor = WordwayColors.PamGoodInk,
+                    borderColor = null,
+                )
+                WordwayPillTag(
+                    text = sizeLabel,
+                    background = WordwayColors.SurfaceElevated,
+                    contentColor = WordwayColors.InkSecondary,
+                    borderColor = WordwayColors.BorderCrisp,
+                    tabularNums = true,
+                )
+                if (desc.licenseSpdx.isNotBlank()) {
+                    WordwayPillTag(
+                        text = desc.licenseSpdx,
+                        background = WordwayColors.SurfaceTonal,
+                        contentColor = WordwayColors.ActionOrangeInk,
+                        borderColor = null,
+                    )
+                }
+            }
         }
 
         when (stage) {
@@ -979,6 +1060,14 @@ private fun OfflineModelPackRowCard(
                                     onClick = onActivate,
                                 )
                             }
+                        } else if (isSpeechPack) {
+                            WordwayPillTag(
+                                text = "Tự động kích hoạt",
+                                icon = WordwayIconGlyph.CHECK,
+                                background = WordwayColors.ActionGreenSoft,
+                                contentColor = WordwayColors.PamGoodInk,
+                                borderColor = WordwayColors.ActionGreenPrimary,
+                            )
                         }
                         WordwayGhostButton(
                             text = "Gỡ gói",

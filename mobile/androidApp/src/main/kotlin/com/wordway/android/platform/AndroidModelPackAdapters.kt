@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.StatFs
 import com.wordway.shared.core.packs.DeviceCapabilities
+import com.wordway.shared.core.packs.ModelPackArchiveFormat
 import com.wordway.shared.core.packs.ModelPackBenchmarkPort
 import com.wordway.shared.core.packs.ModelPackDescriptor
 import com.wordway.shared.core.packs.ModelPackDiskScan
@@ -31,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
@@ -42,6 +44,8 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 private const val STREAM_BUFFER_BYTES = 64 * 1024
 private const val READ_POLL_INTERVAL_MS = 250
@@ -276,9 +280,25 @@ class AndroidModelPackStorageAdapter(
         return if (part.isFile) part.length().coerceAtLeast(0L) else 0L
     }
 
-    override fun installedFilePath(descriptor: ModelPackDescriptor): String? {
-        val target = installedFile(descriptor)
-        return if (target.isFile && target.length() > 0L) target.absolutePath else null
+    override fun installedFilePath(descriptor: ModelPackDescriptor): String? =
+        when (descriptor.archiveFormat) {
+            ModelPackArchiveFormat.SINGLE_FILE -> {
+                val target = installedFile(descriptor)
+                if (target.isFile && target.length() > 0L) target.absolutePath else null
+            }
+            ModelPackArchiveFormat.ZIP_ARCHIVE -> installedDirectoryPath(descriptor)
+        }
+
+    override fun installedDirectoryPath(descriptor: ModelPackDescriptor): String? {
+        if (descriptor.archiveFormat != ModelPackArchiveFormat.ZIP_ARCHIVE) return null
+        val dir = installedFile(descriptor)
+        if (!dir.isDirectory) return null
+        val markerSha = readVerifiedArchiveSha256(dir) ?: return null
+        val expectedSha = descriptor.checksumSha256.trim()
+        if (expectedSha.isEmpty() || !markerSha.equals(expectedSha, ignoreCase = true)) {
+            return null
+        }
+        return dir.absolutePath
     }
 
     override fun openPartWriter(
@@ -320,8 +340,72 @@ class AndroidModelPackStorageAdapter(
         cancellation: TransferCancellationToken,
     ): String? {
         if (cancellation.isCancelled) return null
+        if (!fromPartFile && descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
+            val dir = installedFile(descriptor)
+            if (!dir.isDirectory) return null
+            return readVerifiedArchiveSha256(dir)
+        }
         val target = if (fromPartFile) partFile(descriptor) else installedFile(descriptor)
-        if (!target.isFile) return null
+        return computeFileSha256Hex(target, cancellation)
+    }
+
+    override fun atomicCommitPart(descriptor: ModelPackDescriptor): String {
+        storageDir.mkdirs()
+        return when (descriptor.archiveFormat) {
+            ModelPackArchiveFormat.SINGLE_FILE -> {
+                val source = partFile(descriptor)
+                val target = installedFile(descriptor)
+                atomicMoveReplacing(source = source, target = target)
+                target.absolutePath
+            }
+            ModelPackArchiveFormat.ZIP_ARCHIVE -> commitZipArchivePart(descriptor)
+        }
+    }
+
+    override fun deletePackFiles(
+        descriptor: ModelPackDescriptor,
+        deleteInstalled: Boolean,
+        deletePart: Boolean,
+    ) {
+        if (deleteInstalled) {
+            runCatching { installedFile(descriptor).deleteRecursively() }
+            runCatching { stagingDir(descriptor).deleteRecursively() }
+            runCatching { backupDir(descriptor).deleteRecursively() }
+        }
+        if (deletePart) {
+            runCatching { partFile(descriptor).deleteRecursively() }
+            runCatching { stagingDir(descriptor).deleteRecursively() }
+        }
+    }
+
+    private fun installedFile(descriptor: ModelPackDescriptor): File = File(storageDir, descriptor.localFileName)
+
+    private fun partFile(descriptor: ModelPackDescriptor): File = File(storageDir, "${descriptor.localFileName}.part")
+
+    private fun stagingDir(descriptor: ModelPackDescriptor): File =
+        File(storageDir, "${descriptor.localFileName}.extracting")
+
+    private fun backupDir(descriptor: ModelPackDescriptor): File =
+        File(storageDir, "${descriptor.localFileName}.replacing")
+
+    private fun readVerifiedArchiveSha256(directory: File): String? {
+        val marker = File(directory, ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE)
+        if (!marker.isFile) return null
+        val text =
+            runCatching {
+                marker.readText(Charsets.UTF_8).trim().lowercase(Locale.US)
+            }.getOrNull() ?: return null
+        return text.takeIf { isValidSha256Hex(it) }
+    }
+
+    private fun isValidSha256Hex(value: String): Boolean =
+        value.length == 64 && value.all { ch -> ch in '0'..'9' || ch in 'a'..'f' }
+
+    private fun computeFileSha256Hex(
+        target: File,
+        cancellation: TransferCancellationToken = TransferCancellationToken(),
+    ): String? {
+        if (cancellation.isCancelled || !target.isFile) return null
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(STREAM_BUFFER_BYTES)
         FileInputStream(target).use { input ->
@@ -338,30 +422,158 @@ class AndroidModelPackStorageAdapter(
         return digest.digest().joinToString("") { byte -> "%02x".format(Locale.US, byte) }
     }
 
-    override fun atomicCommitPart(descriptor: ModelPackDescriptor): String {
-        storageDir.mkdirs()
+    private fun commitZipArchivePart(descriptor: ModelPackDescriptor): String {
         val source = partFile(descriptor)
-        val target = installedFile(descriptor)
-        atomicMoveReplacing(source = source, target = target)
-        return target.absolutePath
+        if (!source.isFile || source.length() <= 0L) {
+            throw IOException("Missing part file: ${source.absolutePath}")
+        }
+        val partSha256 =
+            computeFileSha256Hex(source)
+                ?: throw IOException("Unable to hash archive part file: ${source.absolutePath}")
+
+        val staging = stagingDir(descriptor)
+        staging.deleteRecursively()
+        if (!staging.mkdirs()) {
+            throw IOException("Unable to create archive staging directory: ${staging.absolutePath}")
+        }
+
+        try {
+            extractZipSafely(archiveFile = source, stagingDir = staging)
+            val markerFile = File(staging, ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE)
+            FileOutputStream(markerFile).use { out ->
+                out.write(partSha256.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            val target = installedFile(descriptor)
+            val backup = backupDir(descriptor)
+            swapDirectoryAtomically(staging = staging, target = target, backup = backup)
+            runCatching { source.delete() }
+            return target.absolutePath
+        } catch (error: Throwable) {
+            runCatching { staging.deleteRecursively() }
+            throw error
+        }
     }
 
-    override fun deletePackFiles(
-        descriptor: ModelPackDescriptor,
-        deleteInstalled: Boolean,
-        deletePart: Boolean,
+    private fun extractZipSafely(
+        archiveFile: File,
+        stagingDir: File,
     ) {
-        if (deleteInstalled) {
-            runCatching { installedFile(descriptor).delete() }
+        // Validate EOCD + Central Directory up front so truncated or non-ZIP payloads fail closed.
+        ZipFile(archiveFile).use { zipFile ->
+            if (zipFile.size() <= 0) {
+                throw IllegalArgumentException("ZIP archive contains no entries: ${archiveFile.name}")
+            }
         }
-        if (deletePart) {
-            runCatching { partFile(descriptor).delete() }
+
+        val stagingCanonical = stagingDir.canonicalFile
+        val stagingPrefix = stagingCanonical.path + File.separator
+        val buffer = ByteArray(STREAM_BUFFER_BYTES)
+        var extractedFiles = 0
+
+        ZipInputStream(FileInputStream(archiveFile)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val rawName = entry.name
+                val normalizedName = rawName.replace('\\', '/')
+                if (normalizedName.isBlank() ||
+                    normalizedName.startsWith("/") ||
+                    normalizedName.contains(":") ||
+                    normalizedName.contains('\u0000') ||
+                    normalizedName.split('/').any { segment -> segment == ".." }
+                ) {
+                    throw SecurityException("Zip-slip entry rejected: $rawName")
+                }
+
+                val trimmedRelative = normalizedName.trimStart('/')
+                if (trimmedRelative == ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE) {
+                    throw SecurityException("Reserved marker file entry rejected: $rawName")
+                }
+
+                val destFile = File(stagingCanonical, normalizedName)
+                val destCanonical = destFile.canonicalFile
+                val isInsideStaging =
+                    destCanonical.path == stagingCanonical.path ||
+                        destCanonical.path.startsWith(stagingPrefix)
+                if (!isInsideStaging) {
+                    throw SecurityException("Zip-slip canonical path escaped staging dir: $rawName")
+                }
+
+                if (entry.isDirectory) {
+                    if (!destCanonical.exists() && !destCanonical.mkdirs()) {
+                        throw IOException("Failed to create archive directory: ${destCanonical.absolutePath}")
+                    }
+                } else {
+                    val parentDir = destCanonical.parentFile
+                    if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs()) {
+                        throw IOException("Failed to create parent directory: ${parentDir.absolutePath}")
+                    }
+                    if (Files.isSymbolicLink(destCanonical.toPath())) {
+                        throw SecurityException("Symlink entry rejected during archive extraction: $rawName")
+                    }
+                    FileOutputStream(destCanonical).use { out ->
+                        while (true) {
+                            val read = zis.read(buffer)
+                            if (read == -1) break
+                            if (read > 0) {
+                                out.write(buffer, 0, read)
+                            }
+                        }
+                    }
+                    extractedFiles += 1
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+
+        if (extractedFiles <= 0) {
+            throw IllegalArgumentException("ZIP archive contained zero extractable files: ${archiveFile.name}")
         }
     }
 
-    private fun installedFile(descriptor: ModelPackDescriptor): File = File(storageDir, descriptor.localFileName)
+    private fun swapDirectoryAtomically(
+        staging: File,
+        target: File,
+        backup: File,
+    ) {
+        var movedOldToBackup = false
+        if (target.exists()) {
+            backup.deleteRecursively()
+            movePath(source = target, target = backup)
+            movedOldToBackup = true
+        }
+        try {
+            movePath(source = staging, target = target)
+        } catch (error: Throwable) {
+            if (movedOldToBackup && backup.exists() && !target.exists()) {
+                runCatching { movePath(source = backup, target = target) }
+            }
+            throw error
+        }
+        if (movedOldToBackup) {
+            runCatching { backup.deleteRecursively() }
+        }
+    }
 
-    private fun partFile(descriptor: ModelPackDescriptor): File = File(storageDir, "${descriptor.localFileName}.part")
+    private fun movePath(
+        source: File,
+        target: File,
+    ) {
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+            return
+        } catch (_: AtomicMoveNotSupportedException) {
+            // Fall through to standard same-volume rename.
+        } catch (_: UnsupportedOperationException) {
+            // Fall through to standard same-volume rename.
+        }
+        Files.move(source.toPath(), target.toPath())
+    }
 
     private fun atomicMoveReplacing(
         source: File,

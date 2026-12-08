@@ -171,7 +171,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("tflite", "task")
+        noCompress += listOf("tflite", "task", "onnx")
     }
 
     compileOptions {
@@ -221,6 +221,7 @@ dependencies {
     implementation(libs.googleid)
     implementation(libs.litertlm.android)
     implementation(libs.mediapipe.tasks.vision)
+    implementation(libs.onnxruntime.android)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
 
