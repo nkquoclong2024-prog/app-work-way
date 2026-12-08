@@ -46,9 +46,12 @@ The following components are licensed under the Apache License, Version 2.0:
 ============================================================================
 
 On-device vision, foreground object masking, camera, speech recognition,
-text-to-speech, device attestation, and widgets on iOS use Apple first-party
-frameworks (SwiftUI, Vision, CoreImage, AVFoundation, Speech, DeviceCheck /
-App Attest, WidgetKit).
+text-to-speech, device attestation, native Moments authentication (Sign in with
+Apple & OAuth 2.0 PKCE browser session), cryptographic hashing, hardware-backed
+Keychain token storage, and widgets on iOS use Apple first-party frameworks
+(SwiftUI, Vision, CoreImage, AVFoundation, Speech, DeviceCheck / App Attest,
+AuthenticationServices, CryptoKit, Security, WidgetKit) with zero third-party
+Swift Package Manager dependencies.
 
 NOTE ON SERVER-SIDE COMPONENTS:
 Server-side Cloud and Inference workers run separately from the mobile
