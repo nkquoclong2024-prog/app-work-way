@@ -56,6 +56,11 @@ Android Only:
   Copyright (c) Google LLC
 - Jetpack Compose & AndroidX Libraries (Activity, Lifecycle, CameraX)
   Copyright (c) The Android Open Source Project
+- AndroidX Credentials (androidx.credentials:credentials,
+  androidx.credentials:credentials-play-services-auth)
+  Copyright (c) The Android Open Source Project
+- Google Identity Services (com.google.android.libraries.identity.googleid:googleid)
+  Copyright (c) Google LLC
 
 iOS Only:
 - SKIE (co.touchlab.skie)
@@ -73,7 +78,9 @@ Android Only:
 
 iOS Only:
 - Uses first-party Apple platform frameworks (SwiftUI, Vision, CoreImage,
-  AVFoundation, Speech, DeviceCheck / App Attest, WidgetKit).
+  AVFoundation, Speech, DeviceCheck / App Attest, AuthenticationServices,
+  CryptoKit, Security, WidgetKit) with zero third-party Swift Package
+  Manager dependencies.
 
 NOTE ON SERVER-SIDE COMPONENTS:
 Server-side Cloud and Inference workers run separately from the mobile

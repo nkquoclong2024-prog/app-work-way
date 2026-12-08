@@ -149,8 +149,11 @@ def _clone_ios_release_tree(tmp_path: Path) -> Path:
         "mobile/iosApp/WordwayApp/WordwayAskTabView.swift",
         "mobile/iosApp/WordwayApp/WordwayLivingKit.swift",
         "mobile/iosApp/WordwayApp/IosPlatformAdapters.swift",
+        "mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift",
         "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt",
         "mobile/androidApp/build.gradle.kts",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/MainActivity.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/MomentsReleaseGate.kt",
         "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt",
         "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt",
         "docs/release/app-store-review-notes.md",
@@ -267,11 +270,11 @@ def test_ios_bundle_and_store_metadata_rejects_regressions(tmp_path: Path) -> No
         encoding="utf-8",
     )
 
-    # 7. Regress Release Moments lock on Android & iOS
+    # 7. Regress Release Moments gate on Android & iOS (blindly returning true must fail)
     gradle_path = root / "mobile/androidApp/build.gradle.kts"
     gradle_path.write_text(
         gradle_path.read_text(encoding="utf-8").replace(
-            'buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", "false")',
+            'buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", releaseEnableMoments.toString())',
             'buildConfigField("boolean", "WORDWAY_ENABLE_MOMENTS", "true")',
         ),
         encoding="utf-8",
@@ -279,11 +282,10 @@ def test_ios_bundle_and_store_metadata_rejects_regressions(tmp_path: Path) -> No
     adapters_swift = root / "mobile/iosApp/WordwayApp/IosPlatformAdapters.swift"
     adapters_swift.write_text(
         "static func isMomentsFeatureEnabled() -> Bool {\n"
-        "    resolveConfigValue()\n"
         "    #if DEBUG\n"
         "    return true\n"
         "    #else\n"
-        "    return false\n"
+        "    return true\n"
         "    #endif\n"
         "}\n",
         encoding="utf-8",
@@ -331,6 +333,342 @@ def test_ios_bundle_and_store_metadata_rejects_regressions(tmp_path: Path) -> No
     assert any("FCM Push Token" in err for err in errors)
     assert any("stale Ktor" in err for err in errors)
     assert any("drainMediaHardDeleteQueue()" in err for err in errors)
+
+
+def test_moments_release_gate_rejects_bypasses_and_ios_spm_dependencies(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+
+    # Case 1: Bypassing MomentsReleaseGate, MainActivity wiring, and Gradle config validation
+    android_root = _clone_ios_release_tree(tmp_path / "android_bypass")
+    gate_kt = (
+        android_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/MomentsReleaseGate.kt"
+    )
+    gate_kt.write_text(
+        "object MomentsReleaseGate {\n"
+        "    fun isMomentsFeatureEnabled(\n"
+        "        flagEnabled: Boolean,\n"
+        "        isDebugBuild: Boolean,\n"
+        "        momentsBaseUrl: String,\n"
+        "        googleWebClientId: String,\n"
+        "    ): Boolean = true\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    main_kt = android_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/MainActivity.kt"
+    main_kt.write_text(
+        main_kt.read_text(encoding="utf-8").replace(
+            "MomentsReleaseGate.isMomentsFeatureEnabled(",
+            "bypassedGate(",
+        ),
+        encoding="utf-8",
+    )
+    gradle_kt = android_root / "mobile/androidApp/build.gradle.kts"
+    gradle_kt.write_text(
+        gradle_kt.read_text(encoding="utf-8").replace(
+            "val releaseEnableMoments = releaseMomentsRequested && releaseMomentsConfigValid",
+            "val releaseEnableMoments = releaseMomentsRequested",
+        ),
+        encoding="utf-8",
+    )
+    android_errors = verifier.verify_ios_store_metadata(android_root)
+    assert any("MomentsReleaseGate" in err for err in android_errors), android_errors
+    assert any("MainActivity.kt" in err for err in android_errors), android_errors
+    assert any("releaseMomentsConfigValid" in err for err in android_errors), android_errors
+
+    # Case 2: Bypassing IosMomentsReleaseGate, dropping WORDWAY_GOOGLE_IOS_CLIENT_ID, adding SPM
+    ios_root = _clone_ios_release_tree(tmp_path / "ios_bypass")
+    crypto_swift = ios_root / "mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift"
+    crypto_swift.write_text(
+        crypto_swift.read_text(encoding="utf-8").replace(
+            "return isValidProductionMomentsUrl(momentsBaseUrl) && isValidGoogleIosClientId(googleIosClientId)",
+            "return true",
+        ),
+        encoding="utf-8",
+    )
+    proj_yml = ios_root / "mobile/iosApp/project.yml"
+    proj_text = proj_yml.read_text(encoding="utf-8").replace(
+        'WORDWAY_GOOGLE_IOS_CLIENT_ID: ""',
+        'WORDWAY_REMOVED_CLIENT_ID: ""',
+    )
+    proj_text += (
+        "\npackages:\n  GoogleSignIn:\n    url: https://github.com/google/GoogleSignIn-iOS\n"
+    )
+    proj_yml.write_text(proj_text, encoding="utf-8")
+    ios_errors = verifier.verify_ios_store_metadata(ios_root)
+    assert any("IosMomentsReleaseGate" in err for err in ios_errors), ios_errors
+    assert any("WORDWAY_GOOGLE_IOS_CLIENT_ID" in err for err in ios_errors), ios_errors
+    assert any("SPM" in err or "packages" in err for err in ios_errors), ios_errors
+
+    # Case 3: Missing MomentsReleaseGate.kt and IosMomentsAuthCrypto.swift fail closed
+    missing_root = _clone_ios_release_tree(tmp_path / "missing_gates")
+    (
+        missing_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/MomentsReleaseGate.kt"
+    ).unlink()
+    (missing_root / "mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift").unlink()
+    missing_errors = verifier.verify_ios_store_metadata(missing_root)
+    assert any("MomentsReleaseGate.kt" in err for err in missing_errors), missing_errors
+    assert any("IosMomentsAuthCrypto.swift" in err for err in missing_errors), missing_errors
+
+
+def _clone_moments_auth_tree(tmp_path: Path) -> Path:
+    """Copy all files inspected by verify_moments_native_auth into tmp_path."""
+    rel_paths = [
+        "mobile/androidApp/build.gradle.kts",
+        "mobile/gradle/libs.versions.toml",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/MainActivity.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/AndroidKeystoreTokenStorage.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/AndroidGoogleAuthAdapter.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsScreen.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsAuthCoordinator.kt",
+        "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt",
+        "mobile/iosApp/WordwayApp/WordwayMomentsTabView.swift",
+        "mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift",
+        "mobile/iosApp/WordwayApp/IosMomentsAuthAdapters.swift",
+        "mobile/iosApp/WordwayApp/WordwayStore.swift",
+        "mobile/iosApp/WordwayApp/WordwayApp.entitlements",
+        "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt",
+        "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/2.sqm",
+    ]
+    for rel in rel_paths:
+        src = REPO_ROOT / rel
+        assert src.is_file(), f"Expected source file missing: {rel}"
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    return tmp_path
+
+
+def test_moments_native_auth_passes_repo_and_fails_closed_on_missing_tree(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    assert verifier.verify_moments_native_auth(REPO_ROOT) == []
+
+    missing_errors = verifier.verify_moments_native_auth(tmp_path)
+    assert any("MomentsScreen.kt" in err for err in missing_errors)
+    assert any("AndroidKeystoreTokenStorage.kt" in err for err in missing_errors)
+    assert any("AndroidGoogleAuthAdapter.kt" in err for err in missing_errors)
+    assert any("WordwayMomentsTabView.swift" in err for err in missing_errors)
+    assert any("IosMomentsAuthAdapters.swift" in err for err in missing_errors)
+    assert any("WordwayApp.entitlements" in err for err in missing_errors)
+    assert any("2.sqm" in err for err in missing_errors)
+
+
+def test_moments_native_auth_rejects_manual_provider_token_on_android_and_ios(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+
+    # Android Case 1: re-introduces legacy Vietnamese prompt "Email hoặc mã xác thực"
+    android_label_root = _clone_moments_auth_tree(tmp_path / "android_label")
+    moments_kt = (
+        android_label_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsScreen.kt"
+    )
+    moments_kt.write_text(
+        moments_kt.read_text(encoding="utf-8") + '\nval label = "Email hoặc mã xác thực"\n',
+        encoding="utf-8",
+    )
+    android_label_errors = verifier.verify_moments_native_auth(android_label_root)
+    assert any("MomentsScreen.kt" in err and "providerToken" in err for err in android_label_errors)
+
+    # Android Case 2: re-introduces providerToken WordwayTextField without the old Vietnamese label
+    android_field_root = _clone_moments_auth_tree(tmp_path / "android_field")
+    moments_kt2 = (
+        android_field_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsScreen.kt"
+    )
+    moments_kt2.write_text(
+        moments_kt2.read_text(encoding="utf-8")
+        + '\nWordwayTextField(value = providerToken, onValueChange = {}, label = "Token")\n',
+        encoding="utf-8",
+    )
+    android_field_errors = verifier.verify_moments_native_auth(android_field_root)
+    assert any("MomentsScreen.kt" in err and "providerToken" in err for err in android_field_errors)
+
+    # iOS Case 1: re-introduces legacy Vietnamese prompt "Email hoặc mã xác thực"
+    ios_label_root = _clone_moments_auth_tree(tmp_path / "ios_label")
+    moments_swift = ios_label_root / "mobile/iosApp/WordwayApp/WordwayMomentsTabView.swift"
+    moments_swift.write_text(
+        moments_swift.read_text(encoding="utf-8") + '\nlet label = "Email hoặc mã xác thực"\n',
+        encoding="utf-8",
+    )
+    ios_label_errors = verifier.verify_moments_native_auth(ios_label_root)
+    assert any(
+        "WordwayMomentsTabView.swift" in err and "providerToken" in err for err in ios_label_errors
+    )
+
+    # iOS Case 2: re-introduces providerToken WordwayTextField without the old Vietnamese label
+    ios_field_root = _clone_moments_auth_tree(tmp_path / "ios_field")
+    moments_swift2 = ios_field_root / "mobile/iosApp/WordwayApp/WordwayMomentsTabView.swift"
+    moments_swift2.write_text(
+        moments_swift2.read_text(encoding="utf-8")
+        + '\nWordwayTextField(label: "Token", text: $providerToken)\n',
+        encoding="utf-8",
+    )
+    ios_field_errors = verifier.verify_moments_native_auth(ios_field_root)
+    assert any(
+        "WordwayMomentsTabView.swift" in err and "providerToken" in err for err in ios_field_errors
+    )
+
+
+def test_moments_native_auth_rejects_insecure_storage_and_deprecated_security_crypto(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    root = _clone_moments_auth_tree(tmp_path)
+
+    # Remove kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly from iOS Keychain storage
+    crypto_swift = root / "mobile/iosApp/WordwayApp/IosMomentsAuthCrypto.swift"
+    crypto_swift.write_text(
+        crypto_swift.read_text(encoding="utf-8").replace(
+            "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly",
+            "kSecAttrAccessibleAlways",
+        ),
+        encoding="utf-8",
+    )
+
+    # Add deprecated androidx.security:security-crypto to Android version catalog & Gradle
+    catalog = root / "mobile/gradle/libs.versions.toml"
+    catalog.write_text(
+        catalog.read_text(encoding="utf-8")
+        + '\nsecurity-crypto = { module = "androidx.security:security-crypto", version = "1.1.0" }\n',
+        encoding="utf-8",
+    )
+    gradle_kt = root / "mobile/androidApp/build.gradle.kts"
+    gradle_kt.write_text(
+        gradle_kt.read_text(encoding="utf-8")
+        + '\n// implementation("androidx.security:security-crypto:1.1.0")\n',
+        encoding="utf-8",
+    )
+
+    # Remove AndroidKeyStore / AES/GCM/NoPadding
+    keystore_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+        "AndroidKeystoreTokenStorage.kt"
+    )
+    keystore_kt.write_text(
+        keystore_kt.read_text(encoding="utf-8").replace(
+            "AES/GCM/NoPadding", "AES/ECB/PKCS5Padding"
+        ),
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_moments_native_auth(root)
+    assert any("kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly" in err for err in errors), errors
+    assert any("security-crypto" in err and "libs.versions.toml" in err for err in errors), errors
+    assert any("security-crypto" in err and "build.gradle.kts" in err for err in errors), errors
+    assert any("AES/GCM/NoPadding" in err for err in errors), errors
+
+
+def test_moments_native_auth_rejects_missing_sign_out_apple_android_leak_and_missing_2sqm(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    root = _clone_moments_auth_tree(tmp_path)
+
+    # Remove "Đăng xuất Moments" and leak Apple Sign-In UI on Android
+    moments_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsScreen.kt"
+    moments_kt.write_text(
+        moments_kt.read_text(encoding="utf-8").replace("Đăng xuất Moments", "Đóng phiên")
+        + '\nWordwayPrimaryButton(text = "Tiếp tục với Apple", onClick = {})\n',
+        encoding="utf-8",
+    )
+
+    # Remove "Đăng xuất Moments" on iOS and drop Apple Sign-In entitlement
+    moments_swift = root / "mobile/iosApp/WordwayApp/WordwayMomentsTabView.swift"
+    moments_swift.write_text(
+        moments_swift.read_text(encoding="utf-8").replace("Đăng xuất Moments", "Thoát"),
+        encoding="utf-8",
+    )
+    entitlements = root / "mobile/iosApp/WordwayApp/WordwayApp.entitlements"
+    entitlements.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict></dict></plist>\n',
+        encoding="utf-8",
+    )
+
+    # Delete SQLDelight 2.sqm token scrub migration
+    (root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/2.sqm").unlink()
+
+    errors = verifier.verify_moments_native_auth(root)
+    assert any("MomentsScreen.kt" in err and "Đăng xuất Moments" in err for err in errors), errors
+    assert any("MomentsScreen.kt" in err and "Apple" in err for err in errors), errors
+    assert any(
+        "WordwayMomentsTabView.swift" in err and "Đăng xuất Moments" in err for err in errors
+    ), errors
+    assert any("com.apple.developer.applesignin" in err for err in errors), errors
+    assert any("2.sqm" in err for err in errors), errors
+
+    # Also verify non-scrubbing 2.sqm fails closed
+    root2 = _clone_moments_auth_tree(tmp_path / "bad_2sqm")
+    (root2 / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/2.sqm").write_text(
+        "SELECT 1;\n",
+        encoding="utf-8",
+    )
+    bad_sqm_errors = verifier.verify_moments_native_auth(root2)
+    assert any("2.sqm" in err for err in bad_sqm_errors), bad_sqm_errors
+
+
+def test_third_party_notices_enforce_android_auth_libs_and_ios_isolation(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    root = _clone_ios_release_tree(tmp_path)
+
+    # Android notice missing AndroidX Credentials / googleid must fail
+    android_notice = root / "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt"
+    android_notice.write_text(
+        "com.google.mediapipe:tasks-vision\nmagic_touch.tflite\n",
+        encoding="utf-8",
+    )
+
+    # iOS notice leaking Android-only auth tokens must fail
+    ios_notice = root / "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt"
+    ios_notice.write_text(
+        ios_notice.read_text(encoding="utf-8")
+        + "\nAndroidX Credentials\ngoogleid\nCredentialManager\n",
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_ios_store_metadata(root)
+    assert any("Android THIRD_PARTY_NOTICE.txt" in err and "googleid" in err for err in errors), (
+        errors
+    )
+    assert any("AndroidX Credentials" in err for err in errors), errors
+    assert any("googleid" in err and "iOS THIRD_PARTY_NOTICE.txt" in err for err in errors), errors
+    assert any("CredentialManager" in err for err in errors), errors
+
+
+def test_release_docs_reject_missing_moments_native_oauth_disclosures(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    root = _clone_ios_release_tree(tmp_path)
+
+    (root / "docs/release/app-store-review-notes.md").write_text(
+        "WORDWAY_ENABLE_MOMENTS=false\nXóa tài khoản Moments\n",
+        encoding="utf-8",
+    )
+    (root / "docs/release/google-play-data-safety.md").write_text(
+        "Xóa tài khoản Moments\n",
+        encoding="utf-8",
+    )
+    (root / "docs/release/third-party-licenses.md").write_text(
+        "com.google.mediapipe:tasks-vision\nmagic_touch.tflite\n",
+        encoding="utf-8",
+    )
+    (root / "docs/release/v1.0-launch-runbook.md").write_text(
+        "drainMediaHardDeleteQueue()\n",
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_ios_store_metadata(root)
+    assert any("app-store-review-notes.md" in err and "Đăng xuất Moments" in err for err in errors)
+    assert any("ASWebAuthenticationSession" in err for err in errors)
+    assert any("kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly" in err for err in errors)
+    assert any("google-play-data-safety.md" in err and "AndroidKeyStore" in err for err in errors)
+    assert any("CredentialManager" in err for err in errors)
+    assert any("androidx.credentials" in err for err in errors)
+    assert any("AuthenticationServices" in err for err in errors)
+    assert any("003_moments_sessions_refresh.sql" in err for err in errors)
+    assert any("WORDWAY_GOOGLE_WEB_CLIENT_ID" in err for err in errors)
+    assert any("WORDWAY_GOOGLE_IOS_CLIENT_ID" in err for err in errors)
 
 
 def test_dockerignore_passes_on_repo_and_fails_closed_on_missing_rules(tmp_path: Path) -> None:
@@ -523,6 +861,8 @@ def test_env_example_documents_runtime_vars_and_avoids_bypass_placeholders() -> 
         "WORDWAY_ALLOW_UNSIGNED_RELEASE",
         "WORDWAY_ATTESTATION_SECRET_DEV",
         "WORDWAY_ENABLE_MOMENTS",
+        "WORDWAY_GOOGLE_WEB_CLIENT_ID",
+        "WORDWAY_GOOGLE_IOS_CLIENT_ID",
         "WORDWAY_PRIVACY_POLICY_URL",
         "WORDWAY_TERMS_URL",
         "APPLE_API_KEY_P8_BASE64",
