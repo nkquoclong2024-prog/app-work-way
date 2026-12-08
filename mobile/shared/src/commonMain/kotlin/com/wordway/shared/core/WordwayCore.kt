@@ -456,6 +456,10 @@ class WordwayCore(
         audioCoordinator.setBackgroundMusicWanted(active)
     }
 
+    fun setAppForeground(inForeground: Boolean) {
+        audioCoordinator.setAppForeground(inForeground)
+    }
+
     fun setMicrophoneDucking(active: Boolean) {
         audioCoordinator.setMicrophoneActive(active)
     }

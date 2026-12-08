@@ -514,41 +514,55 @@ class WordwaySpecAGuidedUxAudioTest {
                     assertTrue(bgmPlaying)
                     assertFalse(bgmDucked)
 
-                    // 4. Manual microphone ducking pauses/ducks BGM and resumes when cleared
+                    // 4. Manual microphone capture pauses BGM completely and resumes when cleared
                     bgmEvents.clear()
                     core.setMicrophoneDucking(true)
                     assertFalse(bgmPlaying)
-                    assertTrue(bgmDucked)
-                    assertEquals(listOf("duck:true", "play:false"), bgmEvents)
+                    assertFalse(bgmDucked)
+                    assertEquals(listOf("play:false"), bgmEvents)
                     bgmEvents.clear()
                     core.setMicrophoneDucking(false)
                     assertTrue(bgmPlaying)
                     assertFalse(bgmDucked)
-                    assertEquals(listOf("duck:false", "play:true"), bgmEvents)
+                    assertEquals(listOf("play:true"), bgmEvents)
 
-                    // 5. Active TTS ducks/pauses BGM AND keeps AskSession's ttsState synced;
-                    //    overlapping Mic keeps BGM paused until BOTH finish
+                    // 5. Active TTS keeps BGM PLAYING while softly ducking volume (ZERO pause/restart!),
+                    //    and overlapping Mic pauses BGM until Mic finishes
+                    bgmEvents.clear()
                     val ttsJob =
                         launch {
                             core.ttsOrchestrator!!.speakText("xin chào", LanguageCode.VI)
                         }
                     ttsStarted.await()
                     assertTrue(core.ask.state.value.ttsState.isSpeaking)
-                    assertFalse(bgmPlaying)
+                    assertTrue(bgmPlaying, "BGM must stay playing during TTS with soft ducking")
                     assertTrue(bgmDucked)
+                    assertEquals(listOf("duck:true"), bgmEvents)
 
+                    // Overlapping Mic pauses BGM first, then un-ducks; releasing Mic while TTS still
+                    // speaks restores duck BEFORE play so BGM never swells loudly over speech
+                    bgmEvents.clear()
                     core.setMicrophoneDucking(true)
+                    assertFalse(bgmPlaying)
+                    assertFalse(bgmDucked)
+                    assertEquals(listOf("play:false", "duck:false"), bgmEvents)
+
+                    bgmEvents.clear()
+                    core.setMicrophoneDucking(false)
+                    assertTrue(bgmPlaying)
+                    assertTrue(bgmDucked)
+                    assertEquals(listOf("duck:true", "play:true"), bgmEvents)
+
+                    // Releasing TTS while BGM plays restores full volume with ZERO pause/restart
+                    bgmEvents.clear()
                     ttsRelease.complete(Unit)
                     ttsJob.join()
                     assertFalse(core.ask.state.value.ttsState.isSpeaking)
-                    assertFalse(bgmPlaying, "BGM must stay paused while microphone ducking is still active")
-                    assertTrue(bgmDucked)
-
-                    core.setMicrophoneDucking(false)
                     assertTrue(bgmPlaying)
                     assertFalse(bgmDucked)
+                    assertEquals(listOf("duck:false"), bgmEvents)
 
-                    // 6. SpeechRecognizerPort.listenOnce automatically ducks BGM and resumes on completion
+                    // 6. SpeechRecognizerPort.listenOnce pauses BGM for clean mic capture and resumes on completion
                     assertTrue(core.speechRecognizer.isAvailable(LanguageCode.VI))
                     assertFalse(core.speechRecognizer.isAvailable(LanguageCode.EN))
                     val partials = mutableListOf<String>()
@@ -563,7 +577,7 @@ class WordwaySpecAGuidedUxAudioTest {
                         }
                     asrStarted.await()
                     assertFalse(bgmPlaying)
-                    assertTrue(bgmDucked)
+                    assertFalse(bgmDucked)
                     asrRelease.complete(Unit)
                     val asrResult = assertIs<SpeechRecognitionResult.Transcript>(asrDeferred.await())
                     assertEquals("Cái này tiếng Nhật là gì?", asrResult.text)
@@ -572,7 +586,29 @@ class WordwaySpecAGuidedUxAudioTest {
                     assertTrue(bgmPlaying)
                     assertFalse(bgmDucked)
 
-                    // 7. Toggling backgroundMusicEnabled off stops BGM immediately; toggling back on resumes
+                    // 7. Lifecycle background pauses BGM without clearing bgmDesired; foreground restores automatically
+                    bgmEvents.clear()
+                    core.setAppForeground(false)
+                    assertFalse(bgmPlaying)
+                    assertFalse(bgmDucked)
+                    assertEquals(listOf("play:false"), bgmEvents)
+
+                    bgmEvents.clear()
+                    core.setAppForeground(true)
+                    assertTrue(bgmPlaying)
+                    assertFalse(bgmDucked)
+                    assertEquals(listOf("play:true"), bgmEvents)
+
+                    // When screen does NOT desire BGM, foregrounding keeps BGM silent
+                    core.setBackgroundMusicActive(false)
+                    assertFalse(bgmPlaying)
+                    core.setAppForeground(false)
+                    core.setAppForeground(true)
+                    assertFalse(bgmPlaying)
+                    core.setBackgroundMusicActive(true)
+                    assertTrue(bgmPlaying)
+
+                    // 8. Toggling backgroundMusicEnabled off stops BGM immediately; toggling back on resumes
                     core.learner.setAudioPreferences(
                         soundEffectsEnabled = true,
                         backgroundMusicEnabled = false,
