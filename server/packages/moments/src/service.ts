@@ -6,28 +6,23 @@ import type {
   PartOfSpeech,
   TargetLanguageCode,
 } from "@wordway/contracts";
-import {
-  InMemoryMomentsRepository,
-  type MomentsRepository,
-  type PersistedAccountRecord,
-  type PersistedMediaUploadRecord,
-  type PersistedModerationCaseRecord,
-  type PersistedMomentRecord,
+import { InMemoryMomentsRepository } from "./repository.js";
+import type {
+  MomentsRepository,
+  PersistedAccountRecord,
+  PersistedMediaUploadRecord,
+  PersistedModerationCaseRecord,
+  PersistedMomentRecord,
 } from "./repository.js";
-import {
-  createDefaultAutomatedModerator,
-  type AutomatedModerator,
-} from "./moderation.js";
+import { createDefaultAutomatedModerator } from "./moderation.js";
+import type { AutomatedModerator } from "./moderation.js";
 import { OFFICIAL_DISCOVER_SEEDS, OFFICIAL_SEED_SENDER_NAME } from "./seeds.js";
-import {
-  LocalFallbackObjectStorage,
-  type ObjectStorageAdapter,
-} from "./storage.js";
-import {
-  NoopPushDispatcher,
-  type DirectMomentPushPayload,
-  type PushDispatcher,
-} from "./push.js";
+import { LocalFallbackObjectStorage } from "./storage.js";
+import type { ObjectStorageAdapter } from "./storage.js";
+import { InMemoryMomentsRateLimiter } from "./rate-limiter.js";
+import type { MomentsRateLimiter } from "./rate-limiter.js";
+import { NoopPushDispatcher } from "./push.js";
+import type { DirectMomentPushPayload, PushDispatcher } from "./push.js";
 import {
   calculateAgeYears,
   createDefaultProviderTokenVerifier,
@@ -36,11 +31,13 @@ import {
   isValidSha256Hex,
   isValidUuid,
   parseBearerToken,
-  type EmailOtpProvider,
-  type EmailOtpRequestResponse,
-  type ModeratorAuthVerifier,
-  type ModeratorPrincipal,
-  type ProviderTokenVerifier,
+} from "./security.js";
+import type {
+  EmailOtpProvider,
+  EmailOtpRequestResponse,
+  ModeratorAuthVerifier,
+  ModeratorPrincipal,
+  ProviderTokenVerifier,
 } from "./security.js";
 import type {
   AccountSummary,
@@ -98,6 +95,8 @@ const HARD_DELETE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PUBLIC_STRIKE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PUBLIC_INACTIVITY_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 const PUBLIC_STRIKE_THRESHOLD = 3;
+const MAX_MOMENT_SHORT_TEXT_LENGTH = 120;
+const MAX_MOMENT_SENSE_LENGTH = 300;
 
 const ALLOWED_AUTH_PROVIDERS: ReadonlySet<string> = new Set<AuthProvider>([
   "EMAIL_OTP",
@@ -168,6 +167,30 @@ const ALLOWED_PUSH_PLATFORMS: ReadonlySet<string> = new Set<PushPlatform>([
   "IOS_APNS",
 ]);
 
+export type MomentsRateLimitScope =
+  | "email_otp"
+  | "accounts"
+  | "sessions"
+  | "invite_accept";
+
+export interface MomentsRateLimitConfig {
+  readonly windowMs: number;
+  readonly emailOtpPerIpLimit: number;
+  readonly emailOtpPerEmailLimit: number;
+  readonly accountsPerIpLimit: number;
+  readonly sessionsPerIpLimit: number;
+  readonly inviteAcceptPerIpLimit: number;
+}
+
+const DEFAULT_RATE_LIMITS: MomentsRateLimitConfig = {
+  windowMs: 60_000,
+  emailOtpPerIpLimit: 10,
+  emailOtpPerEmailLimit: 5,
+  accountsPerIpLimit: 30,
+  sessionsPerIpLimit: 30,
+  inviteAcceptPerIpLimit: 30,
+};
+
 export interface MomentsServiceOptions {
   readonly repository?: MomentsRepository;
   readonly objectStorage?: ObjectStorageAdapter;
@@ -176,6 +199,8 @@ export interface MomentsServiceOptions {
   readonly moderatorAuthVerifier?: ModeratorAuthVerifier;
   readonly providerTokenVerifier?: ProviderTokenVerifier;
   readonly automatedModerator?: AutomatedModerator;
+  readonly rateLimiter?: MomentsRateLimiter;
+  readonly rateLimits?: Partial<MomentsRateLimitConfig>;
   readonly clock?: () => Date;
   readonly publicBaseUrl?: string;
   readonly includeOfficialSeeds?: boolean;
@@ -261,6 +286,8 @@ export class MomentsService {
   private readonly moderatorAuthVerifier: ModeratorAuthVerifier;
   private readonly providerTokenVerifier: ProviderTokenVerifier;
   private readonly automatedModerator: AutomatedModerator;
+  private readonly rateLimiter: MomentsRateLimiter;
+  private readonly rateLimits: MomentsRateLimitConfig;
   private readonly clock: () => Date;
   private readonly publicBaseUrl: string;
   private readonly includeOfficialSeeds: boolean;
@@ -274,6 +301,11 @@ export class MomentsService {
     this.providerTokenVerifier =
       options.providerTokenVerifier ?? createDefaultProviderTokenVerifier();
     this.automatedModerator = options.automatedModerator ?? createDefaultAutomatedModerator();
+    this.rateLimiter = options.rateLimiter ?? new InMemoryMomentsRateLimiter();
+    this.rateLimits = {
+      ...DEFAULT_RATE_LIMITS,
+      ...(options.rateLimits ?? {}),
+    };
     this.clock = options.clock ?? (() => new Date());
     this.publicBaseUrl = (options.publicBaseUrl ?? "https://cdn.wordway.app").replace(/\/+$/, "");
     this.objectStorage =
@@ -425,7 +457,63 @@ export class MomentsService {
     return nowMs - record.lastActivityAtMs >= PUBLIC_INACTIVITY_WINDOW_MS;
   }
 
-  // --- Accounts & Auth (F-71, F-84, F-85, EC-38) ---
+  async pingRepository(): Promise<boolean> {
+    try {
+      return await this.repository.ping();
+    } catch {
+      return false;
+    }
+  }
+
+  async pingRateLimiter(): Promise<boolean> {
+    try {
+      return await this.rateLimiter.ping();
+    } catch {
+      return false;
+    }
+  }
+
+  async close(): Promise<void> {
+    await this.rateLimiter.close();
+  }
+
+  async checkEndpointRateLimit(
+    scope: MomentsRateLimitScope,
+    clientIp: string | undefined,
+  ): Promise<ServiceResult<never> | null> {
+    const normalizedIp = (clientIp ?? "unknown").trim().toLowerCase() || "unknown";
+    const limit = this.resolveScopeLimit(scope);
+    const decision = await this.rateLimiter.check(
+      `${scope}:ip:${normalizedIp}`,
+      limit,
+      this.rateLimits.windowMs,
+      this.now(),
+    );
+    if (!decision.allowed) {
+      return {
+        statusCode: 429,
+        headers: { "retry-after": String(decision.retryAfterSeconds) },
+        body: {
+          code: "RATE_LIMITED",
+          message: "Too many requests; please retry shortly",
+        },
+      };
+    }
+    return null;
+  }
+
+  private resolveScopeLimit(scope: MomentsRateLimitScope): number {
+    switch (scope) {
+      case "email_otp":
+        return this.rateLimits.emailOtpPerIpLimit;
+      case "accounts":
+        return this.rateLimits.accountsPerIpLimit;
+      case "sessions":
+        return this.rateLimits.sessionsPerIpLimit;
+      case "invite_accept":
+        return this.rateLimits.inviteAcceptPerIpLimit;
+    }
+  }
 
   async requestEmailOtp(payload: unknown): Promise<ServiceResult<EmailOtpRequestResponse>> {
     if (!this.emailOtpProvider) {
@@ -437,6 +525,23 @@ export class MomentsService {
     const email = (payload as { email?: unknown }).email;
     if (typeof email !== "string" || !isValidEmailAddress(email)) {
       return fail(400, "BAD_REQUEST", "A valid email address is required");
+    }
+    const normalizedEmail = email.trim().toLowerCase();
+    const emailLimit = await this.rateLimiter.check(
+      `email_otp:email:${normalizedEmail}`,
+      this.rateLimits.emailOtpPerEmailLimit,
+      this.rateLimits.windowMs,
+      this.now(),
+    );
+    if (!emailLimit.allowed) {
+      return {
+        statusCode: 429,
+        headers: { "retry-after": String(emailLimit.retryAfterSeconds) },
+        body: {
+          code: "RATE_LIMITED",
+          message: "Too many verification code requests for this email; please retry shortly",
+        },
+      };
     }
     const issued = await this.emailOtpProvider.requestOtp(email);
     return { statusCode: 201, body: issued };
@@ -593,8 +698,6 @@ export class MomentsService {
     };
   }
 
-  // --- Symmetric Circle (F-76, EC-40, ADR-0004) ---
-
   async createFriendInvite(
     authorizationHeader: string | undefined,
   ): Promise<ServiceResult<FriendInviteResponse>> {
@@ -721,8 +824,6 @@ export class MomentsService {
     };
   }
 
-  // --- Media Uploads (PRD 8.3, F-81, F-82) ---
-
   async requestMediaUpload(
     authorizationHeader: string | undefined,
     payload: unknown,
@@ -785,6 +886,7 @@ export class MomentsService {
     const signedUpload = this.objectStorage.createPresignedUploadUrl({
       objectKey: mediaKey,
       contentType: req.content_type,
+      contentLength: req.byte_size,
       expiresInSeconds: Math.floor(MEDIA_UPLOAD_URL_TTL_MS / 1000),
       sha256: req.sha256,
     });
@@ -815,8 +917,6 @@ export class MomentsService {
       },
     };
   }
-
-  // --- Moments (F-72..F-83, F-86, F-91, F-92, AC-07.1, AC-07.2) ---
 
   private async dispatchDirectMomentPushSafely(record: PersistedMomentRecord): Promise<void> {
     if (record.visibility !== "DIRECT" || record.moderationStatus !== "APPROVED") {
@@ -876,6 +976,18 @@ export class MomentsService {
     ) {
       return fail(400, "BAD_REQUEST", "term, sense, phonetic, topic, and media_key are required");
     }
+    if (
+      req.term.trim().length > MAX_MOMENT_SHORT_TEXT_LENGTH ||
+      req.phonetic.trim().length > MAX_MOMENT_SHORT_TEXT_LENGTH ||
+      req.topic.trim().length > MAX_MOMENT_SHORT_TEXT_LENGTH ||
+      req.sense.trim().length > MAX_MOMENT_SENSE_LENGTH
+    ) {
+      return fail(
+        400,
+        "BAD_REQUEST",
+        "term, phonetic, and topic must be at most 120 characters and sense at most 300 characters",
+      );
+    }
     if (typeof req.part_of_speech !== "string" || !ALLOWED_PARTS_OF_SPEECH.has(req.part_of_speech)) {
       return fail(400, "BAD_REQUEST", "Invalid part_of_speech");
     }
@@ -898,6 +1010,9 @@ export class MomentsService {
     const media = await this.repository.findMediaUploadByKey(req.media_key);
     if (!media || media.ownerAccountId !== auth.account.accountId || media.scheduledForDeletion) {
       return fail(400, "BAD_REQUEST", "media_key is invalid or does not belong to this account");
+    }
+    if (await this.repository.hasActiveMomentWithMediaKey(media.mediaKey)) {
+      return fail(409, "BAD_REQUEST", "media_key is already in use by another Moment");
     }
 
     const nowMs = this.nowMs();
@@ -1040,7 +1155,7 @@ export class MomentsService {
       savesByAccount: {},
     };
 
-    await this.repository.createMomentWithModerationOutcome({
+    const saved = await this.repository.createMomentWithModerationOutcome({
       moment: record,
       ...(moderation.decision === "REVIEW_REQUIRED"
         ? { openCase: { caseId: randomUUID(), createdAtMs: nowMs } }
@@ -1057,6 +1172,9 @@ export class MomentsService {
           }
         : {}),
     });
+    if (!saved.ok) {
+      return fail(409, "BAD_REQUEST", "media_key is already in use by another Moment");
+    }
 
     await this.dispatchDirectMomentPushSafely(record);
 
@@ -1115,7 +1233,7 @@ export class MomentsService {
     if (!isValidUuid(momentId)) {
       return fail(400, "BAD_REQUEST", "momentId must be a valid UUID");
     }
-    const outcome = await this.repository.withdrawMomentAndScheduleMediaDelete({
+    const outcome = await this.repository.withdrawMomentAndQueueDelete({
       momentId,
       senderAccountId: auth.account.accountId,
       nowMs: this.nowMs(),
@@ -1266,8 +1384,6 @@ export class MomentsService {
     };
   }
 
-  // --- Discover (F-87, F-88, ADR-0004) ---
-
   async updateDiscoverSetting(
     authorizationHeader: string | undefined,
     payload: unknown,
@@ -1354,8 +1470,6 @@ export class MomentsService {
     };
   }
 
-  // --- Safety & Push (F-74, F-83, EC-37, EC-39, AC-07.5) ---
-
   async createReport(
     authorizationHeader: string | undefined,
     payload: unknown,
@@ -1383,15 +1497,24 @@ export class MomentsService {
       }
     }
 
+    const reasonCode = req.reason_code as ReportReasonCode;
     if (req.target_type === "MOMENT") {
       const moment = await this.repository.findMomentById(req.target_id);
       if (!moment || !moment.senderAccountId) {
         return fail(404, "NOT_FOUND", "Reported Moment not found");
       }
+      if (
+        moment.visibility === "DIRECT" &&
+        !moment.recipientAccountIds.includes(auth.account.accountId)
+      ) {
+        return fail(403, "FORBIDDEN", "Not authorized to report this DirectMoment");
+      }
       await this.repository.openOrIncrementModerationCase({
         caseId: randomUUID(),
         momentId: moment.momentId,
         senderAccountId: moment.senderAccountId,
+        reporterAccountId: auth.account.accountId,
+        reasonCode,
         nowMs: this.nowMs(),
       });
     } else {
@@ -1406,6 +1529,8 @@ export class MomentsService {
         caseId: randomUUID(),
         momentId: latestMomentId,
         senderAccountId: targetAccount.accountId,
+        reporterAccountId: auth.account.accountId,
+        reasonCode,
         nowMs: this.nowMs(),
       });
     }
@@ -1484,8 +1609,6 @@ export class MomentsService {
       body: { registered: true },
     };
   }
-
-  // --- Internal Moderator Queue & Actions (MODERATOR SSO ONLY, F-83, EC-38) ---
 
   async listModerationCases(
     authorizationHeader: string | undefined,
@@ -1583,13 +1706,16 @@ export class MomentsService {
       queueId: randomUUID(),
       auditEntry,
     });
-    if (!resolved) {
+    if (resolved.status === "NOT_FOUND") {
       return fail(404, "NOT_FOUND", "Moderation case not found");
+    }
+    if (resolved.status === "ALREADY_RESOLVED") {
+      return fail(409, "BAD_REQUEST", "Moderation case is already resolved");
     }
 
     return {
       statusCode: 200,
-      body: toModerationCaseDto(resolved),
+      body: toModerationCaseDto(resolved.record),
     };
   }
 
@@ -1755,8 +1881,6 @@ export class MomentsService {
     };
   }
 
-  // --- Repository-backed diagnostic & moderation-console read helpers ---
-
   async getScheduledMediaHardDeletes(): Promise<readonly MediaHardDeleteEntry[]> {
     const pending = await this.repository.listPendingMediaHardDeletes();
     return pending.map((entry) => ({
@@ -1776,11 +1900,6 @@ export class MomentsService {
       result[target.platform] = target.token;
     }
     return result;
-  }
-
-  async getMomentSnapshot(momentId: string): Promise<MomentSummary | null> {
-    const record = await this.repository.findMomentById(momentId);
-    return record ? toMomentSummary(record) : null;
   }
 
   async getMomentSnapshots(

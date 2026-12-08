@@ -1,11 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-  createContractValidator,
-  locateContractsRoot,
-  type ContractName,
-} from "../src/index.js";
+import { createContractValidator, locateContractsRoot } from "../src/index.js";
+import type { ContractName } from "../src/index.js";
 
 const CONTRACTS: readonly ContractName[] = [
   "response",
@@ -44,6 +41,14 @@ describe("Seam 2: Canonical JSON Schemas & Golden Fixtures (TypeScript)", () => 
     expect(responseSchemaRaw).not.toContain("follow-up prompt");
     expect(responseSchemaRaw).toContain("photo/text");
     expect(responseSchemaRaw).toContain("follow-up Ask");
+
+    const pronunciationSchemaRaw = readFileSync(
+      path.join(validator.contractsRoot, "schemas", "pronunciation-assessment.schema.json"),
+      "utf8",
+    );
+    expect(pronunciationSchemaRaw).toContain("GOOD (Tốt)");
+    expect(pronunciationSchemaRaw).toContain("CLOSE (Gần đúng)");
+    expect(pronunciationSchemaRaw).toContain("NEEDS_PRACTICE (Cần luyện)");
   });
 
   for (const contract of CONTRACTS) {

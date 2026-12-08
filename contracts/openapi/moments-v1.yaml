@@ -131,6 +131,24 @@ paths:
         "401":
           $ref: "#/components/responses/UnauthorizedError"
 
+  /friends:
+    get:
+      operationId: listFriends
+      summary: List active friends in the Account's symmetric Circle (F-76, ADR-0004).
+      tags:
+        - Circle
+      security:
+        - AccountSessionAuth: []
+      responses:
+        "200":
+          description: Active symmetric Circle friends ordered by display name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FriendListResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
   /friends/invites:
     post:
       operationId: createFriendInvite
@@ -841,6 +859,8 @@ components:
             - MOMENT_GONE
             - INVALID_MEDIA_DIMENSIONS
             - UNSUPPORTED_MEDIA_TYPE
+            - RATE_LIMITED
+            - INTERNAL_ERROR
         message:
           type: string
           minLength: 1
@@ -1023,6 +1043,46 @@ components:
         circle_limit:
           const: 20
 
+    FriendListItem:
+      type: object
+      additionalProperties: false
+      required:
+        - friendship_id
+        - friend_account_id
+        - friend_display_name
+        - created_at_utc
+      properties:
+        friendship_id:
+          type: string
+          format: uuid
+        friend_account_id:
+          type: string
+          format: uuid
+        friend_display_name:
+          type: string
+        created_at_utc:
+          type: string
+          format: date-time
+
+    FriendListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - circle_count
+        - circle_limit
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/FriendListItem"
+        circle_count:
+          type: integer
+          minimum: 0
+          maximum: 20
+        circle_limit:
+          const: 20
+
     MediaUploadRequest:
       type: object
       additionalProperties: false
@@ -1109,17 +1169,21 @@ components:
         term:
           type: string
           minLength: 1
+          maxLength: 120
         sense:
           type: string
           minLength: 1
+          maxLength: 300
         part_of_speech:
           $ref: "#/components/schemas/PartOfSpeech"
         phonetic:
           type: string
           minLength: 1
+          maxLength: 120
         topic:
           type: string
           minLength: 1
+          maxLength: 120
         difficulty:
           $ref: "#/components/schemas/Difficulty"
         target_language:

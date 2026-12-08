@@ -27,7 +27,9 @@ export type MomentsErrorCode =
   | "DISCOVER_NOT_ENABLED"
   | "MOMENT_GONE"
   | "INVALID_MEDIA_DIMENSIONS"
-  | "UNSUPPORTED_MEDIA_TYPE";
+  | "UNSUPPORTED_MEDIA_TYPE"
+  | "RATE_LIMITED"
+  | "INTERNAL_ERROR";
 
 export interface MomentsErrorResponse {
   readonly code: MomentsErrorCode;
@@ -320,4 +322,5 @@ export interface MediaHardDeleteDrainResult {
 export interface ServiceResult<T> {
   readonly statusCode: number;
   readonly body: T | MomentsErrorResponse;
+  readonly headers?: Readonly<Record<string, string>>;
 }
