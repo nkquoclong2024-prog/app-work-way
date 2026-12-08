@@ -75,8 +75,8 @@ enum WordwayNavTab: String, CaseIterable, Identifiable {
     var shortLabel: String {
         switch self {
         case .home: return "Trang chủ"
-        case .cards: return "Thẻ"
-        case .camera: return "Camera"
+        case .cards: return "Ôn tập"
+        case .camera: return "Chụp"
         case .play: return "Chơi"
         case .moments: return "Moments"
         case .settings: return "Cài đặt"
@@ -368,6 +368,11 @@ struct WordwayTextField: View {
     @Binding var text: String
     var leadingIcon: WordwayIconGlyph? = nil
     var clearable: Bool = false
+    var numericOnly: Bool = false
+    var emailInput: Bool = false
+    var monospacedDigits: Bool = false
+    var maxLength: Int? = nil
+    var centered: Bool = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -385,11 +390,7 @@ struct WordwayTextField: View {
                         size: 18
                     )
                 }
-                TextField(placeholder, text: $text)
-                    .font(WordwayFonts.bodyLarge)
-                    .foregroundColor(WordwayColors.inkPrimary)
-                    .tint(WordwayColors.actionOrangePrimary)
-                    .focused($isFocused)
+                fieldView
                 if clearable && !text.isEmpty {
                     Button {
                         text = ""
@@ -405,7 +406,7 @@ struct WordwayTextField: View {
                     .accessibilityLabel("Xóa nội dung")
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, centered ? 10 : 14)
             .padding(.vertical, 12)
             .background(isFocused ? WordwayColors.surfaceTonal.opacity(0.45) : WordwayColors.surfaceElevated)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -417,6 +418,52 @@ struct WordwayTextField: View {
                     )
             )
         }
+        .onChange(of: text) { _, nextValue in
+            var filtered = nextValue
+            if numericOnly {
+                filtered = String(filtered.filter { $0.isASCII && $0.isNumber })
+            }
+            if let limit = maxLength, filtered.count > limit {
+                filtered = String(filtered.prefix(limit))
+            }
+            if filtered != nextValue {
+                text = filtered
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var fieldView: some View {
+        let base = TextField(placeholder, text: $text)
+            .font(WordwayFonts.bodyLarge)
+            .foregroundColor(WordwayColors.inkPrimary)
+            .tint(WordwayColors.actionOrangePrimary)
+            .multilineTextAlignment(centered ? .center : .leading)
+            .focused($isFocused)
+
+        #if os(iOS)
+        if numericOnly {
+            base
+                .keyboardType(.numberPad)
+                .monospacedDigit()
+                .autocorrectionDisabled()
+        } else if emailInput {
+            base
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+        } else if monospacedDigits {
+            base.monospacedDigit()
+        } else {
+            base
+        }
+        #else
+        if monospacedDigits || numericOnly {
+            base.monospacedDigit()
+        } else {
+            base
+        }
+        #endif
     }
 }
 
@@ -1317,104 +1364,124 @@ struct WordwayPhotoVisual: View {
     }
 }
 
-/// Tactile Crisp floating capsule bottom bar (crisp 1.8pt outline + 4pt hard lip, zero blurry shadow,
-/// concentric 34pt outer / 28pt inner active pill, unified WordwayIcon vectors).
-struct WordwayPillBottomBar: View {
+/// Duolingo-inspired full-width edge-to-edge docked bottom navigation bar (ADR-0011):
+/// crisp 2pt top border, 5 chunky multi-tone Wordway icons, rounded-square active tile with
+/// 2pt border & subtle scale pop, and translucent dark-glass adaptation on the Camera tab.
+struct WordwayBottomTabBar: View {
     @Binding var activeTab: WordwayNavTab
     let dueReviewCount: Int
     var enableMoments: Bool = true
+    var isDarkStage: Bool = false
 
     private var visibleTabs: [WordwayNavTab] {
         [.home, .cards, .camera, .play, enableMoments ? .moments : .settings]
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            RoundedRectangle(cornerRadius: 34, style: .continuous)
-                .fill(WordwayColors.lipNeutral)
-                .frame(height: 68)
-                .offset(y: 4)
+        let barBackground = isDarkStage
+            ? Color(red: 0.08, green: 0.06, blue: 0.05).opacity(0.92)
+            : WordwayColors.surfaceElevated
+        let topDividerColor = isDarkStage
+            ? Color.white.opacity(0.14)
+            : WordwayColors.borderCrisp
+
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(topDividerColor)
+                .frame(height: 2)
 
             HStack(spacing: 4) {
                 ForEach(visibleTabs) { tab in
-                    if tab == .camera {
-                        Spacer().frame(width: 66)
-                    } else {
-                        let isSelected = activeTab == tab
-                        let ink = isSelected ? WordwayColors.actionOrangeInk : WordwayColors.inkTertiary
-                        Button {
-                            WordwayHaptics.selection()
-                            activeTab = tab
-                        } label: {
-                            VStack(spacing: 3) {
-                                ZStack(alignment: .topTrailing) {
-                                    WordwayIcon(glyph: tab.glyph, tint: ink, size: 22, filled: isSelected)
-                                    if tab == .cards && dueReviewCount > 0 {
-                                        Circle()
-                                            .fill(WordwayColors.actionGreenPrimary)
-                                            .frame(width: 10, height: 10)
-                                            .overlay(Circle().stroke(WordwayColors.surfaceElevated, lineWidth: 1.5))
-                                            .offset(x: 5, y: -3)
-                                    }
-                                }
-                                Text(tab.shortLabel)
-                                    .font(WordwayFonts.labelNav)
-                                    .foregroundColor(ink)
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 56)
-                            .background(isSelected ? WordwayColors.surfaceWarmActive : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    let isSelected = activeTab == tab
+                    let labelColor: Color = {
+                        if isDarkStage {
+                            return isSelected ? WordwayColors.brandTangerine : Color.white.opacity(0.76)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(tab.shortLabel)
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    }
-                }
-            }
-            .padding(6)
-            .frame(height: 68)
-            .background(WordwayColors.surfaceElevated)
-            .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 34, style: .continuous)
-                    .stroke(WordwayColors.borderCrisp, lineWidth: 1.8)
-            )
+                        return isSelected ? WordwayColors.actionOrangeInk : WordwayColors.inkSecondary
+                    }()
+                    let activeTileFill: Color = isDarkStage
+                        ? WordwayColors.brandTangerine.opacity(0.20)
+                        : WordwayColors.surfaceWarmActive
+                    let activeTileBorder: Color = isDarkStage
+                        ? WordwayColors.brandTangerine
+                        : WordwayColors.actionOrangePrimary
 
-            // Elevated tactile circular Camera CTA with crisp warm-white halo
-            let isCameraActive = activeTab == .camera
-            Button {
-                WordwayHaptics.impact(.medium)
-                activeTab = .camera
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(WordwayColors.surfaceElevated)
-                        .frame(width: 62, height: 62)
-                        .overlay(Circle().stroke(WordwayColors.borderCrisp, lineWidth: 1.8))
-                    Circle()
-                        .fill(isCameraActive ? WordwayColors.actionOrangeLip : WordwayColors.brandTangerineLip)
-                        .frame(width: 52, height: 52)
-                        .offset(y: 2)
-                    Circle()
-                        .fill(isCameraActive ? WordwayColors.actionOrangePrimary : WordwayColors.brandTangerine)
-                        .frame(width: 52, height: 52)
-                        .offset(y: -1)
-                    WordwayIcon(
-                        glyph: .camera,
-                        tint: isCameraActive ? WordwayColors.inkOnDark : WordwayColors.inkPrimary,
-                        size: 25
-                    )
-                    .offset(y: -1)
+                    Button {
+                        if tab == .camera {
+                            WordwayHaptics.impact(.light)
+                        } else {
+                            WordwayHaptics.selection()
+                        }
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.64)) {
+                            activeTab = tab
+                        }
+                    } label: {
+                        VStack(spacing: 3) {
+                            ZStack(alignment: .topTrailing) {
+                                tabMultiToneIcon(for: tab, selected: isSelected)
+                                    .scaleEffect(isSelected ? 1.08 : 1.0)
+                                    .animation(.spring(response: 0.24, dampingFraction: 0.60), value: isSelected)
+
+                                if tab == .cards && dueReviewCount > 0 {
+                                    Circle()
+                                        .fill(WordwayColors.actionGreenPrimary)
+                                        .frame(width: 9, height: 9)
+                                        .overlay(
+                                            Circle().stroke(
+                                                isDarkStage ? WordwayColors.cameraDark : WordwayColors.surfaceElevated,
+                                                lineWidth: 1.5
+                                            )
+                                        )
+                                        .offset(x: 4, y: -2)
+                                }
+                            }
+                            Text(tab.shortLabel)
+                                .font(.custom("Nunito-Bold", size: 11, relativeTo: .caption2))
+                                .foregroundColor(labelColor)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(isSelected ? activeTileFill : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(isSelected ? activeTileBorder : Color.clear, lineWidth: 2)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tab.shortLabel)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Camera")
-            .accessibilityAddTraits(isCameraActive ? .isSelected : [])
-            .offset(y: -5)
+            .padding(.horizontal, 6)
+            .padding(.top, 5)
+            .padding(.bottom, 3)
+            .frame(height: 62)
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity)
+        .background(barBackground.ignoresSafeArea(edges: .bottom))
+    }
+
+    @ViewBuilder
+    private func tabMultiToneIcon(for tab: WordwayNavTab, selected: Bool) -> some View {
+        switch tab {
+        case .home:
+            WordwayTabHomeIcon(selected: selected, isDarkStage: isDarkStage, size: 26)
+        case .cards:
+            WordwayTabReviewIcon(selected: selected, isDarkStage: isDarkStage, size: 26)
+        case .camera:
+            WordwayTabCameraIcon(selected: selected, isDarkStage: isDarkStage, size: 26)
+        case .play:
+            WordwayTabPlayIcon(selected: selected, isDarkStage: isDarkStage, size: 26)
+        case .moments:
+            WordwayTabMomentsIcon(selected: selected, isDarkStage: isDarkStage, size: 26)
+        case .settings:
+            WordwayTabSettingsIcon(selected: selected, isDarkStage: isDarkStage, size: 26)
+        }
     }
 }

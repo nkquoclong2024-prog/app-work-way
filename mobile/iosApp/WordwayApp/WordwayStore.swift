@@ -355,6 +355,10 @@ final class WordwayStore {
         core.setBackgroundMusicActive(active: active)
     }
 
+    func setAppForeground(_ inForeground: Bool) {
+        core.setAppForeground(inForeground: inForeground)
+    }
+
     func setMicrophoneDucking(_ active: Bool) {
         core.setMicrophoneDucking(active: active)
     }
