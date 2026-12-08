@@ -1263,3 +1263,317 @@ def test_guided_ux_and_audio_parity_rejects_camera_ask_input_style_regressions(
     assert any("WordwayAskTabView.swift" in err and "queuedAskCount" in err for err in errors), (
         errors
     )
+
+
+def _clone_onnx_speech_tree(tmp_path: Path) -> Path:
+    """Copy all files inspected by verify_onnx_speech_compliance into tmp_path."""
+    rel_paths = [
+        "mobile/gradle/libs.versions.toml",
+        "mobile/shared/build.gradle.kts",
+        "mobile/androidApp/build.gradle.kts",
+        "mobile/androidApp/proguard-rules.pro",
+        "mobile/iosApp/project.yml",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt",
+        "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt",
+        "mobile/iosApp/WordwayApp/IosOnnxSpeechRuntime.swift",
+        "mobile/iosApp/WordwayApp/IosPlatformAdapters.swift",
+        "mobile/iosApp/WordwayApp/WordwayTabsView.swift",
+        "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt",
+        "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/WordwayCore.kt",
+        "mobile/shared/src/jvmMain/kotlin/com/wordway/shared/db/DatabaseDriverFactory.jvm.kt",
+        "mobile/shared/src/androidMain/kotlin/com/wordway/shared/db/DatabaseDriverFactory.android.kt",
+        "mobile/shared/src/iosMain/kotlin/com/wordway/shared/db/DatabaseDriverFactory.ios.kt",
+        "THIRD_PARTY_NOTICE.txt",
+        "docs/release/third-party-licenses.md",
+    ]
+    for rel in rel_paths:
+        src = REPO_ROOT / rel
+        assert src.is_file(), f"Expected source file missing: {rel}"
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    return tmp_path
+
+
+def test_onnx_speech_compliance_passes_repo_and_fails_closed_on_missing_tree(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    assert verifier.verify_onnx_speech_compliance(REPO_ROOT) == []
+
+    missing_errors = verifier.verify_onnx_speech_compliance(tmp_path)
+    assert any("libs.versions.toml" in err for err in missing_errors), missing_errors
+    assert any("build.gradle.kts" in err for err in missing_errors), missing_errors
+    assert any("proguard-rules.pro" in err for err in missing_errors), missing_errors
+    assert any("project.yml" in err for err in missing_errors), missing_errors
+    assert any("IosOnnxSpeechRuntime.swift" in err for err in missing_errors), missing_errors
+    assert any("IosPlatformAdapters.swift" in err for err in missing_errors), missing_errors
+    assert any("PacksAndSettingsScreen.kt" in err for err in missing_errors), missing_errors
+    assert any("WordwayTabsView.swift" in err for err in missing_errors), missing_errors
+    assert any("THIRD_PARTY_NOTICE.txt" in err for err in missing_errors), missing_errors
+    assert any("third-party-licenses.md" in err for err in missing_errors), missing_errors
+
+
+def test_onnx_speech_compliance_rejects_mobile_espeak_in_builds_and_sources(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    clean_root = _clone_onnx_speech_tree(tmp_path / "clean")
+    assert verifier.verify_onnx_speech_compliance(clean_root) == []
+
+    # 1. espeak-ng added to libs.versions.toml
+    toml_root = _clone_onnx_speech_tree(tmp_path / "espeak_toml")
+    toml_path = toml_root / "mobile/gradle/libs.versions.toml"
+    toml_path.write_text(
+        toml_path.read_text(encoding="utf-8")
+        + '\nespeak-ng = { module = "org.example:espeak-ng", version = "1.0.0" }\n',
+        encoding="utf-8",
+    )
+    toml_errors = verifier.verify_onnx_speech_compliance(toml_root)
+    assert any("espeak" in err.lower() and "libs.versions.toml" in err for err in toml_errors), (
+        toml_errors
+    )
+
+    # 2. espeak-ng added to androidApp/build.gradle.kts
+    gradle_root = _clone_onnx_speech_tree(tmp_path / "espeak_gradle")
+    gradle_path = gradle_root / "mobile/androidApp/build.gradle.kts"
+    gradle_path.write_text(
+        gradle_path.read_text(encoding="utf-8") + '\n// implementation("org.example:espeak-ng")\n',
+        encoding="utf-8",
+    )
+    gradle_errors = verifier.verify_onnx_speech_compliance(gradle_root)
+    assert any("espeak" in err.lower() and "build.gradle.kts" in err for err in gradle_errors), (
+        gradle_errors
+    )
+
+    # 3. espeak-ng added to iosApp/project.yml
+    proj_root = _clone_onnx_speech_tree(tmp_path / "espeak_ios_proj")
+    proj_path = proj_root / "mobile/iosApp/project.yml"
+    proj_path.write_text(
+        proj_path.read_text(encoding="utf-8") + "\n# -lespeak-ng\n",
+        encoding="utf-8",
+    )
+    proj_errors = verifier.verify_onnx_speech_compliance(proj_root)
+    assert any("espeak" in err.lower() and "project.yml" in err for err in proj_errors), proj_errors
+
+    # 4. espeak / eSpeak-NG leaked into Android, iOS, and KMP shared production source files
+    src_root = _clone_onnx_speech_tree(tmp_path / "espeak_sources")
+    android_src = (
+        src_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/FakeEspeakBridge.kt"
+    )
+    android_src.write_text('const val PHONEMIZER = "espeak-ng"\n', encoding="utf-8")
+    ios_src = src_root / "mobile/iosApp/WordwayApp/FakeEspeakBridge.swift"
+    ios_src.write_text('let phonemizer = "eSpeak"\n', encoding="utf-8")
+    shared_src = (
+        src_root / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/FakeEspeakHelper.kt"
+    )
+    shared_src.write_text('const val LIB = "libespeak_ng"\n', encoding="utf-8")
+    jni_lib = src_root / "mobile/androidApp/src/main/jniLibs/arm64-v8a/libespeak-ng.so"
+    jni_lib.parent.mkdir(parents=True, exist_ok=True)
+    jni_lib.write_bytes(b"\x7fELF")
+
+    src_errors = verifier.verify_onnx_speech_compliance(src_root)
+    assert any("FakeEspeakBridge.kt" in err and "espeak" in err.lower() for err in src_errors), (
+        src_errors
+    )
+    assert any("FakeEspeakBridge.swift" in err and "espeak" in err.lower() for err in src_errors), (
+        src_errors
+    )
+    assert any("FakeEspeakHelper.kt" in err and "espeak" in err.lower() for err in src_errors), (
+        src_errors
+    )
+    assert any("libespeak-ng.so" in err and "espeak" in err.lower() for err in src_errors), (
+        src_errors
+    )
+
+
+def test_onnx_speech_compliance_rejects_onnxruntime_android_leak_in_ios_notice(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+
+    # Caught by verify_ios_store_metadata via ANDROID_ONLY_NOTICE_TOKENS
+    ios_store_root = _clone_ios_release_tree(tmp_path / "ios_store")
+    ios_notice_store = ios_store_root / "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt"
+    ios_notice_store.write_text(
+        ios_notice_store.read_text(encoding="utf-8")
+        + "\ncom.microsoft.onnxruntime:onnxruntime-android\n",
+        encoding="utf-8",
+    )
+    store_errors = verifier.verify_ios_store_metadata(ios_store_root)
+    assert any(
+        "onnxruntime-android" in err and "iOS THIRD_PARTY_NOTICE.txt" in err for err in store_errors
+    ), store_errors
+
+    # Also caught directly by verify_onnx_speech_compliance
+    onnx_root = _clone_onnx_speech_tree(tmp_path / "onnx_notice")
+    ios_notice_onnx = onnx_root / "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt"
+    ios_notice_onnx.write_text(
+        ios_notice_onnx.read_text(encoding="utf-8")
+        + "\ncom.microsoft.onnxruntime:onnxruntime-android\n",
+        encoding="utf-8",
+    )
+    onnx_errors = verifier.verify_onnx_speech_compliance(onnx_root)
+    assert any(
+        "onnxruntime-android" in err and "iOS THIRD_PARTY_NOTICE.txt" in err for err in onnx_errors
+    ), onnx_errors
+
+
+def test_onnx_speech_compliance_rejects_missing_android_runtime_and_ios_backup_exclusion(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    root = _clone_onnx_speech_tree(tmp_path)
+
+    # Remove Android ONNX Runtime dependency and ProGuard keep rule
+    toml_path = root / "mobile/gradle/libs.versions.toml"
+    toml_path.write_text(
+        toml_path.read_text(encoding="utf-8").replace(
+            "com.microsoft.onnxruntime:onnxruntime-android", "removed-runtime"
+        ),
+        encoding="utf-8",
+    )
+    gradle_path = root / "mobile/androidApp/build.gradle.kts"
+    gradle_path.write_text(
+        gradle_path.read_text(encoding="utf-8")
+        .replace("libs.onnxruntime.android", "libs.removed.runtime")
+        .replace('"onnx"', '"removed_ext"'),
+        encoding="utf-8",
+    )
+    proguard_path = root / "mobile/androidApp/proguard-rules.pro"
+    proguard_path.write_text(
+        proguard_path.read_text(encoding="utf-8").replace("ai.onnxruntime", "removed.runtime"),
+        encoding="utf-8",
+    )
+
+    # Remove isExcludedFromBackup = true from IosOnnxSpeechRuntime.swift
+    runtime_swift = root / "mobile/iosApp/WordwayApp/IosOnnxSpeechRuntime.swift"
+    runtime_swift.write_text(
+        runtime_swift.read_text(encoding="utf-8").replace(
+            "values.isExcludedFromBackup = true",
+            "values.isExcludedFromBackup = false",
+        ),
+        encoding="utf-8",
+    )
+
+    # Remove IosZipArchiveExtractor wiring from IosModelPackStorageAdapter
+    adapters_swift = root / "mobile/iosApp/WordwayApp/IosPlatformAdapters.swift"
+    adapters_swift.write_text(
+        adapters_swift.read_text(encoding="utf-8").replace(
+            "IosZipArchiveExtractor", "RemovedExtractor"
+        ),
+        encoding="utf-8",
+    )
+
+    # Add third-party SPM package to iOS project.yml
+    proj_yml = root / "mobile/iosApp/project.yml"
+    proj_yml.write_text(
+        proj_yml.read_text(encoding="utf-8")
+        + "\npackages:\n  OnnxRuntimeSpm:\n    url: https://example.com/ort\n",
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_onnx_speech_compliance(root)
+    assert any("onnxruntime-android" in err and "libs.versions.toml" in err for err in errors), (
+        errors
+    )
+    assert any("onnxruntime" in err.lower() and "build.gradle.kts" in err for err in errors), errors
+    assert any("noCompress" in err and "onnx" in err for err in errors), errors
+    assert any("ai.onnxruntime" in err and "proguard-rules.pro" in err for err in errors), errors
+    assert any(
+        "isExcludedFromBackup" in err and "IosOnnxSpeechRuntime.swift" in err for err in errors
+    ), errors
+    assert any(
+        "IosZipArchiveExtractor" in err and "IosPlatformAdapters.swift" in err for err in errors
+    ), errors
+    assert any("SPM" in err and "project.yml" in err for err in errors), errors
+
+
+def test_onnx_speech_compliance_rejects_missing_settings_speech_packs_and_licenses(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    root = _clone_onnx_speech_tree(tmp_path)
+
+    # Remove speechPackItems and section title from Android Settings
+    settings_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt"
+    )
+    settings_kt.write_text(
+        settings_kt.read_text(encoding="utf-8")
+        .replace("speechPackItems", "removedSpeechPacks")
+        .replace("Gói giọng nói ngoại tuyến (ONNX)", "Gói cũ"),
+        encoding="utf-8",
+    )
+
+    # Remove speechPackItems, section title, and speechRecognizer.isAvailable( from iOS Tabs
+    tabs_swift = root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
+    tabs_swift.write_text(
+        tabs_swift.read_text(encoding="utf-8")
+        .replace("speechPackItems", "removedSpeechPacks")
+        .replace("Gói giọng nói ngoại tuyến (ONNX)", "Gói cũ")
+        .replace("speechRecognizer.isAvailable(", "legacyOsAsrCheck("),
+        encoding="utf-8",
+    )
+
+    # Strip Open RAIL-M and NVIDIA Open Model from notices & docs
+    root_notice = root / "THIRD_PARTY_NOTICE.txt"
+    root_notice.write_text(
+        root_notice.read_text(encoding="utf-8")
+        .replace("Open RAIL-M", "RemovedLicense")
+        .replace("OpenRAIL-M", "RemovedLicense")
+        .replace("NVIDIA Open Model", "RemovedNvidiaLicense"),
+        encoding="utf-8",
+    )
+    android_notice = root / "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt"
+    android_notice.write_text(
+        android_notice.read_text(encoding="utf-8")
+        .replace("Open RAIL-M", "RemovedLicense")
+        .replace("OpenRAIL-M", "RemovedLicense"),
+        encoding="utf-8",
+    )
+    ios_notice = root / "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt"
+    ios_notice.write_text(
+        ios_notice.read_text(encoding="utf-8")
+        .replace("Open RAIL-M", "RemovedLicense")
+        .replace("OpenRAIL-M", "RemovedLicense"),
+        encoding="utf-8",
+    )
+    licenses_doc = root / "docs/release/third-party-licenses.md"
+    licenses_doc.write_text(
+        licenses_doc.read_text(encoding="utf-8")
+        .replace("Open RAIL-M", "RemovedLicense")
+        .replace("OpenRAIL-M", "RemovedLicense")
+        .replace("NVIDIA Open Model", "RemovedNvidiaLicense")
+        .replace("espeak-ng", "removed-tool"),
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_onnx_speech_compliance(root)
+    assert any("PacksAndSettingsScreen.kt" in err and "speechPackItems" in err for err in errors), (
+        errors
+    )
+    assert any(
+        "PacksAndSettingsScreen.kt" in err and "Gói giọng nói ngoại tuyến (ONNX)" in err
+        for err in errors
+    ), errors
+    assert any("WordwayTabsView.swift" in err and "speechPackItems" in err for err in errors), (
+        errors
+    )
+    assert any(
+        "WordwayTabsView.swift" in err and "Gói giọng nói ngoại tuyến (ONNX)" in err
+        for err in errors
+    ), errors
+    assert any(
+        "WordwayTabsView.swift" in err and "speechRecognizer.isAvailable(" in err for err in errors
+    ), errors
+    assert any("THIRD_PARTY_NOTICE.txt" in err and "Open RAIL-M" in err for err in errors), errors
+    assert any("androidApp" in err and "Open RAIL-M" in err for err in errors), errors
+    assert any("iosApp" in err and "Open RAIL-M" in err for err in errors), errors
+    assert any("THIRD_PARTY_NOTICE.txt" in err and "NVIDIA Open Model" in err for err in errors), (
+        errors
+    )
+    assert any("third-party-licenses.md" in err and "NVIDIA Open Model" in err for err in errors), (
+        errors
+    )
+    assert any("third-party-licenses.md" in err and "espeak-ng" in err for err in errors), errors
