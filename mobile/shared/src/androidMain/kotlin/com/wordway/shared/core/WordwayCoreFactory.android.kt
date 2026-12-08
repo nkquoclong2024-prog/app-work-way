@@ -17,6 +17,7 @@ import com.wordway.shared.core.packs.NoOpModelPackTransferPort
 import com.wordway.shared.core.speech.NoOpSoundEffectsPort
 import com.wordway.shared.core.speech.NoOpSpeechRecognizerPort
 import com.wordway.shared.core.speech.SoundEffectsPort
+import com.wordway.shared.core.speech.SpeechMemoryGate
 import com.wordway.shared.core.speech.SpeechRecognizerPort
 import com.wordway.shared.core.speech.TextToSpeechPort
 import com.wordway.shared.db.createAndroidSqlDriver
@@ -37,6 +38,7 @@ fun createAndroidWordwayCore(
     onOfflineCoreInstalled: (packId: String, installedFilePath: String) -> Unit = { _, _ -> },
     soundEffectsPort: SoundEffectsPort = NoOpSoundEffectsPort,
     speechRecognizerPort: SpeechRecognizerPort = NoOpSpeechRecognizerPort,
+    speechMemoryGate: SpeechMemoryGate? = null,
 ): WordwayCore =
     WordwayCore(
         driver =
@@ -58,4 +60,5 @@ fun createAndroidWordwayCore(
         onOfflineCoreInstalled = onOfflineCoreInstalled,
         soundEffectsPort = soundEffectsPort,
         speechRecognizerPort = speechRecognizerPort,
+        speechMemoryGate = speechMemoryGate,
     )

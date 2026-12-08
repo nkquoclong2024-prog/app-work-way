@@ -4,6 +4,7 @@ import com.wordway.shared.core.ask.SessionLock
 import com.wordway.shared.core.packs.BenchmarkTriggerOutcome
 import com.wordway.shared.core.packs.BenchmarkUiState
 import com.wordway.shared.core.packs.DeviceCapabilities
+import com.wordway.shared.core.packs.ModelPackArchiveFormat
 import com.wordway.shared.core.packs.ModelPackBenchmarkPort
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackDescriptor
@@ -169,13 +170,23 @@ class ModelPacksModule internal constructor(
 
     fun activeCoreDescriptor(): ModelPackDescriptor? = _state.value.activeCorePackDescriptor
 
-    fun activeInstalledCoreFilePath(): String? {
-        val descriptor = activeCoreDescriptor() ?: return null
+    fun installedFilePath(packId: String): String? {
+        val descriptor = descriptorFor(packId) ?: return null
         val isInstalledInDb =
             _state.value.packs.any { it.id == descriptor.id && it.status == ModelPackStatus.INSTALLED }
-        val filePath = storagePort.installedFilePath(descriptor)
-        return if (isInstalledInDb && filePath != null) filePath else null
+        if (!isInstalledInDb) return null
+        return storagePort.installedFilePath(descriptor)
     }
+
+    fun installedDirectoryPath(packId: String): String? {
+        val descriptor = descriptorFor(packId) ?: return null
+        val isInstalledInDb =
+            _state.value.packs.any { it.id == descriptor.id && it.status == ModelPackStatus.INSTALLED }
+        if (!isInstalledInDb) return null
+        return storagePort.installedDirectoryPath(descriptor)
+    }
+
+    fun activeInstalledCoreFilePath(): String? = activeCoreDescriptor()?.id?.let(::installedFilePath)
 
     private fun descriptorFor(packId: String): ModelPackDescriptor? = catalogDescriptors.firstOrNull { it.id == packId }
 
@@ -262,7 +273,11 @@ class ModelPacksModule internal constructor(
             allowCellularOverride ?: stateLock.withLock { allowCellularDownload }
         val onWifi = transferPort.isOnWifi()
         val freeBytes = storagePort.freeStorageBytes()
-        val existingOnDiskPath = storagePort.installedFilePath(descriptor)
+        val existingOnDiskPath =
+            when (descriptor.archiveFormat) {
+                ModelPackArchiveFormat.SINGLE_FILE -> storagePort.installedFilePath(descriptor)
+                ModelPackArchiveFormat.ZIP_ARCHIVE -> storagePort.installedDirectoryPath(descriptor)
+            }
         val existingPack = _state.value.packs.firstOrNull { it.id == packId }
         if (existingPack?.status == ModelPackStatus.INSTALLED && existingOnDiskPath != null) {
             stateLock.withLock {
@@ -286,6 +301,13 @@ class ModelPacksModule internal constructor(
                 0L
             }
         val remainingBytes = (descriptor.sizeBytes - expectedResumeBytes).coerceAtLeast(0L)
+        val requiredFreeBytes =
+            remainingBytes +
+                if (descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
+                    descriptor.extractedSizeBytes ?: 0L
+                } else {
+                    0L
+                }
 
         // Non-destructive guard prompts (do NOT flip persisted status to FAILED)
         if (!onWifi && !effectiveAllowCellular) {
@@ -301,18 +323,18 @@ class ModelPacksModule internal constructor(
             return PackDownloadOutcome.PromptRequired(prompt)
         }
 
-        if (freeBytes < remainingBytes) {
+        if (freeBytes < requiredFreeBytes) {
             val storageError =
                 CoreError.InsufficientStorageForModelPack(
                     packId = packId,
-                    requiredBytes = remainingBytes,
+                    requiredBytes = requiredFreeBytes,
                     availableBytes = freeBytes,
                 )
             val prompt =
                 PackPrompt.InsufficientStorage(
                     packId = packId,
                     displayName = descriptor.displayName,
-                    requiredBytes = remainingBytes,
+                    requiredBytes = requiredFreeBytes,
                     availableBytes = freeBytes,
                     messageVi = CoreErrorFormatter.formatVi(storageError),
                 )
@@ -956,22 +978,63 @@ class ModelPacksModule internal constructor(
             if (actualSha256 != null &&
                 actualSha256.trim().equals(descriptor.checksumSha256.trim(), ignoreCase = true)
             ) {
+                var commitFailureMsg: String? = null
                 val installedPath =
                     dbLock.withLock {
                         if (!isCurrentToken(packId, transferToken) || isPaused(packId) || isShuttingDown()) {
                             cleanupFilesIfRemovedLocked(descriptor)
                             null
                         } else {
-                            val committed = storagePort.atomicCommitPart(descriptor)
-                            modelPackManager.completeDownload(packId, actualSha256)
-                            stateLock.withLock {
-                                if (activeTransfers[packId]?.token == transferToken) {
-                                    liveTelemetryByPackId.remove(packId)
+                            val committed =
+                                try {
+                                    storagePort.atomicCommitPart(descriptor)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    runCatching {
+                                        storagePort.deletePackFiles(
+                                            descriptor = descriptor,
+                                            deleteInstalled = true,
+                                            deletePart = true,
+                                        )
+                                    }
+                                    val failureVi =
+                                        if (descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
+                                            "Không thể giải nén gói mô hình (tệp lưu trữ bị hỏng hoặc không an toàn) — nhấn thử lại."
+                                        } else {
+                                            "Không thể hoàn tất lưu tệp gói AI — nhấn thử lại."
+                                        }
+                                    commitFailureMsg = failureVi
+                                    modelPackManager.updateDownloadProgress(packId, 0L)
+                                    modelPackManager.failModelPackDownload(packId, failureVi)
+                                    null
+                                }
+                            if (committed != null) {
+                                modelPackManager.completeDownload(packId, actualSha256)
+                                stateLock.withLock {
+                                    if (activeTransfers[packId]?.token == transferToken) {
+                                        liveTelemetryByPackId.remove(packId)
+                                    }
                                 }
                             }
                             committed
                         }
-                    } ?: return
+                    }
+                val failureMessage = commitFailureMsg
+                if (failureMessage != null) {
+                    setTelemetryIfCurrent(
+                        packId = packId,
+                        transferToken = transferToken,
+                        telemetry =
+                            LiveTransferTelemetry(
+                                downloadedBytes = 0L,
+                                totalBytes = descriptor.sizeBytes,
+                                errorMessageVi = failureMessage,
+                            ),
+                    )
+                    return
+                }
+                if (installedPath == null) return
                 emitUiStateInMemory()
 
                 if (descriptor.tier == ModelPackTier.CORE_OFFLINE) {
@@ -1548,12 +1611,18 @@ class ModelPacksModule internal constructor(
                 )
             }
         val visibleV1 = items.filter { ModelPackCatalog.isVisibleInV1Release(it.descriptor) }
+        val speechPacks =
+            items.filter {
+                ModelPackCatalog.isSpeechPack(it.descriptor) &&
+                    it.descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE
+            }
         val offlineReady = installedCoreIds.isNotEmpty()
         val banner = projectOfflineSetupBanner(offlineReady, items, activeCorePackId)
 
         return ModelPacksUiState(
             items = items,
             visibleV1Items = visibleV1,
+            speechPackItems = speechPacks,
             packs = packs,
             catalog = catalog,
             activeCorePackId = activeCorePackId,

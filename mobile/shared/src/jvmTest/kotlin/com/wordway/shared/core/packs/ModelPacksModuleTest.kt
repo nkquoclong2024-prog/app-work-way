@@ -15,7 +15,6 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
-import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -56,108 +55,6 @@ class ModelPacksModuleTest {
             localFileName = "$id.litertlm",
             downloadUrl = downloadUrl,
         )
-
-    private open class InMemoryModelPackStoragePort(
-        var freeBytes: Long = 10L * 1024L * 1024L * 1024L,
-    ) : ModelPackStoragePort {
-        val installedFiles = mutableMapOf<String, ByteArray>()
-        val partFiles = mutableMapOf<String, ByteArray>()
-
-        override fun freeStorageBytes(): Long = freeBytes
-
-        override fun scanFiles(descriptors: List<ModelPackDescriptor>): ModelPackDiskScan {
-            val installedIds = mutableSetOf<String>()
-            val partials = mutableMapOf<String, Long>()
-            for (desc in descriptors) {
-                val installed = installedFiles[desc.localFileName]
-                if (installed != null && installed.isNotEmpty()) {
-                    installedIds.add(desc.id)
-                } else {
-                    val part = partFiles[desc.localFileName]
-                    if (part != null && part.isNotEmpty()) {
-                        partials[desc.id] = part.size.toLong()
-                    }
-                }
-            }
-            return ModelPackDiskScan(installedPackIds = installedIds, partialBytesByPackId = partials)
-        }
-
-        override fun partFileSize(descriptor: ModelPackDescriptor): Long =
-            partFiles[descriptor.localFileName]?.size?.toLong() ?: 0L
-
-        override fun installedFilePath(descriptor: ModelPackDescriptor): String? =
-            if (installedFiles[descriptor.localFileName]?.isNotEmpty() == true) {
-                "/virtual/model_packs/${descriptor.localFileName}"
-            } else {
-                null
-            }
-
-        override fun openPartWriter(
-            descriptor: ModelPackDescriptor,
-            startOffset: Long,
-        ): PartFileWriter {
-            val existing = partFiles[descriptor.localFileName] ?: ByteArray(0)
-            val prefixLen = startOffset.toInt().coerceIn(0, existing.size)
-            val out = ByteArrayOutputStream()
-            if (prefixLen > 0) {
-                out.write(existing, 0, prefixLen)
-            }
-            return object : PartFileWriter {
-                override fun write(
-                    bytes: ByteArray,
-                    offset: Int,
-                    length: Int,
-                ) {
-                    out.write(bytes, offset, length)
-                    partFiles[descriptor.localFileName] = out.toByteArray()
-                }
-
-                override fun sync() {
-                    partFiles[descriptor.localFileName] = out.toByteArray()
-                }
-
-                override fun close() {
-                    partFiles[descriptor.localFileName] = out.toByteArray()
-                }
-            }
-        }
-
-        override fun computeSha256Hex(
-            descriptor: ModelPackDescriptor,
-            fromPartFile: Boolean,
-            cancellation: TransferCancellationToken,
-        ): String? {
-            if (cancellation.isCancelled) return null
-            val data =
-                if (fromPartFile) {
-                    partFiles[descriptor.localFileName]
-                } else {
-                    installedFiles[descriptor.localFileName]
-                } ?: return null
-            return MessageDigest
-                .getInstance("SHA-256")
-                .digest(data)
-                .joinToString("") { b -> "%02x".format(Locale.US, b) }
-        }
-
-        override fun atomicCommitPart(descriptor: ModelPackDescriptor): String {
-            val part =
-                requireNotNull(partFiles.remove(descriptor.localFileName)) {
-                    "Missing part file for ${descriptor.localFileName}"
-                }
-            installedFiles[descriptor.localFileName] = part
-            return "/virtual/model_packs/${descriptor.localFileName}"
-        }
-
-        override fun deletePackFiles(
-            descriptor: ModelPackDescriptor,
-            deleteInstalled: Boolean,
-            deletePart: Boolean,
-        ) {
-            if (deleteInstalled) installedFiles.remove(descriptor.localFileName)
-            if (deletePart) partFiles.remove(descriptor.localFileName)
-        }
-    }
 
     private class FakeModelPackTransferPort(
         var wifi: Boolean = true,
