@@ -85,6 +85,7 @@ data class OnboardingDraftState(
     val micPermissionGranted: Boolean = false,
     val permissionsSkipped: Boolean = false,
     val enableMoments: Boolean = true,
+    val showPreOnboardingAuth: Boolean = false,
     val errorMessageVi: String? = null,
 ) {
     val activeSteps: List<OnboardingStep>
@@ -167,6 +168,21 @@ object OnboardingFlowReducer {
             errorMessageVi = null,
         )
 
+    /**
+     * Opens full-screen pre-onboarding Moments Auth overlay WITHOUT completing Onboarding
+     * so tapping Back returns to the exact active step with all selections preserved (ADR-0012).
+     */
+    fun openPreOnboardingAuth(state: OnboardingDraftState): OnboardingDraftState {
+        if (!state.enableMoments) return state
+        return state.copy(showPreOnboardingAuth = true, errorMessageVi = null)
+    }
+
+    /**
+     * Dismisses pre-onboarding Moments Auth overlay and restores the exact Onboarding step & draft.
+     */
+    fun dismissPreOnboardingAuth(state: OnboardingDraftState): OnboardingDraftState =
+        state.copy(showPreOnboardingAuth = false, errorMessageVi = null)
+
     fun complete(
         core: WordwayCore,
         draft: OnboardingDraftState,
@@ -184,6 +200,14 @@ object OnboardingFlowReducer {
         }
         return outcome
     }
+
+    /**
+     * Commits Onboarding ONLY after pre-onboarding Moments authentication has actually succeeded.
+     */
+    fun completeAfterPreOnboardingAuth(
+        core: WordwayCore,
+        draft: OnboardingDraftState,
+    ): OnboardingCompletionOutcome = complete(core = core, draft = draft.copy(showPreOnboardingAuth = false))
 }
 
 @Composable
@@ -193,33 +217,29 @@ fun OnboardingFlowScreen(
     speechRecognizer: AndroidSpeechRecognizerAdapter,
     isCloudConfigured: Boolean,
     enableMoments: Boolean = true,
+    draft: OnboardingDraftState,
+    onDraftChange: (OnboardingDraftState) -> Unit,
+    shouldPlayWelcomeAudio: Boolean = true,
+    onWelcomeAudioPlayed: () -> Unit = {},
     onCompleted: () -> Unit = {},
-    onFinishToMomentsAuth: (MomentsAuthTab) -> Unit = { onCompleted() },
+    onOpenPreOnboardingAuth: () -> Unit = {},
 ) {
     val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val modelPacksState by core.modelPacks.state.collectAsState()
     val hapticsEnabled = learnerState.learner.hapticsEnabled
 
-    var draft by remember(enableMoments) {
-        mutableStateOf(
-            OnboardingDraftState(
-                cameraPermissionGranted = cameraController.hasCameraPermission(),
-                micPermissionGranted = speechRecognizer.hasRecordAudioPermission(),
-                enableMoments = enableMoments,
-            ),
-        )
-    }
     var showCloudConsentDialog by remember { mutableStateOf(false) }
 
     val cameraPermissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            draft =
+            onDraftChange(
                 OnboardingFlowReducer.updatePermissions(
                     state = draft,
                     cameraGranted = granted || cameraController.hasCameraPermission(),
                     micGranted = draft.micPermissionGranted || speechRecognizer.hasRecordAudioPermission(),
-                )
+                ),
+            )
             if (granted) {
                 core.playSoundEffect(SoundCue.CORRECT_STEP_1)
                 WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
@@ -229,20 +249,24 @@ fun OnboardingFlowScreen(
     val micPermissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             speechRecognizer.refreshAvailability()
-            draft =
+            onDraftChange(
                 OnboardingFlowReducer.updatePermissions(
                     state = draft,
                     cameraGranted = draft.cameraPermissionGranted || cameraController.hasCameraPermission(),
                     micGranted = granted || speechRecognizer.hasRecordAudioPermission(),
-                )
+                ),
+            )
             if (granted) {
                 core.playSoundEffect(SoundCue.CORRECT_STEP_1)
                 WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
             }
         }
 
-    LaunchedEffect(Unit) {
-        core.playSoundEffect(SoundCue.ONBOARDING_WELCOME)
+    LaunchedEffect(shouldPlayWelcomeAudio) {
+        if (shouldPlayWelcomeAudio) {
+            core.playSoundEffect(SoundCue.ONBOARDING_WELCOME)
+            onWelcomeAudioPlayed()
+        }
         core.setBackgroundMusicActive(true)
     }
 
@@ -257,19 +281,15 @@ fun OnboardingFlowScreen(
         WordwayAndroidHaptics.performTap(view, hapticsEnabled)
     }
 
-    fun finishOnboarding(targetMomentsAuthTab: MomentsAuthTab? = null) {
+    fun finishOnboardingOffline() {
         when (val outcome = OnboardingFlowReducer.complete(core = core, draft = draft)) {
             is OnboardingCompletionOutcome.Completed -> {
                 WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
-                if (targetMomentsAuthTab != null && enableMoments) {
-                    onFinishToMomentsAuth(targetMomentsAuthTab)
-                } else {
-                    onCompleted()
-                }
+                onCompleted()
             }
             is OnboardingCompletionOutcome.Failed -> {
                 WordwayAndroidHaptics.performError(view, hapticsEnabled)
-                draft = draft.copy(errorMessageVi = outcome.messageVi)
+                onDraftChange(draft.copy(errorMessageVi = outcome.messageVi))
             }
         }
     }
@@ -301,7 +321,7 @@ fun OnboardingFlowScreen(
                         glyph = WordwayIconGlyph.BACK,
                         onClick = {
                             playSelectionFeedback()
-                            draft = OnboardingFlowReducer.previousStep(draft)
+                            onDraftChange(OnboardingFlowReducer.previousStep(draft))
                         },
                         size = 44.dp,
                         cornerRadius = 14.dp,
@@ -328,7 +348,7 @@ fun OnboardingFlowScreen(
                     text = err,
                     isError = true,
                     actionLabel = "Đóng",
-                    onAction = { draft = draft.copy(errorMessageVi = null) },
+                    onAction = { onDraftChange(draft.copy(errorMessageVi = null)) },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
@@ -350,7 +370,7 @@ fun OnboardingFlowScreen(
                             selectedLanguage = draft.selectedLanguage,
                             onSelect = { lang ->
                                 playSelectionFeedback()
-                                draft = OnboardingFlowReducer.selectLanguage(draft, lang)
+                                onDraftChange(OnboardingFlowReducer.selectLanguage(draft, lang))
                             },
                         )
                     OnboardingStep.LEVEL ->
@@ -359,7 +379,7 @@ fun OnboardingFlowScreen(
                             selectedLevel = draft.selectedLevel,
                             onSelectLevel = { level ->
                                 playSelectionFeedback()
-                                draft = OnboardingFlowReducer.selectLevel(draft, level)
+                                onDraftChange(OnboardingFlowReducer.selectLevel(draft, level))
                             },
                         )
                     OnboardingStep.PERSONA ->
@@ -367,7 +387,7 @@ fun OnboardingFlowScreen(
                             selectedPersona = draft.selectedPersona,
                             onSelectPersona = { persona ->
                                 playSelectionFeedback()
-                                draft = OnboardingFlowReducer.selectPersona(draft, persona)
+                                onDraftChange(OnboardingFlowReducer.selectPersona(draft, persona))
                             },
                         )
                     OnboardingStep.DAILY_GOAL ->
@@ -375,7 +395,7 @@ fun OnboardingFlowScreen(
                             selectedMinutes = draft.dailyGoalMinutes,
                             onSelectMinutes = { minutes ->
                                 playSelectionFeedback()
-                                draft = OnboardingFlowReducer.selectDailyGoal(draft, minutes)
+                                onDraftChange(OnboardingFlowReducer.selectDailyGoal(draft, minutes))
                             },
                         )
                     OnboardingStep.PERMISSIONS ->
@@ -392,7 +412,7 @@ fun OnboardingFlowScreen(
                             },
                             onSkip = {
                                 playSelectionFeedback()
-                                draft = OnboardingFlowReducer.skipPermissions(draft)
+                                onDraftChange(OnboardingFlowReducer.skipPermissions(draft))
                             },
                         )
                     OnboardingStep.AI_SETUP ->
@@ -405,19 +425,20 @@ fun OnboardingFlowScreen(
                                 playSelectionFeedback()
                                 if (CloudConsentGate.requestCloudProcessing(
                                         core = core,
-                                        onError = { msg -> draft = draft.copy(errorMessageVi = msg) },
+                                        onError = { msg -> onDraftChange(draft.copy(errorMessageVi = msg)) },
                                     ) == CloudFallbackRequestOutcome.SHOW_DISCLOSURE_DIALOG
                                 ) {
                                     showCloudConsentDialog = true
                                 }
                             },
-                            onShowError = { msg -> draft = draft.copy(errorMessageVi = msg) },
+                            onShowError = { msg -> onDraftChange(draft.copy(errorMessageVi = msg)) },
                         )
                     OnboardingStep.ACCOUNT_CHOICE ->
                         OnboardingAccountChoiceStep(
-                            onChooseOffline = { finishOnboarding(targetMomentsAuthTab = null) },
-                            onChooseMomentsSignUp = {
-                                finishOnboarding(targetMomentsAuthTab = MomentsAuthTab.SIGN_UP)
+                            onChooseOffline = { finishOnboardingOffline() },
+                            onChooseMomentsAuth = {
+                                playSelectionFeedback()
+                                onOpenPreOnboardingAuth()
                             },
                         )
                 }
@@ -455,10 +476,10 @@ fun OnboardingFlowScreen(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             if (draft.isFinalStep) {
-                                finishOnboarding()
+                                finishOnboardingOffline()
                             } else {
                                 playSelectionFeedback()
-                                draft = OnboardingFlowReducer.nextStep(draft)
+                                onDraftChange(OnboardingFlowReducer.nextStep(draft))
                             }
                         },
                     )
@@ -467,7 +488,7 @@ fun OnboardingFlowScreen(
                             text = "Đã có tài khoản? Đăng nhập",
                             onClick = {
                                 playSelectionFeedback()
-                                finishOnboarding(targetMomentsAuthTab = MomentsAuthTab.SIGN_IN)
+                                onOpenPreOnboardingAuth()
                             },
                         )
                     }
@@ -487,7 +508,7 @@ fun OnboardingFlowScreen(
             onConfirm = {
                 CloudConsentGate.confirmDisclosureAndEnableCloud(
                     core = core,
-                    onError = { msg -> draft = draft.copy(errorMessageVi = msg) },
+                    onError = { msg -> onDraftChange(draft.copy(errorMessageVi = msg)) },
                 )
                 showCloudConsentDialog = false
             },
@@ -731,7 +752,7 @@ private fun OnboardingPersonaStep(
 @Composable
 private fun OnboardingAccountChoiceStep(
     onChooseOffline: () -> Unit,
-    onChooseMomentsSignUp: () -> Unit,
+    onChooseMomentsAuth: () -> Unit,
 ) {
     OnboardingMascotSpeechRow(
         pose = WordwayMascotPose.CELEBRATE,
@@ -756,11 +777,11 @@ private fun OnboardingAccountChoiceStep(
         onClick = onChooseOffline,
     )
 
-    // Choice 2: Optional 16+ Moments account creation (ADR-0004 age gate enforced in Moments)
+    // Choice 2: Optional unified Moments sign-in / sign-up (ADR-0012 — non-destructive Back!)
     OnboardingChoiceActionCard(
-        badgeText = "Tùy chọn · 16+",
-        title = "Tạo tài khoản Moments (16+)",
-        subtitle = "Chia sẻ thẻ từ vựng với vòng tròn bạn bè (chỉ dành cho người từ 16 tuổi trở lên).",
+        badgeText = "Tùy chọn · Vòng bạn bè",
+        title = "Đăng nhập hoặc tạo Moments",
+        subtitle = "Chia sẻ thẻ từ vựng với vòng tròn bạn bè.",
         icon = WordwayIconGlyph.HEART,
         palette =
             OnboardingChoicePalette(
@@ -771,11 +792,11 @@ private fun OnboardingAccountChoiceStep(
                 lipColor = WordwayColors.LipNeutral,
                 iconBg = WordwayColors.ActionOrangePrimary,
             ),
-        onClick = onChooseMomentsSignUp,
+        onClick = onChooseMomentsAuth,
     )
 
     WordwayText(
-        text = "Bạn luôn có thể tạo tài khoản Moments sau trong tab Moments bất cứ lúc nào.",
+        text = "Bạn luôn có thể đăng nhập hoặc tạo Moments sau trong tab Moments bất cứ lúc nào.",
         style = WordwayDesign.typography.bodySmall,
         color = WordwayColors.InkSecondary,
         textAlign = TextAlign.Center,

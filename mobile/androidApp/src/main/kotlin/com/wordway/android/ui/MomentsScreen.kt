@@ -105,10 +105,9 @@ fun MomentsScreen(
     },
     preselectedCardId: String? = null,
     onConsumePreselectedCard: () -> Unit = {},
-    initialAuthTab: MomentsAuthTab? = null,
-    onConsumeInitialAuthTab: () -> Unit = {},
+    onBack: (() -> Unit)? = null,
+    onAuthSucceeded: (() -> Unit)? = null,
     onOpenCamera: () -> Unit = {},
-    onOpenPlay: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val momentsState by core.moments.state.collectAsState()
@@ -119,13 +118,7 @@ fun MomentsScreen(
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var isProcessingPrivacyBlur by remember { mutableStateOf(false) }
 
-    // Two-tab native auth onboarding state (shown only when !account.isSignedIn)
-    var authTab by remember { mutableStateOf(initialAuthTab ?: MomentsAuthTab.SIGN_UP) }
-    var displayName by remember { mutableStateOf("") }
-    var dobDay by remember { mutableStateOf("") }
-    var dobMonth by remember { mutableStateOf("") }
-    var dobYear by remember { mutableStateOf("") }
-    var attested16Plus by remember { mutableStateOf(false) }
+    // Unified single-screen auth state (shown only when !account.isSignedIn)
     var otpEmail by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
     var otpChallengeId by remember { mutableStateOf<String?>(null) }
@@ -133,14 +126,6 @@ fun MomentsScreen(
     var otpResendCooldownSeconds by remember { mutableIntStateOf(0) }
     var isAuthBusy by remember { mutableStateOf(false) }
     var authNotice by remember { mutableStateOf<MomentsAuthNotice?>(null) }
-
-    LaunchedEffect(initialAuthTab) {
-        if (initialAuthTab != null) {
-            authTab = initialAuthTab
-            authNotice = null
-            onConsumeInitialAuthTab()
-        }
-    }
 
     LaunchedEffect(otpResendCooldownSeconds) {
         if (otpResendCooldownSeconds > 0) {
@@ -152,11 +137,6 @@ fun MomentsScreen(
     fun handleAccountOutcome(outcome: MomentsAccountOutcome) {
         when (outcome) {
             is MomentsAccountOutcome.Connected -> {
-                displayName = ""
-                dobDay = ""
-                dobMonth = ""
-                dobYear = ""
-                attested16Plus = false
                 otpEmail = ""
                 otpCode = ""
                 otpChallengeId = null
@@ -164,6 +144,7 @@ fun MomentsScreen(
                 otpResendCooldownSeconds = 0
                 authNotice = null
                 statusBanner = "Đã kết nối Moments cho ${outcome.account.displayName}."
+                onAuthSucceeded?.invoke()
             }
             is MomentsAccountOutcome.RateLimited -> {
                 outcome.retryAfterSeconds?.takeIf { it > 0 }?.let { seconds ->
@@ -173,7 +154,6 @@ fun MomentsScreen(
             }
             is MomentsAccountOutcome.AccountNotFound,
             is MomentsAccountOutcome.AccountAlreadyExists,
-            is MomentsAccountOutcome.AgeGateUnder16,
             is MomentsAccountOutcome.Unauthorized,
             is MomentsAccountOutcome.Failed,
             -> {
@@ -265,7 +245,7 @@ fun MomentsScreen(
             }
         }
 
-    val isUnauthenticatedCanvas = !account.isSignedIn && !account.ageGateLockedUnder16
+    val isUnauthenticatedCanvas = !account.isSignedIn
     Box(
         modifier =
             Modifier
@@ -283,7 +263,7 @@ fun MomentsScreen(
                 ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 1. Compact Header (shown when signed in or under-16 locked; unauthenticated auth canvas renders its own hero)
+            // 1. Compact Header (shown when signed in; unauthenticated auth canvas renders its own hero)
             if (!isUnauthenticatedCanvas) {
                 item {
                     Row(
@@ -356,43 +336,11 @@ fun MomentsScreen(
                 }
             }
 
-            if (account.ageGateLockedUnder16) {
+            if (!account.isSignedIn) {
                 item {
-                    MomentsUnder16Card(
-                        onOpenCamera = onOpenCamera,
-                        onOpenPlay = onOpenPlay,
-                    )
-                }
-            } else if (!account.isSignedIn) {
-                item {
-                    val formattedDob = formatDateOfBirthIso(dobDay, dobMonth, dobYear)
-                    val authDraft =
-                        MomentsAuthDraft(
-                            tab = authTab,
-                            displayName = displayName,
-                            dateOfBirth = formattedDob.orEmpty(),
-                            ageAttested16Plus = attested16Plus,
-                        )
-
-                    fun rejectInvalidSignUpDob(): Boolean {
-                        if (authTab == MomentsAuthTab.SIGN_UP && formattedDob == null) {
-                            authNotice =
-                                MomentsAuthNotice(
-                                    messageVi =
-                                        "Hãy nhập ngày, tháng, năm sinh hợp lệ (VD: 05 / 09 / 2002).",
-                                    isError = true,
-                                )
-                            return true
-                        }
-                        return false
-                    }
                     MomentsAuthCanvas(
                         state =
-                            MomentsOnboardingState(
-                                draft = authDraft,
-                                dobDay = dobDay,
-                                dobMonth = dobMonth,
-                                dobYear = dobYear,
+                            MomentsUnifiedAuthState(
                                 otpEmail = otpEmail,
                                 otpCode = otpCode,
                                 otpSent = otpSent,
@@ -401,19 +349,11 @@ fun MomentsScreen(
                                 authNotice = authNotice,
                             ),
                         actions =
-                            MomentsOnboardingActions(
-                                onSelectAuthTab = { nextTab ->
-                                    authTab = nextTab
-                                    authNotice = null
-                                },
-                                onDisplayNameChange = { displayName = it },
-                                onDobDayChange = { raw -> dobDay = raw.filter { it.isDigit() }.take(2) },
-                                onDobMonthChange = { raw -> dobMonth = raw.filter { it.isDigit() }.take(2) },
-                                onDobYearChange = { raw -> dobYear = raw.filter { it.isDigit() }.take(4) },
-                                onAttestedChange = { attested16Plus = it },
+                            MomentsUnifiedAuthActions(
+                                onBack = onBack,
                                 onDismissAuthNotice = { authNotice = null },
                                 onContinueWithGoogle = {
-                                    if (isAuthBusy || rejectInvalidSignUpDob()) return@MomentsOnboardingActions
+                                    if (isAuthBusy) return@MomentsUnifiedAuthActions
                                     scope.launch {
                                         isAuthBusy = true
                                         authNotice = null
@@ -422,14 +362,10 @@ fun MomentsScreen(
                                                 val res =
                                                     MomentsAuthCoordinator.submitGoogle(
                                                         core = core,
-                                                        draft = authDraft,
                                                         requestGoogleSignIn = onRequestGoogleSignIn,
                                                     )
                                             ) {
                                                 MomentsGoogleFlowResult.Cancelled -> Unit
-                                                is MomentsGoogleFlowResult.BlockedBeforeOAuth ->
-                                                    authNotice =
-                                                        MomentsAuthNotice(messageVi = res.messageVi, isError = true)
                                                 is MomentsGoogleFlowResult.ProviderError ->
                                                     authNotice =
                                                         MomentsAuthNotice(messageVi = res.messageVi, isError = true)
@@ -450,8 +386,8 @@ fun MomentsScreen(
                                 },
                                 onOtpCodeChange = { raw -> otpCode = raw.filter { it.isDigit() }.take(6) },
                                 onRequestEmailOtp = {
-                                    if (isAuthBusy || otpResendCooldownSeconds > 0 || rejectInvalidSignUpDob()) {
-                                        return@MomentsOnboardingActions
+                                    if (isAuthBusy || otpResendCooldownSeconds > 0) {
+                                        return@MomentsUnifiedAuthActions
                                     }
                                     scope.launch {
                                         isAuthBusy = true
@@ -461,11 +397,10 @@ fun MomentsScreen(
                                                 val res =
                                                     MomentsAuthCoordinator.requestEmailOtp(
                                                         core = core,
-                                                        draft = authDraft,
                                                         email = otpEmail,
                                                     )
                                             ) {
-                                                is MomentsEmailOtpRequestResult.BlockedBeforeOtp ->
+                                                is MomentsEmailOtpRequestResult.InvalidInput ->
                                                     authNotice =
                                                         MomentsAuthNotice(messageVi = res.messageVi, isError = true)
                                                 is MomentsEmailOtpRequestResult.ChallengeOutcome ->
@@ -509,7 +444,7 @@ fun MomentsScreen(
                                     }
                                 },
                                 onSubmitEmailOtp = {
-                                    if (isAuthBusy || rejectInvalidSignUpDob()) return@MomentsOnboardingActions
+                                    if (isAuthBusy) return@MomentsUnifiedAuthActions
                                     scope.launch {
                                         isAuthBusy = true
                                         authNotice = null
@@ -518,13 +453,12 @@ fun MomentsScreen(
                                                 val res =
                                                     MomentsAuthCoordinator.submitEmailOtp(
                                                         core = core,
-                                                        draft = authDraft,
                                                         email = otpEmail,
                                                         code = otpCode,
                                                         challengeId = otpChallengeId,
                                                     )
                                             ) {
-                                                is MomentsEmailOtpSubmitResult.BlockedBeforeSubmit ->
+                                                is MomentsEmailOtpSubmitResult.InvalidInput ->
                                                     authNotice =
                                                         MomentsAuthNotice(messageVi = res.messageVi, isError = true)
                                                 is MomentsEmailOtpSubmitResult.AccountOutcome ->
@@ -763,7 +697,6 @@ fun MomentsScreen(
 
         // 5. Floating Compact Pill CTA ("Gửi thẻ") shown when browsing received moments
         if (account.isSignedIn &&
-            !account.ageGateLockedUnder16 &&
             section == MomentsSection.CIRCLE &&
             visibleInboxMoments.isNotEmpty()
         ) {
@@ -995,7 +928,6 @@ fun MomentsScreen(
                     core.moments.signOut()
                     selectedFriendIds = emptySet()
                     filterFriendId = null
-                    authTab = MomentsAuthTab.SIGN_IN
                     authNotice = null
                     statusBanner =
                         "Đã đăng xuất Moments. Bộ thẻ từ vựng và chuỗi ngày học ngoại tuyến của bạn vẫn giữ nguyên."
@@ -1893,81 +1825,7 @@ private fun MomentsSettingsSheet(
     }
 }
 
-@Composable
-private fun MomentsUnder16Card(
-    onOpenCamera: () -> Unit,
-    onOpenPlay: () -> Unit,
-) {
-    WordwayCard(
-        cornerRadius = 26.dp,
-        containerColor = WordwayColors.HeroPeachBg,
-        borderColor = WordwayColors.BorderTonal,
-        lipColor = WordwayColors.BlobPeach,
-        contentPadding = PaddingValues(22.dp),
-        showBottomLip = true,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            WordwayMascotView(
-                pose = WordwayMascotPose.WAVE_BYE,
-                height = 116.dp,
-                animated = true,
-                showShadow = true,
-                showSparkles = false,
-            )
-            WordwayPillTag(
-                text = "Bảo vệ người học dưới 16 tuổi",
-                background = WordwayColors.DangerSoft,
-                contentColor = WordwayColors.DangerInk,
-                borderColor = WordwayColors.DangerInk.copy(alpha = 0.25f),
-            )
-            WordwayText(
-                text = "Moments dành cho người học từ 16 tuổi trở lên",
-                style = WordwayDesign.typography.titleLarge,
-                color = WordwayColors.InkPrimary,
-                textAlign = TextAlign.Center,
-            )
-            WordwayText(
-                text =
-                    "Bạn vẫn dùng đầy đủ Camera Hỏi đáp, Bộ sưu tập, Ôn tập và Trò chơi " +
-                        "ngoại tuyến mà không cần tài khoản.",
-                style = WordwayDesign.typography.bodyMedium,
-                color = WordwayColors.InkSecondary,
-                textAlign = TextAlign.Center,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                WordwayPrimaryButton(
-                    text = "Mở camera",
-                    icon = WordwayIconGlyph.CAMERA,
-                    onClick = onOpenCamera,
-                    tone = WordwayButtonTone.BURNT_ORANGE,
-                    compact = true,
-                    modifier = Modifier.weight(1f),
-                )
-                WordwayPrimaryButton(
-                    text = "Trò chơi",
-                    icon = WordwayIconGlyph.GAMEPAD,
-                    onClick = onOpenPlay,
-                    tone = WordwayButtonTone.TANGERINE,
-                    compact = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-    }
-}
-
-private data class MomentsOnboardingState(
-    val draft: MomentsAuthDraft,
-    val dobDay: String,
-    val dobMonth: String,
-    val dobYear: String,
+private data class MomentsUnifiedAuthState(
     val otpEmail: String,
     val otpCode: String,
     val otpSent: Boolean,
@@ -1976,13 +1834,8 @@ private data class MomentsOnboardingState(
     val authNotice: MomentsAuthNotice?,
 )
 
-private data class MomentsOnboardingActions(
-    val onSelectAuthTab: (MomentsAuthTab) -> Unit,
-    val onDisplayNameChange: (String) -> Unit,
-    val onDobDayChange: (String) -> Unit,
-    val onDobMonthChange: (String) -> Unit,
-    val onDobYearChange: (String) -> Unit,
-    val onAttestedChange: (Boolean) -> Unit,
+private data class MomentsUnifiedAuthActions(
+    val onBack: (() -> Unit)?,
     val onDismissAuthNotice: () -> Unit,
     val onContinueWithGoogle: () -> Unit,
     val onOtpEmailChange: (String) -> Unit,
@@ -1993,19 +1846,29 @@ private data class MomentsOnboardingActions(
 
 @Composable
 private fun MomentsAuthCanvas(
-    state: MomentsOnboardingState,
-    actions: MomentsOnboardingActions,
+    state: MomentsUnifiedAuthState,
+    actions: MomentsUnifiedAuthActions,
 ) {
-    val authTab = state.draft.tab
-    val displayName = state.draft.displayName
-    val attested16Plus = state.draft.ageAttested16Plus
-    val authTabs = MomentsAuthTab.entries
-
     Column(
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Clean full-canvas hero header (zero nested box borders)
+        actions.onBack?.let { backAction ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Start,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WordwayTonalChip(
+                    text = "Quay lại",
+                    icon = WordwayIconGlyph.BACK,
+                    selected = false,
+                    onClick = backAction,
+                )
+            }
+        }
+
+        // Clean full-canvas hero header (single unified auth screen per ADR-0012)
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -2013,132 +1876,40 @@ private fun MomentsAuthCanvas(
         ) {
             WordwayMascotView(
                 pose = WordwayMascotPose.FRIENDS,
-                height = 84.dp,
+                height = 88.dp,
                 animated = true,
                 showShadow = false,
             )
             WordwayText(
-                text =
-                    if (authTab == MomentsAuthTab.SIGN_UP) {
-                        MomentsAuthTab.SIGN_UP.labelVi
-                    } else {
-                        "Chào mừng trở lại"
-                    },
+                text = "Đăng nhập hoặc tạo Moments",
                 style = WordwayDesign.typography.headlineSmall,
                 color = WordwayColors.InkPrimary,
                 textAlign = TextAlign.Center,
             )
             WordwayText(
-                text = "Gửi ảnh từ vựng cùng vòng tròn bạn thân (tối đa 20 bạn).",
+                text = "Kết nối vòng bạn bè và chia sẻ thẻ từ vựng.",
                 style = WordwayDesign.typography.bodySmall,
                 color = WordwayColors.InkSecondary,
                 textAlign = TextAlign.Center,
             )
         }
 
-        // Crisp 1-line segmented toggle ("Đăng ký (16+)" | "Đăng nhập")
-        WordwaySegmentedBar(
-            options = authTabs.map { it.shortTabLabelVi },
-            selectedIndex = authTabs.indexOf(authTab).coerceAtLeast(0),
-            onSelectIndex = { idx -> actions.onSelectAuthTab(authTabs[idx]) },
-        )
-
         state.authNotice?.let { notice ->
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                WordwayNoticeBanner(
-                    text = notice.messageVi,
-                    isError = notice.isError,
-                    actionLabel = "Đóng",
-                    onAction = actions.onDismissAuthNotice,
-                )
-                when (notice.suggestedTab) {
-                    MomentsAuthTab.SIGN_UP ->
-                        WordwaySecondaryButton(
-                            text = "Chuyển sang Đăng ký (16+)",
-                            icon = WordwayIconGlyph.FORWARD,
-                            compact = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { actions.onSelectAuthTab(MomentsAuthTab.SIGN_UP) },
-                        )
-                    MomentsAuthTab.SIGN_IN ->
-                        WordwaySecondaryButton(
-                            text = "Chuyển sang Đăng nhập",
-                            icon = WordwayIconGlyph.FORWARD,
-                            compact = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { actions.onSelectAuthTab(MomentsAuthTab.SIGN_IN) },
-                        )
-                    null -> Unit
-                }
-            }
+            WordwayNoticeBanner(
+                text = notice.messageVi,
+                isError = notice.isError,
+                actionLabel = "Đóng",
+                onAction = actions.onDismissAuthNotice,
+            )
         }
 
-        // Email OTP immediately visible at top (no extra toggle)
+        // Email OTP immediately visible at top (zero extra toggle)
         WordwayText(
             text = "Tiếp tục bằng Email OTP",
             style = WordwayDesign.typography.titleSmall,
             color = WordwayColors.InkPrimary,
         )
 
-        if (authTab == MomentsAuthTab.SIGN_UP) {
-            WordwayTextField(
-                value = displayName,
-                onValueChange = actions.onDisplayNameChange,
-                label = "Tên hiển thị",
-                placeholder = "VD: Minh Anh",
-            )
-
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                WordwayText(
-                    text = "Ngày sinh (từ 16 tuổi trở lên)",
-                    style = WordwayDesign.typography.labelChip,
-                    color = WordwayColors.InkSecondary,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    WordwayTextField(
-                        value = state.dobDay,
-                        onValueChange = actions.onDobDayChange,
-                        label = "Ngày",
-                        placeholder = "DD",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        tabularNums = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    WordwayTextField(
-                        value = state.dobMonth,
-                        onValueChange = actions.onDobMonthChange,
-                        label = "Tháng",
-                        placeholder = "MM",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        tabularNums = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    WordwayTextField(
-                        value = state.dobYear,
-                        onValueChange = actions.onDobYearChange,
-                        label = "Năm",
-                        placeholder = "YYYY",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        tabularNums = true,
-                        modifier = Modifier.weight(1.35f),
-                    )
-                }
-            }
-
-            WordwayCheckboxRow(
-                checked = attested16Plus,
-                label = "Tôi xác nhận mình từ đủ 16 tuổi trở lên.",
-                onCheckedChange = actions.onAttestedChange,
-            )
-        }
-
-        // Email field + inline tactile "Gửi mã" action
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2176,14 +1947,8 @@ private fun MomentsAuthCanvas(
             tabularNums = true,
         )
 
-        val primarySubmitLabel =
-            when {
-                state.isAuthBusy -> "Đang xác thực..."
-                authTab == MomentsAuthTab.SIGN_UP -> "Đăng ký"
-                else -> "Đăng nhập"
-            }
         WordwayPrimaryButton(
-            text = primarySubmitLabel,
+            text = if (state.isAuthBusy) "Đang xác thực..." else "Tiếp tục",
             tone = WordwayButtonTone.BURNT_ORANGE,
             enabled = !state.isAuthBusy,
             modifier = Modifier.fillMaxWidth(),
@@ -2215,11 +1980,8 @@ private fun MomentsAuthCanvas(
 
         WordwayText(
             text =
-                if (authTab == MomentsAuthTab.SIGN_UP) {
-                    "Độ tuổi 16+ được kiểm tra trực tiếp trên máy. Bộ thẻ học ngoại tuyến luôn ở lại trên thiết bị."
-                } else {
-                    "Bộ thẻ từ vựng và chuỗi ngày học ngoại tuyến trên máy luôn được giữ nguyên."
-                },
+                "Hệ thống tự động đăng nhập tài khoản hiện có hoặc tạo mới. " +
+                    "Bộ thẻ từ vựng và chuỗi ngày học ngoại tuyến trên máy luôn được giữ nguyên.",
             style = WordwayDesign.typography.labelNav,
             color = WordwayColors.InkTertiary,
             textAlign = TextAlign.Center,

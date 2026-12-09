@@ -53,159 +53,106 @@ class MomentsAuthGateTest {
     }
 
     @Test
-    fun `under-16 date of birth on Sign-Up locks device locally without launching Google OAuth`() =
+    fun `unified Google sign-in handles cancel, unavailable, and 1-tap find-or-create without DOB or 16-plus gate`() =
         withCore { core, tokenStorage ->
-            var googleLaunched = false
-            val result =
-                MomentsAuthCoordinator.submitGoogle(
-                    core = core,
-                    draft =
-                        MomentsAuthDraft(
-                            tab = MomentsAuthTab.SIGN_UP,
-                            displayName = "Bé An",
-                            dateOfBirth = "2012-05-10",
-                            ageAttested16Plus = true,
-                        ),
-                    requestGoogleSignIn = {
-                        googleLaunched = true
-                        AndroidGoogleSignInResult.Success("google-id-token", "raw-nonce-1")
-                    },
-                )
-
-            val blocked = assertIs<MomentsGoogleFlowResult.BlockedBeforeOAuth>(result)
-            assertTrue(blocked.lockedUnder16)
-            assertFalse(googleLaunched, "Google OAuth must NEVER launch for under-16 Sign-Up")
-            assertTrue(core.moments.state.value.account.ageGateLockedUnder16)
-            assertFalse(core.moments.state.value.account.isSignedIn)
-            assertNull(tokenStorage.read())
-        }
-
-    @Test
-    fun `missing 16-plus attestation or under-16 DOB blocks Email OTP before sending challenge`() =
-        withCore { core, _ ->
-            val missingAttest =
-                MomentsAuthCoordinator.requestEmailOtp(
-                    core = core,
-                    draft =
-                        MomentsAuthDraft(
-                            tab = MomentsAuthTab.SIGN_UP,
-                            displayName = "Minh",
-                            dateOfBirth = "2004-08-15",
-                            ageAttested16Plus = false,
-                        ),
-                    email = "minh@example.com",
-                )
-            val blockedAttest = assertIs<MomentsEmailOtpRequestResult.BlockedBeforeOtp>(missingAttest)
-            assertFalse(blockedAttest.lockedUnder16)
-            assertFalse(core.moments.state.value.account.ageGateLockedUnder16)
-
-            val under16Otp =
-                MomentsAuthCoordinator.requestEmailOtp(
-                    core = core,
-                    draft =
-                        MomentsAuthDraft(
-                            tab = MomentsAuthTab.SIGN_UP,
-                            displayName = "Bé Bi",
-                            dateOfBirth = "2013-01-01",
-                            ageAttested16Plus = true,
-                        ),
-                    email = "bi@example.com",
-                )
-            val blockedAge = assertIs<MomentsEmailOtpRequestResult.BlockedBeforeOtp>(under16Otp)
-            assertTrue(blockedAge.lockedUnder16)
-            assertTrue(core.moments.state.value.account.ageGateLockedUnder16)
-        }
-
-    @Test
-    fun `eligible 16-plus Google Sign-Up connects account, stores secure tokens, and handles cancellation`() =
-        withCore { core, tokenStorage ->
-            val adultSignUp =
-                MomentsAuthDraft(
-                    tab = MomentsAuthTab.SIGN_UP,
-                    displayName = "Minh",
-                    dateOfBirth = "2004-08-15",
-                    ageAttested16Plus = true,
-                )
             val cancelled =
                 MomentsAuthCoordinator.submitGoogle(
                     core = core,
-                    draft = adultSignUp,
                     requestGoogleSignIn = { AndroidGoogleSignInResult.Cancelled },
                 )
             assertIs<MomentsGoogleFlowResult.Cancelled>(cancelled)
             assertFalse(core.moments.state.value.account.isSignedIn)
+            assertNull(tokenStorage.read())
 
-            val result =
+            val unavailable =
                 MomentsAuthCoordinator.submitGoogle(
                     core = core,
-                    draft = adultSignUp,
+                    requestGoogleSignIn = { AndroidGoogleSignInResult.Unavailable("Google chưa cấu hình.") },
+                )
+            val err = assertIs<MomentsGoogleFlowResult.ProviderError>(unavailable)
+            assertEquals("Google chưa cấu hình.", err.messageVi)
+            assertFalse(core.moments.state.value.account.isSignedIn)
+
+            // First tap creates account atomically via signInWithProvider with zero DOB / 16+ inputs
+            val createdRes =
+                MomentsAuthCoordinator.submitGoogle(
+                    core = core,
                     requestGoogleSignIn = {
                         AndroidGoogleSignInResult.Success(
                             idToken = "google-sub-minh-001",
                             rawNonce = "nonce-raw-001",
                         )
                     },
+                    displayName = "Minh",
                 )
-            val accountRes = assertIs<MomentsGoogleFlowResult.AccountOutcome>(result)
-            val connected = assertIs<MomentsAccountOutcome.Connected>(accountRes.outcome)
-            assertEquals("Minh", connected.account.displayName)
+            val createdAccount =
+                assertIs<MomentsAccountOutcome.Connected>(
+                    assertIs<MomentsGoogleFlowResult.AccountOutcome>(createdRes).outcome,
+                )
+            assertEquals("Minh", createdAccount.account.displayName)
             assertTrue(core.moments.state.value.account.isSignedIn)
             assertNotNull(tokenStorage.read()?.accessToken)
-            assertNull(MomentsAuthCoordinator.noticeForAccountOutcome(connected))
+            assertNull(MomentsAuthCoordinator.noticeForAccountOutcome(createdAccount))
+
+            // Sign out and tap Google again -> seamlessly signs in returning account with same ID
+            val originalAccountId = createdAccount.account.accountId
+            core.moments.signOut()
+            assertFalse(core.moments.state.value.account.isSignedIn)
+
+            val returningRes =
+                MomentsAuthCoordinator.submitGoogle(
+                    core = core,
+                    requestGoogleSignIn = {
+                        AndroidGoogleSignInResult.Success(
+                            idToken = "google-sub-minh-001",
+                            rawNonce = "nonce-raw-002",
+                        )
+                    },
+                )
+            val returningAccount =
+                assertIs<MomentsAccountOutcome.Connected>(
+                    assertIs<MomentsGoogleFlowResult.AccountOutcome>(returningRes).outcome,
+                )
+            assertEquals(originalAccountId, returningAccount.account.accountId)
+            assertTrue(core.moments.state.value.account.isSignedIn)
         }
 
     @Test
-    fun `Email OTP AccountNotFound and AccountAlreadyExists suggest tab switch without burning code`() =
+    fun `unified Email OTP validates inputs, creates or signs in seamlessly, and preserves local cards on sign-out`() =
         withCore { core, tokenStorage ->
-            val signInDraft = MomentsAuthDraft(tab = MomentsAuthTab.SIGN_IN)
-            val lanSignUpDraft =
-                MomentsAuthDraft(
-                    tab = MomentsAuthTab.SIGN_UP,
-                    displayName = "Lan",
-                    dateOfBirth = "2002-04-20",
-                    ageAttested16Plus = true,
-                )
+            // Invalid email blocked cleanly before calling transport
+            val badEmailReq = MomentsAuthCoordinator.requestEmailOtp(core = core, email = "not-an-email")
+            assertIs<MomentsEmailOtpRequestResult.InvalidInput>(badEmailReq)
 
-            // 1. Learner tries Sign-In first with a new email -> AccountNotFound + switch to Sign-Up
-            val firstOtp =
-                MomentsAuthCoordinator.requestEmailOtp(
+            val badCodeSubmit =
+                MomentsAuthCoordinator.submitEmailOtp(
                     core = core,
-                    draft = signInDraft,
                     email = "lan@example.com",
+                    code = "12ab",
+                    challengeId = null,
                 )
+            assertIs<MomentsEmailOtpSubmitResult.InvalidInput>(badCodeSubmit)
+
+            // 1. New email requests OTP & signs in / creates account in one step
+            val firstOtp = MomentsAuthCoordinator.requestEmailOtp(core = core, email = "lan@example.com")
             val firstChallenge =
                 assertIs<EmailOtpChallengeOutcome.Sent>(
                     assertIs<MomentsEmailOtpRequestResult.ChallengeOutcome>(firstOtp).outcome,
                 )
 
-            val signInAttempt =
+            val created =
                 MomentsAuthCoordinator.submitEmailOtp(
                     core = core,
-                    draft = signInDraft,
                     email = "lan@example.com",
                     code = InMemoryDemoMomentsTransport.DEMO_EMAIL_OTP_CODE,
                     challengeId = firstChallenge.challengeId,
                 )
-            val notFoundOutcome =
-                assertIs<MomentsAccountOutcome.AccountNotFound>(
-                    assertIs<MomentsEmailOtpSubmitResult.AccountOutcome>(signInAttempt).outcome,
+            val connectedFirst =
+                assertIs<MomentsAccountOutcome.Connected>(
+                    assertIs<MomentsEmailOtpSubmitResult.AccountOutcome>(created).outcome,
                 )
-            val switchToSignUpNotice = MomentsAuthCoordinator.noticeForAccountOutcome(notFoundOutcome)
-            assertEquals(MomentsAuthTab.SIGN_UP, switchToSignUpNotice?.suggestedTab)
-
-            // Same OTP code & challengeId still work immediately after switching to Sign-Up!
-            val signUpWithSameCode =
-                MomentsAuthCoordinator.submitEmailOtp(
-                    core = core,
-                    draft = lanSignUpDraft,
-                    email = "lan@example.com",
-                    code = InMemoryDemoMomentsTransport.DEMO_EMAIL_OTP_CODE,
-                    challengeId = firstChallenge.challengeId,
-                )
-            assertIs<MomentsAccountOutcome.Connected>(
-                assertIs<MomentsEmailOtpSubmitResult.AccountOutcome>(signUpWithSameCode).outcome,
-            )
             assertTrue(core.moments.state.value.account.isSignedIn)
+            assertNotNull(tokenStorage.read()?.accessToken)
 
             // 2. Non-destructive sign-out preserves local Track/Cards while clearing Moments tokens
             core.learner.createTrack(targetLanguage = TargetLanguage.EN, level = Level.A2)
@@ -218,71 +165,26 @@ class MomentsAuthGateTest {
             assertNull(tokenStorage.read())
             assertEquals(cardsBefore, core.cards.collection().size)
 
-            // 3. Learner tries Sign-Up again with existing email -> AccountAlreadyExists + switch to Sign-In
-            val secondOtp =
-                MomentsAuthCoordinator.requestEmailOtp(
-                    core = core,
-                    draft = lanSignUpDraft,
-                    email = "lan@example.com",
-                )
+            // 3. Returning email signs right back in through the exact same unified flow (zero tab switching!)
+            val secondOtp = MomentsAuthCoordinator.requestEmailOtp(core = core, email = "lan@example.com")
             val secondChallenge =
                 assertIs<EmailOtpChallengeOutcome.Sent>(
                     assertIs<MomentsEmailOtpRequestResult.ChallengeOutcome>(secondOtp).outcome,
                 )
 
-            val duplicateSignUp =
+            val returning =
                 MomentsAuthCoordinator.submitEmailOtp(
                     core = core,
-                    draft = lanSignUpDraft,
                     email = "lan@example.com",
                     code = InMemoryDemoMomentsTransport.DEMO_EMAIL_OTP_CODE,
                     challengeId = secondChallenge.challengeId,
                 )
-            val alreadyExistsOutcome =
-                assertIs<MomentsAccountOutcome.AccountAlreadyExists>(
-                    assertIs<MomentsEmailOtpSubmitResult.AccountOutcome>(duplicateSignUp).outcome,
+            val connectedSecond =
+                assertIs<MomentsAccountOutcome.Connected>(
+                    assertIs<MomentsEmailOtpSubmitResult.AccountOutcome>(returning).outcome,
                 )
-            val switchToSignInNotice = MomentsAuthCoordinator.noticeForAccountOutcome(alreadyExistsOutcome)
-            assertEquals(MomentsAuthTab.SIGN_IN, switchToSignInNotice?.suggestedTab)
-
-            // Same OTP code & challengeId work immediately after switching to Sign-In!
-            val signInWithSameCode =
-                MomentsAuthCoordinator.submitEmailOtp(
-                    core = core,
-                    draft = signInDraft,
-                    email = "lan@example.com",
-                    code = InMemoryDemoMomentsTransport.DEMO_EMAIL_OTP_CODE,
-                    challengeId = secondChallenge.challengeId,
-                )
-            assertIs<MomentsAccountOutcome.Connected>(
-                assertIs<MomentsEmailOtpSubmitResult.AccountOutcome>(signInWithSameCode).outcome,
-            )
+            assertEquals(connectedFirst.account.accountId, connectedSecond.account.accountId)
             assertTrue(core.moments.state.value.account.isSignedIn)
             assertNotNull(tokenStorage.read()?.accessToken)
         }
-
-    @Test
-    fun `formatDateOfBirthIso pads valid calendar dates and rejects invalid calendar dates`() {
-        assertEquals("2002-09-05", formatDateOfBirthIso("5", "9", "2002"))
-        assertEquals("2000-02-29", formatDateOfBirthIso("29", "2", "2000"))
-        assertEquals("1999-12-31", formatDateOfBirthIso("31", "12", "1999"))
-
-        assertNull(formatDateOfBirthIso("31", "2", "2000"))
-        assertNull(formatDateOfBirthIso("29", "2", "2001"))
-        assertNull(formatDateOfBirthIso("0", "5", "2000"))
-        assertNull(formatDateOfBirthIso("5", "13", "2000"))
-        assertNull(formatDateOfBirthIso("5", "9", "02"))
-        assertNull(formatDateOfBirthIso("", "9", "2002"))
-        assertNull(formatDateOfBirthIso("ab", "9", "2002"))
-
-        val signUpTabLabel = MomentsAuthTab.SIGN_UP.shortTabLabelVi
-        val signInTabLabel = MomentsAuthTab.SIGN_IN.shortTabLabelVi
-        assertTrue(signUpTabLabel.isNotBlank() && signInTabLabel.isNotBlank())
-        assertTrue(signUpTabLabel != signInTabLabel, "Sign-Up and Sign-In tab labels must be distinct")
-        assertTrue(
-            signUpTabLabel.length <= 16 && signInTabLabel.length <= 16,
-            "Segmented auth tab labels must fit single-line pills (<= 16 chars)",
-        )
-        assertTrue(signUpTabLabel.contains("16+"), "Sign-Up segmented label must preserve the 16+ age-gate cue")
-    }
 }

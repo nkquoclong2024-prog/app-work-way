@@ -3,17 +3,22 @@ package com.wordway.android.ui
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.wordway.shared.contracts.Response
 import com.wordway.shared.contracts.ResponseSegment
+import com.wordway.shared.core.CoreError
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.Level
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.ask.AskInputStyle
 import com.wordway.shared.core.ask.AskPhase
+import com.wordway.shared.core.ask.AskSessionState
+import com.wordway.shared.core.ask.ThinkingStage
 import com.wordway.shared.core.engine.Engine
 import com.wordway.shared.core.engine.EngineAskRequest
 import com.wordway.shared.core.engine.EngineAskResult
 import com.wordway.shared.core.engine.EnginePronunciationRequest
 import com.wordway.shared.core.engine.EnginePronunciationResult
+import com.wordway.shared.core.engine.QueuedAsk
+import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
 import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.SoundEffectsPort
 import com.wordway.shared.core.speech.SpeechRecognitionResult
@@ -458,5 +463,77 @@ class AskInputFlowCoordinatorTest {
             assertTrue(coordinator.hasAnchoredPhoto(), "Explicit gallery photo must stay anchored after voice cancel")
             assertEquals("file:///gallery/lamp.jpg", core.ask.state.value.rawPhotoUri)
         }
+    }
+
+    @Test
+    fun classifiesAskOverlayPresentationsForThinkingNoticeOnlySingleResultAndScenario() {
+        // 1. Live viewfinder shows top bar and no overlay
+        val idle = AskSessionState(phase = AskPhase.Viewfinder)
+        assertEquals(AskOverlayPresentation.NONE, AskInputFlowPolicy.classifyOverlay(idle))
+        assertTrue(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.NONE))
+
+        // 2. Thinking shows full-screen Gemini edge glow wave and hides cluttered top bar
+        val thinking =
+            AskSessionState(
+                phase = AskPhase.Thinking(askId = "a1", askedQuestion = null, stage = ThinkingStage.RUNNING_ON_DEVICE),
+            )
+        assertEquals(AskOverlayPresentation.THINKING_EDGE_GLOW, AskInputFlowPolicy.classifyOverlay(thinking))
+        assertFalse(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.THINKING_EDGE_GLOW))
+
+        // 3. Normal Ask Queued / Failed renders NOTICE_ONLY (zero empty card shells)
+        val failed =
+            AskSessionState(
+                phase =
+                    AskPhase.Failed(
+                        askedQuestion = null,
+                        error = CoreError.NoActiveTrack,
+                        messageVi = "Không có kết nối mạng.",
+                    ),
+            )
+        assertEquals(AskOverlayPresentation.NOTICE_ONLY, AskInputFlowPolicy.classifyOverlay(failed))
+        assertFalse(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.NOTICE_ONLY))
+
+        val queued =
+            AskSessionState(
+                phase =
+                    AskPhase.Queued(
+                        queuedAsk =
+                            QueuedAsk(
+                                id = "q1",
+                                trackId = "t1",
+                                questionText = "Cái này là gì?",
+                                photoUri = null,
+                                audioUri = null,
+                                scenarioId = null,
+                                idempotencyKey = "idem-1",
+                                createdAtUtcMs = 1_000L,
+                                expiresAtUtcMs = 86_400_000L,
+                                updatedAtUtcMs = 1_000L,
+                            ),
+                        askedQuestion = "Cái này là gì?",
+                    ),
+            )
+        assertEquals(AskOverlayPresentation.NOTICE_ONLY, AskInputFlowPolicy.classifyOverlay(queued))
+
+        // 4. Normal Ask Answered renders clean 1-card 2-action SINGLE_VOCAB_RESULT and hides top bar
+        val answered =
+            AskSessionState(
+                phase =
+                    AskPhase.Answered(
+                        askId = "a2",
+                        askedQuestion = null,
+                        segments = listOf(ResponseSegment(0, LanguageCode.EN, "coffee")),
+                        response = null,
+                        candidates = emptyList(),
+                    ),
+            )
+        assertEquals(AskOverlayPresentation.SINGLE_VOCAB_RESULT, AskInputFlowPolicy.classifyOverlay(answered))
+        assertFalse(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.SINGLE_VOCAB_RESULT))
+
+        // 5. Active Scenario preserves SCENARIO_CONVERSATION multi-turn chrome and top bar
+        val scenario = CuratedScenarioCatalog.scenarios.first()
+        val scenarioAnswered = answered.copy(activeScenario = scenario)
+        assertEquals(AskOverlayPresentation.SCENARIO_CONVERSATION, AskInputFlowPolicy.classifyOverlay(scenarioAnswered))
+        assertTrue(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.SCENARIO_CONVERSATION))
     }
 }

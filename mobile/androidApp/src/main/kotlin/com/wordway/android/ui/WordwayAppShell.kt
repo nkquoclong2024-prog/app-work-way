@@ -1,6 +1,7 @@
 package com.wordway.android.ui
 
 import android.app.Activity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,26 +44,57 @@ import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.widget.WordwayMomentWidgetStore
+import com.wordway.shared.core.OnboardingCompletionOutcome
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.minigame.MinigameRound
 import com.wordway.shared.core.speech.TtsOrchestrator
 
 enum class WordwayNavTab(
     val shortLabel: String,
 ) {
     HOME("Trang chủ"),
-    CARDS("Ôn tập"),
+    LEARN("Học tập"),
     CAMERA("Chụp"),
-    PLAY("Chơi"),
     MOMENTS("Moments"),
     SETTINGS("Cài đặt"),
 }
 
-private enum class CardsSubSection(
+enum class LearnSubSection(
     val labelVi: String,
 ) {
-    COLLECTION("Bộ sưu tập"),
+    COLLECTION("Bộ thẻ"),
     REVIEW("Ôn tập"),
+    PLAY("Trò chơi"),
+}
+
+object WordwayNavigationPolicy {
+    fun visibleBottomTabs(enableMoments: Boolean): List<WordwayNavTab> =
+        if (enableMoments) {
+            listOf(
+                WordwayNavTab.HOME,
+                WordwayNavTab.LEARN,
+                WordwayNavTab.CAMERA,
+                WordwayNavTab.MOMENTS,
+                WordwayNavTab.SETTINGS,
+            )
+        } else {
+            listOf(
+                WordwayNavTab.HOME,
+                WordwayNavTab.LEARN,
+                WordwayNavTab.CAMERA,
+                WordwayNavTab.SETTINGS,
+            )
+        }
+
+    fun shouldHideLearnChrome(
+        subSection: LearnSubSection,
+        isReviewSessionActive: Boolean,
+        isReviewCelebrating: Boolean,
+        isPlayImmersive: Boolean,
+    ): Boolean =
+        (subSection == LearnSubSection.REVIEW && (isReviewSessionActive || isReviewCelebrating)) ||
+            (subSection == LearnSubSection.PLAY && isPlayImmersive)
 }
 
 @Composable
@@ -91,8 +123,7 @@ fun WordwayAppShell(
     val learnerState by core.learner.state.collectAsState()
     // Camera is the default launch screen for instant Point & Speak without artificial splash delays.
     var activeTab by remember { mutableStateOf(WordwayNavTab.CAMERA) }
-    var cardsSubSection by remember { mutableStateOf(CardsSubSection.COLLECTION) }
-    var showSettings by remember { mutableStateOf(false) }
+    var learnSubSection by remember { mutableStateOf(LearnSubSection.COLLECTION) }
     var isPlayImmersive by remember { mutableStateOf(false) }
     var isReviewCelebrating by remember { mutableStateOf(false) }
     var isReviewSessionActive by remember { mutableStateOf(false) }
@@ -100,10 +131,21 @@ fun WordwayAppShell(
     var isCameraSheetOpen by remember { mutableStateOf(false) }
     var isCameraBottomBarHidden by remember { mutableStateOf(false) }
     var pendingShareCardId by remember { mutableStateOf<String?>(null) }
-    var requestedMomentsAuthTab by remember { mutableStateOf<MomentsAuthTab?>(null) }
     var pendingCreateCard by remember { mutableStateOf(false) }
     var pendingTripSheet by remember { mutableStateOf(false) }
     var shellErrorNotice by remember { mutableStateOf<String?>(null) }
+
+    // Hoisted Onboarding draft survives non-destructive pre-onboarding Moments Auth overlay + Back navigation.
+    var onboardingDraft by remember(enableMoments) {
+        mutableStateOf(
+            OnboardingDraftState(
+                cameraPermissionGranted = cameraController.hasCameraPermission(),
+                micPermissionGranted = speechRecognizer.hasRecordAudioPermission(),
+                enableMoments = enableMoments,
+            ),
+        )
+    }
+    var playedOnboardingWelcome by remember { mutableStateOf(false) }
 
     MomentsWidgetSyncEffect(core = core)
 
@@ -113,24 +155,30 @@ fun WordwayAppShell(
                 onConsumedRequestedTab()
                 return@LaunchedEffect
             }
-            showSettings = false
             activeTab = requestedTab
             onConsumedRequestedTab()
         }
     }
 
     val openSettings: () -> Unit = {
-        if (enableMoments) {
-            showSettings = true
-        } else {
-            showSettings = false
-            activeTab = WordwayNavTab.SETTINGS
+        activeTab = WordwayNavTab.SETTINGS
+    }
+
+    val openLearnSection: (LearnSubSection) -> Unit = { targetSection ->
+        if (targetSection != LearnSubSection.REVIEW) {
+            isReviewCelebrating = false
+            isReviewSessionActive = false
         }
+        if (targetSection != LearnSubSection.PLAY) {
+            isPlayImmersive = false
+        }
+        learnSubSection = targetSection
+        activeTab = WordwayNavTab.LEARN
     }
 
     WordwayTheme {
         val needsOnboarding = !learnerState.learner.onboardingCompleted
-        val isDarkTop = !needsOnboarding && !showSettings && activeTab == WordwayNavTab.CAMERA && isCameraDarkStage
+        val isDarkTop = !needsOnboarding && activeTab == WordwayNavTab.CAMERA && isCameraDarkStage
         val view = LocalView.current
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
@@ -140,6 +188,9 @@ fun WordwayAppShell(
         }
 
         if (needsOnboarding) {
+            BackHandler(enabled = onboardingDraft.showPreOnboardingAuth) {
+                onboardingDraft = OnboardingFlowReducer.dismissPreOnboardingAuth(onboardingDraft)
+            }
             Box(
                 modifier =
                     Modifier
@@ -148,32 +199,71 @@ fun WordwayAppShell(
                         .statusBarsPadding()
                         .navigationBarsPadding(),
             ) {
-                OnboardingFlowScreen(
-                    core = core,
-                    cameraController = cameraController,
-                    speechRecognizer = speechRecognizer,
-                    isCloudConfigured = isCloudConfigured,
-                    enableMoments = enableMoments,
-                    onCompleted = { activeTab = WordwayNavTab.CAMERA },
-                    onFinishToMomentsAuth = { targetAuthTab ->
-                        requestedMomentsAuthTab = targetAuthTab
-                        activeTab = WordwayNavTab.MOMENTS
-                    },
-                )
+                if (onboardingDraft.showPreOnboardingAuth && enableMoments) {
+                    MomentsScreen(
+                        core = core,
+                        ttsOrchestrator = ttsOrchestrator,
+                        privacyBlurProcessor = privacyBlurProcessor,
+                        onRequestGoogleSignIn = onRequestGoogleSignIn,
+                        onBack = {
+                            onboardingDraft = OnboardingFlowReducer.dismissPreOnboardingAuth(onboardingDraft)
+                        },
+                        onAuthSucceeded = {
+                            when (
+                                val outcome =
+                                    OnboardingFlowReducer.completeAfterPreOnboardingAuth(
+                                        core = core,
+                                        draft = onboardingDraft,
+                                    )
+                            ) {
+                                is OnboardingCompletionOutcome.Completed -> {
+                                    onboardingDraft = OnboardingFlowReducer.dismissPreOnboardingAuth(onboardingDraft)
+                                    activeTab = WordwayNavTab.MOMENTS
+                                }
+                                is OnboardingCompletionOutcome.Failed -> {
+                                    onboardingDraft =
+                                        onboardingDraft.copy(
+                                            showPreOnboardingAuth = false,
+                                            errorMessageVi = outcome.messageVi,
+                                        )
+                                }
+                            }
+                        },
+                        onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
+                    )
+                } else {
+                    OnboardingFlowScreen(
+                        core = core,
+                        cameraController = cameraController,
+                        speechRecognizer = speechRecognizer,
+                        isCloudConfigured = isCloudConfigured,
+                        enableMoments = enableMoments,
+                        draft = onboardingDraft,
+                        onDraftChange = { onboardingDraft = it },
+                        shouldPlayWelcomeAudio = !playedOnboardingWelcome,
+                        onWelcomeAudioPlayed = { playedOnboardingWelcome = true },
+                        onCompleted = { activeTab = WordwayNavTab.CAMERA },
+                        onOpenPreOnboardingAuth = {
+                            onboardingDraft = OnboardingFlowReducer.openPreOnboardingAuth(onboardingDraft)
+                        },
+                    )
+                }
             }
             return@WordwayTheme
         }
 
-        val isCardsReviewFocused =
-            activeTab == WordwayNavTab.CARDS &&
-                cardsSubSection == CardsSubSection.REVIEW &&
-                (isReviewSessionActive || isReviewCelebrating)
+        val isLearnFocused =
+            activeTab == WordwayNavTab.LEARN &&
+                WordwayNavigationPolicy.shouldHideLearnChrome(
+                    subSection = learnSubSection,
+                    isReviewSessionActive = isReviewSessionActive,
+                    isReviewCelebrating = isReviewCelebrating,
+                    isPlayImmersive = isPlayImmersive,
+                )
         val hideBottomBar =
-            showSettings ||
-                (activeTab == WordwayNavTab.PLAY && isPlayImmersive) ||
-                isCardsReviewFocused ||
+            isLearnFocused ||
                 (activeTab == WordwayNavTab.CAMERA && isCameraBottomBarHidden)
-        val isDarkCameraOverlay = !showSettings && activeTab == WordwayNavTab.CAMERA
+        val isDarkCameraOverlay = activeTab == WordwayNavTab.CAMERA
         val useDarkNavSurface = isDarkTop && !isCameraSheetOpen
 
         Box(
@@ -206,163 +296,137 @@ fun WordwayAppShell(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    if (showSettings) {
-                        PacksAndSettingsScreen(
-                            core = core,
-                            ttsOrchestrator = ttsOrchestrator,
-                            isCloudConfigured = isCloudConfigured,
-                            enableMoments = enableMoments,
-                            showBackButton = true,
-                            onOpenMoments = {
-                                showSettings = false
-                                activeTab = WordwayNavTab.MOMENTS
-                            },
-                            onShowError = { shellErrorNotice = it },
-                            onNavigateBack = { showSettings = false },
-                        )
-                    } else {
-                        when (activeTab) {
-                            WordwayNavTab.HOME ->
-                                HomeScreen(
-                                    core = core,
-                                    showSettingsButton = enableMoments,
-                                    onOpenSettings = openSettings,
-                                    onOpenReview = {
-                                        cardsSubSection = CardsSubSection.REVIEW
-                                        activeTab = WordwayNavTab.CARDS
-                                    },
-                                    onOpenCollection = {
-                                        cardsSubSection = CardsSubSection.COLLECTION
-                                        activeTab = WordwayNavTab.CARDS
-                                    },
-                                    onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
-                                )
-                            WordwayNavTab.CARDS ->
-                                Column(modifier = Modifier.fillMaxSize()) {
-                                    val hideReviewHeader =
-                                        cardsSubSection == CardsSubSection.REVIEW &&
-                                            (isReviewSessionActive || isReviewCelebrating)
-                                    if (!hideReviewHeader) {
-                                        CardsSegmentedHeader(
-                                            core = core,
-                                            selected = cardsSubSection,
-                                            onSelect = { nextSection ->
-                                                if (nextSection != CardsSubSection.REVIEW) {
-                                                    isReviewCelebrating = false
+                    when (activeTab) {
+                        WordwayNavTab.HOME ->
+                            HomeScreen(
+                                core = core,
+                                onOpenReview = { openLearnSection(LearnSubSection.REVIEW) },
+                                onOpenCollection = { openLearnSection(LearnSubSection.COLLECTION) },
+                                onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
+                            )
+                        WordwayNavTab.LEARN ->
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                if (!isLearnFocused) {
+                                    LearnSegmentedHeader(
+                                        core = core,
+                                        selected = learnSubSection,
+                                        onSelect = { nextSection ->
+                                            if (nextSection != LearnSubSection.REVIEW) {
+                                                isReviewCelebrating = false
+                                                isReviewSessionActive = false
+                                            }
+                                            if (nextSection != LearnSubSection.PLAY) {
+                                                isPlayImmersive = false
+                                            }
+                                            learnSubSection = nextSection
+                                        },
+                                        onCreateCard = { pendingCreateCard = true },
+                                        onManageTrips = { pendingTripSheet = true },
+                                    )
+                                }
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                    when (learnSubSection) {
+                                        LearnSubSection.COLLECTION ->
+                                            CollectionScreen(
+                                                core = core,
+                                                ttsOrchestrator = ttsOrchestrator,
+                                                pendingCreateCard = pendingCreateCard,
+                                                onConsumePendingCreateCard = { pendingCreateCard = false },
+                                                pendingTripSheet = pendingTripSheet,
+                                                onConsumePendingTripSheet = { pendingTripSheet = false },
+                                                onShareCardToFriends =
+                                                    if (enableMoments) {
+                                                        { cardId ->
+                                                            pendingShareCardId = cardId
+                                                            activeTab = WordwayNavTab.MOMENTS
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                onStartReview = { learnSubSection = LearnSubSection.REVIEW },
+                                                onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
+                                            )
+                                        LearnSubSection.REVIEW ->
+                                            ReviewScreen(
+                                                core = core,
+                                                ttsOrchestrator = ttsOrchestrator,
+                                                audioRecorder = audioRecorder,
+                                                onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
+                                                onOpenCreateCard = {
+                                                    learnSubSection = LearnSubSection.COLLECTION
+                                                    pendingCreateCard = true
+                                                },
+                                                onOpenPlay = { openLearnSection(LearnSubSection.PLAY) },
+                                                onCelebrationChanged = { isReviewCelebrating = it },
+                                                onActiveReviewSessionChanged = { isReviewSessionActive = it },
+                                                onExitReviewSession = {
                                                     isReviewSessionActive = false
-                                                }
-                                                cardsSubSection = nextSection
-                                            },
-                                            onCreateCard = { pendingCreateCard = true },
-                                            onManageTrips = { pendingTripSheet = true },
-                                        )
-                                    }
-                                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                        when (cardsSubSection) {
-                                            CardsSubSection.COLLECTION ->
-                                                CollectionScreen(
-                                                    core = core,
-                                                    ttsOrchestrator = ttsOrchestrator,
-                                                    pendingCreateCard = pendingCreateCard,
-                                                    onConsumePendingCreateCard = { pendingCreateCard = false },
-                                                    pendingTripSheet = pendingTripSheet,
-                                                    onConsumePendingTripSheet = { pendingTripSheet = false },
-                                                    onShareCardToFriends =
-                                                        if (enableMoments) {
-                                                            { cardId ->
-                                                                pendingShareCardId = cardId
-                                                                activeTab = WordwayNavTab.MOMENTS
-                                                            }
-                                                        } else {
-                                                            null
-                                                        },
-                                                    onStartReview = { cardsSubSection = CardsSubSection.REVIEW },
-                                                    onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
-                                                )
-                                            CardsSubSection.REVIEW ->
-                                                ReviewScreen(
-                                                    core = core,
-                                                    ttsOrchestrator = ttsOrchestrator,
-                                                    audioRecorder = audioRecorder,
-                                                    onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
-                                                    onOpenCreateCard = {
-                                                        cardsSubSection = CardsSubSection.COLLECTION
-                                                        pendingCreateCard = true
-                                                    },
-                                                    onOpenPlay = { activeTab = WordwayNavTab.PLAY },
-                                                    onCelebrationChanged = { isReviewCelebrating = it },
-                                                    onActiveReviewSessionChanged = { isReviewSessionActive = it },
-                                                    onExitReviewSession = {
-                                                        isReviewSessionActive = false
-                                                        cardsSubSection = CardsSubSection.COLLECTION
-                                                    },
-                                                )
-                                        }
+                                                    learnSubSection = LearnSubSection.COLLECTION
+                                                },
+                                            )
+                                        LearnSubSection.PLAY ->
+                                            ProgressAndPlayScreen(
+                                                core = core,
+                                                ttsOrchestrator = ttsOrchestrator,
+                                                audioRecorder = audioRecorder,
+                                                showStandaloneHeader = false,
+                                                onImmersiveChanged = { isPlayImmersive = it },
+                                                onOpenScenarioConversation = { activeTab = WordwayNavTab.CAMERA },
+                                            )
                                     }
                                 }
-                            WordwayNavTab.CAMERA ->
-                                AskScreen(
-                                    core = core,
-                                    cameraController = cameraController,
-                                    audioRecorder = audioRecorder,
-                                    speechRecognizer = speechRecognizer,
-                                    photoCompressor = photoCompressor,
-                                    stickerProcessor = stickerProcessor,
-                                    isCloudConfigured = isCloudConfigured,
-                                    selectedPhotoUri = selectedPhotoUri,
-                                    onSelectPhotoUri = onSelectPhotoUri,
-                                    onPickGalleryPhoto = onPickGalleryPhoto,
-                                    onOpenSettings = openSettings,
-                                    onShowError = { shellErrorNotice = it },
-                                    onDarkStageChanged = { isCameraDarkStage = it },
-                                    onResultsSheetOpenChanged = { isCameraSheetOpen = it },
-                                    onHideBottomBarChanged = { isCameraBottomBarHidden = it },
-                                )
-                            WordwayNavTab.PLAY ->
-                                ProgressAndPlayScreen(
+                            }
+                        WordwayNavTab.CAMERA ->
+                            AskScreen(
+                                core = core,
+                                cameraController = cameraController,
+                                audioRecorder = audioRecorder,
+                                speechRecognizer = speechRecognizer,
+                                photoCompressor = photoCompressor,
+                                stickerProcessor = stickerProcessor,
+                                isCloudConfigured = isCloudConfigured,
+                                selectedPhotoUri = selectedPhotoUri,
+                                onSelectPhotoUri = onSelectPhotoUri,
+                                onPickGalleryPhoto = onPickGalleryPhoto,
+                                onOpenSettings = openSettings,
+                                onShowError = { shellErrorNotice = it },
+                                onDarkStageChanged = { isCameraDarkStage = it },
+                                onResultsSheetOpenChanged = { isCameraSheetOpen = it },
+                                onHideBottomBarChanged = { isCameraBottomBarHidden = it },
+                            )
+                        WordwayNavTab.MOMENTS ->
+                            if (enableMoments) {
+                                MomentsScreen(
                                     core = core,
                                     ttsOrchestrator = ttsOrchestrator,
-                                    audioRecorder = audioRecorder,
-                                    onImmersiveChanged = { isPlayImmersive = it },
-                                    onOpenScenarioConversation = { activeTab = WordwayNavTab.CAMERA },
+                                    privacyBlurProcessor = privacyBlurProcessor,
+                                    onRequestGoogleSignIn = onRequestGoogleSignIn,
+                                    preselectedCardId = pendingShareCardId,
+                                    onConsumePreselectedCard = { pendingShareCardId = null },
+                                    onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
                                 )
-                            WordwayNavTab.MOMENTS ->
-                                if (enableMoments) {
-                                    MomentsScreen(
-                                        core = core,
-                                        ttsOrchestrator = ttsOrchestrator,
-                                        privacyBlurProcessor = privacyBlurProcessor,
-                                        onRequestGoogleSignIn = onRequestGoogleSignIn,
-                                        preselectedCardId = pendingShareCardId,
-                                        onConsumePreselectedCard = { pendingShareCardId = null },
-                                        initialAuthTab = requestedMomentsAuthTab,
-                                        onConsumeInitialAuthTab = { requestedMomentsAuthTab = null },
-                                        onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
-                                        onOpenPlay = { activeTab = WordwayNavTab.PLAY },
-                                    )
-                                } else {
-                                    PacksAndSettingsScreen(
-                                        core = core,
-                                        ttsOrchestrator = ttsOrchestrator,
-                                        isCloudConfigured = isCloudConfigured,
-                                        enableMoments = false,
-                                        showBackButton = false,
-                                        onShowError = { shellErrorNotice = it },
-                                        onNavigateBack = { activeTab = WordwayNavTab.HOME },
-                                    )
-                                }
-                            WordwayNavTab.SETTINGS ->
+                            } else {
                                 PacksAndSettingsScreen(
                                     core = core,
                                     ttsOrchestrator = ttsOrchestrator,
                                     isCloudConfigured = isCloudConfigured,
-                                    enableMoments = enableMoments,
+                                    enableMoments = false,
                                     showBackButton = false,
-                                    onOpenMoments = { activeTab = WordwayNavTab.MOMENTS },
                                     onShowError = { shellErrorNotice = it },
                                     onNavigateBack = { activeTab = WordwayNavTab.HOME },
                                 )
-                        }
+                            }
+                        WordwayNavTab.SETTINGS ->
+                            PacksAndSettingsScreen(
+                                core = core,
+                                ttsOrchestrator = ttsOrchestrator,
+                                isCloudConfigured = isCloudConfigured,
+                                enableMoments = enableMoments,
+                                showBackButton = false,
+                                onOpenMoments = { activeTab = WordwayNavTab.MOMENTS },
+                                onShowError = { shellErrorNotice = it },
+                                onNavigateBack = { activeTab = WordwayNavTab.HOME },
+                            )
                     }
                 }
 
@@ -423,10 +487,10 @@ private fun WordwayBottomBarHost(
 }
 
 @Composable
-private fun CardsSegmentedHeader(
+private fun LearnSegmentedHeader(
     core: WordwayCore,
-    selected: CardsSubSection,
-    onSelect: (CardsSubSection) -> Unit,
+    selected: LearnSubSection,
+    onSelect: (LearnSubSection) -> Unit,
     onCreateCard: () -> Unit,
     onManageTrips: () -> Unit,
 ) {
@@ -434,15 +498,20 @@ private fun CardsSegmentedHeader(
     val learnerState by core.learner.state.collectAsState()
     val dueCount = cardsState.dueReviewCount
     val activeTrack = learnerState.activeTrack
+    val dailyPoints =
+        remember(cardsState.activeTrackId, cardsState.revision) {
+            core.cards.minigameDailyPoints()
+        }
     val subtitleText =
-        if (cardsState.savedCardCount > 0) {
-            "${cardsState.savedCardCount} thẻ · Đã nhớ ${cardsState.masteredCardCount}"
-        } else if (activeTrack != null) {
-            "${WordwayDisplayLabels.targetLanguageNameVi(
-                activeTrack.targetLanguage,
-            )} · Trình độ ${activeTrack.level.name}"
-        } else {
-            "Sổ từ vựng cá nhân"
+        when {
+            selected == LearnSubSection.PLAY -> "Luyện nhớ từ vựng & hội thoại tình huống"
+            cardsState.savedCardCount > 0 ->
+                "${cardsState.savedCardCount} thẻ · Đã nhớ ${cardsState.masteredCardCount}"
+            activeTrack != null ->
+                "${WordwayDisplayLabels.targetLanguageNameVi(
+                    activeTrack.targetLanguage,
+                )} · Trình độ ${activeTrack.level.name}"
+            else -> "Sổ từ vựng cá nhân"
         }
 
     Column(
@@ -458,9 +527,12 @@ private fun CardsSegmentedHeader(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 WordwayText(
-                    text = "Bộ thẻ",
+                    text = "Học tập",
                     style = WordwayDesign.typography.headlineLarge,
                     color = WordwayColors.InkPrimary,
                 )
@@ -471,100 +543,129 @@ private fun CardsSegmentedHeader(
                 )
             }
 
-            if (selected == CardsSubSection.COLLECTION) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val hasActiveTrip = cardsState.activeTrip != null
-                    Box(contentAlignment = Alignment.TopEnd) {
-                        WordwayIconButton(
-                            glyph = WordwayIconGlyph.FLAG,
-                            onClick = onManageTrips,
-                            size = 44.dp,
-                            cornerRadius = 14.dp,
-                            faceColor = if (hasActiveTrip) WordwayColors.HeroPeachBg else WordwayColors.SurfaceElevated,
-                            borderColor =
-                                if (hasActiveTrip) WordwayColors.ActionOrangePrimary else WordwayColors.BorderCrisp,
-                            lipColor = if (hasActiveTrip) WordwayColors.BlobPeach else WordwayColors.LipNeutral,
-                            tint = if (hasActiveTrip) WordwayColors.ActionOrangePrimary else WordwayColors.InkSecondary,
-                            contentDescription = "Chuyến đi",
-                        )
-                        if (hasActiveTrip) {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .offset(x = 2.dp, y = (-2).dp)
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(WordwayColors.ActionGreenPrimary)
-                                        .border(1.5.dp, WordwayColors.SunlitCream, CircleShape),
-                            )
-                        }
-                    }
-
-                    val pillShape = RoundedCornerShape(14.dp)
-                    Box(
-                        modifier =
-                            Modifier
-                                .height(44.dp)
-                                .semantics { contentDescription = "Tạo thẻ mới" }
-                                .clickable(onClick = onCreateCard),
+            when (selected) {
+                LearnSubSection.COLLECTION ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val hasActiveTrip = cardsState.activeTrip != null
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            WordwayIconButton(
+                                glyph = WordwayIconGlyph.FLAG,
+                                onClick = onManageTrips,
+                                size = 44.dp,
+                                cornerRadius = 14.dp,
+                                faceColor =
+                                    if (hasActiveTrip) {
+                                        WordwayColors.HeroPeachBg
+                                    } else {
+                                        WordwayColors.SurfaceElevated
+                                    },
+                                borderColor =
+                                    if (hasActiveTrip) {
+                                        WordwayColors.ActionOrangePrimary
+                                    } else {
+                                        WordwayColors.BorderCrisp
+                                    },
+                                lipColor = if (hasActiveTrip) WordwayColors.BlobPeach else WordwayColors.LipNeutral,
+                                tint =
+                                    if (hasActiveTrip) {
+                                        WordwayColors.ActionOrangePrimary
+                                    } else {
+                                        WordwayColors.InkSecondary
+                                    },
+                                contentDescription = "Chuyến đi",
+                            )
+                            if (hasActiveTrip) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .offset(x = 2.dp, y = (-2).dp)
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(WordwayColors.ActionGreenPrimary)
+                                            .border(1.5.dp, WordwayColors.SunlitCream, CircleShape),
+                                )
+                            }
+                        }
+
+                        val pillShape = RoundedCornerShape(14.dp)
                         Box(
                             modifier =
                                 Modifier
-                                    .matchParentSize()
-                                    .padding(top = 3.dp)
-                                    .clip(pillShape)
-                                    .background(WordwayColors.BrandTangerineLip),
-                        )
-                        Row(
-                            modifier =
-                                Modifier
-                                    .height(41.dp)
-                                    .clip(pillShape)
-                                    .background(WordwayColors.BrandTangerine)
-                                    .border(1.5.dp, WordwayColors.BrandTangerineBorder, pillShape)
-                                    .padding(horizontal = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                    .height(44.dp)
+                                    .semantics { contentDescription = "Tạo thẻ mới" }
+                                    .clickable(onClick = onCreateCard),
                         ) {
-                            WordwayIcon(
-                                glyph = WordwayIconGlyph.PLUS,
-                                tint = WordwayColors.InkPrimary,
-                                modifier = Modifier.size(16.dp),
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .matchParentSize()
+                                        .padding(top = 3.dp)
+                                        .clip(pillShape)
+                                        .background(WordwayColors.BrandTangerineLip),
                             )
-                            WordwayText(
-                                text = "Tạo thẻ",
-                                style = WordwayDesign.typography.labelButton,
-                                color = WordwayColors.InkPrimary,
-                            )
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .height(41.dp)
+                                        .clip(pillShape)
+                                        .background(WordwayColors.BrandTangerine)
+                                        .border(1.5.dp, WordwayColors.BrandTangerineBorder, pillShape)
+                                        .padding(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                WordwayIcon(
+                                    glyph = WordwayIconGlyph.PLUS,
+                                    tint = WordwayColors.InkPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                WordwayText(
+                                    text = "Tạo thẻ",
+                                    style = WordwayDesign.typography.labelButton,
+                                    color = WordwayColors.InkPrimary,
+                                )
+                            }
                         }
                     }
-                }
-            } else {
-                WordwayPillTag(
-                    text = "Chuỗi ${learnerState.streakCount} ngày",
-                    icon = WordwayIconGlyph.STAR,
-                    background = WordwayColors.ActionGreenSoft,
-                    contentColor = WordwayColors.PamGoodInk,
-                    borderColor = null,
-                )
+
+                LearnSubSection.REVIEW ->
+                    WordwayPillTag(
+                        text = "Chuỗi ${learnerState.streakCount} ngày",
+                        icon = WordwayIconGlyph.STAR,
+                        background = WordwayColors.ActionGreenSoft,
+                        contentColor = WordwayColors.PamGoodInk,
+                        borderColor = null,
+                        tabularNums = true,
+                    )
+
+                LearnSubSection.PLAY ->
+                    WordwayPillTag(
+                        text = "$dailyPoints/${MinigameRound.DAILY_POINTS_CAP} điểm",
+                        icon = WordwayIconGlyph.STAR,
+                        background = WordwayColors.SunGoldSoft,
+                        contentColor = WordwayColors.InkWarmBrown,
+                        borderColor = WordwayColors.SunGold,
+                        tabularNums = true,
+                    )
             }
         }
 
+        val sections = LearnSubSection.entries
         val options =
-            listOf(
-                CardsSubSection.COLLECTION.labelVi,
-                if (dueCount > 0) "${CardsSubSection.REVIEW.labelVi} ($dueCount)" else CardsSubSection.REVIEW.labelVi,
-            )
+            sections.map { section ->
+                if (section == LearnSubSection.REVIEW && dueCount > 0) {
+                    "${section.labelVi} ($dueCount)"
+                } else {
+                    section.labelVi
+                }
+            }
         WordwaySegmentedBar(
             options = options,
-            selectedIndex = if (selected == CardsSubSection.COLLECTION) 0 else 1,
-            onSelectIndex = { idx ->
-                onSelect(if (idx == 0) CardsSubSection.COLLECTION else CardsSubSection.REVIEW)
-            },
+            selectedIndex = sections.indexOf(selected).coerceAtLeast(0),
+            onSelectIndex = { idx -> onSelect(sections[idx]) },
         )
     }
 }
