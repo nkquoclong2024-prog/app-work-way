@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from wordway_inference.contracts import (
@@ -101,3 +102,22 @@ def test_canonical_openapi_3_1_specs_validate_with_zero_errors(
     validator = ContractValidator()
     errors = validator.validate_openapi_spec(spec_name)
     assert errors == [], f"OpenAPI 3.1 validation failed for {spec_name}: {errors}"
+
+
+def test_cloud_openapi_omits_removed_scenario_fields_and_copy() -> None:
+    cloud_spec_path = locate_contracts_root() / "openapi" / "cloud-v1.yaml"
+    doc = yaml.safe_load(cloud_spec_path.read_text(encoding="utf-8"))
+
+    asks_post = doc["paths"]["/asks"]["post"]
+    asks_text = f"{asks_post.get('summary', '')}\n{asks_post.get('description', '')}".lower()
+    assert "scenario" not in asks_text
+    assert "f-14" not in asks_text
+    assert "tình huống" not in asks_text
+
+    ask_props = doc["components"]["schemas"]["CreateAskMultipartRequest"]["properties"]
+    assert "scenario_id" not in ask_props
+    for prop_name, prop_schema in ask_props.items():
+        desc = str(prop_schema.get("description", "")).lower()
+        assert "scenario" not in desc, f"{prop_name} description still references Scenario"
+        assert "f-14" not in desc, f"{prop_name} description still references F-14"
+        assert "tình huống" not in desc, f"{prop_name} description still references tình huống"

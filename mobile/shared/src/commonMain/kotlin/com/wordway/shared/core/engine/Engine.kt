@@ -93,7 +93,6 @@ data class EngineAskRequest(
     val questionText: String? = null,
     val audioUri: String? = null,
     val photoUri: String? = null,
-    val scenarioId: String? = null,
     val batterySaver: Boolean = false,
     val persona: Persona = Persona.BUDDY,
 )

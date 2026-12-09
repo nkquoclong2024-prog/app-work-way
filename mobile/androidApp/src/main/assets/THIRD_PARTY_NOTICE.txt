@@ -31,9 +31,7 @@ Optional Downloadable Offline Speech Models (ONNX):
 - Supertone/supertonic-3 (Multilingual Neural TTS)
   License: BigScience Open RAIL-M (OpenRAIL-M)
   Source: https://huggingface.co/Supertone/supertonic-3
-- VieNeu-TTS v3-Nano (Vietnamese-English Neural TTS)
-  License: Apache License, Version 2.0
-- sherpa-onnx-zipformer-vi-30M-int8 (Vietnamese Streaming ASR)
+- sherpa-onnx-zipformer-vi-30M-int8 (Vietnamese Offline ASR)
   License: Apache License, Version 2.0
 - Whisper-base INT8 (Multilingual ASR)
   License: MIT License

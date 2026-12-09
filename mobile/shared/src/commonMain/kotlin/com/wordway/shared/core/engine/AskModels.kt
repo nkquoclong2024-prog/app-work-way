@@ -9,24 +9,6 @@ import com.wordway.shared.core.cards.Card
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class ScenarioSessionStatus {
-    ACTIVE,
-    COMPLETED,
-    ABANDONED,
-}
-
-@Serializable
-data class ScenarioSession(
-    val id: String,
-    val trackId: String,
-    val scenarioCode: String,
-    val turnCount: Int,
-    val status: ScenarioSessionStatus,
-    val startedAtUtcMs: Long,
-    val updatedAtUtcMs: Long,
-)
-
-@Serializable
 enum class AskStatus {
     QUEUED,
     IN_FLIGHT,
@@ -45,7 +27,6 @@ data class AskRecord(
     val questionText: String?,
     val audioUri: String?,
     val photoUri: String?,
-    val scenarioId: String?,
     val idempotencyKey: String,
     val createdAtUtcMs: Long,
     val expiresAtUtcMs: Long?,
@@ -59,7 +40,6 @@ data class QueuedAsk(
     val questionText: String?,
     val audioUri: String?,
     val photoUri: String?,
-    val scenarioId: String?,
     val idempotencyKey: String,
     val createdAtUtcMs: Long,
     val expiresAtUtcMs: Long,

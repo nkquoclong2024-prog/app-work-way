@@ -39,7 +39,6 @@ class LiteRtOnDeviceInferencePortTest {
         questionText: String? = "Cái này là gì?",
         photoUri: String? = "file:///photos/mug.jpg",
         audioUri: String? = null,
-        scenarioId: String? = null,
         batterySaver: Boolean = false,
     ): OnDeviceInferenceInput =
         OnDeviceInferenceInput(
@@ -55,7 +54,6 @@ class LiteRtOnDeviceInferencePortTest {
                     questionText = questionText,
                     audioUri = audioUri,
                     photoUri = photoUri,
-                    scenarioId = scenarioId,
                     batterySaver = batterySaver,
                 ),
             effectivePhotoUri = photoUri,
@@ -185,10 +183,8 @@ class LiteRtOnDeviceInferencePortTest {
             failingResizerPort.streamInference(sampleInput(askId = "ask-webp", photoUri = "file:///a.webp")).toList()
             assertNull(fakeRuntime.lastPhotoBytes)
 
-            // 4. Scenario turns and demo:// URIs skip photo loading completely
+            // 4. demo:// URIs skip photo loading completely
             port.streamInference(sampleInput(askId = "ask-demo", photoUri = "demo://mug.jpg")).toList()
-            assertNull(fakeRuntime.lastPhotoBytes)
-            port.streamInference(sampleInput(askId = "ask-scen", scenarioId = "order_restaurant")).toList()
             assertNull(fakeRuntime.lastPhotoBytes)
 
             // 5. Magic byte verifier recognizes JPEG, PNG, BMP only

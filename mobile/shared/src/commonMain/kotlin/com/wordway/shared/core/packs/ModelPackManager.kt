@@ -9,7 +9,9 @@ import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.ModelPackTier
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayEndpointConfig
+import com.wordway.shared.core.speech.OfflineAsrStrategy
 import com.wordway.shared.core.speech.OnnxSpeechPackManifest
+import com.wordway.shared.core.speech.offlineAsrStrategy
 import com.wordway.shared.db.WordwayDatabase
 import kotlinx.serialization.Serializable
 import kotlin.concurrent.Volatile
@@ -174,7 +176,6 @@ object ModelPackCatalog {
     const val CORE_OFFLINE_E4B_PACK_ID = "core-offline-e4b-v1"
     const val PRONUNCIATION_PAM_EN_PACK_ID = "pam-en-v1"
     const val SPEECH_TTS_SUPERTONIC3_PACK_ID = "tts-supertonic3-multilang-v1"
-    const val SPEECH_TTS_VIENEU_NANO_PACK_ID = "tts-vieneu-v3-nano-vi-v1"
     const val SPEECH_ASR_ZIPFORMER_VI_PACK_ID = "asr-zipformer-vi-30m-v1"
     const val SPEECH_ASR_WHISPER_BASE_PACK_ID = "asr-whisper-base-multilang-v1"
     const val PAM_CUSTOM_MIRROR_NOTICE_VI =
@@ -193,8 +194,6 @@ object ModelPackCatalog {
 
     private const val SUPERTONIC3_HF_BASE =
         "https://huggingface.co/Supertone/supertonic-3/resolve/main"
-    private const val VIENEU_HF_BASE =
-        "https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/resolve/main"
     private const val ZIPFORMER_VI_HF_BASE =
         "https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-vi-int8-2025-04-20/resolve/main"
     private const val WHISPER_BASE_HF_BASE =
@@ -249,52 +248,6 @@ object ModelPackCatalog {
                 downloadUrl = "$SUPERTONIC3_HF_BASE/voice_styles/M1.json",
                 sizeBytes = 291_748L,
                 checksumSha256 = "e35604687f5d23694b8e91593a93eec0e4eca6c0b02bb8ed69139ab2ea6b0a5b",
-            ),
-        )
-
-    private val vieneuNanoRemoteFiles: List<ModelPackRemoteFile> =
-        listOf(
-            ModelPackRemoteFile(
-                relativePath = "onnx_int8/config.json",
-                downloadUrl = "$VIENEU_HF_BASE/onnx_int8/config.json",
-                sizeBytes = 2_152L,
-                checksumSha256 = "a9f8d9c4b4736448ab355d1a98cfe48f5e39aecf2916c37b0806c228612e9a2d",
-            ),
-            ModelPackRemoteFile(
-                relativePath = "onnx_int8/tokenizer.json",
-                downloadUrl = "$VIENEU_HF_BASE/onnx_int8/tokenizer.json",
-                sizeBytes = 22_320L,
-                checksumSha256 = "6cc6bcbe380b8c37bd9f2514e37c5dfa3e00e122c6e3125dae5c4afe48e39158",
-            ),
-            ModelPackRemoteFile(
-                relativePath = "onnx_int8/vieneu_acoustic_cached.onnx",
-                downloadUrl = "$VIENEU_HF_BASE/onnx_int8/vieneu_acoustic_cached.onnx",
-                sizeBytes = 7_207_223L,
-                checksumSha256 = "f631e3387c788c3d8b9a5ac5df94952af5bc4c4d1049ff8a751e76a246fff2d4",
-            ),
-            ModelPackRemoteFile(
-                relativePath = "onnx_int8/vieneu_backbone_shared.data",
-                downloadUrl = "$VIENEU_HF_BASE/onnx_int8/vieneu_backbone_shared.data",
-                sizeBytes = 103_891_968L,
-                checksumSha256 = "bb683925f7c8d826fadca4f8a0252ae4d5fc5b7837c14f6857e18f4c6666588d",
-            ),
-            ModelPackRemoteFile(
-                relativePath = "onnx_int8/vieneu_decode_step.onnx",
-                downloadUrl = "$VIENEU_HF_BASE/onnx_int8/vieneu_decode_step.onnx",
-                sizeBytes = 1_062_040L,
-                checksumSha256 = "2c5b30bd8ccb751c58d651f44c074df10c4113efd08719adaa8e3dec6a6ce2ca",
-            ),
-            ModelPackRemoteFile(
-                relativePath = "onnx_int8/vieneu_prefill.onnx",
-                downloadUrl = "$VIENEU_HF_BASE/onnx_int8/vieneu_prefill.onnx",
-                sizeBytes = 1_090_823L,
-                checksumSha256 = "c6a80dabf67c820de798f8deb7d4e0f37d81b5d76e33fbe20ab5a67f2d371f4e",
-            ),
-            ModelPackRemoteFile(
-                relativePath = "onnx_int8/vieneu_v3_heads.npz",
-                downloadUrl = "$VIENEU_HF_BASE/onnx_int8/vieneu_v3_heads.npz",
-                sizeBytes = 52_219_622L,
-                checksumSha256 = "fb22484baa424bbb775133a6e5f0d00d6299b2b256fbe3312a864b85b9aed01e",
             ),
         )
 
@@ -479,7 +432,7 @@ object ModelPackCatalog {
                 id = SPEECH_TTS_SUPERTONIC3_PACK_ID,
                 tier = ModelPackTier.TARGET_LANGUAGE,
                 targetLanguage = null,
-                displayName = "Giọng đọc đa ngôn ngữ · 6 ngôn ngữ (Supertonic 3)",
+                displayName = "Giọng đọc đa ngôn ngữ · 5 ngôn ngữ (Supertonic 3)",
                 version = "1.0.0",
                 sizeBytes = 398_944_996L,
                 checksumSha256 = "005fca38c92c25b22678a3ad2ddd8228596c0c0d39490d1df97317f3bb9812f4",
@@ -498,7 +451,6 @@ object ModelPackCatalog {
                         LanguageCode.EN,
                         LanguageCode.JA,
                         LanguageCode.KO,
-                        LanguageCode.ZH,
                         LanguageCode.FR,
                     ),
                 remoteFiles = supertonic3RemoteFiles,
@@ -515,39 +467,6 @@ object ModelPackCatalog {
                         sampleRateHz = 44_100,
                         tokensFile = "onnx/unicode_indexer.json",
                         entryModel = "onnx/text_encoder.onnx",
-                    ),
-            ),
-            ModelPackDescriptor(
-                id = SPEECH_TTS_VIENEU_NANO_PACK_ID,
-                tier = ModelPackTier.TARGET_LANGUAGE,
-                targetLanguage = null,
-                displayName = "Giọng đọc Việt–Anh tự nhiên (VieNeu-TTS Nano)",
-                version = "1.0.0",
-                sizeBytes = 165_496_148L,
-                checksumSha256 = "c73e7f2b770a3d27fdb29378716d66fcf05917fd9409e298c176f25bde3c3559",
-                fileName = SPEECH_TTS_VIENEU_NANO_PACK_ID,
-                localFileName = SPEECH_TTS_VIENEU_NANO_PACK_ID,
-                downloadUrl = vieneuNanoRemoteFiles.first().downloadUrl,
-                licenseSpdx = "Apache-2.0",
-                requiresCustomMirror = false,
-                customMirrorNoticeVi = null,
-                packRole = ModelPackRole.SPEECH_TTS,
-                archiveFormat = ModelPackArchiveFormat.MULTI_FILE_MANIFEST,
-                extractedSizeBytes = 165_496_148L,
-                supportedLanguages = setOf(LanguageCode.VI, LanguageCode.EN),
-                remoteFiles = vieneuNanoRemoteFiles,
-                speechManifest =
-                    OnnxSpeechPackManifest(
-                        packId = SPEECH_TTS_VIENEU_NANO_PACK_ID,
-                        onnxFiles =
-                            listOf(
-                                "onnx_int8/vieneu_prefill.onnx",
-                                "onnx_int8/vieneu_decode_step.onnx",
-                                "onnx_int8/vieneu_acoustic_cached.onnx",
-                            ),
-                        sampleRateHz = 24_000,
-                        tokensFile = "onnx_int8/tokenizer.json",
-                        entryModel = "onnx_int8/vieneu_prefill.onnx",
                     ),
             ),
             ModelPackDescriptor(
@@ -641,6 +560,26 @@ object ModelPackCatalog {
         descriptor.packRole == ModelPackRole.SPEECH_TTS || descriptor.packRole == ModelPackRole.SPEECH_ASR
 
     fun speechPackDescriptors(): List<ModelPackDescriptor> = entries.filter { isSpeechPack(it) && it.isDirectoryPack }
+
+    /**
+     * Ordered ONNX speech pack IDs surfaced in Onboarding `AI_SETUP` (ADR-0013):
+     * strictly 2 packs (`1 TTS + 1 ASR`) matched to [targetLanguage]:
+     * - `EN` (`LITERT_ON_DEVICE`): `Supertonic 3` TTS + ultra-light `Zipformer-vi` ASR (Gemma 4 handles English audio).
+     * - `JA, KO, ZH, FR`: `Supertonic 3` TTS + 6-language `Whisper-base` ASR.
+     */
+    fun onboardingSpeechPackIds(targetLanguage: TargetLanguage): List<String> =
+        when (offlineAsrStrategy(targetLanguage)) {
+            OfflineAsrStrategy.LITERT_ON_DEVICE ->
+                listOf(
+                    SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                    SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
+                )
+            OfflineAsrStrategy.OS_OFFLINE_OR_KEYBOARD_FALLBACK ->
+                listOf(
+                    SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                    SPEECH_ASR_WHISPER_BASE_PACK_ID,
+                )
+        }
 }
 
 /**

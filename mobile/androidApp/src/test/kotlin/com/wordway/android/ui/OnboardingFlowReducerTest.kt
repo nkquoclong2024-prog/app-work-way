@@ -6,6 +6,7 @@ import com.wordway.shared.core.OnboardingCompletionOutcome
 import com.wordway.shared.core.Persona
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
+import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.SoundEffectsPort
 import com.wordway.shared.db.WordwayDatabase
@@ -27,8 +28,9 @@ class OnboardingFlowReducerTest {
             playedCues += cue
         }
 
-        override fun setBackgroundMusicPlaying(playing: Boolean) {
+        override fun setBackgroundMusicPlaying(playing: Boolean): Boolean {
             bgmStates += playing
+            return true
         }
 
         override fun duckBackgroundMusic(ducked: Boolean) {
@@ -248,6 +250,28 @@ class OnboardingFlowReducerTest {
             // 4. With enableMoments = false, openPreOnboardingAuth is safely ignored
             val disabledDraft = OnboardingFlowReducer.openPreOnboardingAuth(OnboardingDraftState(enableMoments = false))
             assertFalse(disabledDraft.showPreOnboardingAuth)
+        }
+    }
+
+    @Test
+    fun onboardingAiSetupRecommendsStrictlyOneTtsAndOneAsrPackPerTargetLanguage() {
+        withFreshCore { core ->
+            assertEquals(
+                listOf(
+                    ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                    ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
+                ),
+                core.modelPacks.onboardingSpeechPackIds(TargetLanguage.EN),
+            )
+            listOf(TargetLanguage.JA, TargetLanguage.KO, TargetLanguage.ZH, TargetLanguage.FR).forEach { target ->
+                assertEquals(
+                    listOf(
+                        ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                        ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID,
+                    ),
+                    core.modelPacks.onboardingSpeechPackIds(target),
+                )
+            }
         }
     }
 }

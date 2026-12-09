@@ -12,7 +12,7 @@
 | **Phân loại sản phẩm** | Ứng dụng di động học ngoại ngữ theo ngữ cảnh, ưu tiên chạy trên thiết bị (`On-device Contextual Language Learning App`) |
 | **Đối tượng đọc tài liệu** | Product Manager, Mobile Engineers (Android/iOS), Backend Engineers, ML Engineers, QA, Product Designer, Pháp chế |
 | **Ngôn ngữ & Khu vực vận hành** | Giao diện & ngôn ngữ mẹ đẻ `v1.0`: cố định tiếng Việt (`vi`, schema `Track` giữ cặp ngôn ngữ cho giai đoạn sau) · Thị trường ưu tiên: Việt Nam (Google Play & App Store) · Ngôn ngữ đích `v1.0`: Anh (ưu tiên đầu tiên), Nhật, Hàn, Trung, Pháp · Ngày học tính theo giờ địa phương thiết bị |
-| **Phạm vi tài liệu** | Tài liệu đặc tả sản phẩm đồng bộ với [GLOSSARY.md](GLOSSARY.md) và các ADR kiến trúc (`docs/adr/0001`–`0012`); quyết định thiết kế tóm tắt ở mục 2.4, thuật ngữ miền ở mục 2.5 |
+| **Phạm vi tài liệu** | Tài liệu đặc tả sản phẩm đồng bộ với [GLOSSARY.md](GLOSSARY.md) và các ADR kiến trúc (`docs/adr/0001`–`0013`); quyết định thiết kế tóm tắt ở mục 2.4, thuật ngữ miền ở mục 2.5 |
 
 ### Mục lục (Table of Contents)
 - **Phần I — Đặc tả Sản phẩm & Yêu cầu**
@@ -37,7 +37,7 @@
 ### 2.1. Tóm tắt sản phẩm (Executive Summary)
 **Wordway** là ứng dụng di động học ngoại ngữ theo ngữ cảnh: người học hướng camera vào một vật thể, biển báo hay thực đơn, hỏi bằng giọng nói bằng tiếng mẹ đẻ, và nhận lại **Phản hồi** song ngữ được đọc thành tiếng cùng các **Thẻ** từ vựng hiển thị trên màn hình. Toàn bộ nhận diện hình ảnh, nhận dạng giọng nói, sinh nội dung và đọc thành tiếng chạy **ngay trên thiết bị** (**Chế độ Offline**), không cần mạng sau khi đã tải gói mô hình. Thiết bị cấu hình thấp, hoặc người học không muốn tải gói mô hình lớn, có thể chọn **Chế độ Cloud** chạy trên máy chủ với cùng giao diện và cùng dữ liệu thẻ — và chỉ bật khi người học đồng ý rõ ràng.
 
-Wordway lấy cảm hứng trải nghiệm cốt lõi từ **XR Language Teacher**, bản demo mã nguồn mở (Apache 2.0) trong Google AI Edge Gallery, theo pipeline cục bộ bốn bước: (1) camera chụp khung hình trong khi micro ghi câu hỏi, (2) ASR chuyển giọng nói thành văn bản theo luồng, (3) Gemma 4 nhận văn bản và ảnh rồi trả về phản hồi có cấu trúc gắn nhãn ngôn ngữ cho từng đoạn, (4) TTS chọn giọng phù hợp để đọc từng đoạn trong khi giao diện hiển thị thẻ. Wordway là sản phẩm độc lập có thương hiệu riêng, mở rộng thành một hệ sinh thái học tập hoàn chỉnh cho bản **v1.0**: lịch ôn tập ngắt quãng, hội thoại tình huống, trang tiến độ, bộ minigame dùng ảnh thật của người học, mô-đun chấm điểm phát âm ở mức âm vị tách khỏi ASR, và **Moments** (gửi thẻ trực tiếp lên widget bạn bè kiểu Locket, đồng thời khám phá thẻ công khai của người khác qua **Discover**).
+Wordway lấy cảm hứng trải nghiệm cốt lõi từ **XR Language Teacher**, bản demo mã nguồn mở (Apache 2.0) trong Google AI Edge Gallery, theo pipeline cục bộ bốn bước: (1) camera chụp khung hình trong khi micro ghi câu hỏi, (2) ASR chuyển giọng nói thành văn bản theo luồng, (3) Gemma 4 nhận văn bản và ảnh rồi trả về phản hồi có cấu trúc gắn nhãn ngôn ngữ cho từng đoạn, (4) TTS chọn giọng phù hợp để đọc từng đoạn trong khi giao diện hiển thị thẻ. Wordway là sản phẩm độc lập có thương hiệu riêng, mở rộng thành một hệ sinh thái học tập hoàn chỉnh cho bản **v1.0**: lịch ôn tập ngắt quãng, trang tiến độ với cấp độ XP bền vững, bộ 7 minigame dùng ảnh thật của người học, sửa ảnh & tách `ObjectSticker` ngay trên Chi tiết Thẻ, pipeline giọng nói ONNX cục bộ (`Supertonic 3`, `Zipformer-vi`, `Whisper-base`), mô-đun chấm điểm phát âm ở mức âm vị tách khỏi ASR, và **Moments** (gửi thẻ trực tiếp lên widget bạn bè kiểu Locket, đồng thời khám phá thẻ công khai của người khác qua **Discover**).
 
 ### 2.2. Vấn đề cần giải quyết (Problem Statement)
 1. **Từ vựng tách rời thế giới thực**: Ứng dụng học ngoại ngữ phổ biến dạy theo danh sách chủ đề cố định. Gặp một biển hiệu hay món ăn lạ ngoài đời, người học vẫn phải tra từ điển thủ công.
@@ -47,7 +47,7 @@ Wordway lấy cảm hứng trải nghiệm cốt lõi từ **XR Language Teacher
 
 ### 2.3. Giải pháp đề xuất (Proposed Solution)
 Các mô hình đa phương thức nhỏ (Gemma 4, Gemini Nano) cùng ASR và TTS chạy trên NPU đã đủ nhanh cho trải nghiệm đàm thoại gần thời gian thực trên điện thoại (Google công bố TTS khởi phát khoảng 100 ms, ASR xử lý 3 giây âm thanh trong khoảng 300 ms trên NPU hiện đại; số liệu nhà cung cấp, cần đo lại ở M0). Suy luận cục bộ loại bỏ chi phí token trên máy chủ, phù hợp thị trường nhạy cảm về giá. **Wordway v1.0** cung cấp:
-- **Hỏi đáp đa phương thức & đọc theo luồng**: Hai lượt xử lý song song giúp người học nghe ngay trong khi Thẻ ứng viên được trích xuất ở nền; hỗ trợ thêm Hội thoại tình huống không cần ảnh.
+- **Hỏi đáp đa phương thức & đọc theo luồng**: Hai lượt xử lý song song giúp người học nghe ngay trong khi Thẻ ứng viên được trích xuất ở nền; hỗ trợ 3 kiểu hỏi `Chụp | Nói | Nhập` cùng pipeline giọng nói ONNX đa mô hình trên Android (`Supertonic 3` TTS, `Zipformer-vi` & `Whisper-base` ASR kèm RMS-VAD tự động chốt câu theo `ADR-0013`).
 - **Thẻ, lịch ôn tập thống nhất, tiến độ & minigame**: Mỗi lượt hỏi trở thành tài sản ôn tập gắn với ảnh thật của người học; mọi Lượt nhớ (ôn tập, minigame, phát âm) dồn về một lịch ôn và Mức thuộc duy nhất.
 - **Kiến trúc lai Offline/Cloud**: Một lớp trừu tượng `Engine` với hai bản triển khai (`LocalEngine` và `CloudEngine`), giao diện và dữ liệu thẻ không phụ thuộc chế độ.
 - **Chấm điểm phát âm ở mức âm vị (PAM)**: Mô-đun chuyên biệt tách khỏi ASR, hiệu chỉnh trên dữ liệu người học tiếng Việt.
@@ -55,7 +55,7 @@ Các mô hình đa phương thức nhỏ (Gemma 4, Gemini Nano) cùng ASR và TT
 - **Nền tảng sẵn sàng cho kính thông minh**: Giao diện ưu tiên âm thanh và lớp `Engine` tách biệt, chuẩn bị cho hướng mở rộng sang kính Android XR sau `v1.0`.
 
 ### 2.4. Quyết định thiết kế đã chốt (Design Decisions)
-Các quyết định dưới đây khó đảo ngược và định hình nhiều phần của tài liệu (chi tiết đánh đổi ghi trong `docs/adr/0001`–`0012`). Khi cần thay đổi, phải cập nhật mục này và ADR tương ứng trước rồi mới sửa các phần liên quan.
+Các quyết định dưới đây khó đảo ngược và định hình nhiều phần của tài liệu (chi tiết đánh đổi ghi trong `docs/adr/0001`–`0013`). Khi cần thay đổi, phải cập nhật mục này và ADR tương ứng trước rồi mới sửa các phần liên quan.
 
 | Mã | Quyết định | Hệ quả chính |
 | :--- | :--- | :--- |
@@ -63,7 +63,8 @@ Các quyết định dưới đây khó đảo ngược và định hình nhiề
 | **QĐ-02** | **Tài khoản tùy chọn thống nhất một bước & xếp hạng độ tuổi cửa hàng phi-trẻ-em ở Wave 2** (`ADR-0012`, thay thế điều khoản cổng 16+/ngày sinh của `ADR-0004`). Tài khoản chỉ tạo khi bật Moments; đăng nhập hoặc tạo mới thống nhất trong một bước qua Email OTP / Google / Apple (`POST /api/moments/v1/sessions`, không SMS OTP, không yêu cầu nhập ngày sinh trong ứng dụng). | Lõi học và Chế độ Cloud không bao giờ yêu cầu Tài khoản. Bản Wave 1 (`WORDWAY_ENABLE_MOMENTS=false`) không có tài khoản hay lớp xã hội; bản Wave 2 (`WORDWAY_ENABLE_MOMENTS=true`) khai báo xếp hạng độ tuổi phi-trẻ-em 16+/17+ trên Google Play & App Store, không có tài khoản trẻ em, đồng thời duy trì đầy đủ báo cáo/chặn và kiểm duyệt UGC (`F-71`, `F-80`–`F-85`, Phụ lục C). |
 | **QĐ-03** | **Monorepo duy nhất với KMP `shared` + UI native song song Android/iOS, máy chủ TypeScript Modular Monolith và container suy luận Python GPU** (`ADR-0001`, `ADR-0005`, `ADR-0008`). Toàn bộ domain, FSRS-5, SQLDelight, hàng đợi và `WordwayCore` (5 module theo miền + các `StateFlow` slice) nằm trong KMP `shared`; UI, Camera, Audio, AI adapters, làm mờ, Attestation, Push và Widget nằm ở tầng native; hợp đồng API/JSON Schema quản lý chung trong `contracts/`. | Android và iOS phát triển song song từ `M0`–`M1` không lệch logic; hai module máy chủ `Cloud`/`Moments` và Web Admin tối giản dùng chung hệ sinh thái TypeScript; Python GPU workers chỉ nhận việc từ hàng đợi nội bộ. |
 | **QĐ-04** | **LiteRT / MediaPipe làm runtime AI Offline chuẩn cho cả Android và iOS** (`ADR-0002`). `ML Kit GenAI / AICore` trên Android chỉ đóng vai trò lớp tăng tốc tùy chọn cho flagship có hỗ trợ. | Phủ được điện thoại Android tầm trung tại Việt Nam không có AICore, giảm lệch hành vi giữa Android và iOS; quản lý phân phối gói mô hình 3 lớp trên cả hai nền tảng (`F-27`, mục 8.4). |
-| **QĐ-05** | **Chế độ Cloud không Tài khoản, máy chủ stateless và bắt buộc App Attestation** (`ADR-0003`). Mọi request `/api/cloud/v1` bắt buộc chứng thực Play Integrity (Android) / App Attest (iOS) gắn với `X-Device-Id`; máy chủ xóa media ngay sau từng lượt và client tự gửi kèm ngữ cảnh phiên ngắn hạn cho hỏi nối tiếp/`Scenario`. | Ngăn bot/script đốt GPU mà vẫn giữ ẩn danh tuyệt đối không cần đăng nhập; đảm bảo cam kết không lưu lịch sử ảnh/âm thanh trên máy chủ (`F-41`). |
+| **QĐ-05** | **Chế độ Cloud không Tài khoản, máy chủ stateless và bắt buộc App Attestation** (`ADR-0003`, `ADR-0013`). Mọi request `/api/cloud/v1` bắt buộc chứng thực Play Integrity (Android) / App Attest (iOS) gắn với `X-Device-Id`; máy chủ xóa media ngay sau từng lượt và client tự gửi kèm ngữ cảnh phiên ngắn hạn cho hỏi nối tiếp trên ảnh. | Ngăn bot/script đốt GPU mà vẫn giữ ẩn danh tuyệt đối không cần đăng nhập; đảm bảo cam kết không lưu lịch sử ảnh/âm thanh trên máy chủ (`F-41`). |
+| **QĐ-06** | **Pipeline giọng nói ONNX đa mô hình thực tế, nhạc nền static `AudioTrack`, gỡ `Scenario` (`6.sqm`), nút tâm `Chụp` nổi, đổi ảnh/tách nhãn dán trên Chi tiết Thẻ & quả cầu chấm 3D** (`ADR-0013`). Android thực thi đầy đủ `Supertonic 3` (TTS 4 mô hình cho 5 ngôn ngữ `vi/en/ja/ko/fr`, tiếng Trung `zh` tự chuyển sang giọng hệ thống OS TTS), `Zipformer-vi` (Kaldi Fbank modified RNN-T) và `Whisper-base` (Log-Mel KV-cache) kèm RMS-VAD trên `onnxruntime-android` (gỡ `VieNeu-TTS` khỏi danh mục di động), thêm thẻ tải đúng 1 TTS + 1 ASR trong Onboarding `AI_SETUP` và nút `"Nghe thử"` trong Cài đặt; sửa vòng đời `AudioTrack` `MODE_STATIC` (`STATE_NO_STATIC_DATA` → `write()` → `STATE_INITIALIZED`) và nâng âm lượng nhạc nền (`0.45` / ducking `0.10`); gỡ hoàn toàn `Scenario` qua migration `6.sqm`; nâng nút `Chụp` nổi `54×54 dp/pt` (`+10 dp/pt`); thêm `"Đổi ảnh"` + `"Tách nhãn dán vật thể"` tại Chi tiết Thẻ; thay viền sáng bằng quả cầu chấm 3D Fibonacci `WordwayThinkingSphereOverlay`. | Mọi gói giọng nói di động chạy suy luận ONNX thật không nuốt lỗi; luồng học tập trung tinh gọn không còn phần hội thoại kịch bản dư thừa; đồng nhất UX giữa Android & iOS. |
 
 ### 2.5. Từ điển Thuật ngữ Miền Nghiệp vụ Chuẩn (`Ubiquitous Language`)
 Toàn bộ dự án thống nhất bộ thuật ngữ dưới đây giữa giao diện tiếng Việt, tài liệu và định danh mã nguồn tiếng Anh (đồng bộ với [GLOSSARY.md](GLOSSARY.md)). Từ "chế độ" chỉ dùng cho `Chế độ xử lý`, không dùng cho cài đặt hay tính năng khác.
@@ -74,10 +75,9 @@ Toàn bộ dự án thống nhất bộ thuật ngữ dưới đây giữa giao 
 | **Người học** | `Learner` (`learner_profile`) | Người dùng Wordway. Có đúng một ngôn ngữ mẹ đẻ (khóa ở `vi` trong `v1.0`) và một hoặc nhiều Track. |
 | **Track** | `Track` (`tracks`) | Cặp `(native_language, target_language)` của Người học, có Trình độ, Bộ sưu tập, lịch ôn và tiến độ riêng. Mỗi lúc chỉ một Track đang học. |
 | **Trình độ** | `Level` (`A1`–`C1`) | Năng lực tự chọn của người học trong một Track. |
-| **Lượt hỏi** | `Ask` (`asks`) | Một câu hỏi (nói hoặc gõ), thường kèm ảnh, gửi đi để nhận Phản hồi. Mỗi lượt trong Hội thoại tình huống cũng là một Lượt hỏi. |
+| **Lượt hỏi** | `Ask` (`asks`) | Một câu hỏi (nói hoặc gõ), thường kèm ảnh, gửi đi để nhận Phản hồi. |
 | **Lượt hỏi chờ xử lý** | `QueuedAsk` (`asks.status = QUEUED`) | Lượt hỏi đã chụp ở Chế độ Cloud khi mất mạng, chờ trong hàng đợi cục bộ có giới hạn (`<= 10 lượt`, hết hạn `7 ngày`). |
 | **Phản hồi** | `Response` (`responses`) | Câu trả lời song ngữ, đọc thành tiếng, chia đoạn gắn nhãn ngôn ngữ. |
-| **Hội thoại tình huống** | `Scenario` (`scenario_sessions`) | Phiên luyện hội thoại có mục tiêu từ danh mục kịch bản tuyển chọn (8–10 lượt, không kèm ảnh); mỗi lượt sinh Phản hồi và Thẻ ứng viên. |
 | **Thẻ ứng viên** | `CardCandidate` | Thẻ tiềm năng trích từ Phản hồi; một Phản hồi cho ra không, một hoặc nhiều Thẻ ứng viên. |
 | **Thẻ** | `Card` (`cards`) | Đơn vị từ vựng đã lưu: một Từ đã chuẩn hóa (`canonical_term`) với một Nghĩa (`Sense`) trong một Track. Mức thuộc và lịch ôn thuộc về Thẻ. |
 | **Từ / Nghĩa** | `Term` / `Sense` | Từ hoặc cụm từ ở ngôn ngữ đích mà Thẻ dạy / một nghĩa cụ thể của Từ. Cùng Từ khác Nghĩa là Thẻ khác. |
@@ -151,7 +151,7 @@ Toàn bộ dự án thống nhất bộ thuật ngữ dưới đây giữa giao 
 
 ### 4.1. Trong phạm vi `Wordway v1.0` (In-Scope)
 1. **Ứng dụng di động đa nền tảng**: Android (Jetpack Compose) và iOS (SwiftUI), dùng chung lõi nghiệp vụ Kotlin Multiplatform (`QĐ-03`).
-2. **Lõi học trên thiết bị**: Lượt hỏi bằng camera và giọng nói, Hội thoại tình huống, Phản hồi song ngữ, Thẻ, Bộ sưu tập, lịch ôn tập ngắt quãng, trang tiến độ, bộ minigame, chấm phát âm (PAM cho tiếng Anh); chạy hoàn toàn offline ở Chế độ Offline.
+2. **Lõi học trên thiết bị**: Lượt hỏi bằng camera và giọng nói (kèm 3 gói giọng nói ONNX cục bộ `Supertonic 3`, `Zipformer-vi`, `Whisper-base` theo `ADR-0013`), Phản hồi song ngữ, Thẻ (cùng sửa ảnh & tách `ObjectSticker` ngay trên Chi tiết Thẻ), Bộ sưu tập, lịch ôn tập ngắt quãng, trang tiến độ, bộ 7 minigame, chấm phát âm (PAM cho tiếng Anh); chạy hoàn toàn offline ở Chế độ Offline.
 3. **Ngôn ngữ**: `v1.0` khóa giao diện và ngôn ngữ mẹ đẻ là tiếng Việt (`vi`); hỗ trợ 5 ngôn ngữ đích (`Anh`, `Nhật`, `Hàn`, `Trung`, `Pháp`) trên cùng kiến trúc Track lưu cặp `(native_language, target_language)` để mở rộng sau `v1.0` (chấm phát âm bật trước cho tiếng Anh).
 4. **Quản lý gói mô hình & bản demo**: Đánh giá thiết bị, tải/tạm dừng/tiếp tục/kiểm tra checksum/xóa gói mô hình, bản demo giới hạn trong lúc tải gói.
 5. **Máy chủ Chế độ Cloud**: API nhận Lượt hỏi và lần Đọc thử, suy luận trên GPU bằng cùng họ mô hình, trả về cùng lược đồ như Chế độ Offline; định danh bằng mã thiết bị ẩn danh; công cụ cấu hình hạn mức/metrics cho `ADMIN`.
@@ -202,7 +202,7 @@ Nhóm ưu tiên hàng đầu là Linh và Minh: người học tự chủ, dùng
 
 | Nhóm chức năng | `LEARNER` | `ACCOUNT_LEARNER` | `MODERATOR` | `ADMIN` |
 | :--- | :---: | :---: | :---: | :---: |
-| Lõi học trên thiết bị (hỏi, hội thoại, thẻ, ôn tập, minigame, tiến độ, phát âm) | Toàn quyền | Toàn quyền | — | — |
+| Lõi học trên thiết bị (hỏi đáp, thẻ, ôn tập, minigame, tiến độ, phát âm) | Toàn quyền | Toàn quyền | — | — |
 | Chế độ Cloud (sau khi đồng ý) | Có, theo hạn mức thiết bị | Có, theo hạn mức thiết bị | — | Cấu hình hạn mức |
 | Gửi Moment trực tiếp & quản lý Vòng bạn bè | — | Toàn quyền trên của mình | — | — |
 | Gửi Moment công khai & xem Discover | — | Khi tự bật | — | — |
@@ -220,24 +220,24 @@ Nhóm ưu tiên hàng đầu là Linh và Minh: người học tự chủ, dùng
 
 #### Hành trình cốt lõi (7 bước)
 1. **Thiết lập lần đầu**: Mở ứng dụng không qua màn hình đăng nhập. Chọn ngôn ngữ mẹ đẻ, ngôn ngữ đích và Trình độ (tạo Track đầu tiên); ứng dụng đánh giá thiết bị và đề xuất Chế độ xử lý (Offline tải gói qua Wi-Fi — có thể dùng thử Bản demo trong lúc chờ — hoặc Cloud kèm màn đồng ý `F-34`).
-2. **Mở & hướng camera**: Màn hình Camera hiển thị ngay lập tức; người học hướng vào vật thể, biển báo hay thực đơn (hoặc chọn ảnh thư viện, hoặc mở Hội thoại tình huống).
+2. **Mở & hướng camera**: Màn hình Camera hiển thị ngay lập tức; người học hướng vào vật thể, biển báo hay thực đơn (hoặc chọn ảnh thư viện, hoặc đặt câu hỏi bằng giọng nói/văn bản).
 3. **Đặt câu hỏi**: Giữ nút micro (hoặc gõ phím / nói từ đánh thức) và hỏi bằng tiếng mẹ đẻ, ví dụ *"Cái này gọi là gì?"*.
 4. **Nghe Phản hồi song ngữ**: Giọng đọc đổi ngôn ngữ ngay trong câu, bản chép lời trượt lên từ đáy và tô sáng từ đang đọc.
 5. **Xem & tương tác Thẻ ứng viên**: Thẻ nổi trên khung camera với Từ, phiên âm, Nghĩa, câu ví dụ, Ảnh, nút nghe lại và nút **"Đọc thử"** (với ngôn ngữ hỗ trợ chấm phát âm).
 6. **Lưu & chia sẻ Thẻ**: Lưu vào Bộ sưu tập bằng một chạm (tự lưu tắt mặc định). Nếu đã bật Moments, nút **"Gửi bạn"** nằm cạnh nút lưu (có thêm công tắc "Công khai" tách biệt, tắt mặc định).
 7. **Ôn tập & theo dõi tiến độ**: Ôn lại bằng thẻ có ảnh thật của chính mình hoặc chơi ván minigame 1–3 phút; mọi Lượt nhớ cập nhật chung lịch ôn và trang Tiến độ.
 
-#### Kiến trúc Thông tin & Bản đồ Màn hình (Information Architecture — `ADR-0012`)
-Phong cách Tactile Crisp ấm áp (bảng màu kem–cam–xanh lá, chữ thương hiệu `WORDWAY`), thao tác một tay với thanh điều hướng đáy gắn liền (`WordwayBottomNavBar` / `WordwayBottomTabBar`) gồm **5 nút** (`Trang chủ · Học tập · Chụp [giữa, mặc định] · Moments · Cài đặt`), hoặc **4 cột đều nhau** (`Trang chủ · Học tập · Chụp · Cài đặt`) khi `enableMoments = false` ở bản Wave 1 mà không làm xáo trộn bố cục `Học tập`. Thương hiệu và tài sản hình ảnh hoàn toàn độc lập với Google.
+#### Kiến trúc Thông tin & Bản đồ Màn hình (Information Architecture — `ADR-0012`, `ADR-0013`)
+Phong cách Tactile Crisp ấm áp (bảng màu kem–cam–xanh lá, chữ thương hiệu `WORDWAY`), thao tác một tay với thanh điều hướng đáy gắn liền (`WordwayBottomNavBar` / `WordwayBottomTabBar`) gồm **5 nút** (`Trang chủ · Học tập · Chụp [giữa, mặc định] · Moments · Cài đặt`), hoặc **4 nút** (`Trang chủ · Học tập · Chụp · Cài đặt`) khi `enableMoments = false` ở bản Wave 1, nổi bật với nút trung tâm **`Chụp` 3D màu cam cháy `54×54 dp/pt` nhô cao `10 dp/pt`** kèm biểu tượng máy ảnh trắng `28 dp/pt` (`ADR-0013`). Thương hiệu và tài sản hình ảnh hoàn toàn độc lập với Google.
 
 | Màn hình / Tab | Vai trò & Thành phần giao diện chính |
 | :--- | :--- |
-| **Thiết lập lần đầu (Onboarding)** | Wizard 7/8 bước một quyết định mỗi màn hình (chọn ngôn ngữ đích, Trình độ `A1`–`C1`, `Persona`, mục tiêu phút/ngày `dailyGoalMinutes`, quyền Camera/Micro, gói AI ngoại tuyến, và tùy chọn tài khoản khi bật Moments). Không bắt buộc đăng nhập; bấm *"Đã có tài khoản? Đăng nhập"* hoặc *"Tạo tài khoản Moments"* mở lớp phủ xác thực toàn màn hình không phá hủy (`← Quay lại` + phím Back Android), giữ nguyên bước hiện tại và mọi lựa chọn nếu người học quay lại (`ADR-0012`). |
+| **Thiết lập lần đầu (Onboarding)** | Wizard 7/8 bước một quyết định mỗi màn hình (chọn ngôn ngữ đích, Trình độ `A1`–`C1`, `Persona`, mục tiêu phút/ngày `dailyGoalMinutes`, quyền Camera/Micro, bước `AI_SETUP` tải lõi Gemma 4 kèm mục **`"Giọng nói ngoại tuyến (TTS & ASR)"`** cho 1 gói TTS `Supertonic 3` + 1 gói ASR `Zipformer-vi`/`Whisper-base` theo `ADR-0013`, và tùy chọn tài khoản khi bật Moments). Không bắt buộc đăng nhập; bấm *"Đã có tài khoản? Đăng nhập"* hoặc *"Tạo tài khoản Moments"* mở lớp phủ xác thực toàn màn hình không phá hủy (`← Quay lại` + phím Back Android), giữ nguyên bước hiện tại và mọi lựa chọn nếu người học quay lại (`ADR-0012`). |
 | **Tab 1: Trang chủ (`Home` & Tiến độ)** | Thanh trạng thái gọn ở đầu trang (`Track.level` ví dụ `EN · B2`, huy hiệu chuỗi `Streak`, mục tiêu ngày tính theo `dailyGoalMinutes`); thẻ anh hùng **Tiến độ học** (`7 / 15 / 30 ngày`, `Từ đã lưu / Đã nhớ / Đang học`, biểu đồ cột `T2–CN`, tỷ lệ nhớ và lối mở nhanh phiên Ôn tập); phía dưới là lưới **Vừa học gần đây**, chủ đề yếu, thanh cấp độ **`XpProgress`** (`Cấp N · X/Y XP`) và 4 **Cột mốc cá nhân** tự nâng bậc theo `Track.level`. |
-| **Tab 2: Học tập (`Bộ thẻ` · `Ôn tập` · `Trò chơi`)** | Thanh chuyển 3 phân mục thống nhất (`ADR-0012`): **Bộ thẻ** (lọc Chuyến đi, Chủ đề, Mức thuộc, Thẻ chưa đầy đủ, nút tạo `ManualCard`, và sheet Chi tiết Thẻ gọn ngang `96×96` chạm phóng to toàn màn hình + phát âm + lịch FSRS + nút *"Gửi bạn"* đồng nhất Android/iOS), **Ôn tập** (lịch FSRS-5, chấm 3 `Band` PAM/WordCheck), và **Trò chơi** (7 minigame dùng ảnh thật + lối mở **Hội thoại tình huống `Scenario`**). Thanh đầu trang và thanh điều hướng đáy tự ẩn khi đang trong phiên Ôn tập hoặc ván Minigame. |
-| **Tab 3 (Giữa, Mặc định): Chụp (`Camera` / `Ask`)** | Khung camera toàn màn hình tối với thanh kính trên cùng (`Chế độ xử lý` `Offline`/`Cloud`, `Persona`, `Track`, chỉ báo hàng đợi `QueuedAsk`), thanh chọn 3 kiểu hỏi **`Chụp | Nói | Nhập`** (`AskInputStyle`, không gọi là "chế độ"), mẫu **Demo ngoại tuyến (`F-30`)**; hiệu ứng viền sáng động kiểu Gemini (`WordwayThinkingEdgeGlowOverlay`) kèm dòng trạng thái tiếng Việt theo `ThinkingStage` thực khi AI đang suy luận; kết quả Lượt hỏi thường tinh gọn thành **1 thẻ từ vựng + 2 hành động** (*"Hỏi ảnh mới"* và *"Lưu vào Bộ thẻ"* / *"Đã lưu ✓"*), còn **Hội thoại tình huống** giữ thanh đối đáp nhiều lượt riêng. |
+| **Tab 2: Học tập (`Bộ thẻ` · `Ôn tập` · `Trò chơi`)** | Thanh chuyển 3 phân mục thống nhất (`ADR-0012`, `ADR-0013`): **Bộ thẻ** (lọc Chuyến đi, Chủ đề, Mức thuộc, Thẻ chưa đầy đủ, nút tạo `ManualCard`, và sheet Chi tiết Thẻ gọn ngang `96×96` chạm phóng to toàn màn hình + nút **`"Đổi ảnh"`** chỉnh ảnh hiện tại/chọn Thư viện/chụp mới qua `WordwayPhotoCropSheet` hỗ trợ cắt tròn & **`"Tách nhãn dán vật thể"`** đồng nhất Android/iOS + phát âm + lịch FSRS + nút *"Gửi bạn"*), **Ôn tập** (lịch FSRS-5, chấm 3 `Band` PAM/WordCheck), và **Trò chơi** (7 minigame dùng ảnh thật kèm nhạc nền liền mạch `0.45` / ducking `0.10`). Thanh đầu trang và thanh điều hướng đáy tự ẩn khi đang trong phiên Ôn tập hoặc ván Minigame. |
+| **Tab 3 (Giữa, Mặc định): Chụp (`Camera` / `Ask`)** | Khung camera toàn màn hình tối với thanh kính trên cùng (`Chế độ xử lý` `Offline`/`Cloud`, `Persona`, `Track`, chỉ báo hàng đợi `QueuedAsk`), thanh chọn 3 kiểu hỏi **`Chụp | Nói | Nhập`** (`AskInputStyle`, không gọi là "chế độ"), mẫu **Demo ngoại tuyến (`F-30`)**; quả cầu hạt chấm 3D Fibonacci 60 fps ở tâm màn hình (`WordwayThinkingSphereOverlay` ~180 chấm, hỗ trợ Reduce Motion, `ADR-0013`) kèm dòng trạng thái tiếng Việt theo `ThinkingStage` thực và nút `"Hủy"` gọn ở đáy khi AI đang suy luận; kết quả Lượt hỏi tinh gọn thành **1 thẻ từ vựng + 2 hành động** (*"Hỏi ảnh mới"* và *"Lưu vào Bộ thẻ"* / *"Đã lưu ✓"*). |
 | **Tab 4: Moments** *(Wave 2, `WORDWAY_ENABLE_MOMENTS=true`)* | Khi chưa đăng nhập: màn hình xác thực thống nhất một bước (**"Đăng nhập hoặc tạo Moments"** — Email OTP ở trên + `"— hoặc —"` + Google một chạm và Apple đồng trọng lượng trên iOS, tự động đăng nhập hoặc tạo tài khoản mới qua `POST /api/moments/v1/sessions`, không có cổng 16+/ngày sinh trong ứng dụng). Khi đã đăng nhập gồm **Bạn bè (`Circle`)** (mã mời đối xứng tối đa 20 bạn, gửi/nhận `DirectMoment` lên widget) và **Khám phá (`Discover`)** *(tắt mặc định)* dạng chồng thẻ xếp hạng cục bộ trên thiết bị, chỉ có nút **Lưu** và **Báo cáo**. |
-| **Tab 5: Cài đặt (`Settings`)** | Nằm cố định ở vị trí cuối thanh điều hướng đáy (`ADR-0012`), gom chuẩn 5 nhóm đồng nhất Android/iOS: `Học tập` (`Track`/`Level`/`Persona`/`dailyGoalMinutes`), `Âm thanh & Trải nghiệm`, `AI & Gói ngoại tuyến` (`ProcessingMode`, đồng ý/rút đồng ý Cloud `F-34`, gói Gemma 4 & giọng nói ONNX trực tiếp từ HuggingFace, `BatterySaver`), `Moments & Quyền riêng tư`, và `Thông tin & Pháp lý`. |
+| **Tab 5: Cài đặt (`Settings`)** | Nằm cố định ở vị trí cuối thanh điều hướng đáy (`ADR-0012`), gom chuẩn 5 nhóm đồng nhất Android/iOS: `Học tập` (`Track`/`Level`/`Persona`/`dailyGoalMinutes`), `Âm thanh & Trải nghiệm`, `AI & Gói ngoại tuyến` (`ProcessingMode`, đồng ý/rút đồng ý Cloud `F-34`, gói Gemma 4 & 3 gói giọng nói ONNX trực tiếp từ HuggingFace `Supertonic 3` / `Zipformer-vi` / `Whisper-base` kèm tự kích hoạt & nút **`"Nghe thử"`** theo `ADR-0013`, `BatterySaver`), `Moments & Quyền riêng tư`, và `Thông tin & Pháp lý`. |
 
 ### 6.2. Quy ước Ưu tiên & Mã Truy vết
 - **Ưu tiên thống nhất cho `Wordway v1.0`**:
@@ -251,13 +251,12 @@ Phong cách Tactile Crisp ấm áp (bảng màu kem–cam–xanh lá, chữ thư
 ### EPIC-01: Thu nhận, Hỏi đáp & Đọc thành tiếng (`Capture, Ask & Response`)
 
 #### Mô tả nghiệp vụ
-Thu khung hình và câu hỏi của người học (hoặc câu thoại trong Hội thoại tình huống), gửi qua lớp `Engine`, nhận Phản hồi song ngữ có gắn nhãn ngôn ngữ và đọc thành tiếng theo luồng ngay lập tức, đồng thời trích xuất Thẻ ứng viên ở lượt xử lý nền thứ hai.
+Thu khung hình và câu hỏi của người học, gửi qua lớp `Engine`, nhận Phản hồi song ngữ có gắn nhãn ngôn ngữ và đọc thành tiếng theo luồng ngay lập tức, đồng thời trích xuất Thẻ ứng viên ở lượt xử lý nền thứ hai.
 
 #### User Stories tiêu biểu
 - **US-01.1**: Là một `LEARNER`, tôi muốn hướng camera vào một vật và hỏi bằng tiếng Việt *"Cái này gọi là gì?"* để nghe ngay tên tiếng Anh, cách đọc và ví dụ mà không phải gõ phím.
 - **US-01.2**: Là một `LEARNER` đứng trước thực đơn nhiều món, tôi muốn chọn từ mình muốn học trong danh sách Thẻ ứng viên thay vì để ứng dụng tự chọn.
 - **US-01.3**: Là một `LEARNER` ở nơi ồn hoặc đã từ chối quyền micro, tôi muốn gõ câu hỏi hoặc chọn ảnh từ thư viện để vẫn học được.
-- **US-01.4**: Là một `LEARNER` muốn luyện giao tiếp thực tế, tôi muốn mở một Hội thoại tình huống (đặt món, hỏi đường) để đối đáp nhiều lượt và lưu ngay các từ hay gặp.
 
 #### Yêu cầu chi tiết
 1. **Thu nhận đầu vào**:
@@ -267,7 +266,7 @@ Thu khung hình và câu hỏi của người học (hoặc câu thoại trong H
    - **F-04** `P1` — Cho phép nhập câu hỏi bằng bàn phím khi môi trường ồn hoặc không tiện nói.
    - **F-05** `P1` — Cho phép chọn ảnh từ thư viện thay vì chụp trực tiếp.
    - **F-06** `P2` — Từ đánh thức *"Này Wordway"* và cài đặt Rảnh tay (`HandsFree`) điều khiển hoàn toàn bằng giọng nói (tùy chọn, tắt mặc định).
-2. **Hiểu, sinh nội dung & Hội thoại tình huống**:
+2. **Hiểu & sinh nội dung**:
    - **F-07** `P0` — Gửi ảnh và bản chép lời cho mô hình đa phương thức qua lớp `Engine` (`LocalEngine` hoặc `CloudEngine`, mục 7.4).
    - **F-08** `P0` — Mô hình trả về Phản hồi có cấu trúc, gắn nhãn ngôn ngữ cho từng đoạn để TTS chọn giọng chính xác.
    - **F-09** `P0` — Nhận diện được vật thể thông dụng và chữ in trên biển báo, thực đơn, nhãn sản phẩm.
@@ -275,8 +274,8 @@ Thu khung hình và câu hỏi của người học (hoặc câu thoại trong H
    - **F-11** `P0` — Khi không chắc chắn, mô hình nói rõ mức tự tin thấp thay vì bịa, và gợi ý chụp lại ở góc khác.
    - **F-12** `P1` — Điều chỉnh độ khó của giải thích và câu ví dụ theo Trình độ của Track (`A1`–`C1`).
    - **F-13** `P1` — Hỗ trợ câu hỏi nối tiếp có ngữ cảnh trong cùng phiên (*"Còn cái bên cạnh thì sao?"*, *"Đọc chậm lại"*), giới hạn cửa sổ ngắn hạn tối đa `3 lượt` nối tiếp trên cùng một ảnh. Ở Chế độ Cloud, máy chủ giữ trạng thái stateless và thiết bị gửi kèm lại ảnh gốc cùng lịch sử văn bản của phiên (`QĐ-05`).
-   - **F-14** `P1` — **Hội thoại tình huống (`Scenario`)**: cung cấp danh mục tuyển chọn gồm `12–15` tình huống đời thực (đặt món, gọi cà phê, hỏi đường, sân bay, nhận phòng khách sạn, mua sắm, khám bệnh...) với mục tiêu hội thoại rõ ràng (không cho nhập prompt hệ thống tự do ở `v1.0`). Mỗi phiên kéo dài `8–10 lượt` không kèm ảnh, cuối phiên tổng kết danh sách Thẻ ứng viên để lưu. Ở Chế độ Offline với ngôn ngữ đích chưa có ASR LiteRT đạt chuẩn (`Nhật`, `Hàn`, `Trung`, `Pháp`), dự phòng bằng ASR offline của OS hoặc tự động chuyển sang nhập bàn phím (vẫn phát TTS song ngữ).
    - **F-15** `P1` — Nút đánh giá hữu ích (thích/không thích) và báo lỗi nội dung AI ngay trên Phản hồi; chỉ gửi kèm ảnh hoặc câu hỏi khi người học chủ động đồng ý.
+   *(Ghi chú: Luồng đóng vai `F-14` trước đây đã được loại bỏ hoàn toàn khỏi sản phẩm theo `ADR-0013` và migration `6.sqm` để tập trung 100% vào học từ vựng theo ngữ cảnh camera/ảnh thật.)*
 3. **Đọc thành tiếng (TTS)**:
    - **F-16** `P0` — TTS bắt đầu đọc ngay khi các đoạn đầu tiên của Phản hồi đã về, không chờ sinh xong toàn bộ.
    - **F-17** `P0` — Đổi giọng và âm sắc theo nhãn ngôn ngữ ngay trong cùng một câu.
@@ -307,10 +306,6 @@ Thu khung hình và câu hỏi của người học (hoặc câu thoại trong H
   - *Given* Người học giữ nút nói ở nơi ồn và ASR trả bản chép lời rỗng,
   - *When* người học thả nút,
   - *Then* không có Lượt hỏi nào được gửi tới mô hình và ứng dụng mời nói lại hoặc gõ phím.
-- **AC-01.4 (Hội thoại tình huống sinh Thẻ ứng viên)**:
-  - *Given* Người học đang ở tình huống *"Đặt món"* trong Track Việt–Anh và hỏi một lượt bằng giọng nói,
-  - *When* Phản hồi hoàn tất,
-  - *Then* câu hỏi không yêu cầu ảnh, vẫn đọc Phản hồi song ngữ, trích xuất Thẻ ứng viên và cho phép lưu vào Bộ sưu tập như mọi Lượt hỏi khác.
 
 ---
 
@@ -333,7 +328,7 @@ Biến Thẻ ứng viên thành Thẻ đã lưu trong Bộ sưu tập của Trac
    - Trong `v1.0`, `Learner` dùng ngôn ngữ mẹ đẻ `vi` và có thể tạo nhiều Track; mỗi lúc chỉ một Track đang học.
 2. **Lưu, quản lý Thẻ & Lịch ôn tập**:
    - **F-21** `P0` — Hiển thị Thẻ ứng viên sau mỗi Phản hồi (không, một hoặc nhiều; `EC-02`, `EC-03`) gồm Từ, phiên âm, Nghĩa, ví dụ, Ảnh và nút nghe.
-   - **F-22** `P0` — Lưu Thẻ vào Bộ sưu tập cục bộ bằng một chạm (nén ảnh `<= 1080 px` và xóa EXIF ngay trên thiết bị); cho phép sửa, đổi ảnh bìa, xóa và tạo Thẻ tạo tay (`ManualCard`).
+   - **F-22** `P0` — Lưu Thẻ vào Bộ sưu tập cục bộ bằng một chạm (nén ảnh `<= 1080 px` và xóa EXIF ngay trên thiết bị); cho phép sửa, **"Đổi ảnh"** ngay tại Chi tiết Thẻ (chỉnh ảnh hiện tại / chọn Thư viện / chụp mới, cắt tròn hoặc **`"Tách nhãn dán vật thể"`** `ObjectSticker` đồng nhất Android & iOS qua `addPhotoToCard(..., setAsCover = true)`, `ADR-0013`), xóa và tạo Thẻ tạo tay (`ManualCard`).
    - **F-23** `P0` — Ôn tập bằng thuật toán **FSRS-5** (cài thuần Kotlin trong KMP `shared`), một lịch lặp lại ngắt quãng duy nhất cho mỗi Thẻ, xoay vòng các Ảnh của Thẻ làm gợi ý (hiện ảnh trước, người học nói hoặc chọn nghĩa rồi nghe đáp án). Quy tắc cập nhật thống nhất từ 3 nguồn `Recall`:
      - Chỉ **giãn khoảng cách khi Thẻ đã đến hạn** (tối đa 1 lần giãn mỗi ngày địa phương; luyện trước hạn vẫn ghi `Recall` cho `Streak`/tiến độ nhưng không nhân khoảng cách).
      - Trọng số nguồn: `REVIEW = 1,0×`; `MINIGAME` chọn/ghép thụ động `= 0,7×`; `PRONUNCIATION` đạt `Tốt`/`Gần đúng` `= 0,5×` và **bị chặn trần dưới ngưỡng `MASTERED` (tối đa 20 ngày)**.
@@ -676,7 +671,7 @@ Cho phép người học khám phá và lưu Thẻ từ cộng đồng ngoài V�
 ### 7.1. Kiến trúc tổng thể & Tổ chức Monorepo
 Toàn bộ dự án tổ chức trong **một Monorepo duy nhất** (`mobile/`, `server/`, `inference/`, `contracts/` chứa OpenAPI & JSON Schema dùng chung để kiểm chứng tự động trên CI giữa KMP, TypeScript và Python — `QĐ-03`, `ADR-0005`).
 
-- **Lõi KMP `shared` (`mobile/shared`)**: Chứa toàn bộ Domain Models, quy tắc nghiệp vụ (`Card` dedup, FSRS-5/Recall, `Mastery`, `Streak` + `EC-28`, máy trạng thái minigame, xếp hạng Discover cục bộ, quản lý phiên `Scenario`), `SQLDelight`, lớp mạng (`CloudEngine`, `HttpMomentsTransport`), hàng đợi `QueuedAsk` và **5 module theo miền của `WordwayCore` cùng các `StateFlow` slice** (nối trực tiếp vào Compose và SwiftUI `@Observable` qua SKIE — `ADR-0008`).
+- **Lõi KMP `shared` (`mobile/shared`)**: Chứa toàn bộ Domain Models, quy tắc nghiệp vụ (`Card` dedup, FSRS-5/Recall, `Mastery`, `Streak` + `EC-28`, máy trạng thái minigame, xếp hạng Discover cục bộ, chiến lược ASR ngoại tuyến `OfflineAsrStrategy`), `SQLDelight` (migration `1.sqm`–`6.sqm`), lớp mạng (`CloudEngine`, `HttpMomentsTransport`), hàng đợi `QueuedAsk` và **5 module theo miền của `WordwayCore` cùng các `StateFlow` slice** (nối trực tiếp vào Compose và SwiftUI `@Observable` qua SKIE — `ADR-0008`, `ADR-0013`).
 - **Tầng Native (`mobile/android`, `mobile/ios`)**: Chứa giao diện (`Jetpack Compose` / `SwiftUI`), `Camera`, `Audio/Mic`, adapter `LocalEngine` (`LiteRT/MediaPipe` + tùy chọn `AICore`), phát hiện & làm mờ khuôn mặt/biển số (`ML Kit` / `Vision`), `App Attestation` (`Play Integrity` / `App Attest`), `Push` (`FCM` / `APNs`) và `Widget` (`App Widget` / `WidgetKit`).
 - **Máy chủ (`server/`)**: TypeScript **Modular Monolith** gồm hai module triển khai độc lập (**Cloud** và **Moments**) cùng **Web Admin/Moderation nội bộ tối giản** (khóa sau SSO/VPN cho `ADMIN` và `MODERATOR`), và các container suy luận GPU Python (`inference/`) chỉ nhận việc từ hàng đợi nội bộ.
 
@@ -736,14 +731,14 @@ Camera + Micro → **ASR streaming** → **Mô hình đa phương thức (Gemma 
 
 | Nền tảng | Hướng tích hợp | Ghi chú |
 | :--- | :--- | :--- |
-| **Android** | **LiteRT / MediaPipe** làm runtime chuẩn chính cho VLM, ASR và TTS (`QĐ-04`, `ADR-0002`); `ML Kit GenAI / AICore` chỉ làm adapter tăng tốc tùy chọn trên flagship có hỗ trợ; `Android SpeechRecognizer` offline làm dự phòng ASR ngôn ngữ đích (`F-14`, `F-54`); ML Kit cho phát hiện khuôn mặt/chữ khi làm mờ | Phủ được máy Android tầm trung tại Việt Nam không có AICore và giữ đồng nhất hành vi với iOS; Wordway tự quản lý gói mô hình 3 lớp (`F-27`) |
+| **Android** | **LiteRT / MediaPipe** làm runtime chuẩn chính cho VLM (`QĐ-04`, `ADR-0002`); **ONNX Runtime (`onnxruntime-android` MIT)** chạy pipeline giọng nói đa mô hình thực tế (`Supertonic 3` TTS 4 mô hình, `Zipformer-vi` 80-mel Kaldi Fbank RNN-T, `Whisper-base` 80-mel Log-Mel KV-cache kèm `RmsVadEndpointDetector`, `ADR-0013`); `ML Kit GenAI / AICore` chỉ làm adapter tăng tốc tùy chọn; `Android SpeechRecognizer` & Android TTS làm dự phòng OS (`F-54`); ML Kit cho phát hiện khuôn mặt/chữ khi làm mờ | Phủ được máy Android tầm trung tại Việt Nam không có AICore, chạy giọng nói ONNX thật trên thiết bị không dùng `espeak-ng`, và giữ đồng nhất hành vi với iOS; Wordway tự quản lý gói mô hình (`F-27`) |
 | **iOS** | **MediaPipe Tasks với LiteRT** đóng gói `.litertlm` (`QĐ-04`); mô hình tham chiếu: Parakeet-TDT 0.6B (ASR), Kokoro-82M / PocketTTS 100M / Phonon 31M (TTS); `SFSpeechRecognizer` offline làm dự phòng ASR ngôn ngữ đích; Vision framework cho phát hiện khuôn mặt/chữ khi làm mờ | Cùng họ mô hình và cùng runtime cốt lõi với Android; phân phối gói mô hình 3 lớp thống nhất (`F-27`) |
 | **Kính Android XR** *(sau v1.0)* | Thư viện Jetpack Projected (alpha) nối điện thoại với kính | Điện thoại làm đầu xử lý, kính làm thiết bị thu/phát |
 
 ### 7.4. Kiến trúc lai Offline / Cloud
 - **Lớp `Engine`**: Hai bản triển khai `LocalEngine` và `CloudEngine`, cùng giao diện và cùng lược đồ Phản hồi (`F-08`, `F-10`, `F-62`, xác thực qua `contracts/`). Giao diện, Thẻ, ôn tập, minigame và tiến độ không phụ thuộc chế độ; Thẻ và Ảnh luôn lưu trên thiết bị ở cả hai chế độ. Chế độ Offline giữ thuần khiết 100%, không gọi lẻ PAM Cloud (`F-68`).
 - **Luồng chọn chế độ**: Mở lần đầu → đánh giá thiết bị (`F-32`) → xếp Nhóm thiết bị và đề xuất → người học chọn (Cloud bắt buộc qua `F-34`) → chuyển đổi bất kỳ lúc nào (`F-38`).
-- **Máy chủ Cloud (Stateless + App Attestation)**: Module Cloud nhận yêu cầu multipart, định danh bằng `X-Device-Id` gắn chứng thực bắt buộc **Play Integrity API / App Attest** (`QĐ-05`), giới hạn tần suất và hạn mức ngày (`F-40`), có versioning API. Máy chủ hoàn toàn stateless: với câu hỏi nối tiếp trên ảnh (`F-13`) và `Scenario` (`F-14`), thiết bị gửi kèm lại ngữ cảnh phiên ngắn hạn (gồm ảnh gốc nếu hỏi nối tiếp trên ảnh) và máy chủ xóa ngay sau mỗi lượt (`F-41`). Suy luận chạy trên container Docker với cùng họ mô hình như Chế độ Offline (Gemma 4, Parakeet) và PAM. PRD cam kết **cùng họ mô hình và cùng lược đồ** (đo độ lệch chéo bằng bộ kiểm thử theo `EC-34`). Wordway tự dựng cụm suy luận để kiểm soát chi phí và quyền riêng tư thay vì gọi API bên thứ ba.
+- **Máy chủ Cloud (Stateless + App Attestation)**: Module Cloud nhận yêu cầu multipart, định danh bằng `X-Device-Id` gắn chứng thực bắt buộc **Play Integrity API / App Attest** (`QĐ-05`), giới hạn tần suất và hạn mức ngày (`F-40`), có versioning API. Máy chủ hoàn toàn stateless: với câu hỏi nối tiếp trên ảnh (`F-13`), thiết bị gửi kèm lại ngữ cảnh phiên ngắn hạn (gồm ảnh gốc) và máy chủ xóa ngay sau mỗi lượt (`F-41`). Suy luận chạy trên container Docker với cùng họ mô hình như Chế độ Offline (Gemma 4, Parakeet) và PAM. PRD cam kết **cùng họ mô hình và cùng lược đồ** (đo độ lệch chéo bằng bộ kiểm thử theo `EC-34`). Wordway tự dựng cụm suy luận để kiểm soát chi phí và quyền riêng tư thay vì gọi API bên thứ ba.
 - **TTS ở Chế độ Cloud**: Máy chủ chỉ trả văn bản đã gắn nhãn ngôn ngữ; thiết bị tự đọc bằng TTS cục bộ để giảm băng thông và độ trễ (thiếu gói giọng xử lý theo `EC-09`). Nếu spike `M0` cho thấy TTS trên máy Nhóm C chuyển ngôn ngữ giữa câu kém thì chuyển sang máy chủ trả âm thanh tổng hợp sẵn.
 - **Hạ tầng**: Đóng gói Docker; tầng API có thể chạy trên PaaS (ví dụ Render), còn cụm suy luận GPU cần nhà cung cấp GPU chuyên dụng chốt tại `M0`. Không lưu lịch sử ảnh hay âm thanh (`F-41`).
 
@@ -793,9 +788,7 @@ Lược đồ đầu ra rút gọn (`F-62`), dùng chung cho cả hai Chế đ�
 ```mermaid
 erDiagram
   learner_profile ||--o{ tracks : "học"
-  tracks ||--o{ scenario_sessions : "luyện hội thoại"
   tracks ||--o{ asks : "chứa lượt hỏi"
-  scenario_sessions ||--o{ asks : "gồm lượt"
   asks ||--o| responses : "được trả lời"
   tracks ||--o{ cards : "Bộ sưu tập"
   responses ||--o{ cards : "tạo ra"
@@ -835,8 +828,7 @@ erDiagram
 | | `tracks` | Track: cặp `(native_language, target_language)`, Trình độ, cấu hình lịch ôn. |
 | | `consents` | Lịch sử đồng ý/rút lại Chế độ Cloud, phân tích ẩn danh, lưu bản thu phát âm và gửi dữ liệu báo lỗi. |
 | | `model_packs` | Gói mô hình 3 lớp đã tải: nhóm gói (lõi / ngôn ngữ đích / PAM), phiên bản, dung lượng, checksum, tiến độ tải. |
-| **Thiết bị — Học** | `scenario_sessions` | Phiên Hội thoại tình huống từ danh mục tuyển chọn: mã kịch bản, số lượt (`<= 10`), trạng thái, Track tương ứng (`F-14`). |
-| | `asks` & `responses` | Lượt hỏi (gồm `QUEUED` chờ Cloud tối đa 10 lượt / TTL 7 ngày và lượt thuộc `scenario_sessions`) và Phản hồi đã chia đoạn theo ngôn ngữ, đánh giá hữu ích (`F-15`). |
+| **Thiết bị — Học** | `asks` & `responses` | Lượt hỏi (gồm `QUEUED` chờ Cloud tối đa 10 lượt / TTL 7 ngày; bảng `scenario_sessions` cũ đã được gỡ sạch qua migration `6.sqm` theo `ADR-0013`) và Phản hồi đã chia đoạn theo ngôn ngữ, đánh giá hữu ích (`F-15`). |
 | | `cards` & `card_photos` | Thẻ (`canonical_term`, `part_of_speech`, Từ, Nghĩa, phiên âm, ví dụ, Độ khó, `completeness`, `origin`, `is_user_edited`, nguồn người gửi, trạng thái FSRS-5, Mức thuộc) và các Ảnh nén (`<= 1080 px`, đánh dấu ảnh bìa) gắn với Thẻ. |
 | | `trips` & `topics` | Chuyến đi do người học tạo và Chủ đề do mô hình gán. |
 | | `recalls` | Lượt nhớ: Thẻ, kết quả đúng/sai, nguồn (`REVIEW` / `MINIGAME` / `PRONUNCIATION`), thời điểm UTC & ngày địa phương; nguồn dữ liệu cho lịch ôn FSRS-5, Mức thuộc, Ngày học. |
@@ -863,7 +855,7 @@ Toàn bộ lược đồ yêu cầu/phản hồi (`F-08`, `F-10`, `F-62`) và đ
 - **Phiên bản**: Ứng dụng cũ không tương thích nhận mã lỗi chuẩn kèm thông báo cập nhật (`EC-23`).
 - **Nhóm Endpoint cho thiết bị (`DEVICE_CLIENT`)**:
   - `GET /config`: Phiên bản API tối thiểu, giới hạn kích thước yêu cầu, hạn mức còn lại trong ngày, ngưỡng `DeviceTier` (Android/iOS) và danh sách manifest gói mô hình 3 lớp.
-  - `POST /asks`: Yêu cầu multipart (ảnh đã nén/xóa EXIF nếu có, âm thanh hoặc câu hỏi dạng chữ, cửa sổ ngữ cảnh phiên ngắn hạn từ client nếu là hỏi nối tiếp tối đa 3 lượt hoặc `Scenario` tối đa 10 lượt, ngôn ngữ mẹ đẻ, ngôn ngữ đích, Trình độ). Trả về luồng `text/event-stream`: các đoạn Phản hồi gắn nhãn ngôn ngữ theo thứ tự (`F-08`), tiếp theo là Thẻ ứng viên theo lược đồ `F-10`. Máy chủ hoàn toàn stateless, chỉ trả văn bản và xóa media ngay sau xử lý; thiết bị đọc bằng TTS cục bộ (mục 7.4).
+  - `POST /asks`: Yêu cầu multipart (ảnh đã nén/xóa EXIF nếu có, âm thanh hoặc câu hỏi dạng chữ, cửa sổ ngữ cảnh phiên ngắn hạn từ client nếu là hỏi nối tiếp tối đa 3 lượt, ngôn ngữ mẹ đẻ, ngôn ngữ đích, Trình độ). Trả về luồng `text/event-stream`: các đoạn Phản hồi gắn nhãn ngôn ngữ theo thứ tự (`F-08`), tiếp theo là Thẻ ứng viên theo lược đồ `F-10`. Máy chủ hoàn toàn stateless, chỉ trả văn bản và xóa media ngay sau xử lý; thiết bị đọc bằng TTS cục bộ (mục 7.4).
   - `DELETE /asks/:askId`: Hủy yêu cầu đang chạy khi người học rút lại đồng ý (`EC-27`); máy chủ xác nhận không còn dữ liệu của yêu cầu.
   - `POST /pronunciation-assessments`: Multipart (âm thanh, văn bản tham chiếu, ngôn ngữ); trả về kết quả theo lược đồ `F-62`.
   - `POST /feedback`: Gửi đánh giá hữu ích Phản hồi (`F-15`) hoặc báo lỗi chấm phát âm (`F-70`); mặc định chỉ gồm metadata ẩn danh, chỉ kèm nội dung/âm thanh khi cờ đồng ý của người học bật.
@@ -963,7 +955,7 @@ Mọi mục tiêu dưới đây là ngưỡng đề xuất, được xác nhận
 | **Dung lượng gói mô hình lớn khiến người học bỏ ngang khi tải** | Trung bình | Tỷ lệ kích hoạt thấp | Tải qua Wi-Fi, tiếp tục khi gián đoạn (`EC-16`), Bản demo ngoại tuyến dùng ngay lúc chờ (`F-30`), lựa chọn Cloud |
 | **Giấy phép mô hình khác giấy phép mã nguồn** | Trung bình | Rủi ro pháp lý khi phân phối | Rà soát từng giấy phép trước đóng gói; giữ `espeak-ng` ở phía máy chủ nếu cần (Phụ lục C) |
 | **Phụ thuộc SDK còn mới (ML Kit GenAI, LiteRT)** | Trung bình | Tốn công sửa khi API thay đổi | Cô lập sau lớp `Engine` và lõi nghiệp vụ KMP tách biệt UI/runtime |
-| **Bị coi là bản sao thuần túy của demo** | Trung bình | Khó giữ chân người học | Tập trung lớp học tập đầy đủ: lịch ôn thống nhất, Hội thoại tình huống, minigame ảnh thật, PAM cho người Việt, Moments |
+| **Bị coi là bản sao thuần túy của demo** | Trung bình | Khó giữ chân người học | Tập trung lớp học tập đầy đủ: lịch ôn thống nhất, bộ 7 minigame ảnh thật, tách `ObjectSticker` & sửa ảnh ngay trên Thẻ, pipeline ONNX speech cục bộ, PAM cho người Việt, Moments |
 | **Nội dung vi phạm trên Moments, đặc biệt Moment công khai** | Cao | Hại người dùng, rủi ro pháp lý | Mặc định chỉ gửi trong Vòng, công khai cần hai phía chủ động bật, kiểm duyệt tự động trước hiển thị, bắt buộc làm mờ, báo cáo/chặn và khóa nhanh (`F-80`–`F-83`, `F-91`) |
 | **Rủi ro tuân thủ độ tuổi & UGC trên Moments / Discover ở Wave 2** | Cao | Rủi ro pháp lý & duyệt cửa hàng | Tách bản Wave 1 không tài khoản (`WORDWAY_ENABLE_MOMENTS=false`); bản Wave 2 khai báo xếp hạng độ tuổi phi-trẻ-em 16+/17+ trên Google Play & App Store (`QĐ-02`, `ADR-0012`), không có tài khoản trẻ em, duy trì kiểm duyệt tự động + báo cáo/chặn + khóa tài khoản vi phạm (`P90 < 24h`) |
 | **Discover bị lạm dụng phát tán nội dung rác/quảng cáo** | Trung bình | Giảm chất lượng gợi ý | Chỉ có Lưu & Báo cáo (`F-90`), chặn `ManualCard` khỏi Discover (`F-86`), kiểm duyệt tăng cường với Thẻ sửa tay (`F-91`), tự tạm khóa đăng công khai `24h` nếu vi phạm `>= 3 lần/24h` (`F-83`) |
@@ -1000,7 +992,7 @@ Toàn bộ sản phẩm được phát hành thống nhất dưới **một phi�
 ```mermaid
 flowchart LR
   M0["M0\nSpike kỹ thuật\nAndroid & iOS (2–3 tuần)"] --> M1["M1\nLõi Offline\nAndroid & iOS (6–7 tuần)"]
-  M1 --> M2["M2\nCloud, Đa ngôn ngữ\n& Hội thoại (4–5 tuần)"]
+  M1 --> M2["M2\nCloud &\nĐa ngôn ngữ (4–5 tuần)"]
   M2 --> M3["M3\nTiến độ, Minigame\n& PAM (5–6 tuần)"]
   M3 --> M4["M4\nMoments trực tiếp\n& An toàn (5–6 tuần)"]
   M4 --> M5["M5\nDiscover &\nMoment công khai (3–4 tuần)"]
@@ -1009,9 +1001,9 @@ flowchart LR
 
 | Cột mốc | Thời lượng dự kiến | Phạm vi bàn giao trọng tâm (Android & iOS song song) | Tiêu chí hoàn thành (Exit Gate) |
 | :--- | :---: | :--- | :--- |
-| **M0: Spike kỹ thuật & Chốt nền tảng** | `2–3 tuần` | Dựng khung Monorepo (`mobile/`, `server/`, `inference/`, `contracts/` — `ADR-0005`); chạy pipeline **LiteRT/MediaPipe** song song trên 5–8 máy mục tiêu gồm Android tầm trung/flagship và iOS; đo độ trễ, pin, nhiệt, hạn mức Jetsam iOS, chất lượng tiếng Việt, ASR offline cho 5 ngôn ngữ đích (`F-14`, `F-54`) và độ lệch Android ↔ iOS; thử PAM (trên máy & máy chủ); đo độ trễ/chi phí GPU Cloud; kiểm tra TTS trên máy Nhóm C. | Chốt danh sách thiết bị & ngưỡng `DeviceTier` riêng cho Android và iOS (`F-33`), chiến lược ASR dự phòng theo từng ngôn ngữ đích, quyết định PAM trên máy ở Offline, nhà cung cấp GPU Cloud, phương án TTS ở Cloud, kế hoạch thu bộ dữ liệu người học Việt; cập nhật mục tiêu Mục 9. |
-| **M1: Lõi Học Offline (Android & iOS)** | `6–7 tuần` | Lõi KMP `shared` (`Card` dedup `EC-11`, **FSRS-5** thuần Kotlin với trọng số nguồn `Recall`, `Mastery`, `Streak`, `SQLDelight`, `WordwayCore` 5 module theo miền + `StateFlow` slice qua SKIE) và `LocalEngine` (LiteRT/MediaPipe + tùy chọn AICore); giao diện Jetpack Compose & SwiftUI cho `EPIC-01` (trừ `F-14`), `EPIC-02` (nén ảnh `<= 1080 px` + xoay vòng ảnh), `EPIC-03` phần gói mô hình **3 lớp**, đánh giá thiết bị và Bản demo (`F-27`–`F-33`). | 100% luồng hỏi-đáp-lưu-ôn chạy khi tắt mạng trên cả Android và iOS; hợp đồng `contracts/` kiểm chứng đạt trên CI; `AC-01.1`–`AC-01.3`, `AC-02.x`, `AC-03.3` đạt trên hai nền tảng; toàn bộ `EC` mức `P0` của EPIC-01, EPIC-02 và tải gói đạt kiểm thử. |
-| **M2: Chế độ Cloud, Đa ngôn ngữ & Hội thoại** | `4–5 tuần` | `CloudEngine` dùng chung trong KMP `shared` và Module Cloud stateless (`/api/cloud/v1`), bắt buộc **Play Integrity / App Attest** (`QĐ-05`), hàng đợi suy luận GPU, màn đồng ý (`F-34`), hàng đợi `QueuedAsk` (`<= 10 lượt / 7 ngày`, `F-39`), **Web Admin nội bộ tối giản** cho `ADMIN` (`F-42`); mở rộng 5 ngôn ngữ đích (`F-29`) và bộ **12–15 kịch bản tuyển chọn `Scenario`** (`F-14`) trên cả Android và iOS. | `AC-01.4`, `AC-03.1`, `AC-03.2` đạt trên cả hai nền tảng; độ trễ Cloud `P90 < 6 giây`, tỷ lệ thành công `>= 99%`; xác minh kỹ thuật máy chủ stateless không lưu ảnh/âm thanh (`F-41`) và chặn được request thiếu Attestation; `EC-21`–`EC-27` đạt kiểm thử. |
+| **M0: Spike kỹ thuật & Chốt nền tảng** | `2–3 tuần` | Dựng khung Monorepo (`mobile/`, `server/`, `inference/`, `contracts/` — `ADR-0005`); chạy pipeline **LiteRT/MediaPipe** song song trên 5–8 máy mục tiêu gồm Android tầm trung/flagship và iOS; đo độ trễ, pin, nhiệt, hạn mức Jetsam iOS, chất lượng tiếng Việt, ASR offline cho 5 ngôn ngữ đích (`F-54`) và độ lệch Android ↔ iOS; thử PAM (trên máy & máy chủ); đo độ trễ/chi phí GPU Cloud; kiểm tra TTS trên máy Nhóm C. | Chốt danh sách thiết bị & ngưỡng `DeviceTier` riêng cho Android và iOS (`F-33`), chiến lược ASR dự phòng theo từng ngôn ngữ đích, quyết định PAM trên máy ở Offline, nhà cung cấp GPU Cloud, phương án TTS ở Cloud, kế hoạch thu bộ dữ liệu người học Việt; cập nhật mục tiêu Mục 9. |
+| **M1: Lõi Học Offline (Android & iOS)** | `6–7 tuần` | Lõi KMP `shared` (`Card` dedup `EC-11`, **FSRS-5** thuần Kotlin với trọng số nguồn `Recall`, `Mastery`, `Streak`, `SQLDelight`, `WordwayCore` 5 module theo miền + `StateFlow` slice qua SKIE) và `LocalEngine` (LiteRT/MediaPipe + tùy chọn AICore + ONNX speech `ADR-0013`); giao diện Jetpack Compose & SwiftUI cho `EPIC-01`, `EPIC-02` (nén ảnh `<= 1080 px` + xoay vòng ảnh + đổi ảnh & tách nhãn dán), `EPIC-03` phần gói mô hình, đánh giá thiết bị và Bản demo (`F-27`–`F-33`). | 100% luồng hỏi-đáp-lưu-ôn chạy khi tắt mạng trên cả Android và iOS; hợp đồng `contracts/` kiểm chứng đạt trên CI; `AC-01.1`–`AC-01.3`, `AC-02.x`, `AC-03.3` đạt trên hai nền tảng; toàn bộ `EC` mức `P0` của EPIC-01, EPIC-02 và tải gói đạt kiểm thử. |
+| **M2: Chế độ Cloud & Đa ngôn ngữ** | `4–5 tuần` | `CloudEngine` dùng chung trong KMP `shared` và Module Cloud stateless (`/api/cloud/v1`), bắt buộc **Play Integrity / App Attest** (`QĐ-05`), hàng đợi suy luận GPU, màn đồng ý (`F-34`), hàng đợi `QueuedAsk` (`<= 10 lượt / 7 ngày`, `F-39`), **Web Admin nội bộ tối giản** cho `ADMIN` (`F-42`); mở rộng 5 ngôn ngữ đích (`F-29`) trên cả Android và iOS. | `AC-03.1`, `AC-03.2` đạt trên cả hai nền tảng; độ trễ Cloud `P90 < 6 giây`, tỷ lệ thành công `>= 99%`; xác minh kỹ thuật máy chủ stateless không lưu ảnh/âm thanh (`F-41`) và chặn được request thiếu Attestation; `EC-21`–`EC-27` đạt kiểm thử. |
 | **M3: Tiến độ, Minigame & Chấm Phát âm** | `5–6 tuần` | Hoàn thiện `EPIC-04` (Tiến độ, Chuỗi ngày học, `EC-28`), `EPIC-05` (bộ Minigame `P0`/`P1`, hiển thị hạn mức Cloud cho `F-58`, hạ cấp ASR cho `F-54`, `EC-29`), `EPIC-06` (PAM tiếng Anh hiệu chỉnh trên dữ liệu người học Việt, giữ Offline thuần khiết, `EC-30`–`EC-35`) đồng thời trên Android và iOS. Chạy **beta nội bộ lõi học** qua Google Play Internal Testing & TestFlight. | `AC-04.x`, `AC-05.x`, `AC-06.x` đạt trên cả Android và iOS; PAM đạt tiêu chí nhận ở mục 7.5 (`Pearson/Spearman >= 0,6`, báo sai `<= 10%`); chấm phát âm chỉ bật cho tiếng Anh; đo xong độ lệch chéo Offline/Cloud & Android/iOS (`EC-34`). |
 | **M4: Moments Trực tiếp & Hệ thống Kiểm duyệt** | `5–6 tuần` | Module Moments (`/api/moments/v1`), Tài khoản tùy chọn đăng nhập/tạo mới thống nhất một bước (**Email OTP / Google / Apple**, không SMS OTP, `ADR-0012`), quan hệ bạn bè đối xứng `friendships`, gửi/nhận/lưu/thu hồi Moment trực tiếp (chỉ ảnh vuông, phát âm TTS trên máy người nhận, TTL `7d`, dọn media `24h`), **Android App Widget (FCM)** và **iOS WidgetKit (APNs)**, làm mờ tự động gợi ý (ML Kit & Vision), kiểm duyệt tự động & **Web Moderation nội bộ tối giản** cho `MODERATOR` (`EPIC-07`, `F-71`–`F-85`, `EC-36`–`EC-40`). | `AC-07.x` đạt trên cả Android và iOS; toàn bộ yêu cầu an toàn `F-80`–`F-85` hoàn tất; Moment trực tiếp cập nhật lên widget trong `<= 10 giây` (trong giới hạn OS, `EC-39`); quy trình xử lý báo cáo `P90 < 24 giờ` vận hành thử đạt; hoàn tất bộ tiêu chuẩn App Store Review cho UGC (Guideline 1.2), Guideline 4.8 và xếp hạng độ tuổi phi-trẻ-em 16+/17+ ở Wave 2. |
 | **M5: Discover & Moment Công khai** | `3–4 tuần` | Hoàn thiện `EPIC-08` trên cả Android và iOS: công tắc Moment công khai tách biệt (chặn `ManualCard`, lọc tăng cường với Thẻ sửa tay), bắt buộc làm mờ tự động khuôn mặt/biển số trên thiết bị, Discover tải lô `50` mục + xếp hạng cục bộ trong KMP `shared` (`seen_moment_ids`), bộ mẫu chính chủ **20–30 thẻ *"Từ Wordway"*** cho mỗi ngôn ngữ đích, vòng đời công khai `90 ngày` không có lượt lưu (`F-86`–`F-92`, `EC-41`–`EC-42`). | `AC-08.x` đạt trên cả Android và iOS; xác minh Bộ sưu tập không rời thiết bị khi gọi Discover (`AC-08.2`); hoàn tất rà soát pháp lý cho chia sẻ công khai. |
@@ -1021,7 +1013,7 @@ flowchart LR
 
 | Phân hệ (Epic) | M0 | M1 | M2 | M3 | M4 | M5 | M6 (GA v1.0) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **EPIC-01**: Thu nhận, Hỏi đáp & TTS | Spike (A+i) | `F-01`–`F-13`, `F-15`–`F-20` | `F-14` (Hội thoại) | — | — | — | Beta & GA |
+| **EPIC-01**: Thu nhận, Hỏi đáp & TTS | Spike (A+i) | `F-01`–`F-13`, `F-15`–`F-20` | — | — | — | — | Beta & GA |
 | **EPIC-02**: Thẻ, Bộ sưu tập & Ôn tập | — | Toàn bộ (`F-21`–`F-26`) | — | — | — | — | Beta & GA |
 | **EPIC-03**: Mô hình, Cloud & Vận hành | Spike (A+i) | Gói mô hình, Demo & Track Việt–Anh (`F-27`–`F-33`) | Cloud, Admin & mở rộng 5 ngôn ngữ (`F-29`, `F-34`–`F-42`) | — | — | — | Beta & GA |
 | **EPIC-04**: Trang Tiến độ Học | — | — | — | Toàn bộ (`F-43`–`F-51`) | — | — | Beta & GA |
@@ -1045,7 +1037,7 @@ Các hạng mục nằm ngoài phạm vi phát hành `Wordway v1.0`, được ki
 | Khía cạnh | XR Language Teacher (Google AI Edge Gallery) | Wordway (`v1.0`) |
 | :--- | :--- | :--- |
 | Bản chất | Bản demo tham chiếu mã nguồn mở cho nhà phát triển | Sản phẩm hoàn chỉnh cho người học cuối |
-| Luồng cốt lõi | Camera + câu hỏi bằng giọng nói → phản hồi song ngữ + thẻ từ vựng | Giữ nguyên luồng này, mở rộng thêm Hội thoại tình huống |
+| Luồng cốt lõi | Camera + câu hỏi bằng giọng nói → phản hồi song ngữ + thẻ từ vựng | Giữ nguyên luồng này với 3 kiểu hỏi `Chụp/Nói/Nhập`, quả cầu chấm 3D & gói giọng nói ONNX cục bộ (`ADR-0013`) |
 | Lưu và ôn tập | Không phải trọng tâm | Bộ sưu tập, lịch ôn ngắt quãng thống nhất, nhóm theo Chuyến đi & Chủ đề |
 | Ngôn ngữ | Theo khả năng mô hình trong demo | Tối ưu cho người học Việt: Anh (ưu tiên), Nhật, Hàn, Trung, Pháp |
 | Quản lý mô hình | Dành cho nhà phát triển | Tải, tạm dừng, tiếp tục, kiểm tra checksum, xóa thân thiện + Bản demo lúc chờ |

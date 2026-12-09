@@ -17,13 +17,18 @@ enum class SoundCue {
 }
 
 /**
- * Narrow OS audio port implemented by Android `SoundPool`/`MediaPlayer` and iOS
- * `AVAudioPlayer`/`AVAudioEngine` (ADR-0008, ADR-0010).
+ * Narrow OS audio port implemented by Android `SoundPool`/`AudioTrack` and iOS
+ * `AVAudioPlayer`/`AVAudioEngine` (ADR-0008, ADR-0010, ADR-0013).
  */
 interface SoundEffectsPort {
     fun playEffect(cue: SoundCue)
 
-    fun setBackgroundMusicPlaying(playing: Boolean)
+    /**
+     * Attempts to enter the requested BGM playback state. Returns `true` when the OS audio backend
+     * successfully entered [playing], or `false` if hardware track initialization/start failed so
+     * [AudioFeedbackCoordinator] does not wedge and retries cleanly on the next activation/resume.
+     */
+    fun setBackgroundMusicPlaying(playing: Boolean): Boolean
 
     fun duckBackgroundMusic(ducked: Boolean)
 
@@ -33,7 +38,7 @@ interface SoundEffectsPort {
 object NoOpSoundEffectsPort : SoundEffectsPort {
     override fun playEffect(cue: SoundCue) = Unit
 
-    override fun setBackgroundMusicPlaying(playing: Boolean) = Unit
+    override fun setBackgroundMusicPlaying(playing: Boolean): Boolean = true
 
     override fun duckBackgroundMusic(ducked: Boolean) = Unit
 
@@ -43,7 +48,8 @@ object NoOpSoundEffectsPort : SoundEffectsPort {
 /**
  * Coordinates learner sound/BGM preferences with soft BGM ducking during TTS playback,
  * full BGM pausing during Microphone ASR capture, and clean background/foreground restoration
- * without losing the active screen's BGM intent (ADR-0010, ADR-0011).
+ * without losing the active screen's BGM intent or wedging on transient track failures
+ * (ADR-0010, ADR-0011, ADR-0013).
  */
 internal class AudioFeedbackCoordinator(
     private val port: SoundEffectsPort,
@@ -58,6 +64,7 @@ internal class AudioFeedbackCoordinator(
     private var asrMicActive: Boolean = false
     private var portBgmPlaying: Boolean = false
     private var portBgmDucked: Boolean = false
+    private var bgmTransitionEpoch: Long = 0L
 
     fun playEffect(cue: SoundCue) {
         if (!isSoundEffectsEnabled()) return
@@ -88,6 +95,7 @@ internal class AudioFeedbackCoordinator(
 
     fun stopAll() {
         lock.withLock {
+            bgmTransitionEpoch += 1L
             bgmDesired = false
             appInForeground = true
             ttsSpeaking = false
@@ -118,10 +126,13 @@ internal class AudioFeedbackCoordinator(
 
         val playingChanged = shouldPlay != portBgmPlaying
         val duckChanged = shouldDuck != portBgmDucked
+        bgmTransitionEpoch += 1L
+        val epoch = bgmTransitionEpoch
         portBgmPlaying = shouldPlay
         portBgmDucked = shouldDuck
 
         return BgmTransition(
+            epoch = epoch,
             shouldPlay = if (playingChanged) shouldPlay else null,
             shouldDuck = if (duckChanged) shouldDuck else null,
             duckBeforePlayChange = shouldDuck || shouldPlay,
@@ -131,14 +142,37 @@ internal class AudioFeedbackCoordinator(
     private fun applyTransition(transition: BgmTransition) {
         if (transition.duckBeforePlayChange) {
             transition.shouldDuck?.let(port::duckBackgroundMusic)
-            transition.shouldPlay?.let(port::setBackgroundMusicPlaying)
+            transition.shouldPlay?.let { target ->
+                applyBackgroundMusicPlaying(target = target, epoch = transition.epoch)
+            }
         } else {
-            transition.shouldPlay?.let(port::setBackgroundMusicPlaying)
+            transition.shouldPlay?.let { target ->
+                applyBackgroundMusicPlaying(target = target, epoch = transition.epoch)
+            }
             transition.shouldDuck?.let(port::duckBackgroundMusic)
         }
     }
 
+    private fun applyBackgroundMusicPlaying(
+        target: Boolean,
+        epoch: Long,
+    ) {
+        var applied = false
+        try {
+            applied = port.setBackgroundMusicPlaying(target)
+        } finally {
+            if (!applied) {
+                lock.withLock {
+                    if (bgmTransitionEpoch == epoch) {
+                        portBgmPlaying = !target
+                    }
+                }
+            }
+        }
+    }
+
     private data class BgmTransition(
+        val epoch: Long,
         val shouldPlay: Boolean?,
         val shouldDuck: Boolean?,
         val duckBeforePlayChange: Boolean,

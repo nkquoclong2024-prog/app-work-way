@@ -34,10 +34,6 @@ downloaded on demand by the learner with instant fallback to Apple OS speech):
   License: BigScience Open RAIL-M License
   Source: https://huggingface.co/Supertone/supertonic-3
 
-- VieNeu-TTS v3-Nano (Vietnamese–English ONNX TTS — sea-g2p frontend)
-  Copyright (c) VieNeu-TTS contributors
-  License: Apache License, Version 2.0
-
 - sherpa-onnx-zipformer-vi-30M-int8 (Vietnamese ONNX ASR)
   Copyright (c) Xiaomi Corporation / Next-gen Kaldi (sherpa-onnx) contributors
   License: Apache License, Version 2.0

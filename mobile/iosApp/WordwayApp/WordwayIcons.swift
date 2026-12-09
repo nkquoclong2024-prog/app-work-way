@@ -22,7 +22,7 @@ enum WordwayIconGlyph {
     case refresh
     case hint
     case close
-    case scenarios
+    case dialogue
     case chevronDown
     case chevronUp
     case edit
@@ -52,7 +52,7 @@ enum WordwayIconGlyph {
         case .refresh: return "Làm mới"
         case .hint: return "Gợi ý"
         case .close: return "Đóng"
-        case .scenarios: return "Tình huống"
+        case .dialogue: return "Hội thoại"
         case .chevronDown: return "Mở rộng"
         case .chevronUp: return "Thu gọn"
         case .edit: return "Chỉnh sửa"
@@ -311,7 +311,7 @@ struct WordwayIcon: View {
                 p.addLine(to: CGPoint(x: w * 0.24, y: h * 0.76))
                 ctx.stroke(p, with: .color(tint), style: style)
 
-            case .scenarios:
+            case .dialogue:
                 var bubble = Path()
                 bubble.move(to: CGPoint(x: w * 0.16, y: h * 0.24))
                 bubble.addLine(to: CGPoint(x: w * 0.84, y: h * 0.24))

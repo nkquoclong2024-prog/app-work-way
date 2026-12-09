@@ -42,6 +42,7 @@ import com.wordway.android.BuildConfig
 import com.wordway.android.platform.WordwayAndroidHaptics
 import com.wordway.shared.contracts.ModelPackTier
 import com.wordway.shared.core.CorePackActivationOutcome
+import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.LearnerMutationOutcome
 import com.wordway.shared.core.Level
 import com.wordway.shared.core.Persona
@@ -61,11 +62,20 @@ import com.wordway.shared.core.packs.PackPrompt
 import com.wordway.shared.core.packs.PackPromptChoice
 import com.wordway.shared.core.packs.PackRemoveOutcome
 import com.wordway.shared.core.packs.PackStage
+import com.wordway.shared.core.speech.CompositeNeuralTextToSpeechPort
 import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
+
+internal fun ttsEngineDisplayLabelVi(engineId: String?): String? =
+    when (engineId) {
+        null -> null
+        ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID -> "ONNX Supertonic 3"
+        CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS -> "Hệ thống"
+        else -> WordwayDisplayLabels.offlinePackFriendlyTitleVi(engineId)
+    }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -83,6 +93,10 @@ fun PacksAndSettingsScreen(
     val learnerState by core.learner.state.collectAsState()
     val modelPacksState by core.modelPacks.state.collectAsState()
     val ttsPrefs by ttsOrchestrator.preferences.collectAsState()
+    val lastTtsEngineUsed by core.lastTtsEngineUsed.collectAsState()
+    val lastOnnxTtsFallbackReason by core.lastOnnxTtsFallbackReason.collectAsState()
+    val lastAsrEngineUsed by core.lastAsrEngineUsed.collectAsState()
+    val lastOnnxAsrFallbackReason by core.lastOnnxAsrFallbackReason.collectAsState()
     val learner = learnerState.learner
     val activeTrack = learnerState.activeTrack
     val hapticsEnabled = learner.hapticsEnabled
@@ -90,6 +104,7 @@ fun PacksAndSettingsScreen(
     var showCloudConsentDialog by remember { mutableStateOf(false) }
     var showOssLicensesSheet by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
+    var isTestingTts by remember { mutableStateOf(false) }
     var legalLinkNotice by remember { mutableStateOf<String?>(null) }
     var cameraGranted by remember {
         mutableStateOf(
@@ -536,6 +551,37 @@ fun PacksAndSettingsScreen(
                                     isPreferredTts =
                                         isTtsPack && learner.preferredTtsPackId == speechItem.descriptor.id,
                                     allowCellularDownload = modelPacksState.allowCellularDownload,
+                                    ttsEngineStatusLabel =
+                                        if (isTtsPack) ttsEngineDisplayLabelVi(lastTtsEngineUsed) else null,
+                                    ttsEngineIsOnnx =
+                                        isTtsPack &&
+                                            lastTtsEngineUsed == ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                                    ttsFallbackReason =
+                                        if (isTtsPack) lastOnnxTtsFallbackReason else null,
+                                    isTestingTts = isTtsPack && isTestingTts,
+                                    onTestSpeak =
+                                        if (isTtsPack) {
+                                            {
+                                                playTapFeedback()
+                                                val sampleLang =
+                                                    activeTrack?.targetLanguage?.languageCode ?: LanguageCode.VI
+                                                val sampleText = WordwayDisplayLabels.ttsSamplePhrase(sampleLang)
+                                                scope.launch {
+                                                    isTestingTts = true
+                                                    try {
+                                                        ttsOrchestrator.speakText(
+                                                            text = sampleText,
+                                                            language = sampleLang,
+                                                            slow = false,
+                                                        )
+                                                    } finally {
+                                                        isTestingTts = false
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        },
                                     onDownload = { startPackDownload(speechItem.descriptor.id) },
                                     onPause = { core.modelPacks.pauseDownload(speechItem.descriptor.id) },
                                     onActivate = {
@@ -720,6 +766,32 @@ fun PacksAndSettingsScreen(
                                 color = WordwayColors.InkPrimary,
                             )
                         }
+                        val ttsEngineLabel = ttsEngineDisplayLabelVi(lastTtsEngineUsed) ?: "Chưa chạy"
+                        val asrEngineLabel =
+                            lastAsrEngineUsed?.let { engineId ->
+                                if (engineId == "system") {
+                                    "Hệ thống"
+                                } else {
+                                    WordwayDisplayLabels.offlinePackFriendlyTitleVi(engineId)
+                                }
+                            } ?: "Chưa chạy"
+                        WordwayText(
+                            text = "TTS gần nhất: $ttsEngineLabel · ASR gần nhất: $asrEngineLabel",
+                            style = WordwayDesign.typography.bodySmall,
+                            color = WordwayColors.InkSecondary,
+                        )
+                        lastOnnxTtsFallbackReason?.let { reason ->
+                            PackNoticeBox(
+                                text = "TTS dự phòng: $reason",
+                                isError = true,
+                            )
+                        }
+                        lastOnnxAsrFallbackReason?.let { reason ->
+                            PackNoticeBox(
+                                text = "ASR dự phòng: $reason",
+                                isError = true,
+                            )
+                        }
                         when (val bench = modelPacksState.benchmark) {
                             BenchmarkUiState.Idle -> Unit
                             is BenchmarkUiState.Running -> {
@@ -813,6 +885,11 @@ private fun OfflineModelPackRowCard(
     isRecommended: Boolean,
     isPreferredTts: Boolean,
     allowCellularDownload: Boolean,
+    ttsEngineStatusLabel: String? = null,
+    ttsEngineIsOnnx: Boolean = false,
+    ttsFallbackReason: String? = null,
+    isTestingTts: Boolean = false,
+    onTestSpeak: (() -> Unit)? = null,
     onDownload: () -> Unit,
     onPause: () -> Unit,
     onActivate: () -> Unit,
@@ -1078,6 +1155,15 @@ private fun OfflineModelPackRowCard(
                                     onClick = onActivate,
                                 )
                             }
+                            if (onTestSpeak != null) {
+                                WordwaySecondaryButton(
+                                    text = if (isTestingTts) "Đang phát..." else "Nghe thử",
+                                    icon = WordwayIconGlyph.SPEAKER,
+                                    compact = true,
+                                    enabled = !isTestingTts,
+                                    onClick = onTestSpeak,
+                                )
+                            }
                         } else if (desc.packRole == ModelPackRole.SPEECH_ASR) {
                             WordwayPillTag(
                                 text = "Sẵn sàng",
@@ -1128,6 +1214,39 @@ private fun OfflineModelPackRowCard(
                         onClick = onDownload,
                     )
                 }
+            }
+        }
+        if (stage is PackStage.Installed && desc.packRole == ModelPackRole.SPEECH_TTS) {
+            if (ttsEngineStatusLabel != null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WordwayPillTag(
+                        text = "Động cơ vừa phát: $ttsEngineStatusLabel",
+                        icon = if (ttsEngineIsOnnx) WordwayIconGlyph.SPARKLE else WordwayIconGlyph.SPEAKER,
+                        background =
+                            if (ttsEngineIsOnnx) {
+                                WordwayColors.ActionGreenSoft
+                            } else {
+                                WordwayColors.SurfaceTonal
+                            },
+                        contentColor =
+                            if (ttsEngineIsOnnx) {
+                                WordwayColors.PamGoodInk
+                            } else {
+                                WordwayColors.ActionOrangeInk
+                            },
+                        borderColor = null,
+                    )
+                }
+            }
+            if (!ttsFallbackReason.isNullOrBlank()) {
+                PackNoticeBox(
+                    text = "Dự phòng sang giọng hệ thống: $ttsFallbackReason",
+                    isError = true,
+                )
             }
         }
     }

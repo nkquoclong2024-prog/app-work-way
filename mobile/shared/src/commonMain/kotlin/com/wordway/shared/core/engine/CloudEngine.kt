@@ -144,7 +144,7 @@ object CloudSseParser {
  * Shared KMP CloudEngine speaking contracts/openapi/cloud-v1.yaml (ADR-0001, ADR-0003).
  * Stateless server protocol: sends X-Device-Id, X-App-Version, X-App-Attestation,
  * X-Attestation-Platform, Idempotency-Key, and re-sends compressed photo + bounded
- * session_context on follow-ups (<= 3) or Scenarios (<= 10).
+ * session_context on follow-ups (<= 3).
  */
 class CloudEngine(
     private val transport: CloudHttpTransport,
@@ -153,7 +153,6 @@ class CloudEngine(
     private val attestationProvider: AppAttestationProvider,
     attestationPlatform: String? = null,
     private val maxVisualFollowUpTurns: Int = LocalEngine.DEFAULT_MAX_FOLLOW_UP_TURNS,
-    private val maxScenarioTurns: Int = DEFAULT_MAX_SCENARIO_TURNS,
 ) : StreamingEngine {
     private val normalizedAttestationPlatform: String? = normalizeAttestationPlatform(attestationPlatform)
     private val json =
@@ -165,7 +164,6 @@ class CloudEngine(
     private val sessionLock = SessionLock()
     private var activePhotoUri: String? = null
     private val visualHistory = mutableListOf<CloudSessionTurnPayload>()
-    private val scenarioHistories = LinkedHashMap<String, MutableList<CloudSessionTurnPayload>>()
 
     fun resetVisualSession() {
         sessionLock.withLock {
@@ -178,7 +176,6 @@ class CloudEngine(
         sessionLock.withLock {
             activePhotoUri = null
             visualHistory.clear()
-            scenarioHistories.clear()
         }
     }
 
@@ -210,16 +207,10 @@ class CloudEngine(
 
             emit(EngineAskEvent.StageChanged(ThinkingStage.PREPARING_MEDIA))
 
-            val isScenario = !request.scenarioId.isNullOrBlank()
             val (effectivePhoto, historySnapshot) =
                 sessionLock.withLock {
-                    if (isScenario) {
-                        // F-14: Scenario turns never upload a photo.
-                        null to scenarioHistories[request.scenarioId]?.toList().orEmpty()
-                    } else {
-                        val photo = resolveVisualPhotoLocked(request.photoUri?.trim()?.takeIf { it.isNotEmpty() })
-                        photo to visualHistory.toList()
-                    }
+                    val photo = resolveVisualPhotoLocked(request.photoUri?.trim()?.takeIf { it.isNotEmpty() })
+                    photo to visualHistory.toList()
                 }
 
             val fields =
@@ -232,10 +223,6 @@ class CloudEngine(
                         ?.trim()
                         ?.takeIf { it.isNotEmpty() }
                         ?.let { put("question_text", it) }
-                    request.scenarioId
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.let { put("scenario_id", it) }
                     if (historySnapshot.isNotEmpty()) {
                         put("session_context", json.encodeToString(historySnapshot))
                     }
@@ -364,16 +351,7 @@ class CloudEngine(
                         response = finalResp.segments.joinToString(" ") { it.text }.take(200),
                     )
                 sessionLock.withLock {
-                    if (isScenario) {
-                        val key = request.scenarioId.orEmpty()
-                        val list = scenarioHistories.getOrPut(key) { mutableListOf() }
-                        list.add(turn)
-                        while (list.size > maxScenarioTurns) list.removeAt(0)
-                        while (scenarioHistories.size > MAX_SCENARIO_HISTORIES) {
-                            val oldestKey = scenarioHistories.keys.firstOrNull() ?: break
-                            scenarioHistories.remove(oldestKey)
-                        }
-                    } else if (effectivePhoto != null) {
+                    if (effectivePhoto != null) {
                         visualHistory.add(turn)
                         while (visualHistory.size > maxVisualFollowUpTurns) visualHistory.removeAt(0)
                     }
@@ -615,8 +593,6 @@ class CloudEngine(
         const val HEADER_IDEMPOTENCY_KEY = "Idempotency-Key"
         const val ATTESTATION_PLATFORM_ANDROID = "android"
         const val ATTESTATION_PLATFORM_IOS = "ios"
-        const val DEFAULT_MAX_SCENARIO_TURNS = 10
-        const val MAX_SCENARIO_HISTORIES = 16
 
         fun normalizeAttestationPlatform(raw: String?): String? {
             val normalized = raw?.trim()?.lowercase() ?: return null

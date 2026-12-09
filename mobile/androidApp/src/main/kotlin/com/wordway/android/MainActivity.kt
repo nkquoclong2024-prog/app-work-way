@@ -189,6 +189,9 @@ class MainActivity : ComponentActivity() {
                 directoryLookup = speechDirectoryLookup,
                 speechMemoryGate = speechMemoryGate,
                 preferredPackIdProvider = { core?.learner?.current()?.preferredTtsPackId },
+                onFallbackDiagnostic = { reason ->
+                    runCatching { Log.w("WordwayOnnxSpeech", "ONNX TTS fallback -> OS: $reason") }
+                },
             )
         val compositeAsrPort =
             CompositeNeuralSpeechRecognizerPort(
@@ -196,6 +199,9 @@ class MainActivity : ComponentActivity() {
                 fallbackPort = speechPortAdapter,
                 directoryLookup = speechDirectoryLookup,
                 speechMemoryGate = speechMemoryGate,
+                onFallbackDiagnostic = { reason ->
+                    runCatching { Log.w("WordwayOnnxSpeech", "ONNX ASR fallback -> OS: $reason") }
+                },
             )
 
         val inferencePort =

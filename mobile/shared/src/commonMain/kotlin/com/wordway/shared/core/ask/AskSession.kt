@@ -22,11 +22,7 @@ import com.wordway.shared.core.engine.AskEngineCoordinator
 import com.wordway.shared.core.engine.AskRecord
 import com.wordway.shared.core.engine.AskStreamEvent
 import com.wordway.shared.core.engine.QueuedAsk
-import com.wordway.shared.core.engine.ScenarioSession
-import com.wordway.shared.core.engine.ScenarioSessionStatus
 import com.wordway.shared.core.engine.StoredResponse
-import com.wordway.shared.core.scenarios.CuratedScenario
-import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
 import com.wordway.shared.core.speech.TtsOrchestrator
 import com.wordway.shared.core.speech.TtsPlaybackState
 import com.wordway.shared.core.speech.TtsPreferences
@@ -51,7 +47,7 @@ import kotlinx.coroutines.launch
  * - Monotonic `photoEpoch` + `turnEpoch` stale-result protection under non-suspending [SessionLock]
  * - Linearizable [ObjectSticker] cutout <-> `AutoSave` cover-photo upgrade (respecting pinned manual crops)
  * - Non-blocking bilingual [TtsOrchestrator] playback + replay/slow/word-by-word controls
- * - `AutoSave`, manual save, `DuplicateMatch` resolution, `Scenario` photo-stripping, and offline queue
+ * - `AutoSave`, manual save, `DuplicateMatch` resolution, and offline queue
  */
 class AskSession internal constructor(
     private val askCoordinator: AskEngineCoordinator,
@@ -380,7 +376,6 @@ class AskSession internal constructor(
         includePhoto: Boolean = true,
     ) {
         val current = lock.withLock { _state.value }
-        val hasScenario = current.activeScenarioSession != null
         val normalizedPhoto = photoUri?.trim()?.takeIf { it.isNotEmpty() }
         val matchesAttachedPhoto =
             normalizedPhoto != null &&
@@ -389,7 +384,7 @@ class AskSession internal constructor(
                         normalizedPhoto == current.croppedPhotoUri ||
                         normalizedPhoto == current.stickerPhotoUri
                 )
-        if (!hasScenario && includePhoto && normalizedPhoto != null && !matchesAttachedPhoto) {
+        if (includePhoto && normalizedPhoto != null && !matchesAttachedPhoto) {
             attachCapturedPhoto(rawPhotoUri = normalizedPhoto)
         }
         val enginePhotoOverride = if (includePhoto && !matchesAttachedPhoto) normalizedPhoto else null
@@ -405,7 +400,7 @@ class AskSession internal constructor(
     }
 
     /**
-     * Fire-and-forget UI entry point for starting a new photo (or scenario/text) Ask turn.
+     * Fire-and-forget UI entry point for starting a new photo (or text) Ask turn.
      */
     fun askPhoto(
         questionText: String? = null,
@@ -415,14 +410,13 @@ class AskSession internal constructor(
         includePhoto: Boolean = true,
     ) {
         val current = lock.withLock { _state.value }
-        val hasScenario = current.activeScenarioSession != null
         val normalizedRaw = rawPhotoUri?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedCropped = croppedPhotoUri?.trim()?.takeIf { it.isNotEmpty() }
         val matchesAttachedPhoto =
             normalizedRaw != null &&
                 normalizedRaw == current.rawPhotoUri &&
                 (normalizedCropped == null || normalizedCropped == current.croppedPhotoUri)
-        if (!hasScenario && includePhoto && normalizedRaw != null && !matchesAttachedPhoto) {
+        if (includePhoto && normalizedRaw != null && !matchesAttachedPhoto) {
             attachCapturedPhoto(
                 rawPhotoUri = normalizedRaw,
                 croppedPhotoUri = normalizedCropped,
@@ -440,7 +434,7 @@ class AskSession internal constructor(
     }
 
     /**
-     * Fire-and-forget UI entry point for a follow-up question on the current photo/scenario.
+     * Fire-and-forget UI entry point for a follow-up question on the current photo.
      */
     fun askFollowUp(
         questionText: String? = null,
@@ -491,26 +485,23 @@ class AskSession internal constructor(
                 }
                 val current = _state.value
                 val capturedPhotoEpoch = photoEpoch
-                val activeScenario = current.activeScenario
-                val activeScenarioSession = current.activeScenarioSession
                 val cleanedText = questionText?.trim()?.takeIf { it.isNotEmpty() }
                 val cleanedAudio = audioUri?.trim()?.takeIf { it.isNotEmpty() }
                 val finalQuestion =
                     cleanedText
                         ?: if (cleanedAudio == null) {
-                            defaultQuestionForObject(activeScenario)
+                            defaultQuestionForObject()
                         } else {
                             null
                         }
                 val displayQuestion =
                     cleanedText
                         ?: if (cleanedAudio != null) "Câu hỏi giọng nói" else finalQuestion
-                // F-14: Scenario turns NEVER attach or upload a photo.
                 val effectivePhotoForEngine =
-                    when {
-                        activeScenarioSession != null -> null
-                        !includePhoto -> null
-                        else -> photoUri?.trim()?.takeIf { it.isNotEmpty() } ?: current.activeDisplayPhotoUri
+                    if (!includePhoto) {
+                        null
+                    } else {
+                        photoUri?.trim()?.takeIf { it.isNotEmpty() } ?: current.activeDisplayPhotoUri
                     }
 
                 _state.value =
@@ -540,7 +531,6 @@ class AskSession internal constructor(
                     audioUri = cleanedAudio,
                     displayQuestion = displayQuestion,
                     effectivePhotoForEngine = effectivePhotoForEngine,
-                    scenarioSessionId = activeScenarioSession?.id,
                     processingMode = processingMode,
                     isOffline = isOffline,
                 )
@@ -571,16 +561,13 @@ class AskSession internal constructor(
                             questionText = turnPrep.finalQuestion,
                             audioUri = turnPrep.audioUri,
                             photoUri = turnPrep.effectivePhotoForEngine,
-                            scenarioId = turnPrep.scenarioSessionId,
                             trackId = null,
                             processingMode = turnPrep.processingMode,
                             isOffline = turnPrep.isOffline,
                             autoSavePhotoUriProvider = {
                                 val chosen =
                                     lock.withLock {
-                                        if (turnPrep.scenarioSessionId != null) {
-                                            null
-                                        } else if (
+                                        if (
                                             photoEpoch == turnPrep.photoEpoch &&
                                             !pinnedManualCropInPhotoEpoch
                                         ) {
@@ -1201,55 +1188,16 @@ class AskSession internal constructor(
         }
     }
 
-    fun curatedScenarios(): List<CuratedScenario> = CuratedScenarioCatalog.scenarios
-
-    fun curatedScenario(code: String): CuratedScenario? = CuratedScenarioCatalog.byCode(code)
-
     fun askById(askId: String): AskRecord? = askCoordinator.askById(askId)
 
     fun responseForAsk(askId: String): StoredResponse? = askCoordinator.responseForAsk(askId)
 
     fun queuedAsks(trackId: String? = null): List<QueuedAsk> = askCoordinator.queuedAsks(trackId)
 
-    fun scenarioSession(sessionId: String): ScenarioSession? = askCoordinator.scenarioSession(sessionId)
-
-    fun scenarioSessions(trackId: String? = null): List<ScenarioSession> = askCoordinator.scenarioSessions(trackId)
-
-    fun startScenarioSession(
-        scenarioCode: String,
-        trackId: String? = null,
-    ): ScenarioSessionOutcome =
-        when (val result = askCoordinator.startScenarioSession(scenarioCode = scenarioCode, trackId = trackId)) {
-            is CoreResult.Success -> ScenarioSessionOutcome.Updated(result.value)
-            is CoreResult.Failure ->
-                ScenarioSessionOutcome.Failed(result.error, CoreErrorFormatter.formatVi(result.error))
-        }
-
-    fun completeScenarioSession(sessionId: String): ScenarioSessionOutcome =
-        when (
-            val result =
-                askCoordinator.updateScenarioSessionStatus(sessionId, ScenarioSessionStatus.COMPLETED)
-        ) {
-            is CoreResult.Success -> ScenarioSessionOutcome.Updated(result.value)
-            is CoreResult.Failure ->
-                ScenarioSessionOutcome.Failed(result.error, CoreErrorFormatter.formatVi(result.error))
-        }
-
-    fun abandonScenarioSession(sessionId: String): ScenarioSessionOutcome =
-        when (
-            val result =
-                askCoordinator.updateScenarioSessionStatus(sessionId, ScenarioSessionStatus.ABANDONED)
-        ) {
-            is CoreResult.Success -> ScenarioSessionOutcome.Updated(result.value)
-            is CoreResult.Failure ->
-                ScenarioSessionOutcome.Failed(result.error, CoreErrorFormatter.formatVi(result.error))
-        }
-
     suspend fun submitDirectAsk(
         questionText: String? = null,
         audioUri: String? = null,
         photoUri: String? = null,
-        scenarioId: String? = null,
         trackId: String? = null,
         processingMode: ProcessingMode = currentLearner().processingMode,
         isOffline: Boolean = false,
@@ -1260,7 +1208,6 @@ class AskSession internal constructor(
                     questionText = questionText,
                     audioUri = audioUri,
                     photoUri = photoUri,
-                    scenarioId = scenarioId,
                     trackId = trackId,
                     processingMode = processingMode,
                     isOffline = isOffline,
@@ -1275,7 +1222,6 @@ class AskSession internal constructor(
         questionText: String? = null,
         audioUri: String? = null,
         photoUri: String? = null,
-        scenarioId: String? = null,
         trackId: String? = null,
         processingMode: ProcessingMode = currentLearner().processingMode,
         isOffline: Boolean = false,
@@ -1284,7 +1230,6 @@ class AskSession internal constructor(
             questionText = questionText,
             audioUri = audioUri,
             photoUri = photoUri,
-            scenarioId = scenarioId,
             trackId = trackId,
             processingMode = processingMode,
             isOffline = isOffline,
@@ -1316,65 +1261,6 @@ class AskSession internal constructor(
             is CoreResult.Failure ->
                 PronunciationAssessOutcome.Failed(result.error, CoreErrorFormatter.formatVi(result.error))
         }
-
-    fun startScenario(scenarioCode: String): ScenarioStartOutcome {
-        val scenario =
-            CuratedScenarioCatalog.byCode(scenarioCode)
-                ?: return ScenarioStartOutcome.Failed(
-                    error = CoreError.InvalidScenarioSession("Unknown scenario '$scenarioCode'"),
-                    messageVi = "Không tìm thấy tình huống '$scenarioCode'.",
-                )
-
-        return when (val started = askCoordinator.startScenarioSession(scenarioCode = scenario.code, trackId = null)) {
-            is CoreResult.Success -> {
-                lock.withLock {
-                    _state.value =
-                        _state.value.copy(
-                            activeScenario = scenario,
-                            activeScenarioSession = started.value,
-                            statusNoticeVi = "Đã mở tình huống '${scenario.titleVi}'. Bấm micro để bắt đầu nói.",
-                        )
-                }
-                ScenarioStartOutcome.Started(scenario = scenario, session = started.value)
-            }
-
-            is CoreResult.Failure -> {
-                val msg = CoreErrorFormatter.formatVi(started.error)
-                lock.withLock {
-                    _state.value = _state.value.copy(statusNoticeVi = msg)
-                }
-                ScenarioStartOutcome.Failed(error = started.error, messageVi = msg)
-            }
-        }
-    }
-
-    fun endScenario(): ScenarioEndOutcome {
-        val session =
-            lock.withLock {
-                val current = _state.value.activeScenarioSession
-                _state.value =
-                    _state.value.copy(
-                        activeScenario = null,
-                        activeScenarioSession = null,
-                    )
-                current
-            } ?: return ScenarioEndOutcome.NothingActive
-
-        return when (
-            val updated =
-                askCoordinator.updateScenarioSessionStatus(
-                    sessionId = session.id,
-                    status = ScenarioSessionStatus.COMPLETED,
-                )
-        ) {
-            is CoreResult.Success -> ScenarioEndOutcome.Ended(session = updated.value)
-            is CoreResult.Failure ->
-                ScenarioEndOutcome.Failed(
-                    error = updated.error,
-                    messageVi = CoreErrorFormatter.formatVi(updated.error),
-                )
-        }
-    }
 
     suspend fun drainQueuedAsks(): DrainQueuedAsksOutcome =
         when (val result = askCoordinator.drainQueuedAsks()) {
@@ -1486,14 +1372,13 @@ class AskSession internal constructor(
     }
 
     internal fun onActiveTrackSwitched() {
-        val (askJobToCancel, askIdToCancel, stickerJobToCancel, scenarioToAbandon) =
+        val (askJobToCancel, askIdToCancel, stickerJobToCancel) =
             lock.withLock {
                 photoEpoch += 1L
                 turnEpoch += 1L
                 val oldAskJob = activeAskJob
                 val oldAskId = activeAskId
                 val oldStickerJob = activeStickerJob
-                val oldScenarioSession = _state.value.activeScenarioSession
                 activeAskJob = null
                 activeAskId = null
                 activeAskProcessingMode = null
@@ -1512,12 +1397,10 @@ class AskSession internal constructor(
                         selectedCandidateIndex = 0,
                         savedCardIdsByTerm = emptyMap(),
                         pendingDuplicate = null,
-                        activeScenario = null,
-                        activeScenarioSession = null,
                         statusNoticeVi = null,
                         runtimeFallbackNoticeVi = null,
                     )
-                Quadruple(oldAskJob, oldAskId, oldStickerJob, oldScenarioSession?.id)
+                Triple(oldAskJob, oldAskId, oldStickerJob)
             }
 
         askJobToCancel?.cancel()
@@ -1525,12 +1408,6 @@ class AskSession internal constructor(
         cancelTtsControlJob()
         ttsOrchestrator?.stop()
         askCoordinator.resetEngineFollowUpSessions()
-        if (scenarioToAbandon != null) {
-            askCoordinator.updateScenarioSessionStatus(
-                sessionId = scenarioToAbandon,
-                status = ScenarioSessionStatus.ABANDONED,
-            )
-        }
         if (askIdToCancel != null) {
             cancelAskAsync(askIdToCancel)
         }
@@ -1696,10 +1573,7 @@ class AskSession internal constructor(
         prev?.cancel()
     }
 
-    private fun defaultQuestionForObject(activeScenario: CuratedScenario?): String {
-        if (activeScenario != null) {
-            return activeScenario.starterQuestionVi
-        }
+    private fun defaultQuestionForObject(): String {
         val targetLanguage = activeTrack()?.targetLanguage ?: TargetLanguage.EN
         val targetLanguageName = WordwayDisplayLabels.targetLanguageNameVi(targetLanguage)
         return "Vật trong ảnh này $targetLanguageName gọi là gì?"
@@ -1745,15 +1619,7 @@ class AskSession internal constructor(
         val audioUri: String?,
         val displayQuestion: String?,
         val effectivePhotoForEngine: String?,
-        val scenarioSessionId: String?,
         val processingMode: ProcessingMode,
         val isOffline: Boolean,
-    )
-
-    private data class Quadruple<A, B, C, D>(
-        val first: A,
-        val second: B,
-        val third: C,
-        val fourth: D,
     )
 }

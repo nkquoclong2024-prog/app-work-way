@@ -18,7 +18,6 @@ import com.wordway.shared.core.engine.EngineAskResult
 import com.wordway.shared.core.engine.EnginePronunciationRequest
 import com.wordway.shared.core.engine.EnginePronunciationResult
 import com.wordway.shared.core.engine.QueuedAsk
-import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
 import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.SoundEffectsPort
 import com.wordway.shared.core.speech.SpeechRecognitionResult
@@ -31,7 +30,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -76,8 +74,9 @@ class AskInputFlowCoordinatorTest {
 
         override fun playEffect(cue: SoundCue) = Unit
 
-        override fun setBackgroundMusicPlaying(playing: Boolean) {
+        override fun setBackgroundMusicPlaying(playing: Boolean): Boolean {
             bgmTransitions += playing
+            return true
         }
 
         override fun duckBackgroundMusic(ducked: Boolean) {
@@ -468,19 +467,19 @@ class AskInputFlowCoordinatorTest {
     }
 
     @Test
-    fun classifiesAskOverlayPresentationsForThinkingNoticeOnlySingleResultAndScenario() {
+    fun classifiesAskOverlayPresentationsForThinkingSphereNoticeOnlyAndSingleResult() {
         // 1. Live viewfinder shows top bar and no overlay
         val idle = AskSessionState(phase = AskPhase.Viewfinder)
         assertEquals(AskOverlayPresentation.NONE, AskInputFlowPolicy.classifyOverlay(idle))
         assertTrue(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.NONE))
 
-        // 2. Thinking shows full-screen Gemini edge glow wave and hides cluttered top bar
+        // 2. Thinking shows full-screen 3D Fibonacci dotted sphere and hides cluttered top bar
         val thinking =
             AskSessionState(
                 phase = AskPhase.Thinking(askId = "a1", askedQuestion = null, stage = ThinkingStage.RUNNING_ON_DEVICE),
             )
-        assertEquals(AskOverlayPresentation.THINKING_EDGE_GLOW, AskInputFlowPolicy.classifyOverlay(thinking))
-        assertFalse(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.THINKING_EDGE_GLOW))
+        assertEquals(AskOverlayPresentation.THINKING_SPHERE, AskInputFlowPolicy.classifyOverlay(thinking))
+        assertFalse(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.THINKING_SPHERE))
 
         // 3. Normal Ask Queued / Failed renders NOTICE_ONLY (zero empty card shells)
         val failed =
@@ -506,7 +505,6 @@ class AskInputFlowCoordinatorTest {
                                 questionText = "Cái này là gì?",
                                 photoUri = null,
                                 audioUri = null,
-                                scenarioId = null,
                                 idempotencyKey = "idem-1",
                                 createdAtUtcMs = 1_000L,
                                 expiresAtUtcMs = 86_400_000L,
@@ -531,24 +529,15 @@ class AskInputFlowCoordinatorTest {
             )
         assertEquals(AskOverlayPresentation.SINGLE_VOCAB_RESULT, AskInputFlowPolicy.classifyOverlay(answered))
         assertFalse(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.SINGLE_VOCAB_RESULT))
-
-        // 5. Active Scenario preserves SCENARIO_CONVERSATION multi-turn chrome and top bar
-        val scenario = CuratedScenarioCatalog.scenarios.first()
-        val scenarioAnswered = answered.copy(activeScenario = scenario)
-        assertEquals(AskOverlayPresentation.SCENARIO_CONVERSATION, AskInputFlowPolicy.classifyOverlay(scenarioAnswered))
-        assertTrue(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.SCENARIO_CONVERSATION))
     }
 
     @Test
-    fun thinkingCancelPreservesActiveScenarioHistoryAndResetsStandaloneCamera() {
+    fun thinkingCancelResetsStandaloneCameraCleanly() {
         val gate = CompletableDeferred<Unit>()
-        var blockNextAsk = false
         val gatedEngine =
             object : RecordingEngine() {
                 override suspend fun submitAsk(request: EngineAskRequest): EngineAskResult {
-                    if (blockNextAsk) {
-                        gate.await()
-                    }
+                    gate.await()
                     return super.submitAsk(request)
                 }
             }
@@ -577,49 +566,6 @@ class AskInputFlowCoordinatorTest {
                     isLiveViewfinderReady = { true },
                 )
 
-            // 1. Start a Scenario and complete one turn so Scenario history is populated
-            val scenario = CuratedScenarioCatalog.scenarios.first()
-            core.ask.startScenario(scenario.code)
-            coordinator.submitTextAsk(
-                questionText = "Cho tôi gọi một ly cà phê.",
-                includePhoto = false,
-                isFollowUp = true,
-            )
-            awaitAnsweredPhase(core, expectedRequestCount = 1, engine = gatedEngine)
-            assertEquals(
-                scenario.code,
-                core.ask.state.value.activeScenario
-                    ?.code,
-            )
-            val sessionBeforeCancel = assertNotNull(core.ask.state.value.activeScenarioSession)
-
-            // 2. Start a follow-up turn that pauses in AskPhase.Thinking, then cancel Thinking
-            blockNextAsk = true
-            coordinator.submitTextAsk(questionText = "Thêm ít đá nhé.", includePhoto = false, isFollowUp = true)
-            repeat(60) {
-                if (core.ask.state.value.phase is AskPhase.Thinking) return@repeat
-                delay(20L)
-            }
-            assertIs<AskPhase.Thinking>(core.ask.state.value.phase)
-
-            var standaloneResetCalls = 0
-            coordinator.cancelThinking(onReturnToLiveCamera = { standaloneResetCalls += 1 })
-            assertEquals(0, standaloneResetCalls, "Active scenario cancel must NOT reset to live camera")
-            assertEquals(AskPhase.Viewfinder, core.ask.state.value.phase)
-            assertEquals(
-                scenario.code,
-                core.ask.state.value.activeScenario
-                    ?.code,
-            )
-            assertEquals(
-                sessionBeforeCancel.id,
-                core.ask.state.value.activeScenarioSession
-                    ?.id,
-                "Scenario session history must stay intact",
-            )
-
-            // 3. End Scenario and start a standalone photo ask -> cancelThinking resets to live camera
-            core.ask.endScenario()
             coordinator.handleGalleryPhotoSelected("file:///gallery/mug.jpg")
             coordinator.triggerPhotoShutter()
             repeat(60) {
@@ -628,6 +574,7 @@ class AskInputFlowCoordinatorTest {
             }
             assertIs<AskPhase.Thinking>(core.ask.state.value.phase)
 
+            var standaloneResetCalls = 0
             coordinator.cancelThinking(
                 onReturnToLiveCamera = {
                     standaloneResetCalls += 1

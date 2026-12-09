@@ -9,7 +9,6 @@ CREATE TABLE asks (
     question_text TEXT,
     audio_uri TEXT,
     photo_uri TEXT,
-    scenario_id TEXT REFERENCES scenario_sessions(id) ON DELETE SET NULL,
     idempotency_key TEXT NOT NULL UNIQUE,
     created_at_utc_ms INTEGER NOT NULL,
     expires_at_utc_ms INTEGER,
@@ -28,12 +27,11 @@ INSERT INTO asks (
     question_text,
     audio_uri,
     photo_uri,
-    scenario_id,
     idempotency_key,
     created_at_utc_ms,
     expires_at_utc_ms,
     updated_at_utc_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 selectAskById:
 SELECT a.*

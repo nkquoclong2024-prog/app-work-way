@@ -50,7 +50,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wordway.android.platform.AndroidAudioRecorder
 import com.wordway.android.platform.WordwayAndroidHaptics
@@ -62,7 +61,6 @@ import com.wordway.shared.core.PronunciationEvaluationOutcome
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
-import com.wordway.shared.core.ask.AskInputStyle
 import com.wordway.shared.core.minigame.LetterScrambleEvaluation
 import com.wordway.shared.core.minigame.MinigameKind
 import com.wordway.shared.core.minigame.MinigameQuestion
@@ -116,14 +114,11 @@ fun ProgressAndPlayScreen(
     ttsOrchestrator: TtsOrchestrator,
     audioRecorder: AndroidAudioRecorder,
     onImmersiveChanged: (Boolean) -> Unit = {},
-    onOpenScenarioConversation: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
-    val askState by core.ask.state.collectAsState()
-    val curatedScenarios = remember(core) { core.ask.curatedScenarios() }
     val hapticsEnabled = learnerState.learner.hapticsEnabled
     var answerNonce by remember { mutableIntStateOf(0) }
     var activeRound by remember { mutableStateOf<MinigameRound?>(null) }
@@ -136,12 +131,11 @@ fun ProgressAndPlayScreen(
     var pendingFeedback by remember { mutableStateOf<PendingMinigameFeedback?>(null) }
     var showHint by remember { mutableStateOf(false) }
     var showExitConfirm by remember { mutableStateOf(false) }
-    var showScenarioSheet by remember { mutableStateOf(false) }
     var completedSummary by remember { mutableStateOf<LearningSessionSummary?>(null) }
     var completedKind by remember { mutableStateOf<MinigameKind?>(null) }
     var completedWasDemo by remember { mutableStateOf(false) }
 
-    val immersive = activeRound != null || showExitConfirm || completedSummary != null || showScenarioSheet
+    val immersive = activeRound != null || showExitConfirm || completedSummary != null
     val isBgmActive = activeRound != null && completedSummary == null
     LaunchedEffect(immersive) { onImmersiveChanged(immersive) }
     LaunchedEffect(isBgmActive) { core.setBackgroundMusicActive(isBgmActive) }
@@ -442,90 +436,6 @@ fun ProgressAndPlayScreen(
                     )
                 }
 
-                // Curated Scenarios entry card (moved cleanly out of Camera into Chơi per ADR-0011)
-                item {
-                    val activeScenario = askState.activeScenario
-                    WordwayCard(
-                        cornerRadius = 22.dp,
-                        containerColor = WordwayColors.HeroMintBg,
-                        borderColor = WordwayColors.ActionGreenPrimary.copy(alpha = 0.32f),
-                        lipColor = WordwayColors.BlobSage,
-                        contentPadding = PaddingValues(16.dp),
-                        showBottomLip = true,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .size(54.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(WordwayColors.ActionGreenSoft)
-                                        .border(
-                                            1.5.dp,
-                                            WordwayColors.ActionGreenPrimary.copy(alpha = 0.25f),
-                                            RoundedCornerShape(16.dp),
-                                        ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                WordwayIcon(
-                                    glyph = WordwayIconGlyph.SCENARIOS,
-                                    tint = WordwayColors.ActionGreenPrimary,
-                                    modifier = Modifier.size(26.dp),
-                                    strokeWidth = 2.4.dp,
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    WordwayText(
-                                        text = "Hội thoại tình huống",
-                                        style = WordwayDesign.typography.titleMedium,
-                                    )
-                                }
-                                WordwayText(
-                                    text =
-                                        if (activeScenario != null) {
-                                            "Đang mở: ${activeScenario.titleVi}"
-                                        } else {
-                                            "${curatedScenarios.size} kịch bản giao tiếp thực tế không cần ảnh"
-                                        },
-                                    style = WordwayDesign.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                    color = WordwayColors.InkSecondary,
-                                )
-                            }
-                            WordwayMascotView(
-                                pose = WordwayMascotPose.MIC,
-                                height = 54.dp,
-                                animated = false,
-                                showShadow = false,
-                            )
-                        }
-                        WordwayPrimaryButton(
-                            text = if (activeScenario != null) "Tiếp tục tình huống" else "Chọn tình huống",
-                            icon = WordwayIconGlyph.SCENARIOS,
-                            tone = WordwayButtonTone.SUCCESS,
-                            compact = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                if (activeScenario != null) {
-                                    onOpenScenarioConversation()
-                                } else {
-                                    showScenarioSheet = true
-                                }
-                            },
-                        )
-                    }
-                }
-
                 val classicGames = availability.filter { it.kind != MinigameKind.ARCADE_BLITZ }
                 item {
                     WordwayText(
@@ -659,75 +569,6 @@ fun ProgressAndPlayScreen(
         }
 
         WordwayCelebrationBurst(triggerKey = celebrationNonce)
-    }
-
-    if (showScenarioSheet) {
-        val activeScenario = askState.activeScenario
-        WordwayBottomSheet(
-            title = "Hội thoại tình huống",
-            subtitle = "${curatedScenarios.size} kịch bản giao tiếp thực tế không cần ảnh",
-            onDismissRequest = { showScenarioSheet = false },
-            badgePose = WordwayMascotPose.MIC,
-            headerTint = WordwayColors.HeroPeachBg,
-            footer =
-                if (activeScenario != null) {
-                    {
-                        WordwaySecondaryButton(
-                            text = "Kết thúc tình huống hiện tại",
-                            onClick = {
-                                core.ask.endScenario()
-                                showScenarioSheet = false
-                            },
-                            compact = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                } else {
-                    null
-                },
-        ) {
-            curatedScenarios.forEach { scenario ->
-                val isCurrent = activeScenario?.code == scenario.code
-                val cardBg = if (isCurrent) WordwayColors.HeroPeachBg else WordwayColors.CanvasCream
-                val cardBorder = if (isCurrent) WordwayColors.ActionOrangePrimary else WordwayColors.BorderCrisp
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(cardBg)
-                            .border(if (isCurrent) 2.dp else 1.5.dp, cardBorder, RoundedCornerShape(18.dp))
-                            .clickable {
-                                core.ask.startScenario(scenario.code)
-                                core.ask.setInputStyle(AskInputStyle.VOICE)
-                                showScenarioSheet = false
-                                onOpenScenarioConversation()
-                            }.padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        WordwayText(
-                            text = scenario.titleVi,
-                            style = WordwayDesign.typography.titleSmall,
-                            color = WordwayColors.InkPrimary,
-                        )
-                        WordwayText(
-                            text = scenario.objectiveVi,
-                            style = WordwayDesign.typography.bodySmall,
-                            color = WordwayColors.InkSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    WordwayPillTag(
-                        text = "${scenario.maxTurns} lượt",
-                        background = WordwayColors.SurfaceElevated,
-                        contentColor = WordwayColors.InkSecondary,
-                    )
-                }
-            }
-        }
     }
 
     if (showExitConfirm && currentRound != null) {
@@ -1898,7 +1739,7 @@ private fun gameCardTheme(kind: MinigameKind): GameCardTheme =
                 lipColor = WordwayColors.BlobSage,
                 badgeBg = WordwayColors.SurfaceElevated,
                 badgeInk = WordwayColors.PamGoodInk,
-                glyph = WordwayIconGlyph.SCENARIOS,
+                glyph = WordwayIconGlyph.CHAT_BUBBLE,
                 mascotPose = WordwayMascotPose.EXPLORE,
             )
         MinigameKind.OBJECT_HUNT ->

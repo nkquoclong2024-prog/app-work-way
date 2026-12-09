@@ -233,5 +233,9 @@ class KmpGameRetentionDateAndDisplayLabelsTest {
         DeviceLimitation.entries.forEach { lim ->
             assertTrue(WordwayDisplayLabels.deviceLimitationVi(lim).isNotBlank())
         }
+
+        val samplePhrases = LanguageCode.entries.map { lang -> WordwayDisplayLabels.ttsSamplePhrase(lang) }
+        samplePhrases.forEach { phrase -> assertTrue(phrase.isNotBlank()) }
+        assertEquals(LanguageCode.entries.size, samplePhrases.toSet().size)
     }
 }

@@ -42,7 +42,8 @@ struct VerifyIosGuidedUx {
         verifyPreOnboardingAuthFlow()
         verifyCameraCapturePlanner()
         verifySoundResourceCatalog()
-        print("iOS Guided UX onboarding, pre-onboarding auth flow, 3-style camera planner & sound catalog checks passed.")
+        verifyFibonacciSphereProjector()
+        print("iOS Guided UX onboarding, pre-onboarding auth flow, 3-style camera planner, sound catalog & 3D Fibonacci sphere checks passed.")
     }
 
     private static func verifyOnboardingStepsAndDraft() {
@@ -505,6 +506,128 @@ struct VerifyIosGuidedUx {
         assertTrue(
             IosSoundResourceCatalog.bgmDuckFadeDurationSeconds > 0.0,
             "BGM duck fade duration is positive"
+        )
+    }
+
+    private static func verifyFibonacciSphereProjector() {
+        let unitPoints = IosFibonacciSphereProjector.unitPoints()
+        assertTrue(
+            unitPoints.count >= 120,
+            "IosFibonacciSphereProjector.unitPoints() must provide >= 120 points for smooth sphere density (got \(unitPoints.count))"
+        )
+        assertTrue(
+            IosFibonacciSphereProjector.unitPoints(count: 0).isEmpty,
+            "unitPoints(count: 0) returns empty array"
+        )
+        for (expectedIdx, pt) in unitPoints.enumerated() {
+            assertEqual(pt.index, expectedIdx, "Sphere unit point index \(expectedIdx)")
+            let norm = sqrt(pt.x * pt.x + pt.y * pt.y + pt.z * pt.z)
+            assertTrue(
+                abs(norm - 1.0) < 1e-6,
+                "Sphere unit point \(expectedIdx) must have unit norm ~1.0 (got \(norm))"
+            )
+            assertTrue(
+                (0.0...1.0).contains(pt.colorPhase),
+                "Sphere unit point \(expectedIdx) colorPhase within [0, 1]"
+            )
+        }
+
+        assertTrue(
+            IosFibonacciSphereProjector.project(
+                unitPoints: unitPoints,
+                centerX: 120.0,
+                centerY: 120.0,
+                sphereRadius: 0.0,
+                elapsedSeconds: 0.0
+            ).isEmpty,
+            "project(...) returns empty array when sphereRadius <= 0"
+        )
+
+        let projectedT0 = IosFibonacciSphereProjector.project(
+            unitPoints: unitPoints,
+            centerX: 120.0,
+            centerY: 120.0,
+            sphereRadius: 92.0,
+            elapsedSeconds: 0.0,
+            animateMotion: true
+        )
+        let projectedT1 = IosFibonacciSphereProjector.project(
+            unitPoints: unitPoints,
+            centerX: 120.0,
+            centerY: 120.0,
+            sphereRadius: 92.0,
+            elapsedSeconds: 1.35,
+            animateMotion: true
+        )
+        assertEqual(projectedT0.count, unitPoints.count, "Animated projection preserves point count")
+        assertEqual(projectedT1.count, unitPoints.count, "Animated projection at t=1.35s preserves point count")
+
+        for idx in 1..<projectedT0.count {
+            assertTrue(
+                projectedT0[idx - 1].depth <= projectedT0[idx].depth,
+                "Projected dots must be sorted strictly back-to-front by depth"
+            )
+        }
+        guard let backDot = projectedT0.first, let frontDot = projectedT0.last else {
+            fail("Projected sphere dots must not be empty")
+        }
+        assertTrue(
+            (0.0...1.0).contains(backDot.depth) && (0.0...1.0).contains(frontDot.depth),
+            "Projected dot depths stay normalized in [0, 1]"
+        )
+        assertTrue(
+            frontDot.depth > backDot.depth,
+            "Front dot depth exceeds back dot depth"
+        )
+        assertTrue(
+            frontDot.radius > backDot.radius,
+            "Front sphere dot must render larger than back dot"
+        )
+        assertTrue(
+            frontDot.alpha > backDot.alpha,
+            "Front sphere dot must render brighter than back dot"
+        )
+
+        // Animated rotation & breathing wave must visibly move projected coordinates over time.
+        var maxDelta = 0.0
+        for idx in 0..<projectedT0.count {
+            let dx = projectedT1[idx].x - projectedT0[idx].x
+            let dy = projectedT1[idx].y - projectedT0[idx].y
+            maxDelta = max(maxDelta, hypot(dx, dy))
+        }
+        assertTrue(
+            maxDelta > 1.0,
+            "Animated rotation must change projected coordinates over time (maxDelta=\(maxDelta))"
+        )
+
+        // Reduce Motion must produce strictly time-invariant projections while keeping 3D depth shading.
+        let reducedT0 = IosFibonacciSphereProjector.project(
+            unitPoints: unitPoints,
+            centerX: 120.0,
+            centerY: 120.0,
+            sphereRadius: 92.0,
+            elapsedSeconds: 0.0,
+            animateMotion: false
+        )
+        let reducedT1 = IosFibonacciSphereProjector.project(
+            unitPoints: unitPoints,
+            centerX: 120.0,
+            centerY: 120.0,
+            sphereRadius: 92.0,
+            elapsedSeconds: 4.25,
+            animateMotion: false
+        )
+        assertEqual(
+            reducedT0,
+            reducedT1,
+            "Reduce Motion (animateMotion: false) projection must be strictly time-invariant"
+        )
+        guard let reducedBack = reducedT0.first, let reducedFront = reducedT0.last else {
+            fail("Reduce Motion projected dots must not be empty")
+        }
+        assertTrue(
+            reducedFront.radius > reducedBack.radius && reducedFront.alpha > reducedBack.alpha,
+            "Reduce Motion projection preserves front-larger/front-brighter depth shading"
         )
     }
 }

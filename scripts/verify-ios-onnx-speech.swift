@@ -824,9 +824,9 @@ struct VerifyIosOnnxSpeech {
             try Data(
                 """
                 {
-                  "pack_id": "tts-vieneu-v3-nano-vi-v1",
+                  "pack_id": "asr-zipformer-vi-30m-v1",
                   "onnx_files": ["missing.onnx"],
-                  "sample_rate_hz": 24000
+                  "sample_rate_hz": 16000
                 }
                 """.utf8
             ).write(to: missingOnnxDir.appendingPathComponent("manifest.json"))
@@ -852,9 +852,9 @@ struct VerifyIosOnnxSpeech {
             try Data(
                 """
                 {
-                  "pack_id": "tts-vieneu-v3-nano-vi-v1",
+                  "pack_id": "asr-whisper-base-multilang-v1",
                   "onnx_files": ["../escape.onnx"],
-                  "sample_rate_hz": 24000
+                  "sample_rate_hz": 16000
                 }
                 """.utf8
             ).write(to: traversalDir.appendingPathComponent("manifest.json"))
@@ -876,9 +876,9 @@ struct VerifyIosOnnxSpeech {
             try Data(
                 """
                 {
-                  "pack_id": "tts-vieneu-v3-nano-vi-v1",
+                  "pack_id": "tts-supertonic3-multilang-v1",
                   "onnx_files": ["model.bin"],
-                  "sample_rate_hz": 24000
+                  "sample_rate_hz": 44100
                 }
                 """.utf8
             ).write(to: nonOnnxDir.appendingPathComponent("manifest.json"))
@@ -961,47 +961,93 @@ struct VerifyIosOnnxSpeech {
             fail("Supertonic 3 MULTI_FILE_MANIFEST validation failed: \(error)")
         }
 
-        // VieNeu-TTS Nano direct-HF MULTI_FILE_MANIFEST layout (24 kHz, nested onnx_int8/).
-        let vieneuPackId = "tts-vieneu-v3-nano-vi-v1"
-        let vieneuDir = multiRoot.appendingPathComponent(vieneuPackId, isDirectory: true)
+        // Zipformer VI direct-HF MULTI_FILE_MANIFEST layout (16 kHz, 3 RNN-T ONNX models + tokens.txt).
+        let zipformerDir = multiRoot.appendingPathComponent(asrZipformerViPackId, isDirectory: true)
         do {
-            try fm.createDirectory(
-                at: vieneuDir.appendingPathComponent("onnx_int8", isDirectory: true),
-                withIntermediateDirectories: true
-            )
+            try fm.createDirectory(at: zipformerDir, withIntermediateDirectories: true)
             for relFile in [
-                "onnx_int8/vieneu_prefill.onnx",
-                "onnx_int8/vieneu_decode_step.onnx",
-                "onnx_int8/vieneu_acoustic_cached.onnx",
+                "encoder-epoch-12-avg-8.int8.onnx",
+                "decoder-epoch-12-avg-8.onnx",
+                "joiner-epoch-12-avg-8.int8.onnx",
             ] {
-                try Data("onnx-bytes".utf8).write(to: vieneuDir.appendingPathComponent(relFile))
+                try Data("onnx-bytes".utf8).write(to: zipformerDir.appendingPathComponent(relFile))
             }
-            try Data("{}".utf8).write(to: vieneuDir.appendingPathComponent("onnx_int8/tokenizer.json"))
+            try Data("<blk> 0\nxin 1\n".utf8).write(to: zipformerDir.appendingPathComponent("tokens.txt"))
             try Data(
                 """
                 {
-                  "pack_id": "tts-vieneu-v3-nano-vi-v1",
+                  "pack_id": "asr-zipformer-vi-30m-v1",
                   "onnx_files": [
-                    "onnx_int8/vieneu_prefill.onnx",
-                    "onnx_int8/vieneu_decode_step.onnx",
-                    "onnx_int8/vieneu_acoustic_cached.onnx"
+                    "encoder-epoch-12-avg-8.int8.onnx",
+                    "decoder-epoch-12-avg-8.onnx",
+                    "joiner-epoch-12-avg-8.int8.onnx"
                   ],
-                  "sample_rate_hz": 24000,
-                  "tokens_file": "onnx_int8/tokenizer.json",
-                  "entry_model": "onnx_int8/vieneu_prefill.onnx"
+                  "sample_rate_hz": 16000,
+                  "tokens_file": "tokens.txt",
+                  "entry_model": "encoder-epoch-12-avg-8.int8.onnx"
                 }
                 """.utf8
-            ).write(to: vieneuDir.appendingPathComponent("manifest.json"))
+            ).write(to: zipformerDir.appendingPathComponent("manifest.json"))
 
             let parsed = try IosOnnxSpeechPackManifest.loadAndValidate(
-                in: vieneuDir,
-                expectedPackId: vieneuPackId
+                in: zipformerDir,
+                expectedPackId: asrZipformerViPackId
             )
-            assertEqual(parsed.sampleRateHz, 24_000, "VieNeu Nano sample_rate_hz == 24000")
-            assertEqual(parsed.orderedOnnxFiles.first, "onnx_int8/vieneu_prefill.onnx", "VieNeu entry_model")
-            assertEqual(parsed.orderedOnnxFiles.count, 3, "VieNeu Nano has 3 ONNX models")
+            assertEqual(parsed.sampleRateHz, 16_000, "Zipformer VI sample_rate_hz == 16000")
+            assertEqual(
+                parsed.orderedOnnxFiles.first,
+                "encoder-epoch-12-avg-8.int8.onnx",
+                "Zipformer VI entry_model leads orderedOnnxFiles"
+            )
+            assertEqual(parsed.orderedOnnxFiles.count, 3, "Zipformer VI has 3 RNN-T ONNX models")
+            assertTrue(
+                parsed.resolvedTokensFileUrl(in: zipformerDir)?.path.hasSuffix("tokens.txt") == true,
+                "Zipformer VI tokens_file resolves to tokens.txt"
+            )
         } catch {
-            fail("VieNeu Nano MULTI_FILE_MANIFEST validation failed: \(error)")
+            fail("Zipformer VI MULTI_FILE_MANIFEST validation failed: \(error)")
+        }
+
+        // Whisper Base direct-HF MULTI_FILE_MANIFEST layout (16 kHz, encoder/decoder + base-tokens.txt).
+        let whisperDir = multiRoot.appendingPathComponent(asrWhisperBasePackId, isDirectory: true)
+        do {
+            try fm.createDirectory(at: whisperDir, withIntermediateDirectories: true)
+            for relFile in ["base-encoder.int8.onnx", "base-decoder.int8.onnx"] {
+                try Data("onnx-bytes".utf8).write(to: whisperDir.appendingPathComponent(relFile))
+            }
+            try Data("aGVsbG8= 0\n".utf8).write(to: whisperDir.appendingPathComponent("base-tokens.txt"))
+            try Data(
+                """
+                {
+                  "pack_id": "asr-whisper-base-multilang-v1",
+                  "onnx_files": [
+                    "base-encoder.int8.onnx",
+                    "base-decoder.int8.onnx"
+                  ],
+                  "sample_rate_hz": 16000,
+                  "tokens_file": "base-tokens.txt",
+                  "entry_model": "base-encoder.int8.onnx"
+                }
+                """.utf8
+            ).write(to: whisperDir.appendingPathComponent("manifest.json"))
+
+            let parsed = try IosOnnxSpeechPackManifest.loadAndValidate(
+                in: whisperDir,
+                expectedPackId: asrWhisperBasePackId
+            )
+            assertEqual(parsed.sampleRateHz, 16_000, "Whisper Base sample_rate_hz == 16000")
+            assertEqual(
+                parsed.orderedOnnxFiles.first,
+                "base-encoder.int8.onnx",
+                "Whisper Base entry_model leads orderedOnnxFiles"
+            )
+            assertEqual(parsed.orderedOnnxFiles.count, 2, "Whisper Base has 2 ONNX models")
+            assertTrue(
+                parsed.resolvedTokensFileUrl(in: whisperDir)?.path.hasSuffix("base-tokens.txt") == true,
+                "Whisper Base tokens_file resolves to base-tokens.txt"
+            )
+        } catch {
+            fail("Whisper Base MULTI_FILE_MANIFEST validation failed: \(error)")
         }
     }
 

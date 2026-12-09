@@ -51,7 +51,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -75,9 +74,10 @@ import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.ask.DetectedObjectPreview
 import com.wordway.shared.core.ask.ThinkingStage
 import kotlin.math.PI
-import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 enum class WordwayMascotPose {
     CARDS,
@@ -1021,7 +1021,7 @@ fun WordwaySectionStarBadge(modifier: Modifier = Modifier) {
     }
 }
 
-private val ThinkingEdgeGlowPalette =
+private val ThinkingSpherePalette =
     listOf(
         Color(0xFFEA580C), // Sunset Orange
         Color(0xFFF59E0B), // Amber Gold
@@ -1029,24 +1029,143 @@ private val ThinkingEdgeGlowPalette =
         Color(0xFFF43F5E), // Coral Rose
     )
 
-private fun sampleThinkingGlowColor(fraction: Float): Color {
+private fun sampleThinkingSphereColor(fraction: Float): Color {
     val wrapped = ((fraction % 1f) + 1f) % 1f
-    val scaled = wrapped * ThinkingEdgeGlowPalette.size
-    val idx = scaled.toInt() % ThinkingEdgeGlowPalette.size
-    val nextIdx = (idx + 1) % ThinkingEdgeGlowPalette.size
+    val scaled = wrapped * ThinkingSpherePalette.size
+    val idx = scaled.toInt() % ThinkingSpherePalette.size
+    val nextIdx = (idx + 1) % ThinkingSpherePalette.size
     val localT = scaled - scaled.toInt()
-    return lerp(ThinkingEdgeGlowPalette[idx], ThinkingEdgeGlowPalette[nextIdx], localT)
+    return lerp(ThinkingSpherePalette[idx], ThinkingSpherePalette[nextIdx], localT)
 }
 
-private fun buildRotatedSweepStops(
-    phase: Float,
-    alpha: Float,
-): Array<Pair<Float, Color>> {
-    val segments = 16
-    return Array(segments + 1) { idx ->
-        val stop = idx.toFloat() / segments.toFloat()
-        stop to sampleThinkingGlowColor(stop - phase).copy(alpha = alpha)
+internal const val DEFAULT_THINKING_SPHERE_DOT_COUNT = 180
+internal const val DEFAULT_SPHERE_FOCAL_LENGTH = 2.85f
+
+internal data class UnitSpherePoint(
+    val x: Float,
+    val y: Float,
+    val z: Float,
+    val latitudeFraction: Float,
+    val azimuthRad: Float,
+)
+
+internal data class ProjectedSphereDot(
+    val screenX: Float,
+    val screenY: Float,
+    val depthZ: Float,
+    val radiusPx: Float,
+    val alpha: Float,
+    val colorFraction: Float,
+    val isFrontHemisphere: Boolean,
+)
+
+/**
+ * Precomputes [count] evenly distributed 3D points on the unit sphere using the golden-angle
+ * Fibonacci lattice (`ADR-0013`).
+ */
+internal fun generateFibonacciUnitSpherePoints(count: Int = DEFAULT_THINKING_SPHERE_DOT_COUNT): List<UnitSpherePoint> {
+    if (count <= 0) return emptyList()
+    val goldenAngle = PI * (3.0 - sqrt(5.0))
+    return List(count) { i ->
+        val y = 1.0 - (2.0 * (i + 0.5) / count.toDouble())
+        val ringRadius = sqrt((1.0 - y * y).coerceAtLeast(0.0))
+        val theta = goldenAngle * i.toDouble()
+        val x = cos(theta) * ringRadius
+        val z = sin(theta) * ringRadius
+        val latFrac = ((y + 1.0) * 0.5).toFloat().coerceIn(0f, 1f)
+        val azimuth = atan2(z, x).toFloat()
+        UnitSpherePoint(
+            x = x.toFloat(),
+            y = y.toFloat(),
+            z = z.toFloat(),
+            latitudeFraction = latFrac,
+            azimuthRad = azimuth,
+        )
     }
+}
+
+internal data class SphereProjectionSpec(
+    val centerX: Float,
+    val centerY: Float,
+    val baseRadiusPx: Float,
+    val yawRad: Float,
+    val pitchRad: Float,
+    val breathingScale: Float,
+    val wavePhaseRad: Float,
+    val dotScalePx: Float,
+    val focalLength: Float = DEFAULT_SPHERE_FOCAL_LENGTH,
+)
+
+/**
+ * Pure perspective-projected 3D Fibonacci sphere renderer math (`ADR-0013`), sorted strictly
+ * back-to-front by rotated depth `z` so closer glowing dots paint over far-hemisphere dots:
+ * - Front hemisphere (`z >= 0`): radius `3.6..5.8 dp`, alpha `0.72..1.0`.
+ * - Back hemisphere (`z < 0`): radius `1.4..2.6 dp`, alpha `0.16..0.42`.
+ */
+internal fun projectFibonacciSphereDots(
+    points: List<UnitSpherePoint>,
+    spec: SphereProjectionSpec,
+): List<ProjectedSphereDot> {
+    if (points.isEmpty()) return emptyList()
+    val cosYaw = cos(spec.yawRad.toDouble()).toFloat()
+    val sinYaw = sin(spec.yawRad.toDouble()).toFloat()
+    val cosPitch = cos(spec.pitchRad.toDouble()).toFloat()
+    val sinPitch = sin(spec.pitchRad.toDouble()).toFloat()
+    val yawPhase = spec.yawRad / (2f * PI.toFloat())
+
+    val projected = ArrayList<ProjectedSphereDot>(points.size)
+    for (pt in points) {
+        val surfaceWave = 1f + 0.055f * sin(spec.wavePhaseRad + pt.y * 3.8f + pt.azimuthRad * 1.5f)
+        val radial = spec.breathingScale * surfaceWave
+
+        // Rotate around Y (yaw) then X (pitch)
+        val x1 = pt.x * cosYaw + pt.z * sinYaw
+        val z1 = -pt.x * sinYaw + pt.z * cosYaw
+        val y1 = pt.y
+
+        val y2 = y1 * cosPitch - z1 * sinPitch
+        val z2 = y1 * sinPitch + z1 * cosPitch
+        val x2 = x1
+
+        val rx = x2 * radial
+        val ry = y2 * radial
+        val rz = z2 * radial
+
+        val perspective = spec.focalLength / (spec.focalLength - rz).coerceAtLeast(0.55f)
+        val sx = spec.centerX + rx * spec.baseRadiusPx * perspective
+        val sy = spec.centerY - ry * spec.baseRadiusPx * perspective
+
+        val isFront = z2 >= 0f
+        val radiusDp: Float
+        val alpha: Float
+        if (isFront) {
+            val t = z2.coerceIn(0f, 1f)
+            radiusDp = 3.6f + 2.2f * t
+            alpha = 0.72f + 0.28f * t
+        } else {
+            val t = (z2 + 1f).coerceIn(0f, 1f)
+            radiusDp = 1.4f + 1.2f * t
+            alpha = 0.16f + 0.26f * t
+        }
+
+        val rawColorFrac =
+            pt.latitudeFraction * 0.72f + yawPhase * 0.45f + 0.14f * sin(spec.wavePhaseRad + pt.azimuthRad)
+        val colorFrac = ((rawColorFrac % 1f) + 1f) % 1f
+
+        projected.add(
+            ProjectedSphereDot(
+                screenX = sx,
+                screenY = sy,
+                depthZ = rz,
+                radiusPx = radiusDp * spec.dotScalePx,
+                alpha = alpha,
+                colorFraction = colorFrac,
+                isFrontHemisphere = isFront,
+            ),
+        )
+    }
+    projected.sortBy { it.depthZ }
+    return projected
 }
 
 @Composable
@@ -1066,89 +1185,137 @@ private fun rememberSystemReduceMotion(): Boolean {
 }
 
 /**
- * Gemini-style full-screen Wordway warm-palette edge glow wave + centered live [ThinkingStage]
- * overlay over the frozen captured photo (`ADR-0012`).
- *
- * Gracefully falls back to a calm static luminous perimeter when Android animator duration scale is 0.
+ * 60fps 3D Fibonacci dotted-sphere particle canvas (`ADR-0013`) with true perspective depth,
+ * back-to-front Painter's sorting, warm glow halos, and a crisp static fallback when
+ * [reduceMotion] is active.
  */
 @Composable
-fun WordwayThinkingEdgeGlowOverlay(
-    stage: ThinkingStage,
-    hasPhoto: Boolean,
-    detectedObject: DetectedObjectPreview?,
-    stickerBitmap: ImageBitmap?,
-    onCancel: () -> Unit,
-    modifier: Modifier = Modifier,
-    reduceMotion: Boolean = rememberSystemReduceMotion(),
+fun WordwayDottedSphereCanvas(
+    reduceMotion: Boolean,
+    modifier: Modifier = Modifier.size(216.dp),
 ) {
-    val rotationPhase: Float
-    val waveAngle: Float
-    val orbPulse: Float
-    val stickerBobDp: Float
-    val dotPhase: Float
+    val unitPoints = remember { generateFibonacciUnitSpherePoints(DEFAULT_THINKING_SPHERE_DOT_COUNT) }
+
+    val yawRad: Float
+    val pitchRad: Float
+    val breathingScale: Float
+    val wavePhaseRad: Float
     if (reduceMotion) {
-        rotationPhase = 0.12f
-        waveAngle = 0f
-        orbPulse = 1f
-        stickerBobDp = 0f
-        dotPhase = 1f
+        yawRad = 0.48f
+        pitchRad = 0.22f
+        breathingScale = 1f
+        wavePhaseRad = 0f
     } else {
-        val infinite = rememberInfiniteTransition(label = "wordwayThinkingEdgeGlow")
-        val animatedRotation by infinite.animateFloat(
+        val infinite = rememberInfiniteTransition(label = "wordwayThinkingSphere")
+        val animatedYaw by infinite.animateFloat(
             initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 3600, easing = LinearEasing)),
-            label = "edgeGlowRotation",
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 7200, easing = LinearEasing)),
+            label = "sphereYaw",
+        )
+        val animatedWobble by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 5400, easing = LinearEasing)),
+            label = "spherePitchWobble",
+        )
+        val animatedBreath by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 3200, easing = LinearEasing)),
+            label = "sphereBreath",
         )
         val animatedWave by infinite.animateFloat(
             initialValue = 0f,
             targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 2600, easing = LinearEasing)),
-            label = "edgeGlowWave",
+            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 2800, easing = LinearEasing)),
+            label = "sphereWave",
         )
-        val animatedOrb by infinite.animateFloat(
-            initialValue = 0.92f,
-            targetValue = 0.92f,
-            animationSpec =
-                infiniteRepeatable(
-                    animation =
-                        keyframes {
-                            durationMillis = 2200
-                            0.92f at 0 using FastOutSlowInEasing
-                            1.10f at 1100 using FastOutSlowInEasing
-                            0.92f at 2200
-                        },
-                ),
-            label = "thinkingOrbPulse",
-        )
-        val animatedBob by infinite.animateFloat(
-            initialValue = -5f,
-            targetValue = -5f,
-            animationSpec =
-                infiniteRepeatable(
-                    animation =
-                        keyframes {
-                            durationMillis = 2400
-                            -5f at 0 using FastOutSlowInEasing
-                            5f at 1200 using FastOutSlowInEasing
-                            -5f at 2400
-                        },
-                ),
-            label = "thinkingStickerBob",
-        )
-        val animatedDots by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 3f,
-            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 960, easing = LinearEasing)),
-            label = "thinkingDotsPhase",
-        )
-        rotationPhase = animatedRotation
-        waveAngle = animatedWave
-        orbPulse = animatedOrb
-        stickerBobDp = animatedBob
-        dotPhase = animatedDots
+        yawRad = animatedYaw
+        pitchRad = 0.24f * sin(animatedWobble) + 0.16f
+        breathingScale = 1.0f + 0.06f * sin(animatedBreath)
+        wavePhaseRad = animatedWave
     }
 
+    Canvas(modifier = modifier) {
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val sphereRadius = size.minDimension * 0.34f
+
+        // Soft ambient spherical core aura
+        drawCircle(
+            brush =
+                Brush.radialGradient(
+                    colors =
+                        listOf(
+                            Color(0xFFEA580C).copy(alpha = 0.28f),
+                            Color(0xFFF59E0B).copy(alpha = 0.14f),
+                            Color(0xFF10B981).copy(alpha = 0.06f),
+                            Color.Transparent,
+                        ),
+                    center = Offset(cx, cy),
+                    radius = size.minDimension * 0.48f * breathingScale,
+                ),
+            radius = size.minDimension * 0.48f * breathingScale,
+            center = Offset(cx, cy),
+        )
+
+        val dots =
+            projectFibonacciSphereDots(
+                points = unitPoints,
+                spec =
+                    SphereProjectionSpec(
+                        centerX = cx,
+                        centerY = cy,
+                        baseRadiusPx = sphereRadius,
+                        yawRad = yawRad,
+                        pitchRad = pitchRad,
+                        breathingScale = breathingScale,
+                        wavePhaseRad = wavePhaseRad,
+                        dotScalePx = 1.dp.toPx(),
+                    ),
+            )
+
+        for (dot in dots) {
+            val color = sampleThinkingSphereColor(dot.colorFraction)
+            val center = Offset(dot.screenX, dot.screenY)
+            if (dot.isFrontHemisphere) {
+                // Soft warm glow halo behind closer particles
+                drawCircle(
+                    color = color.copy(alpha = dot.alpha * 0.26f),
+                    radius = dot.radiusPx * 2.05f,
+                    center = center,
+                )
+            }
+            drawCircle(
+                color = color.copy(alpha = dot.alpha),
+                radius = dot.radiusPx,
+                center = center,
+            )
+            if (dot.isFrontHemisphere) {
+                drawCircle(
+                    color = Color.White.copy(alpha = dot.alpha * 0.48f),
+                    radius = dot.radiusPx * 0.38f,
+                    center = center,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Centered 3D Fibonacci dotted-sphere particle orb + live [ThinkingStage] Vietnamese status
+ * overlay over the frozen captured photo (`ADR-0013`).
+ */
+@Composable
+fun WordwayThinkingSphereOverlay(
+    stage: ThinkingStage,
+    hasPhoto: Boolean,
+    detectedObject: DetectedObjectPreview?,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+    reduceMotion: Boolean = rememberSystemReduceMotion(),
+) {
     val statusLine =
         WordwayDisplayLabels.thinkingStageLabelVi(
             stage = stage,
@@ -1160,109 +1327,9 @@ fun WordwayThinkingEdgeGlowOverlay(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(Color(0xA6120E0B)),
+                .background(Color(0xB3120E0B)),
     ) {
-        // 1. Multi-layer 60fps screen-edge glow wave (or calm static luminous border for Reduce Motion)
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val center = Offset(w * 0.5f, h * 0.5f)
-            val corner = CornerRadius(30.dp.toPx(), 30.dp.toPx())
-
-            if (reduceMotion) {
-                val outerBrush =
-                    Brush.sweepGradient(
-                        colorStops = buildRotatedSweepStops(rotationPhase, 0.28f),
-                        center = center,
-                    )
-                val coreBrush =
-                    Brush.sweepGradient(
-                        colorStops = buildRotatedSweepStops(rotationPhase, 0.80f),
-                        center = center,
-                    )
-                drawRoundRect(
-                    brush = outerBrush,
-                    topLeft = Offset(5.dp.toPx(), 5.dp.toPx()),
-                    size = Size(w - 10.dp.toPx(), h - 10.dp.toPx()),
-                    cornerRadius = corner,
-                    style = Stroke(width = 12.dp.toPx()),
-                )
-                drawRoundRect(
-                    brush = coreBrush,
-                    topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
-                    size = Size(w - 4.dp.toPx(), h - 4.dp.toPx()),
-                    cornerRadius = corner,
-                    style = Stroke(width = 3.dp.toPx()),
-                )
-            } else {
-                val waveA = 1f + 0.18f * sin(waveAngle)
-                val waveB = 1f + 0.20f * cos(waveAngle)
-
-                // Four organic traveling aura pools gliding along the 4 edges
-                val edgeOrbs =
-                    listOf(
-                        Triple(
-                            Offset(w * (0.5f + 0.34f * sin(waveAngle)), 0f),
-                            w * 0.48f,
-                            ThinkingEdgeGlowPalette[0],
-                        ),
-                        Triple(
-                            Offset(w, h * (0.5f + 0.30f * cos(waveAngle))),
-                            w * 0.44f,
-                            ThinkingEdgeGlowPalette[1],
-                        ),
-                        Triple(
-                            Offset(w * (0.5f - 0.34f * sin(waveAngle)), h),
-                            w * 0.48f,
-                            ThinkingEdgeGlowPalette[2],
-                        ),
-                        Triple(
-                            Offset(0f, h * (0.5f - 0.30f * cos(waveAngle))),
-                            w * 0.44f,
-                            ThinkingEdgeGlowPalette[3],
-                        ),
-                    )
-                edgeOrbs.forEach { (orbCenter, orbRadius, orbColor) ->
-                    drawCircle(
-                        brush =
-                            Brush.radialGradient(
-                                colors = listOf(orbColor.copy(alpha = 0.30f), Color.Transparent),
-                                center = orbCenter,
-                                radius = orbRadius,
-                            ),
-                        radius = orbRadius,
-                        center = orbCenter,
-                    )
-                }
-
-                // 5 concentric feathered perimeter glow bands
-                val glowLayers =
-                    listOf(
-                        44.dp.toPx() * waveA to 0.14f,
-                        28.dp.toPx() * waveB to 0.24f,
-                        16.dp.toPx() * waveA to 0.42f,
-                        7.dp.toPx() * waveB to 0.78f,
-                        2.5.dp.toPx() to 0.95f,
-                    )
-                glowLayers.forEach { (strokePx, layerAlpha) ->
-                    val inset = (strokePx * 0.35f).coerceAtMost(14.dp.toPx())
-                    val sweepBrush =
-                        Brush.sweepGradient(
-                            colorStops = buildRotatedSweepStops(rotationPhase, layerAlpha),
-                            center = center,
-                        )
-                    drawRoundRect(
-                        brush = sweepBrush,
-                        topLeft = Offset(inset, inset),
-                        size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
-                        cornerRadius = corner,
-                        style = Stroke(width = strokePx),
-                    )
-                }
-            }
-        }
-
-        // 2. Centered Floating Cutout / Pulse Orb + Crossfading Live ThinkingStage Text
+        // 1. Centered 3D Dotted-Sphere Particle Orb + Crossfading Live ThinkingStage Text
         Column(
             modifier =
                 Modifier
@@ -1272,65 +1339,10 @@ fun WordwayThinkingEdgeGlowOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Box(
-                modifier = Modifier.size(124.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier =
-                        Modifier
-                            .size(116.dp)
-                            .scale(orbPulse)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    colors =
-                                        listOf(
-                                            Color(0xFFEA580C).copy(alpha = 0.42f),
-                                            Color(0xFFF59E0B).copy(alpha = 0.24f),
-                                            Color(0xFF10B981).copy(alpha = 0.12f),
-                                            Color.Transparent,
-                                        ),
-                                ),
-                            ),
-                )
-                if (stickerBitmap != null) {
-                    Image(
-                        bitmap = stickerBitmap,
-                        contentDescription = "Nhãn dán vật thể đang phân tích",
-                        contentScale = ContentScale.Fit,
-                        modifier =
-                            Modifier
-                                .size(96.dp)
-                                .offset(y = stickerBobDp.dp),
-                    )
-                } else {
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(68.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        colors =
-                                            listOf(
-                                                Color(0xFFEA580C),
-                                                Color(0xFFF59E0B),
-                                                Color(0xFFF43F5E),
-                                            ),
-                                    ),
-                                ).border(2.dp, Color.White.copy(alpha = 0.42f), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        WordwayIcon(
-                            glyph = WordwayIconGlyph.SPARKLE,
-                            tint = Color.White,
-                            filled = true,
-                            modifier = Modifier.size(30.dp),
-                        )
-                    }
-                }
-            }
+            WordwayDottedSphereCanvas(
+                reduceMotion = reduceMotion,
+                modifier = Modifier.size(216.dp),
+            )
 
             AnimatedContent(
                 targetState = statusLine,
@@ -1349,32 +1361,7 @@ fun WordwayThinkingEdgeGlowOverlay(
                 )
             }
 
-            // Subtle animated shimmer dots
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                repeat(3) { index ->
-                    val active =
-                        if (reduceMotion) {
-                            0.72f
-                        } else {
-                            val dist = abs(dotPhase - index)
-                            (1f - dist.coerceAtMost(1f)).coerceIn(0.30f, 1f)
-                        }
-                    val dotColor = ThinkingEdgeGlowPalette[index % ThinkingEdgeGlowPalette.size]
-                    Box(
-                        modifier =
-                            Modifier
-                                .size((7f + active * 2.5f).dp)
-                                .offset(y = if (reduceMotion) 0.dp else (-active * 3f).dp)
-                                .clip(CircleShape)
-                                .background(dotColor.copy(alpha = active)),
-                    )
-                }
-            }
-
-            // Compact secondary line showing detected sense once object recognition hits
+            // Compact secondary badge showing detected meaning + phonetic once object recognition hits
             detectedObject?.senseVi?.trim()?.takeIf { it.isNotEmpty() }?.let { senseVi ->
                 val detailLine =
                     formatSenseAndPhonetic(
@@ -1401,7 +1388,7 @@ fun WordwayThinkingEdgeGlowOverlay(
             }
         }
 
-        // 3. Clean Bottom Tactile Dark-Glass Cancel Action
+        // 2. Clean Bottom Tactile Dark-Glass Cancel Action
         Row(
             modifier =
                 Modifier

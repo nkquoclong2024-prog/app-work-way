@@ -203,7 +203,7 @@ interface IosConnectivityBridge {
 interface IosSoundEffectsBridge {
     fun playEffect(cue: SoundCue)
 
-    fun setBackgroundMusicPlaying(playing: Boolean)
+    fun setBackgroundMusicPlaying(playing: Boolean): Boolean
 
     fun duckBackgroundMusic(ducked: Boolean)
 
@@ -638,9 +638,7 @@ private class BridgedIosSoundEffectsPort(
         bridge.playEffect(cue)
     }
 
-    override fun setBackgroundMusicPlaying(playing: Boolean) {
-        bridge.setBackgroundMusicPlaying(playing)
-    }
+    override fun setBackgroundMusicPlaying(playing: Boolean): Boolean = bridge.setBackgroundMusicPlaying(playing)
 
     override fun duckBackgroundMusic(ducked: Boolean) {
         bridge.duckBackgroundMusic(ducked)
@@ -1095,6 +1093,8 @@ object WordwayIosFactory {
         neuralTtsBridge: IosNeuralTtsBridge? = null,
         neuralAsrBridge: IosNeuralAsrBridge? = null,
         preferredTtsPackIdProvider: (() -> String?)? = null,
+        onTtsFallbackDiagnostic: ((String) -> Unit)? = null,
+        onAsrFallbackDiagnostic: ((String) -> Unit)? = null,
     ): WordwayIosBackendHandle {
         var readyCheck: () -> Boolean = { false }
         var coreRef: WordwayCore? = null
@@ -1201,6 +1201,7 @@ object WordwayIosFactory {
                         preferredPackIdProvider = {
                             preferredTtsPackIdProvider?.invoke() ?: coreRef?.learner?.current()?.preferredTtsPackId
                         },
+                        onFallbackDiagnostic = onTtsFallbackDiagnostic,
                     )
                 else -> osTextToSpeechPort
             }
@@ -1214,6 +1215,7 @@ object WordwayIosFactory {
                     fallbackPort = osSpeechRecognizerPort,
                     directoryLookup = { packId -> coreRef?.modelPacks?.installedDirectoryPath(packId) },
                     speechMemoryGate = effectiveSpeechMemoryGate,
+                    onFallbackDiagnostic = onAsrFallbackDiagnostic,
                 )
             } else {
                 osSpeechRecognizerPort

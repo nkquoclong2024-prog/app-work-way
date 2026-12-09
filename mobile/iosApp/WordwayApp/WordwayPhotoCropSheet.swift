@@ -77,41 +77,59 @@ private struct WordwayZoomControl: View {
     }
 }
 
-/// Interactive circular-spotlight 1:1 crop sheet for adjusting a Card's cropped object Photo.
+/// Interactive circular-spotlight 1:1 crop & ObjectSticker cutout sheet for Ask & Card Detail (`ADR-0013`).
 struct WordwayPhotoCropSheet: View {
     let sourcePhotoUri: String
-    let batterySaver: Bool
+    var batterySaver: Bool = false
     var onApplyCroppedUri: (String) -> Void
+    var onApplyStickerUri: ((String) -> Void)? = nil
     var onDismiss: () -> Void
 
     @State private var zoom: CGFloat = 1.45
     @State private var lastZoom: CGFloat = 1.45
     @State private var panOffset: CGSize = .zero
     @State private var lastPanOffset: CGSize = .zero
-    @State private var isSaving: Bool = false
+    @State private var isSavingCrop: Bool = false
+    @State private var isSegmentingSticker: Bool = false
     @State private var cropError: String? = nil
     #if canImport(UIKit)
     @State private var loadedImage: UIImage? = nil
     #endif
 
+    private var isBusy: Bool {
+        isSavingCrop || isSegmentingSticker
+    }
+
     var body: some View {
         ZStack {
             WordwayColors.cameraDark.opacity(0.86)
                 .ignoresSafeArea()
-                .onTapGesture(perform: onDismiss)
+                .onTapGesture {
+                    if !isBusy {
+                        onDismiss()
+                    }
+                }
 
             VStack(spacing: 16) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Căn chỉnh ảnh vật thể")
+                        Text(onApplyStickerUri != nil ? "Chỉnh nhãn dán vật thể" : "Căn chỉnh ảnh vật thể")
                             .font(WordwayFonts.titleLarge)
                             .foregroundColor(WordwayColors.inkOnDark)
-                        Text("Kéo & chụm để đưa vật thể vào giữa vòng tròn")
+                        Text(
+                            onApplyStickerUri != nil
+                                ? "Đặt đồ vật vào giữa vòng tròn rồi tách nhãn dán vật thể hoặc cắt ảnh tròn"
+                                : "Kéo & chụm để đưa vật thể vào giữa vòng tròn"
+                        )
                             .font(WordwayFonts.bodySmall)
                             .foregroundColor(WordwayColors.inkOnDark.opacity(0.75))
                     }
                     Spacer()
-                    Button(action: onDismiss) {
+                    Button {
+                        if !isBusy {
+                            onDismiss()
+                        }
+                    } label: {
                         WordwayIcon(glyph: .close, tint: WordwayColors.inkOnDark, size: 16)
                             .frame(width: 44, height: 44)
                             .background(WordwayColors.cameraGlass)
@@ -119,6 +137,7 @@ struct WordwayPhotoCropSheet: View {
                             .overlay(Circle().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
+                    .disabled(isBusy)
                     .accessibilityLabel("Đóng")
                 }
 
@@ -140,24 +159,39 @@ struct WordwayPhotoCropSheet: View {
                     WordwayNoticeBanner(text: err, isError: true)
                 }
 
-                HStack(spacing: 12) {
-                    WordwaySecondaryButton(text: "Đặt lại", compact: true) {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                            zoom = 1.45
-                            lastZoom = 1.45
-                            panOffset = .zero
-                            lastPanOffset = .zero
+                VStack(spacing: 10) {
+                    if onApplyStickerUri != nil {
+                        WordwayPrimaryButton(
+                            text: isSegmentingSticker ? "Đang tách nhãn dán..." : "Tách nhãn dán vật thể",
+                            icon: .sparkle,
+                            tone: .burntOrange,
+                            compact: true,
+                            enabled: !isBusy
+                        ) {
+                            applyStickerCutout()
                         }
                     }
 
-                    WordwayPrimaryButton(
-                        text: isSaving ? "Đang cắt..." : "Áp dụng ảnh",
-                        icon: .check,
-                        tone: .tangerine,
-                        compact: true,
-                        enabled: !isSaving
-                    ) {
-                        applyCrop()
+                    HStack(spacing: 12) {
+                        WordwaySecondaryButton(text: "Đặt lại", compact: true, enabled: !isBusy) {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                                zoom = 1.45
+                                lastZoom = 1.45
+                                panOffset = .zero
+                                lastPanOffset = .zero
+                                cropError = nil
+                            }
+                        }
+
+                        WordwayPrimaryButton(
+                            text: isSavingCrop ? "Đang cắt ảnh..." : "Cắt ảnh tròn",
+                            icon: .check,
+                            tone: .success,
+                            compact: true,
+                            enabled: !isBusy
+                        ) {
+                            applyCrop()
+                        }
                     }
                 }
             }
@@ -236,6 +270,43 @@ struct WordwayPhotoCropSheet: View {
         )
     }
 
+    private func normalizedFocusCenter() -> (x: CGFloat, y: CGFloat) {
+        let boxSize: CGFloat = 264
+        let currentZoom = max(1.0, zoom)
+        let centerX = max(0.05, min(0.95, 0.5 - (panOffset.width / max(1, boxSize * currentZoom))))
+        let centerY = max(0.05, min(0.95, 0.5 - (panOffset.height / max(1, boxSize * currentZoom))))
+        return (x: centerX, y: centerY)
+    }
+
+    private func applyStickerCutout() {
+        guard let onApplyStickerUri else { return }
+        guard !sourcePhotoUri.lowercased().hasPrefix("demo://") else {
+            cropError = "Ảnh minh họa không hỗ trợ tách nhãn dán. Hãy chọn hoặc chụp ảnh thật."
+            return
+        }
+        let focus = normalizedFocusCenter()
+        let source = sourcePhotoUri
+        let saver = batterySaver
+        isSegmentingSticker = true
+        cropError = nil
+        Task {
+            let stickerUri = await IosMagicTouchStickerProcessor.segmentToSticker(
+                sourceUriString: source,
+                tapNormalizedX: focus.x,
+                tapNormalizedY: focus.y,
+                batterySaver: saver
+            )
+            await MainActor.run {
+                defer { isSegmentingSticker = false }
+                if let stickerUri, !stickerUri.isEmpty {
+                    onApplyStickerUri(stickerUri)
+                } else {
+                    cropError = "Chưa tách được viền vật thể rõ ràng. Bạn có thể bấm Cắt ảnh tròn bên dưới."
+                }
+            }
+        }
+    }
+
     private func applyCrop() {
         #if canImport(UIKit)
         guard !sourcePhotoUri.hasPrefix("demo://") else {
@@ -255,25 +326,23 @@ struct WordwayPhotoCropSheet: View {
             cropError = "Không tìm thấy ảnh gốc để cắt."
             return
         }
-        isSaving = true
+        isSavingCrop = true
         cropError = nil
-        let boxSize: CGFloat = 264
+        let focus = normalizedFocusCenter()
         let currentZoom = zoom
-        let centerX = max(0.05, min(0.95, 0.5 - (panOffset.width / max(1, boxSize * currentZoom))))
-        let centerY = max(0.05, min(0.95, 0.5 - (panOffset.height / max(1, boxSize * currentZoom))))
         let saver = batterySaver
         Task {
             let croppedUrl = await Task.detached(priority: .userInitiated) {
                 IosPhotoCompressor.cropSquareObjectPhoto(
                     sourceUrl: url,
-                    centerX: centerX,
-                    centerY: centerY,
+                    centerX: focus.x,
+                    centerY: focus.y,
                     zoom: currentZoom,
                     batterySaver: saver
                 )
             }.value
             await MainActor.run {
-                defer { isSaving = false }
+                defer { isSavingCrop = false }
                 if let croppedUrl {
                     onApplyCroppedUri(croppedUrl.absoluteString)
                 } else {

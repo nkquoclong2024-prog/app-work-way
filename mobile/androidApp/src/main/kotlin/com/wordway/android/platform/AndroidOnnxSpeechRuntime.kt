@@ -1,12 +1,16 @@
 package com.wordway.android.platform
 
+import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.util.Log
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.speech.NeuralAsrRunner
 import com.wordway.shared.core.speech.NeuralTtsRunner
 import com.wordway.shared.core.speech.OnnxSpeechPackManifest
@@ -21,20 +25,47 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.URI
 import java.nio.FloatBuffer
+import java.nio.IntBuffer
 import java.nio.LongBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
+private const val ONNX_SPEECH_LOG_TAG = "WordwayOnnxSpeech"
 private const val WAV_HEADER_SIZE_BYTES = 44
 private const val DEFAULT_MAX_LISTEN_DURATION_MS = 8_000L
 private const val MAX_ORT_INTRA_OP_THREADS = 4
 private const val AUDIO_PLAYBACK_DRAIN_POLL_MS = 15L
 private const val AUDIO_PLAYBACK_DRAIN_GRACE_MS = 500L
 
+internal fun logOnnxSpeechWarning(
+    message: String,
+    error: Throwable? = null,
+) {
+    runCatching {
+        if (error != null) {
+            Log.w(ONNX_SPEECH_LOG_TAG, message, error)
+        } else {
+            Log.w(ONNX_SPEECH_LOG_TAG, message)
+        }
+    }
+}
+
 class OnnxSpeechFallbackException(
     message: String,
     cause: Throwable? = null,
 ) : RuntimeException(message, cause)
+
+enum class OnnxTensorType {
+    FLOAT32,
+    INT64,
+    INT32,
+    UNKNOWN,
+}
+
+data class OnnxTensorSpec(
+    val shape: LongArray,
+    val type: OnnxTensorType,
+)
 
 data class OnnxFloatTensor(
     val data: FloatArray,
@@ -46,17 +77,30 @@ data class OnnxInt64Tensor(
     val shape: LongArray,
 )
 
+data class OnnxInt32Tensor(
+    val data: IntArray,
+    val shape: LongArray,
+)
+
+data class OnnxRunResult(
+    val floatOutputs: Map<String, OnnxFloatTensor>,
+    val int64Outputs: Map<String, OnnxInt64Tensor> = emptyMap(),
+)
+
 interface OnnxSessionHandle : AutoCloseable {
     val modelPath: String
     val inputNames: Set<String>
     val outputNames: Set<String>
+    val inputSpecs: Map<String, OnnxTensorSpec>
+        get() = emptyMap()
+    val customMetadata: Map<String, String>
+        get() = emptyMap()
 
-    fun runFloatInference(inputs: Map<String, OnnxFloatTensor>): Map<String, OnnxFloatTensor>
-
-    fun runInt64Inference(
-        int64Inputs: Map<String, OnnxInt64Tensor>,
+    fun runInference(
         floatInputs: Map<String, OnnxFloatTensor> = emptyMap(),
-    ): Map<String, OnnxFloatTensor>
+        int64Inputs: Map<String, OnnxInt64Tensor> = emptyMap(),
+        int32Inputs: Map<String, OnnxInt32Tensor> = emptyMap(),
+    ): OnnxRunResult
 }
 
 interface OnnxSessionEngine : AutoCloseable {
@@ -73,7 +117,10 @@ interface PcmAudioPlayer {
 }
 
 interface AsrAudioCapturePort {
-    fun startCapture(onRmsChanged: (Float) -> Unit): Boolean
+    fun startCapture(
+        onRmsChanged: (Float) -> Unit,
+        onEndpointDetected: () -> Unit = {},
+    ): Boolean
 
     fun stopAndReadPcmFloat(): FloatArray?
 
@@ -141,9 +188,38 @@ object OnnxSpeechManifestLoader {
     }
 }
 
+internal fun findOnnxModelFile(
+    packDirectory: File,
+    manifest: OnnxSpeechPackManifest,
+    keyword: String,
+): File? {
+    val canonicalRoot =
+        try {
+            packDirectory.canonicalFile
+        } catch (err: Throwable) {
+            logOnnxSpeechWarning("Không đọc được thư mục gói ONNX (${packDirectory.path}): ${err.message}", err)
+            return null
+        }
+    val canonicalPrefix = canonicalRoot.path + File.separator
+    val matchedRelativePath =
+        manifest.orderedOnnxFiles.firstOrNull { relativePath ->
+            File(relativePath).name.contains(keyword, ignoreCase = true)
+        } ?: return null
+    val candidate =
+        try {
+            File(canonicalRoot, matchedRelativePath).canonicalFile
+        } catch (err: Throwable) {
+            logOnnxSpeechWarning("Không giải quyết được tệp ONNX '$matchedRelativePath': ${err.message}", err)
+            return null
+        }
+    if (!candidate.path.startsWith(canonicalPrefix)) return null
+    return candidate.takeIf { it.isFile && it.length() > 0L }
+}
+
 /**
  * MIT-licensed Microsoft ONNX Runtime (`com.microsoft.onnxruntime:onnxruntime-android`) session
- * engine for on-device neural TTS/ASR execution with strict tensor/result disposal.
+ * engine for on-device multi-model neural TTS/ASR execution with strict tensor/result disposal,
+ * input spec/metadata inspection, and automatic INT64<->INT32 tensor casting.
  */
 class OrtOnnxSessionEngine(
     private val intraOpThreads: Int =
@@ -195,39 +271,82 @@ class OrtOnnxSessionEngine(
     ) : OnnxSessionHandle {
         private val sessionLock = Any()
         private var closed = false
+        private val cachedInputSpecs: Map<String, OnnxTensorSpec> =
+            try {
+                val map = linkedMapOf<String, OnnxTensorSpec>()
+                for ((name, nodeInfo) in session.inputInfo) {
+                    val tensorInfo = nodeInfo.info as? TensorInfo ?: continue
+                    val mappedType =
+                        when (tensorInfo.type) {
+                            OnnxJavaType.FLOAT -> OnnxTensorType.FLOAT32
+                            OnnxJavaType.INT64 -> OnnxTensorType.INT64
+                            OnnxJavaType.INT32 -> OnnxTensorType.INT32
+                            else -> OnnxTensorType.UNKNOWN
+                        }
+                    map[name] = OnnxTensorSpec(shape = tensorInfo.shape.copyOf(), type = mappedType)
+                }
+                map
+            } catch (err: Throwable) {
+                logOnnxSpeechWarning("Không đọc được inputInfo ONNX ($modelPath): ${err.message}", err)
+                emptyMap()
+            }
+
+        private val cachedCustomMetadata: Map<String, String> =
+            try {
+                session.metadata.customMetadata.toMap()
+            } catch (err: Throwable) {
+                logOnnxSpeechWarning("Không đọc được customMetadata ONNX ($modelPath): ${err.message}", err)
+                emptyMap()
+            }
 
         override val inputNames: Set<String>
             get() =
                 synchronized(sessionLock) {
                     check(!closed) { "ONNX session already closed: $modelPath" }
-                    session.inputNames.toSet()
+                    LinkedHashSet(session.inputNames)
                 }
 
         override val outputNames: Set<String>
             get() =
                 synchronized(sessionLock) {
                     check(!closed) { "ONNX session already closed: $modelPath" }
-                    session.outputNames.toSet()
+                    LinkedHashSet(session.outputNames)
                 }
 
-        override fun runFloatInference(inputs: Map<String, OnnxFloatTensor>): Map<String, OnnxFloatTensor> =
-            runInt64Inference(int64Inputs = emptyMap(), floatInputs = inputs)
+        override val inputSpecs: Map<String, OnnxTensorSpec>
+            get() = cachedInputSpecs
 
-        override fun runInt64Inference(
-            int64Inputs: Map<String, OnnxInt64Tensor>,
+        override val customMetadata: Map<String, String>
+            get() = cachedCustomMetadata
+
+        override fun runInference(
             floatInputs: Map<String, OnnxFloatTensor>,
-        ): Map<String, OnnxFloatTensor> =
+            int64Inputs: Map<String, OnnxInt64Tensor>,
+            int32Inputs: Map<String, OnnxInt32Tensor>,
+        ): OnnxRunResult =
             synchronized(sessionLock) {
                 check(!closed) { "ONNX session already closed: $modelPath" }
                 val createdTensors = linkedMapOf<String, OnnxTensor>()
                 try {
                     for ((name, tensor) in int64Inputs) {
+                        val expectedType = cachedInputSpecs[name]?.type
                         createdTensors[name] =
-                            OnnxTensor.createTensor(
-                                environment,
-                                LongBuffer.wrap(tensor.data),
-                                tensor.shape,
-                            )
+                            if (expectedType == OnnxTensorType.INT32) {
+                                val narrowed = IntArray(tensor.data.size) { idx -> tensor.data[idx].toInt() }
+                                OnnxTensor.createTensor(environment, IntBuffer.wrap(narrowed), tensor.shape)
+                            } else {
+                                OnnxTensor.createTensor(environment, LongBuffer.wrap(tensor.data), tensor.shape)
+                            }
+                    }
+                    for ((name, tensor) in int32Inputs) {
+                        val expectedType = cachedInputSpecs[name]?.type
+                        createdTensors[name] =
+                            if (expectedType == OnnxTensorType.INT64) {
+                                val widened = LongArray(tensor.data.size) { idx -> tensor.data[idx].toLong() }
+                                OnnxTensor.createTensor(environment, LongBuffer.wrap(widened), tensor.shape)
+                            } else {
+                                OnnxTensor.createTensor(environment, IntBuffer.wrap(tensor.data), tensor.shape)
+                            }
                     }
                     for ((name, tensor) in floatInputs) {
                         createdTensors[name] =
@@ -238,24 +357,53 @@ class OrtOnnxSessionEngine(
                             )
                     }
                     session.run(createdTensors).use { result ->
-                        val outputs = linkedMapOf<String, OnnxFloatTensor>()
+                        val floatOutputs = linkedMapOf<String, OnnxFloatTensor>()
+                        val int64Outputs = linkedMapOf<String, OnnxInt64Tensor>()
                         for (entry in result) {
                             val onnxValue = entry.value
                             if (onnxValue is OnnxTensor) {
-                                val floatBuf = onnxValue.floatBuffer
-                                if (floatBuf != null) {
-                                    val duplicate = floatBuf.duplicate()
-                                    val outArray = FloatArray(duplicate.remaining())
-                                    duplicate.get(outArray)
-                                    outputs[entry.key] =
-                                        OnnxFloatTensor(
-                                            data = outArray,
-                                            shape = onnxValue.info.shape.copyOf(),
-                                        )
+                                val shapeCopy = onnxValue.info.shape.copyOf()
+                                when (onnxValue.info.type) {
+                                    OnnxJavaType.FLOAT -> {
+                                        val buf = onnxValue.floatBuffer?.duplicate()
+                                        if (buf != null) {
+                                            val outArray = FloatArray(buf.remaining())
+                                            buf.get(outArray)
+                                            floatOutputs[entry.key] =
+                                                OnnxFloatTensor(data = outArray, shape = shapeCopy)
+                                        }
+                                    }
+                                    OnnxJavaType.INT64 -> {
+                                        val buf = onnxValue.longBuffer?.duplicate()
+                                        if (buf != null) {
+                                            val outArray = LongArray(buf.remaining())
+                                            buf.get(outArray)
+                                            int64Outputs[entry.key] =
+                                                OnnxInt64Tensor(data = outArray, shape = shapeCopy)
+                                        }
+                                    }
+                                    OnnxJavaType.INT32 -> {
+                                        val buf = onnxValue.intBuffer?.duplicate()
+                                        if (buf != null) {
+                                            val intArray = IntArray(buf.remaining())
+                                            buf.get(intArray)
+                                            val widened = LongArray(intArray.size) { i -> intArray[i].toLong() }
+                                            int64Outputs[entry.key] = OnnxInt64Tensor(data = widened, shape = shapeCopy)
+                                        }
+                                    }
+                                    else -> {
+                                        val floatBuf = onnxValue.floatBuffer?.duplicate()
+                                        if (floatBuf != null) {
+                                            val outArray = FloatArray(floatBuf.remaining())
+                                            floatBuf.get(outArray)
+                                            floatOutputs[entry.key] =
+                                                OnnxFloatTensor(data = outArray, shape = shapeCopy)
+                                        }
+                                    }
                                 }
                             }
                         }
-                        outputs
+                        OnnxRunResult(floatOutputs = floatOutputs, int64Outputs = int64Outputs)
                     }
                 } finally {
                     createdTensors.values.forEach { tensor -> runCatching { tensor.close() } }
@@ -296,19 +444,32 @@ private class SynchronizedOnnxSessionHandle(
                 delegate.outputNames
             }
 
-    override fun runFloatInference(inputs: Map<String, OnnxFloatTensor>): Map<String, OnnxFloatTensor> =
-        synchronized(handleLock) {
-            check(!closed) { "ONNX session already closed: $modelPath" }
-            delegate.runFloatInference(inputs)
-        }
+    override val inputSpecs: Map<String, OnnxTensorSpec>
+        get() =
+            synchronized(handleLock) {
+                check(!closed) { "ONNX session already closed: $modelPath" }
+                delegate.inputSpecs
+            }
 
-    override fun runInt64Inference(
-        int64Inputs: Map<String, OnnxInt64Tensor>,
+    override val customMetadata: Map<String, String>
+        get() =
+            synchronized(handleLock) {
+                check(!closed) { "ONNX session already closed: $modelPath" }
+                delegate.customMetadata
+            }
+
+    override fun runInference(
         floatInputs: Map<String, OnnxFloatTensor>,
-    ): Map<String, OnnxFloatTensor> =
+        int64Inputs: Map<String, OnnxInt64Tensor>,
+        int32Inputs: Map<String, OnnxInt32Tensor>,
+    ): OnnxRunResult =
         synchronized(handleLock) {
             check(!closed) { "ONNX session already closed: $modelPath" }
-            delegate.runInt64Inference(int64Inputs = int64Inputs, floatInputs = floatInputs)
+            delegate.runInference(
+                floatInputs = floatInputs,
+                int64Inputs = int64Inputs,
+                int32Inputs = int32Inputs,
+            )
         }
 
     override fun close() {
@@ -481,7 +642,8 @@ class AndroidAudioTrackPlayer : PcmAudioPlayer {
                 runCatching { track.stop() }
             }
             offset > 0
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            logOnnxSpeechWarning("AudioTrack phát PCM ${sampleRateHz}Hz gặp lỗi: ${err.message}", err)
             false
         } finally {
             synchronized(lock) {
@@ -505,14 +667,30 @@ class AndroidAudioTrackPlayer : PcmAudioPlayer {
 }
 
 /**
- * Bridges [AndroidAudioRecorder] into [AsrAudioCapturePort], decoding 16 kHz mono 16-bit PCM WAV
- * captures into normalized float samples and deleting ephemeral WAV files immediately.
+ * Bridges [AndroidAudioRecorder] into [AsrAudioCapturePort] with real-time [RmsVadEndpointDetector]
+ * silence endpointing, decoding 16 kHz mono 16-bit PCM WAV captures into normalized float samples
+ * and deleting ephemeral WAV files immediately.
  */
 class AndroidAudioRecorderAsrCapture(
     private val recorder: AndroidAudioRecorder,
 ) : AsrAudioCapturePort {
-    override fun startCapture(onRmsChanged: (Float) -> Unit): Boolean =
-        recorder.startRecording(onAmplitudeLevel = onRmsChanged)
+    override fun startCapture(
+        onRmsChanged: (Float) -> Unit,
+        onEndpointDetected: () -> Unit,
+    ): Boolean {
+        val vad = RmsVadEndpointDetector()
+        val endpointFired = AtomicBoolean(false)
+        return recorder.startRecording(
+            onAmplitudeLevel = onRmsChanged,
+            onPcmChunk = { rawRms, chunkDurationMs ->
+                if (vad.onFrame(rawRms = rawRms, frameDurationMs = chunkDurationMs) &&
+                    endpointFired.compareAndSet(false, true)
+                ) {
+                    onEndpointDetected()
+                }
+            },
+        )
+    }
 
     override fun stopAndReadPcmFloat(): FloatArray? {
         val recording = recorder.stopRecording()
@@ -548,11 +726,12 @@ class AndroidAudioRecorderAsrCapture(
 }
 
 /**
- * Android ONNX neural TTS runner backed by MIT-licensed [OnnxSessionEngine] and [PcmAudioPlayer].
+ * Android ONNX neural TTS runner executing the full 4-model flow-matching `Supertonic 3`
+ * pipeline on MIT-licensed [OnnxSessionEngine] and [PcmAudioPlayer] (`ADR-0013`).
  *
- * Validates `manifest.json` + `.onnx` weights before loading native sessions and fails closed via
- * [OnnxSpeechFallbackException] so KMP `CompositeNeuralTextToSpeechPort` falls back immediately to
- * `AndroidTextToSpeechAdapter` without breaking playback.
+ * Caches all 4 `OrtSession`s cleanly per pack, evicts on low RAM / Gemma 4 start, logs every
+ * error clearly with `android.util.Log.w`, and propagates exact diagnostic reasons via
+ * [OnnxSpeechFallbackException] (never silently swallowing `OrtException`).
  */
 class AndroidOnnxTtsRunner(
     sessionEngine: OnnxSessionEngine = OrtOnnxSessionEngine(),
@@ -561,88 +740,18 @@ class AndroidOnnxTtsRunner(
     private val shouldEvictAfterTurn: () -> Boolean = { false },
 ) : NeuralTtsRunner {
     private val sessionCache = OnnxSessionCache(sessionEngine)
+    private val supertonicPipeline = Supertonic3OnnxTtsPipeline(sessionCache = sessionCache)
+    private val stopRequested = AtomicBoolean(false)
 
-    fun supportsPack(pack: ResolvedSpeechPack): Boolean =
-        OnnxSpeechManifestLoader.loadAndValidate(
-            packDirectory = File(pack.directoryPath),
-            expectedPackId = pack.packId,
-        ) != null
-
-    suspend fun trySpeak(
-        pack: ResolvedSpeechPack,
-        text: String,
-        language: LanguageCode,
-        speechRate: Float,
-        voiceId: String?,
-    ): Boolean {
-        val cleanedText = text.trim()
-        if (cleanedText.isEmpty()) return true
-        val resolved =
+    fun supportsPack(pack: ResolvedSpeechPack): Boolean {
+        val dir = File(pack.directoryPath)
+        val manifestValid =
             OnnxSpeechManifestLoader.loadAndValidate(
-                packDirectory = File(pack.directoryPath),
+                packDirectory = dir,
                 expectedPackId = pack.packId,
-            ) ?: return false
-
-        return withContext(ioDispatcher) {
-            try {
-                val session = sessionCache.getOrLoad(resolved.primaryModelFile)
-                val tokenIds = encodeUnicodeTokens(cleanedText, language, voiceId)
-                val inputNames = session.inputNames
-                val tokenInputName =
-                    listOf("input_ids", "tokens", "text_ids", "text")
-                        .firstOrNull { it in inputNames }
-                        ?: inputNames.firstOrNull()
-                        ?: return@withContext false
-
-                val int64Inputs =
-                    linkedMapOf(
-                        tokenInputName to
-                            OnnxInt64Tensor(
-                                data = tokenIds,
-                                shape = longArrayOf(1L, tokenIds.size.toLong()),
-                            ),
-                    )
-                val floatInputs = linkedMapOf<String, OnnxFloatTensor>()
-                val rateInputName =
-                    listOf("speech_rate", "length_scale", "speed")
-                        .firstOrNull { it in inputNames }
-                if (rateInputName != null) {
-                    val safeRate = speechRate.coerceIn(0.5f, 2.0f)
-                    floatInputs[rateInputName] =
-                        OnnxFloatTensor(
-                            data = floatArrayOf(safeRate),
-                            shape = longArrayOf(1L),
-                        )
-                }
-
-                val outputs =
-                    session.runInt64Inference(
-                        int64Inputs = int64Inputs,
-                        floatInputs = floatInputs,
-                    )
-                val audioTensor =
-                    listOf("audio", "waveform", "wav", "output")
-                        .firstNotNullOfOrNull { key -> outputs[key] }
-                        ?: outputs.values.firstOrNull()
-                        ?: return@withContext false
-
-                if (audioTensor.data.isEmpty()) return@withContext false
-                audioPlayer.play(
-                    samples = audioTensor.data,
-                    sampleRateHz = resolved.manifest.sampleRateHz,
-                )
-            } catch (cancelled: CancellationException) {
-                audioPlayer.stop()
-                throw cancelled
-            } catch (_: Throwable) {
-                sessionCache.evictAll()
-                false
-            } finally {
-                if (shouldEvictAfterTurn()) {
-                    sessionCache.evictAll()
-                }
-            }
-        }
+            ) != null
+        if (!manifestValid) return false
+        return Supertonic3OnnxTtsPipeline.hasRequiredAssets(dir)
     }
 
     override suspend fun speak(
@@ -652,54 +761,87 @@ class AndroidOnnxTtsRunner(
         speechRate: Float,
         voiceId: String?,
     ) {
-        if (text.isBlank()) return
-        val played =
-            trySpeak(
-                pack = pack,
-                text = text,
-                language = language,
-                speechRate = speechRate,
-                voiceId = voiceId,
+        val cleanedText = text.trim()
+        if (cleanedText.isEmpty()) return
+        val packDir = File(pack.directoryPath)
+        val resolved =
+            OnnxSpeechManifestLoader.loadAndValidate(
+                packDirectory = packDir,
+                expectedPackId = pack.packId,
+            ) ?: throw OnnxSpeechFallbackException(
+                "Manifest hoặc tệp ONNX của gói '${pack.packId}' không hợp lệ.",
             )
-        if (!played) {
-            throw OnnxSpeechFallbackException(
-                "ONNX TTS pack '${pack.packId}' unavailable — falling back to OS TTS",
-            )
+
+        stopRequested.set(false)
+        withContext(ioDispatcher) {
+            try {
+                if (!Supertonic3OnnxTtsPipeline.hasRequiredAssets(packDir)) {
+                    throw OnnxSpeechFallbackException(
+                        "Gói '${pack.packId}' thiếu đủ 4 mô hình/cấu hình Supertonic 3 (tts.json, unicode_indexer.json, voice_styles).",
+                    )
+                }
+                val (waveform, sampleRateHz) =
+                    supertonicPipeline.synthesize(
+                        packDirectory = packDir,
+                        text = cleanedText,
+                        language = language,
+                        speechRate = speechRate,
+                        voiceId = voiceId,
+                        isCancelled = { stopRequested.get() },
+                    )
+                if (stopRequested.get()) {
+                    return@withContext
+                }
+                if (waveform.isEmpty()) {
+                    throw OnnxSpeechFallbackException(
+                        "Supertonic 3 không tạo ra mẫu âm thanh cho gói '${resolved.manifest.packId}'.",
+                    )
+                }
+                val played = audioPlayer.play(samples = waveform, sampleRateHz = sampleRateHz)
+                if (!played && !stopRequested.get()) {
+                    throw OnnxSpeechFallbackException(
+                        "AudioTrack không thể phát âm thanh ${sampleRateHz}Hz từ gói '${pack.packId}'.",
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                stopRequested.set(true)
+                audioPlayer.stop()
+                throw cancelled
+            } catch (fallback: OnnxSpeechFallbackException) {
+                logOnnxSpeechWarning("ONNX TTS fallback (${pack.packId}): ${fallback.message}", fallback)
+                throw fallback
+            } catch (err: Throwable) {
+                val detail =
+                    "ONNX TTS lỗi (${pack.packId}): ${err.javaClass.simpleName}: ${err.message ?: "không rõ nguyên nhân"}"
+                logOnnxSpeechWarning(detail, err)
+                sessionCache.evictAll()
+                supertonicPipeline.clearAssetCache()
+                throw OnnxSpeechFallbackException(detail, err)
+            } finally {
+                if (shouldEvictAfterTurn()) {
+                    sessionCache.evictAll()
+                }
+            }
         }
     }
 
     override fun stop() {
+        stopRequested.set(true)
         audioPlayer.stop()
     }
 
     override fun evictSessions() {
+        stopRequested.set(true)
         audioPlayer.stop()
         sessionCache.evictAll()
-    }
-
-    private fun encodeUnicodeTokens(
-        text: String,
-        language: LanguageCode,
-        voiceId: String?,
-    ): LongArray {
-        val prefix = if (!voiceId.isNullOrBlank()) "[${language.isoCode}:$voiceId] " else "[${language.isoCode}] "
-        val full = prefix + text
-        val result = LongArray(full.length)
-        for (i in full.indices) {
-            result[i] = full[i].code.toLong()
-        }
-        return result
+        supertonicPipeline.clearAssetCache()
     }
 }
 
 /**
- * Android ONNX neural ASR runner backed by MIT-licensed [OnnxSessionEngine] and
- * [AsrAudioCapturePort] (`AndroidAudioRecorder` 16 kHz mono PCM in production).
- *
- * Validates `manifest.json` + `.onnx` weights before starting audio capture, evicts native
- * sessions immediately on `<= 6 GB` RAM devices, and returns [SpeechRecognitionResult.Unavailable]
- * whenever transcription cannot proceed so KMP `CompositeNeuralSpeechRecognizerPort` falls back
- * seamlessly to `AndroidSpeechRecognizerPortAdapter`.
+ * Android ONNX neural ASR runner executing real multi-model inference (`Zipformer-vi` 80-mel
+ * Kaldi Fbank RNN-T and `Whisper-base` 80-mel Log-Mel KV-cache) on MIT-licensed
+ * [OnnxSessionEngine] with real-time RMS-VAD auto-endpointing (`ADR-0013`).
  */
 class AndroidOnnxAsrRunner(
     sessionEngine: OnnxSessionEngine = OrtOnnxSessionEngine(),
@@ -714,14 +856,29 @@ class AndroidOnnxAsrRunner(
     )
 
     private val sessionCache = OnnxSessionCache(sessionEngine)
+    private val zipformerPipeline = ZipformerOnnxAsrPipeline(sessionCache = sessionCache)
+    private val whisperPipeline = WhisperOnnxAsrPipeline(sessionCache = sessionCache)
     private val listenLock = Any()
     private var activeTurn: ActiveCaptureTurn? = null
+    private val cancelRequested = AtomicBoolean(false)
 
-    fun supportsPack(pack: ResolvedSpeechPack): Boolean =
-        OnnxSpeechManifestLoader.loadAndValidate(
-            packDirectory = File(pack.directoryPath),
-            expectedPackId = pack.packId,
-        ) != null
+    fun supportsPack(pack: ResolvedSpeechPack): Boolean {
+        val dir = File(pack.directoryPath)
+        val resolved =
+            OnnxSpeechManifestLoader.loadAndValidate(
+                packDirectory = dir,
+                expectedPackId = pack.packId,
+            ) ?: return false
+        return when (pack.packId) {
+            ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID ->
+                ZipformerOnnxAsrPipeline.hasRequiredModels(dir, resolved)
+            ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID ->
+                WhisperOnnxAsrPipeline.hasRequiredModels(dir, resolved)
+            else ->
+                ZipformerOnnxAsrPipeline.hasRequiredModels(dir, resolved) ||
+                    WhisperOnnxAsrPipeline.hasRequiredModels(dir, resolved)
+        }
+    }
 
     override suspend fun listenOnce(
         pack: ResolvedSpeechPack,
@@ -730,22 +887,51 @@ class AndroidOnnxAsrRunner(
         onPartial: (String) -> Unit,
         onRmsChanged: (Float) -> Unit,
     ): SpeechRecognitionResult {
+        val packDir = File(pack.directoryPath)
         val resolved =
             OnnxSpeechManifestLoader.loadAndValidate(
-                packDirectory = File(pack.directoryPath),
+                packDirectory = packDir,
                 expectedPackId = pack.packId,
             ) ?: return SpeechRecognitionResult.Unavailable(
                 "Gói nhận dạng giọng nói ONNX '${pack.packId}' chưa hợp lệ.",
             )
 
-        val started = runCatching { audioCapture.startCapture(onRmsChanged) }.getOrDefault(false)
+        val isZipformer =
+            pack.packId == ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID ||
+                (
+                    pack.packId != ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID &&
+                        ZipformerOnnxAsrPipeline.hasRequiredModels(packDir, resolved)
+                )
+        val isWhisper =
+            !isZipformer &&
+                (
+                    pack.packId == ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID ||
+                        WhisperOnnxAsrPipeline.hasRequiredModels(packDir, resolved)
+                )
+        if (!isZipformer && !isWhisper) {
+            return SpeechRecognitionResult.Unavailable(
+                "Gói '${pack.packId}' thiếu tệp encoder/decoder ONNX hợp lệ.",
+            )
+        }
+
+        cancelRequested.set(false)
+        val turn = ActiveCaptureTurn(gate = CompletableDeferred())
+        val started =
+            try {
+                audioCapture.startCapture(
+                    onRmsChanged = onRmsChanged,
+                    onEndpointDetected = { turn.gate.complete(true) },
+                )
+            } catch (err: Throwable) {
+                logOnnxSpeechWarning("Không thể mở thu âm micro ONNX ASR (${pack.packId}): ${err.message}", err)
+                false
+            }
         if (!started) {
             return SpeechRecognitionResult.Unavailable(
                 "Không thể mở micro cho gói nhận dạng giọng nói ONNX.",
             )
         }
 
-        val turn = ActiveCaptureTurn(gate = CompletableDeferred())
         val prior =
             synchronized(listenLock) {
                 val old = activeTurn
@@ -772,7 +958,12 @@ class AndroidOnnxAsrRunner(
         val pcmSamples =
             withContext(ioDispatcher) {
                 if (turn.captureReleased.compareAndSet(false, true)) {
-                    runCatching { audioCapture.stopAndReadPcmFloat() }.getOrNull()
+                    try {
+                        audioCapture.stopAndReadPcmFloat()
+                    } catch (err: Throwable) {
+                        logOnnxSpeechWarning("Không đọc được PCM thu âm ONNX ASR (${pack.packId}): ${err.message}", err)
+                        null
+                    }
                 } else {
                     null
                 }
@@ -785,38 +976,29 @@ class AndroidOnnxAsrRunner(
 
         return withContext(ioDispatcher) {
             try {
-                val session = sessionCache.getOrLoad(resolved.primaryModelFile)
-                val inputName =
-                    listOf("audio", "input_features", "waveform", "x")
-                        .firstOrNull { it in session.inputNames }
-                        ?: session.inputNames.firstOrNull()
-                        ?: return@withContext SpeechRecognitionResult.Unavailable(
-                            "Mô hình ONNX ASR thiếu tên tensor đầu vào.",
+                val transcript =
+                    if (isZipformer) {
+                        zipformerPipeline.transcribe(
+                            packDirectory = packDir,
+                            resolvedFiles = resolved,
+                            pcmSamples = pcmSamples,
+                            isCancelled = { cancelRequested.get() },
                         )
-                val outputs =
-                    session.runFloatInference(
-                        inputs =
-                            mapOf(
-                                inputName to
-                                    OnnxFloatTensor(
-                                        data = pcmSamples,
-                                        shape = longArrayOf(1L, pcmSamples.size.toLong()),
-                                    ),
-                            ),
-                    )
-                val primaryOutput =
-                    listOf("logits", "output", "tokens")
-                        .firstNotNullOfOrNull { key -> outputs[key] }
-                        ?: outputs.values.firstOrNull()
-                        ?: return@withContext SpeechRecognitionResult.Unavailable(
-                            "Mô hình ONNX ASR không trả về đầu ra.",
+                    } else {
+                        whisperPipeline.transcribe(
+                            packDirectory = packDir,
+                            resolvedFiles = resolved,
+                            pcmSamples = pcmSamples,
+                            language = language,
+                            isCancelled = { cancelRequested.get() },
                         )
-
-                val tokens = resolved.tokensFile?.let(::loadTokenTable).orEmpty()
-                val transcript = decodeTranscript(output = primaryOutput, tokenTable = tokens)
-                if (transcript.isNullOrBlank()) {
-                    SpeechRecognitionResult.Unavailable(
-                        "Mô hình ONNX ASR chưa tạo được văn bản — chuyển sang nhận dạng hệ thống.",
+                    }
+                if (cancelRequested.get()) {
+                    SpeechRecognitionResult.Cancelled
+                } else if (transcript.isBlank()) {
+                    SpeechRecognitionResult.Failed(
+                        reason = "Chưa nghe rõ giọng nói. Hãy thử nói rõ hơn nhé.",
+                        shouldFallbackToAudio = false,
                     )
                 } else {
                     onPartial(transcript)
@@ -824,11 +1006,14 @@ class AndroidOnnxAsrRunner(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Throwable) {
+            } catch (err: Throwable) {
+                val detail =
+                    "ONNX ASR lỗi (${pack.packId}): ${err.javaClass.simpleName}: ${err.message ?: "không rõ nguyên nhân"}"
+                logOnnxSpeechWarning(detail, err)
                 sessionCache.evictAll()
-                SpeechRecognitionResult.Unavailable(
-                    "Lỗi chạy ONNX ASR — chuyển sang nhận dạng hệ thống.",
-                )
+                zipformerPipeline.clearCache()
+                whisperPipeline.clearCache()
+                SpeechRecognitionResult.Unavailable(detail)
             } finally {
                 if (shouldEvictAfterTurn()) {
                     sessionCache.evictAll()
@@ -843,6 +1028,7 @@ class AndroidOnnxAsrRunner(
     }
 
     override fun cancel() {
+        cancelRequested.set(true)
         val turn =
             synchronized(listenLock) {
                 val cur = activeTurn
@@ -859,6 +1045,8 @@ class AndroidOnnxAsrRunner(
 
     override fun evictSessions() {
         sessionCache.evictAll()
+        zipformerPipeline.clearCache()
+        whisperPipeline.clearCache()
     }
 
     private fun clearActiveTurn(turn: ActiveCaptureTurn) {
@@ -873,96 +1061,5 @@ class AndroidOnnxAsrRunner(
         if (turn.captureReleased.compareAndSet(false, true)) {
             audioCapture.cancelCapture()
         }
-    }
-
-    private fun loadTokenTable(file: File): Map<Int, String> {
-        val table = mutableMapOf<Int, String>()
-        runCatching {
-            file.readLines(Charsets.UTF_8).forEachIndexed { lineIndex, rawLine ->
-                val trimmed = rawLine.trim()
-                if (trimmed.isEmpty()) return@forEachIndexed
-                val lastSpace = trimmed.lastIndexOf(' ')
-                if (lastSpace > 0) {
-                    val maybeId = trimmed.substring(lastSpace + 1).toIntOrNull()
-                    if (maybeId != null) {
-                        table[maybeId] = trimmed.substring(0, lastSpace)
-                        return@forEachIndexed
-                    }
-                }
-                table[lineIndex] = trimmed
-            }
-        }
-        return table
-    }
-
-    private fun decodeTranscript(
-        output: OnnxFloatTensor,
-        tokenTable: Map<Int, String>,
-    ): String? {
-        if (output.data.isEmpty() || tokenTable.isEmpty()) return null
-        val tokenIds =
-            when {
-                output.shape.size >= 3 -> {
-                    val timeSteps = output.shape[output.shape.size - 2].toInt().coerceAtLeast(0)
-                    val vocabSize =
-                        output.shape
-                            .last()
-                            .toInt()
-                            .coerceAtLeast(0)
-                    argmaxFrames(output.data, timeSteps, vocabSize)
-                }
-                output.shape.size == 2 -> {
-                    val timeSteps = output.shape[0].toInt().coerceAtLeast(0)
-                    val vocabSize = output.shape[1].toInt().coerceAtLeast(0)
-                    argmaxFrames(output.data, timeSteps, vocabSize)
-                }
-                else -> output.data.map { value -> value.roundToInt() }
-            }
-        if (tokenIds.isEmpty()) return null
-
-        val builder = StringBuilder()
-        var previousTokenId = -1
-        for (tokenId in tokenIds) {
-            if (tokenId == 0 || tokenId == previousTokenId) {
-                previousTokenId = tokenId
-                continue
-            }
-            previousTokenId = tokenId
-            val piece = tokenTable[tokenId] ?: continue
-            if (piece == "<blk>" || piece == "<eps>" || piece == "<pad>" || piece == "<s>" || piece == "</s>") {
-                continue
-            }
-            builder.append(piece.replace('▁', ' '))
-        }
-        return builder
-            .toString()
-            .trim()
-            .replace(Regex("\\s+"), " ")
-            .takeIf { it.isNotEmpty() }
-    }
-
-    private fun argmaxFrames(
-        logits: FloatArray,
-        timeSteps: Int,
-        vocabSize: Int,
-    ): List<Int> {
-        if (timeSteps <= 0 || vocabSize <= 0 || logits.size < timeSteps * vocabSize) {
-            return emptyList()
-        }
-        val ids = ArrayList<Int>(timeSteps)
-        for (t in 0 until timeSteps) {
-            val base = t * vocabSize
-            var bestId = 0
-            var bestVal = Float.NEGATIVE_INFINITY
-            for (v in 0 until vocabSize) {
-                val score = logits[base + v]
-                if (score > bestVal) {
-                    bestVal = score
-                    bestId = v
-                }
-            }
-            ids.add(bestId)
-        }
-        return ids
     }
 }

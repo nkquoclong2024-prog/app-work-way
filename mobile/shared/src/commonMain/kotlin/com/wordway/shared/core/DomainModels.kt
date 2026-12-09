@@ -229,14 +229,6 @@ sealed interface CoreError {
         val askId: String,
     ) : CoreError
 
-    data class ScenarioSessionNotFound(
-        val sessionId: String,
-    ) : CoreError
-
-    data class InvalidScenarioSession(
-        val reason: String,
-    ) : CoreError
-
     data class EngineRequestFailed(
         val failure: EngineFailure,
     ) : CoreError

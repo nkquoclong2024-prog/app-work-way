@@ -46,7 +46,6 @@ DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_TIMEOUT_SECONDS = 25.0
 
 MAX_ASK_ID_LENGTH = 128
-MAX_SCENARIO_ID_LENGTH = 128
 MAX_QUESTION_TEXT_LENGTH = 4_000
 MAX_SESSION_CONTEXT_LENGTH = 32_000
 MAX_MEDIA_B64_LENGTH = 7_000_000
@@ -75,7 +74,6 @@ class InferAskRequest(BaseModel):
     target_language: TargetLanguageCode = "en"
     level: Level = "A2"
     question_text: str | None = Field(default=None, max_length=MAX_QUESTION_TEXT_LENGTH)
-    scenario_id: str | None = Field(default=None, max_length=MAX_SCENARIO_ID_LENGTH)
     session_context: str | None = Field(default=None, max_length=MAX_SESSION_CONTEXT_LENGTH)
     battery_saver: bool = False
     photo_b64: str | None = Field(default=None, max_length=MAX_MEDIA_B64_LENGTH)
@@ -222,11 +220,7 @@ class FixtureInferenceBackend:
     ) -> BackendAskResult:
         fixture = _MULTILINGUAL_FIXTURES[request.target_language]
         response_id = f"worker-resp-{request.ask_id}"
-        lead = (
-            f"Trong tình huống '{request.scenario_id}', bạn có thể nói:"
-            if request.scenario_id
-            else f"Ở trình độ {request.level}, từ phù hợp là"
-        )
+        lead = f"Ở trình độ {request.level}, từ phù hợp là"
         response_payload: dict[str, Any] = {
             "response_id": response_id,
             "ask_id": request.ask_id,
@@ -459,8 +453,6 @@ def _build_ask_user_prompt(request: InferAskRequest, has_photo: bool, has_audio:
         f"target_language: {request.target_language}",
         f"level: {request.level}",
     ]
-    if request.scenario_id:
-        lines.append(f"scenario_id: {request.scenario_id}")
     if request.session_context:
         lines.append(f"session_context: {request.session_context}")
     if request.question_text:
