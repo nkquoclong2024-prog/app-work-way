@@ -2,6 +2,7 @@ package com.wordway.shared.core.engine
 
 import com.wordway.shared.core.Clock
 import com.wordway.shared.core.ask.SessionLock
+import com.wordway.shared.core.ask.ThinkingStage
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
 import com.wordway.shared.core.systemClock
 import kotlinx.coroutines.CancellationException
@@ -85,6 +86,7 @@ class LiteRtOnDeviceInferencePort(
                     return@channelFlow
                 }
 
+                send(EngineAskEvent.StageChanged(ThinkingStage.PREPARING_MEDIA))
                 val prompt = LiteRtBilingualPromptCodec.buildStreamingAskPrompt(input)
                 val photoBytes =
                     withContext(ioDispatcher) {
@@ -125,6 +127,7 @@ class LiteRtOnDeviceInferencePort(
                             send(EngineAskEvent.Failed(req.askId, req.idempotencyKey, EngineFailure.Cancelled()))
                             return@channelFlow
                         }
+                        send(EngineAskEvent.StageChanged(ThinkingStage.RUNNING_ON_DEVICE))
                         runCatching { onBeforeNativeInference() }
                         try {
                             withContext(ioDispatcher + childJob) {

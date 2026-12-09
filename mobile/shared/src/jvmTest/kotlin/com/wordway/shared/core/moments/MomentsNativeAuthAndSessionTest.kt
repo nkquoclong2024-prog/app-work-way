@@ -16,7 +16,6 @@ import com.wordway.shared.core.FriendInviteOutcome
 import com.wordway.shared.core.Level
 import com.wordway.shared.core.MomentsAccountOutcome
 import com.wordway.shared.core.MomentsInboxOutcome
-import com.wordway.shared.core.MomentsSignUpEligibilityOutcome
 import com.wordway.shared.core.RecallMutationOutcome
 import com.wordway.shared.core.SentMomentsOutcome
 import com.wordway.shared.core.SignOutMomentsOutcome
@@ -77,12 +76,10 @@ class MomentsNativeAuthAndSessionTest {
                 ).use { core ->
                     val connected =
                         assertIs<MomentsAccountOutcome.Connected>(
-                            core.moments.createAccount(
+                            core.moments.signInWithProvider(
                                 provider = MomentAuthProvider.GOOGLE,
                                 providerToken = "google-id-token-1",
                                 displayName = "An",
-                                dateOfBirth = "2000-05-15",
-                                ageAttested16Plus = true,
                             ),
                         ).account
                     assertTrue(connected.isSignedIn)
@@ -161,7 +158,7 @@ class MomentsNativeAuthAndSessionTest {
     @Test
     fun `SQLite v2 to v3 migration scrubs plaintext tokens while preserving account metadata and cards`() =
         runTest {
-            assertEquals(5L, WordwayDatabase.Schema.version)
+            assertEquals(6L, WordwayDatabase.Schema.version)
             val properties = Properties().apply { put("foreign_keys", "true") }
             JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, properties).use { driver ->
                 WordwayDatabase.Schema.create(driver)
@@ -262,12 +259,10 @@ class MomentsNativeAuthAndSessionTest {
                         ),
                     )
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core1.moments.createAccount(
+                        core1.moments.signInWithProvider(
                             provider = MomentAuthProvider.APPLE,
                             providerToken = "apple-tok-1",
                             displayName = "Hoa",
-                            dateOfBirth = "1999-03-20",
-                            ageAttested16Plus = true,
                         ),
                     )
                     assertIs<CircleFriendOutcome.Added>(
@@ -299,102 +294,72 @@ class MomentsNativeAuthAndSessionTest {
         }
 
     @Test
-    fun `validateSignUpEligibility blocks under-16 locally and locks device without calling transport`() =
+    fun `unified signInWithProvider performs atomic find-or-create with displayName fallback`() =
         runTest {
             val clock = FakeClock(utcMs = dec5th2026UtcMs)
-            var transportInvoked = false
-            val baseTransport = InMemoryDemoMomentsTransport(clock = clock)
-            val guardTransport =
-                object : MomentsTransport by baseTransport {
-                    override suspend fun createAccount(
-                        provider: MomentAuthProvider,
-                        providerToken: String,
-                        displayName: String,
-                        dateOfBirth: String,
-                        ageAttested16Plus: Boolean,
-                        providerNonce: String?,
-                    ): MomentsTransportResult<MomentsSessionPayload> {
-                        transportInvoked = true
-                        return baseTransport.createAccount(
-                            provider = provider,
-                            providerToken = providerToken,
-                            displayName = displayName,
-                            dateOfBirth = dateOfBirth,
-                            ageAttested16Plus = ageAttested16Plus,
-                            providerNonce = providerNonce,
-                        )
-                    }
-                }
+            val transport = InMemoryDemoMomentsTransport(clock = clock)
+            val tokenStorage = InMemorySecureTokenStorage()
 
             createInMemorySqlDriver().use { driver ->
-                WordwayCore(driver = driver, clock = clock, momentsTransport = guardTransport).use { core ->
-                    // Invalid display name or DOB or missing attestation does NOT lock the device
-                    val blankName = core.moments.validateSignUpEligibility("   ", "2000-01-01", true)
-                    assertIs<MomentsSignUpEligibilityOutcome.InvalidInput>(blankName)
-                    val tooLongName = core.moments.validateSignUpEligibility("A".repeat(51), "2000-01-01", true)
-                    assertIs<MomentsSignUpEligibilityOutcome.InvalidInput>(tooLongName)
-                    val badDob = core.moments.validateSignUpEligibility("Minh", "not-a-date", true)
-                    assertIs<MomentsSignUpEligibilityOutcome.InvalidInput>(badDob)
-                    val missingAttestation = core.moments.validateSignUpEligibility("Minh", "2000-01-01", false)
-                    assertIs<MomentsSignUpEligibilityOutcome.InvalidInput>(missingAttestation)
-                    assertFalse(core.moments.state.value.account.ageGateLockedUnder16)
-
-                    // Under-16 immediately persists device lockout without touching transport
-                    val locked = core.moments.validateSignUpEligibility("Minh Teen", "2010-12-06", true)
-                    assertIs<MomentsSignUpEligibilityOutcome.LockedUnder16>(locked)
-                    assertTrue(core.moments.state.value.account.ageGateLockedUnder16)
-                    assertFalse(transportInvoked)
-
-                    // Retrying with an adult DOB stays locked locally
-                    val retryAdult = core.moments.validateSignUpEligibility("Minh Adult", "1998-01-01", true)
-                    assertIs<MomentsSignUpEligibilityOutcome.LockedUnder16>(retryAdult)
-                    assertFalse(transportInvoked)
-                }
-            }
-        }
-
-    @Test
-    fun `ICT age boundary allows Vietnamese 16th birthday at 00_30 ICT and blocks at 23_59_59 ICT prior day`() =
-        runTest {
-            val ict0030OnDec6UtcMs = 1_796_491_800_000L // 2026-12-05T17:30:00Z = 2026-12-06 00:30 ICT
-            val ict2359OnDec5UtcMs = 1_796_489_999_000L // 2026-12-05T16:59:59Z = 2026-12-05 23:59:59 ICT
-
-            // At 00:30 ICT on 2026-12-06, DOB 2010-12-06 is 16 in Vietnam (even though still 2026-12-05 in UTC!)
-            createInMemorySqlDriver().use { driver ->
-                val clock = FakeClock(utcMs = ict0030OnDec6UtcMs)
-                val transport = InMemoryDemoMomentsTransport(clock = clock)
-                WordwayCore(driver = driver, clock = clock, momentsTransport = transport).use { core ->
-                    val eligibility = core.moments.validateSignUpEligibility("Minh ICT", "2010-12-06", true)
-                    assertIs<MomentsSignUpEligibilityOutcome.Eligible>(eligibility)
-                    assertFalse(core.moments.state.value.account.ageGateLockedUnder16)
-
-                    val created =
-                        core.moments.createAccount(
+                WordwayCore(
+                    driver = driver,
+                    clock = clock,
+                    momentsTransport = transport,
+                    secureTokenStorage = tokenStorage,
+                ).use { core ->
+                    // Invalid displayName (> 50 chars) fails locally before touching transport
+                    val tooLongName =
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.GOOGLE,
-                            providerToken = "google-ict-16",
-                            displayName = "Minh ICT",
-                            dateOfBirth = "2010-12-06",
-                            ageAttested16Plus = true,
+                            providerToken = "google-new-1",
+                            displayName = "A".repeat(51),
                         )
-                    assertIs<MomentsAccountOutcome.Connected>(created)
-                    assertTrue(created.account.isSignedIn)
-                }
-            }
+                    assertIs<CoreError.InvalidMomentInput>(
+                        assertIs<MomentsAccountOutcome.Failed>(tooLongName).error,
+                    )
 
-            // At 23:59:59 ICT on 2026-12-05, DOB 2010-12-06 is still 15 -> locked locally
-            createInMemorySqlDriver().use { driver ->
-                val clock = FakeClock(utcMs = ict2359OnDec5UtcMs)
-                val transport = InMemoryDemoMomentsTransport(clock = clock)
-                WordwayCore(driver = driver, clock = clock, momentsTransport = transport).use { core ->
-                    val eligibility = core.moments.validateSignUpEligibility("Minh Early", "2010-12-06", true)
-                    assertIs<MomentsSignUpEligibilityOutcome.LockedUnder16>(eligibility)
-                    assertTrue(core.moments.state.value.account.ageGateLockedUnder16)
+                    // 1. Google with null displayName -> atomic auto-create using default fallback
+                    val googleFirst =
+                        assertIs<MomentsAccountOutcome.Connected>(
+                            core.moments.signInWithProvider(
+                                provider = MomentAuthProvider.GOOGLE,
+                                providerToken = "google-new-1",
+                            ),
+                        ).account
+                    assertTrue(googleFirst.isSignedIn)
+                    assertEquals(InMemoryDemoMomentsTransport.DEFAULT_DISPLAY_NAME_VI, googleFirst.displayName)
+                    assertEquals(MomentAuthProvider.GOOGLE, googleFirst.authProvider)
+
+                    // 2. Second Google tap with same subject reuses existing Account cleanly
+                    val googleSecond =
+                        assertIs<MomentsAccountOutcome.Connected>(
+                            core.moments.signInWithProvider(
+                                provider = MomentAuthProvider.GOOGLE,
+                                providerToken = "google-new-1",
+                                displayName = "Ignored Returning Name",
+                            ),
+                        ).account
+                    assertEquals(googleFirst.accountId, googleSecond.accountId)
+                    assertEquals(InMemoryDemoMomentsTransport.DEFAULT_DISPLAY_NAME_VI, googleSecond.displayName)
+
+                    // 3. Apple with explicit displayName uses trimmed name
+                    val appleFirst =
+                        assertIs<MomentsAccountOutcome.Connected>(
+                            core.moments.signInWithProvider(
+                                provider = MomentAuthProvider.APPLE,
+                                providerToken = "apple-new-1",
+                                providerNonce = "nonce-apple-1",
+                                displayName = "  Minh Apple  ",
+                            ),
+                        ).account
+                    assertEquals("Minh Apple", appleFirst.displayName)
+                    assertEquals(MomentAuthProvider.APPLE, appleFirst.authProvider)
                 }
             }
         }
 
     @Test
-    fun `requestEmailOtp, encodeEmailOtpToken, and non-destructive Email OTP error outcomes work end to end`() =
+    fun `requestEmailOtp, encodeEmailOtpToken, and unified one-step Email OTP find-or-create work end to end`() =
         runTest {
             val clock = FakeClock(utcMs = dec5th2026UtcMs)
             val transport = InMemoryDemoMomentsTransport(clock = clock)
@@ -438,44 +403,41 @@ class MomentsNativeAuthAndSessionTest {
                         )
                     assertFalse(encodedWithoutId.contains("challenge_id"))
 
-                    // Wrong OTP code fails with Unauthorized
+                    // Wrong OTP code fails with Unauthorized without burning challenge
                     val wrongCodeToken =
                         core.moments.encodeEmailOtpToken(
                             email = "dev-minh@wordway.app",
                             code = "999999",
                             challengeId = sent1.challengeId,
                         )
-                    val unauthorized =
-                        core.moments.signInAccount(
+                    assertIs<MomentsAccountOutcome.Unauthorized>(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.EMAIL_OTP,
                             providerToken = wrongCodeToken,
-                        )
-                    assertIs<MomentsAccountOutcome.Unauthorized>(unauthorized)
+                        ),
+                    )
 
-                    // Signing in before creating an account returns AccountNotFound WITHOUT consuming OTP
-                    val notFound =
-                        core.moments.signInAccount(
-                            provider = MomentAuthProvider.EMAIL_OTP,
-                            providerToken = encodedWithId,
-                        )
-                    assertIs<MomentsAccountOutcome.AccountNotFound>(notFound)
-                    assertTrue(notFound.messageVi.contains("Tạo tài khoản"))
-
-                    // Same OTP challenge still works immediately on Sign-Up!
+                    // Valid OTP auto-creates Account atomically in one step (email prefix fallback!)
                     val created =
                         assertIs<MomentsAccountOutcome.Connected>(
-                            core.moments.createAccount(
+                            core.moments.signInWithProvider(
                                 provider = MomentAuthProvider.EMAIL_OTP,
                                 providerToken = encodedWithId,
-                                displayName = "Minh Dev",
-                                dateOfBirth = "2000-04-10",
-                                ageAttested16Plus = true,
                             ),
                         ).account
                     assertTrue(created.isSignedIn)
+                    assertEquals("dev-minh", created.displayName)
                     assertNotNull(tokenStorage.read()?.refreshToken)
 
-                    // Request second OTP -> duplicate createAccount returns AccountAlreadyExists WITHOUT burning OTP
+                    // Replaying consumed OTP challenge is rejected
+                    assertIs<MomentsAccountOutcome.Unauthorized>(
+                        core.moments.signInWithProvider(
+                            provider = MomentAuthProvider.EMAIL_OTP,
+                            providerToken = encodedWithId,
+                        ),
+                    )
+
+                    // Request second OTP -> signs into the SAME existing Account atomically
                     val sent2 =
                         assertIs<EmailOtpChallengeOutcome.Sent>(
                             core.moments.requestEmailOtp("dev-minh@wordway.app"),
@@ -486,21 +448,9 @@ class MomentsNativeAuthAndSessionTest {
                             code = InMemoryDemoMomentsTransport.DEMO_EMAIL_OTP_CODE,
                             challengeId = sent2.challengeId,
                         )
-                    val alreadyExists =
-                        core.moments.createAccount(
-                            provider = MomentAuthProvider.EMAIL_OTP,
-                            providerToken = encoded2,
-                            displayName = "Minh Dup",
-                            dateOfBirth = "2000-04-10",
-                            ageAttested16Plus = true,
-                        )
-                    assertIs<MomentsAccountOutcome.AccountAlreadyExists>(alreadyExists)
-                    assertTrue(alreadyExists.messageVi.contains("Đăng nhập"))
-
-                    // Same OTP2 still works immediately on Sign-In!
                     val signedIn =
                         assertIs<MomentsAccountOutcome.Connected>(
-                            core.moments.signInAccount(
+                            core.moments.signInWithProvider(
                                 provider = MomentAuthProvider.EMAIL_OTP,
                                 providerToken = encoded2,
                             ),
@@ -511,7 +461,7 @@ class MomentsNativeAuthAndSessionTest {
         }
 
     @Test
-    fun `HttpMomentsTransport encodes provider_nonce, decodes refresh_token, and maps auth error outcomes`() =
+    fun `HttpMomentsTransport encodes provider_nonce and display_name on POST sessions and maps auth error outcomes`() =
         runTest {
             val clock = FakeClock(utcMs = dec5th2026UtcMs)
             val captured = mutableListOf<MomentsRawHttpRequest>()
@@ -520,9 +470,9 @@ class MomentsNativeAuthAndSessionTest {
                     statusCode = 201,
                     body = """{"challenge_id":"ch-http-1","expires_at_utc":"2026-12-05T09:10:00Z"}""",
                 )
-            var accountsResponse: MomentsRawHttpResponse =
+            var sessionsResponse: MomentsRawHttpResponse =
                 MomentsRawHttpResponse.Http(
-                    statusCode = 201,
+                    statusCode = 200,
                     body =
                         """
                         {
@@ -538,11 +488,6 @@ class MomentsNativeAuthAndSessionTest {
                         }
                         """.trimIndent(),
                 )
-            var sessionsResponse: MomentsRawHttpResponse =
-                MomentsRawHttpResponse.Http(
-                    statusCode = 404,
-                    body = """{"code":"ACCOUNT_NOT_FOUND","message":"No account"}""",
-                )
 
             val rawClient =
                 object : MomentsRawHttpClient {
@@ -550,7 +495,6 @@ class MomentsNativeAuthAndSessionTest {
                         captured.add(request)
                         return when {
                             request.url.endsWith("/auth/email-otp") -> otpChallengeResponse
-                            request.url.endsWith("/accounts") -> accountsResponse
                             request.url.endsWith("/sessions") -> sessionsResponse
                             else -> MomentsRawHttpResponse.Http(404, """{"code":"NOT_FOUND","message":"Missing"}""")
                         }
@@ -591,16 +535,14 @@ class MomentsNativeAuthAndSessionTest {
                     assertEquals(45, rateLimitedOtp.retryAfterSeconds)
                     assertTrue(rateLimitedOtp.messageVi.contains("45 giây"))
 
-                    // 2. POST /accounts sends provider_nonce and persists both access_token + refresh_token
+                    // 2. POST /sessions sends provider_nonce + display_name and persists both access_token + refresh_token
                     val connected =
                         assertIs<MomentsAccountOutcome.Connected>(
-                            core.moments.createAccount(
+                            core.moments.signInWithProvider(
                                 provider = MomentAuthProvider.GOOGLE,
                                 providerToken = "google.jwt.token",
+                                providerNonce = "nonce-unified-123",
                                 displayName = "Lan HTTP",
-                                dateOfBirth = "1999-05-01",
-                                ageAttested16Plus = true,
-                                providerNonce = "nonce-create-123",
                             ),
                         ).account
                     assertEquals("acc_http_1", connected.accountId)
@@ -608,107 +550,57 @@ class MomentsNativeAuthAndSessionTest {
                         MomentsSessionTokens("ww_acc_http_1", "ww_ref_http_1"),
                         tokenStorage.read(),
                     )
-                    val createReq = captured.last { it.url.endsWith("/accounts") }
-                    assertTrue(createReq.jsonBody.orEmpty().contains(""""provider_nonce":"nonce-create-123""""))
+                    val sessionReq = captured.last { it.url.endsWith("/sessions") }
+                    assertTrue(sessionReq.jsonBody.orEmpty().contains(""""provider_nonce":"nonce-unified-123""""))
+                    assertTrue(sessionReq.jsonBody.orEmpty().contains(""""display_name":"Lan HTTP""""))
+                    assertFalse(sessionReq.jsonBody.orEmpty().contains("date_of_birth"))
+                    assertFalse(sessionReq.jsonBody.orEmpty().contains("age_attested_16_plus"))
 
-                    // 3. POST /sessions sends provider_nonce and maps 404 ACCOUNT_NOT_FOUND + 401 UNAUTHORIZED
-                    val notFound =
-                        assertIs<MomentsAccountOutcome.AccountNotFound>(
-                            core.moments.signInAccount(
-                                provider = MomentAuthProvider.APPLE,
-                                providerToken = "apple.jwt.token",
-                                providerNonce = "nonce-signin-456",
-                            ),
-                        )
-                    assertTrue(notFound.messageVi.isNotBlank())
-                    val signInReq = captured.last { it.url.endsWith("/sessions") }
-                    assertTrue(signInReq.jsonBody.orEmpty().contains(""""provider_nonce":"nonce-signin-456""""))
-
+                    // 3. POST /sessions omits null optional fields and maps 401 UNAUTHORIZED
                     sessionsResponse =
                         MomentsRawHttpResponse.Http(
                             statusCode = 401,
                             body = """{"code":"UNAUTHORIZED","message":"Nonce replay"}""",
                         )
                     assertIs<MomentsAccountOutcome.Unauthorized>(
-                        core.moments.signInAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.APPLE,
                             providerToken = "apple.jwt.token",
                         ),
                     )
-                    val noNonceReq = captured.last { it.url.endsWith("/sessions") }
-                    assertFalse(noNonceReq.jsonBody.orEmpty().contains("provider_nonce"))
+                    val minimalReq = captured.last { it.url.endsWith("/sessions") }
+                    assertFalse(minimalReq.jsonBody.orEmpty().contains("provider_nonce"))
+                    assertFalse(minimalReq.jsonBody.orEmpty().contains("display_name"))
 
-                    // 4. POST /accounts 401 UNAUTHORIZED (wrong Sign-Up OTP / token) + 409 + 429 + 403
-                    accountsResponse =
-                        MomentsRawHttpResponse.Http(
-                            statusCode = 401,
-                            body = """{"code":"UNAUTHORIZED","message":"Invalid provider authentication token"}""",
-                        )
-                    val badSignUpOtp =
-                        assertIs<MomentsAccountOutcome.Unauthorized>(
-                            core.moments.createAccount(
-                                provider = MomentAuthProvider.EMAIL_OTP,
-                                providerToken =
-                                    core.moments.encodeEmailOtpToken(
-                                        email = "lan@wordway.app",
-                                        code = "999999",
-                                        challengeId = "ch-http-1",
-                                    ),
-                                displayName = "Lan HTTP",
-                                dateOfBirth = "1999-05-01",
-                                ageAttested16Plus = true,
-                            ),
-                        )
-                    assertTrue(badSignUpOtp.messageVi.isNotBlank())
-
-                    accountsResponse =
-                        MomentsRawHttpResponse.Http(
-                            statusCode = 409,
-                            body = """{"code":"ACCOUNT_ALREADY_EXISTS","message":"Duplicate"}""",
-                        )
-                    assertIs<MomentsAccountOutcome.AccountAlreadyExists>(
-                        core.moments.createAccount(
-                            provider = MomentAuthProvider.GOOGLE,
-                            providerToken = "google.jwt.token",
-                            displayName = "Lan HTTP",
-                            dateOfBirth = "1999-05-01",
-                            ageAttested16Plus = true,
-                        ),
-                    )
-
-                    accountsResponse =
+                    // 4. POST /sessions maps 429 RATE_LIMITED with Retry-After and 403 ACCOUNT_SUSPENDED
+                    sessionsResponse =
                         MomentsRawHttpResponse.Http(
                             statusCode = 429,
                             body = """{"code":"RATE_LIMITED","message":"Too many attempts"}""",
                             headers = mapOf("retry-after" to "30"),
                         )
-                    val rateLimitedAcc =
+                    val rateLimitedSession =
                         assertIs<MomentsAccountOutcome.RateLimited>(
-                            core.moments.createAccount(
+                            core.moments.signInWithProvider(
                                 provider = MomentAuthProvider.GOOGLE,
                                 providerToken = "google.jwt.token",
-                                displayName = "Lan HTTP",
-                                dateOfBirth = "1999-05-01",
-                                ageAttested16Plus = true,
                             ),
                         )
-                    assertEquals(30, rateLimitedAcc.retryAfterSeconds)
+                    assertEquals(30, rateLimitedSession.retryAfterSeconds)
 
-                    accountsResponse =
+                    sessionsResponse =
                         MomentsRawHttpResponse.Http(
                             statusCode = 403,
-                            body = """{"code":"AGE_GATE_UNDER_16","message":"Under 16"}""",
+                            body = """{"code":"ACCOUNT_SUSPENDED","message":"Suspended"}""",
                         )
-                    assertIs<MomentsAccountOutcome.AgeGateUnder16>(
-                        core.moments.createAccount(
-                            provider = MomentAuthProvider.GOOGLE,
-                            providerToken = "google.jwt.token",
-                            displayName = "Lan HTTP",
-                            dateOfBirth = "1999-05-01",
-                            ageAttested16Plus = true,
-                        ),
-                    )
-                    assertTrue(core.moments.state.value.account.ageGateLockedUnder16)
+                    val suspended =
+                        assertIs<MomentsAccountOutcome.Failed>(
+                            core.moments.signInWithProvider(
+                                provider = MomentAuthProvider.GOOGLE,
+                                providerToken = "google.jwt.token",
+                            ),
+                        )
+                    assertIs<CoreError.MomentsAccountSuspended>(suspended.error)
                 }
             }
         }
@@ -726,9 +618,9 @@ class MomentsNativeAuthAndSessionTest {
             val rawClient =
                 object : MomentsRawHttpClient {
                     override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse {
-                        if (request.url.endsWith("/accounts")) {
+                        if (request.url.endsWith("/sessions")) {
                             return MomentsRawHttpResponse.Http(
-                                201,
+                                200,
                                 """
                                 {
                                   "access_token": "ww_acc_old",
@@ -810,12 +702,10 @@ class MomentsNativeAuthAndSessionTest {
                 ).use { core ->
                     assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.APPLE,
                             providerToken = "apple-sf-token",
                             displayName = "An SF",
-                            dateOfBirth = "1999-01-01",
-                            ageAttested16Plus = true,
                         ),
                     )
                     assertEquals(MomentsSessionTokens("ww_acc_old", "ww_ref_old"), tokenStorage.read())
@@ -859,9 +749,9 @@ class MomentsNativeAuthAndSessionTest {
                 object : MomentsRawHttpClient {
                     override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse =
                         when {
-                            request.url.endsWith("/accounts") ->
+                            request.url.endsWith("/sessions") ->
                                 MomentsRawHttpResponse.Http(
-                                    201,
+                                    200,
                                     """
                                     {
                                       "access_token": "${nextAccountResponseTokens.first}",
@@ -924,12 +814,10 @@ class MomentsNativeAuthAndSessionTest {
 
                     // Case A: 401 on refresh -> clears tokens & signs out, surfaces MomentsSessionExpired
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.GOOGLE,
                             providerToken = "tok-a",
                             displayName = "An Exp",
-                            dateOfBirth = "1999-01-01",
-                            ageAttested16Plus = true,
                         ),
                     )
                     val expiredInbox = assertIs<MomentsInboxOutcome.Failed>(core.moments.refreshInbox())
@@ -949,12 +837,10 @@ class MomentsNativeAuthAndSessionTest {
                             """{"code":"ACCOUNT_SUSPENDED","message":"Suspended"}""",
                         )
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.GOOGLE,
                             providerToken = "tok-b",
                             displayName = "An Exp",
-                            dateOfBirth = "1999-01-01",
-                            ageAttested16Plus = true,
                         ),
                     )
                     val suspendedSync = assertIs<CircleSyncOutcome.Failed>(core.moments.syncCircleFriends())
@@ -968,12 +854,10 @@ class MomentsNativeAuthAndSessionTest {
                     // Case C: missing refreshToken in storage -> signs out immediately without hitting /sessions/refresh
                     nextAccountResponseTokens = "ww_acc_3" to "ww_ref_3"
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.GOOGLE,
                             providerToken = "tok-c",
                             displayName = "An Exp",
-                            dateOfBirth = "1999-01-01",
-                            ageAttested16Plus = true,
                         ),
                     )
                     tokenStorage.write(MomentsSessionTokens(accessToken = "ww_acc_3", refreshToken = null))
@@ -999,9 +883,9 @@ class MomentsNativeAuthAndSessionTest {
                 object : MomentsRawHttpClient {
                     override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse =
                         when {
-                            request.url.endsWith("/accounts") ->
+                            request.url.endsWith("/sessions") ->
                                 MomentsRawHttpResponse.Http(
-                                    201,
+                                    200,
                                     """
                                     {
                                       "access_token": "ww_acc_so",
@@ -1078,12 +962,10 @@ class MomentsNativeAuthAndSessionTest {
 
                     // Online signOut calls DELETE /sessions/me and clears tokens + Circle cache
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.GOOGLE,
                             providerToken = "tok-so-1",
                             displayName = "Minh SO",
-                            dateOfBirth = "1999-05-01",
-                            ageAttested16Plus = true,
                         ),
                     )
                     assertIs<CircleSyncOutcome.Synced>(core.moments.syncCircleFriends())
@@ -1101,12 +983,10 @@ class MomentsNativeAuthAndSessionTest {
 
                     // Offline signOut still unconditionally clears local tokens + Moments caches
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.GOOGLE,
                             providerToken = "tok-so-2",
                             displayName = "Minh SO",
-                            dateOfBirth = "1999-05-01",
-                            ageAttested16Plus = true,
                         ),
                     )
                     assertIs<CircleSyncOutcome.Synced>(core.moments.syncCircleFriends())
@@ -1131,12 +1011,10 @@ class MomentsNativeAuthAndSessionTest {
 
             val sessionA =
                 assertIs<MomentsTransportResult.Success<MomentsSessionPayload>>(
-                    transport.createAccount(
+                    transport.createSession(
                         provider = MomentAuthProvider.GOOGLE,
                         providerToken = "google-replay-user",
                         displayName = "Replay User",
-                        dateOfBirth = "2000-01-01",
-                        ageAttested16Plus = true,
                     ),
                 ).value
             val sessionB =
@@ -1182,9 +1060,9 @@ class MomentsNativeAuthAndSessionTest {
             val rawClient =
                 object : MomentsRawHttpClient {
                     override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse {
-                        if (request.url.endsWith("/accounts")) {
+                        if (request.url.endsWith("/sessions")) {
                             return MomentsRawHttpResponse.Http(
-                                201,
+                                200,
                                 """
                                 {
                                   "access_token": "ww_acc_v1",
@@ -1257,12 +1135,10 @@ class MomentsNativeAuthAndSessionTest {
                     secureTokenStorage = tokenStorage,
                 ).use { core ->
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.GOOGLE,
                             providerToken = "tok-stag",
                             displayName = "Staggered",
-                            dateOfBirth = "1999-01-01",
-                            ageAttested16Plus = true,
                         ),
                     )
                     val slowCall = async { core.moments.listSentMoments() }
@@ -1291,9 +1167,9 @@ class MomentsNativeAuthAndSessionTest {
                 object : MomentsRawHttpClient {
                     override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse =
                         when {
-                            request.url.endsWith("/accounts") ->
+                            request.url.endsWith("/sessions") ->
                                 MomentsRawHttpResponse.Http(
-                                    201,
+                                    200,
                                     """
                                     {
                                       "access_token": "ww_acc_race",
@@ -1354,12 +1230,10 @@ class MomentsNativeAuthAndSessionTest {
                     secureTokenStorage = tokenStorage,
                 ).use { core ->
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.APPLE,
                             providerToken = "tok-race",
                             displayName = "Race",
-                            dateOfBirth = "1999-01-01",
-                            ageAttested16Plus = true,
                         ),
                     )
                     val syncJob = async { core.moments.syncCircleFriends() }
@@ -1457,9 +1331,9 @@ class MomentsNativeAuthAndSessionTest {
             val rawClient =
                 object : MomentsRawHttpClient {
                     override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse {
-                        if (request.url.endsWith("/accounts")) {
+                        if (request.url.endsWith("/sessions")) {
                             return MomentsRawHttpResponse.Http(
-                                201,
+                                200,
                                 """
                                 {
                                   "access_token": "ww_acc_cancel_old",
@@ -1528,12 +1402,10 @@ class MomentsNativeAuthAndSessionTest {
                     secureTokenStorage = tokenStorage,
                 ).use { core ->
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.GOOGLE,
                             providerToken = "tok-cancel-safe",
                             displayName = "Cancel Safe",
-                            dateOfBirth = "1999-01-01",
-                            ageAttested16Plus = true,
                         ),
                     )
 

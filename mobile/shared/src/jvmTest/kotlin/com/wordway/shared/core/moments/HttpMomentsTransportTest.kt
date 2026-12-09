@@ -47,9 +47,9 @@ class HttpMomentsTransportTest {
                 object : MomentsRawHttpClient {
                     override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse =
                         when {
-                            request.url.endsWith("/accounts") ->
+                            request.url.endsWith("/sessions") ->
                                 MomentsRawHttpResponse.Http(
-                                    201,
+                                    200,
                                     """
                                     {
                                       "access_token": "tok_1",
@@ -235,12 +235,10 @@ class HttpMomentsTransportTest {
 
             val session =
                 assertIs<MomentsTransportResult.Success<MomentsSessionPayload>>(
-                    transport.createAccount(
+                    transport.createSession(
                         provider = MomentAuthProvider.EMAIL_OTP,
                         providerToken = "tok",
                         displayName = "An",
-                        dateOfBirth = "1999-01-01",
-                        ageAttested16Plus = true,
                     ),
                 ).value
             assertEquals(expectedSessionExpiresMs, session.expiresAtUtcMs)
@@ -296,12 +294,10 @@ class HttpMomentsTransportTest {
                 WordwayCore(driver = driver, clock = clock, momentsTransport = transport).use { core ->
                     assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.EMAIL_OTP,
                             providerToken = "tok",
                             displayName = "An",
-                            dateOfBirth = "1999-01-01",
-                            ageAttested16Plus = true,
                         ),
                     )
                     val loaded = assertIs<MomentsInboxOutcome.Loaded>(core.moments.refreshInbox()).moments

@@ -130,28 +130,13 @@ internal class TestMomentsTransport(
         )
     }
 
-    override suspend fun createAccount(
-        provider: MomentAuthProvider,
-        providerToken: String,
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Boolean,
-        providerNonce: String?,
-    ): MomentsTransportResult<MomentsSessionPayload> =
-        delegate
-            .createAccount(provider, providerToken, displayName, dateOfBirth, ageAttested16Plus, providerNonce)
-            .also { res ->
-                if (res is MomentsTransportResult.Success) {
-                    tokenToAccountId[res.value.accessToken] = res.value.accountId
-                }
-            }
-
     override suspend fun createSession(
         provider: MomentAuthProvider,
         providerToken: String,
         providerNonce: String?,
+        displayName: String?,
     ): MomentsTransportResult<MomentsSessionPayload> =
-        delegate.createSession(provider, providerToken, providerNonce).also { res ->
+        delegate.createSession(provider, providerToken, providerNonce, displayName).also { res ->
             if (res is MomentsTransportResult.Success) {
                 tokenToAccountId[res.value.accessToken] = res.value.accountId
             }

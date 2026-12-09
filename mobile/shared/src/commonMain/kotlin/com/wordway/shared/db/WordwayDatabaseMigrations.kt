@@ -38,8 +38,7 @@ internal fun migrateLegacyMomentsTokensBeforeSchemaUpgrade(
                     """
                     SELECT access_token, refresh_token
                     FROM moments_account
-                    WHERE age_gate_blocked = 0
-                      AND account_id IS NOT NULL
+                    WHERE account_id IS NOT NULL
                       AND length(trim(account_id)) > 0
                       AND access_token IS NOT NULL
                       AND length(trim(access_token)) > 0

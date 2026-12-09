@@ -80,7 +80,6 @@ class WordwayM10ProductionHardeningTest {
                 CoreError.IncompleteCardNotEligible("card-incomplete"),
                 CoreError.InvalidRecall("internal-recall-err"),
                 CoreError.ClockRollbackDetected(1000L, 9000L),
-                CoreError.MomentsAgeGateLocked,
                 CoreError.MomentsAccountRequired,
                 CoreError.MomentsSessionExpired,
                 CoreError.MomentsAccountNotFound,

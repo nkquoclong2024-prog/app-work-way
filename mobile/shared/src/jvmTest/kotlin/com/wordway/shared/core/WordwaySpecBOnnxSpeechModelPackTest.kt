@@ -1126,8 +1126,8 @@ class WordwaySpecBOnnxSpeechModelPackTest {
     }
 
     @Test
-    fun `SQLite v4 to v5 migration adds preferred_tts_pack_id and persists TTS selector choice`() {
-        assertEquals(5L, WordwayDatabase.Schema.version)
+    fun `SQLite v4 to v6 migration adds preferred_tts_pack_id and persists TTS selector choice`() {
+        assertEquals(6L, WordwayDatabase.Schema.version)
         val properties = Properties().apply { put("foreign_keys", "true") }
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, properties).use { driver ->
             WordwayDatabase.Schema.create(driver)
@@ -1169,7 +1169,7 @@ class WordwaySpecBOnnxSpeechModelPackTest {
             )
             driver.execute(null, "PRAGMA foreign_keys = ON;", 0)
 
-            WordwayDatabase.Schema.migrate(driver, oldVersion = 4L, newVersion = 5L)
+            WordwayDatabase.Schema.migrate(driver, oldVersion = 4L, newVersion = 6L)
 
             WordwayCore(driver = driver, clock = FakeClock(utcMs = baseUtcMs)).use { core ->
                 assertNull(core.learner.current().preferredTtsPackId)

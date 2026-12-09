@@ -4,6 +4,7 @@ import com.wordway.shared.contracts.ContractCodec
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.ask.SessionLock
+import com.wordway.shared.core.ask.ThinkingStage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.SerialName
@@ -207,6 +208,8 @@ class CloudEngine(
                         return@flow
                     }
 
+            emit(EngineAskEvent.StageChanged(ThinkingStage.PREPARING_MEDIA))
+
             val isScenario = !request.scenarioId.isNullOrBlank()
             val (effectivePhoto, historySnapshot) =
                 sessionLock.withLock {
@@ -248,6 +251,8 @@ class CloudEngine(
                     photoUri = effectivePhoto,
                     audioUri = request.audioUri,
                 )
+
+            emit(EngineAskEvent.StageChanged(ThinkingStage.CONTACTING_CLOUD))
 
             var completedResponse: ResponseContract? = null
             var failed = false
@@ -383,6 +388,7 @@ class CloudEngine(
 
         streamAsk(request).collect { event ->
             when (event) {
+                is EngineAskEvent.StageChanged -> Unit
                 is EngineAskEvent.ObjectDetected -> Unit
                 is EngineAskEvent.TextDelta -> Unit
                 is EngineAskEvent.Segment -> Unit

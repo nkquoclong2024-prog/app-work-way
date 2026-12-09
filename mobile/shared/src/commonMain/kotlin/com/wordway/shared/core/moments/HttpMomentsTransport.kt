@@ -256,20 +256,11 @@ private data class WireBlockAccountDto(
 )
 
 @Serializable
-private data class WireCreateAccountBody(
-    @SerialName("auth_provider") val authProvider: String,
-    @SerialName("provider_token") val providerToken: String,
-    @SerialName("provider_nonce") val providerNonce: String? = null,
-    @SerialName("display_name") val displayName: String,
-    @SerialName("date_of_birth") val dateOfBirth: String,
-    @SerialName("age_attested_16_plus") val ageAttested16Plus: Boolean,
-)
-
-@Serializable
 private data class WireCreateSessionBody(
     @SerialName("auth_provider") val authProvider: String,
     @SerialName("provider_token") val providerToken: String,
     @SerialName("provider_nonce") val providerNonce: String? = null,
+    @SerialName("display_name") val displayName: String? = null,
 )
 
 @Serializable
@@ -366,7 +357,6 @@ class HttpMomentsTransport(
                 ?.toIntOrNull()
                 ?.takeIf { it >= 0 }
         return when {
-            dto.code == "AGE_GATE_UNDER_16" -> MomentsTransportFailure.AgeGateUnder16(dto.message)
             dto.code == "ACCOUNT_SUSPENDED" -> MomentsTransportFailure.AccountSuspended(dto.message)
             dto.code == "ACCOUNT_NOT_FOUND" -> MomentsTransportFailure.AccountNotFound(dto.message)
             dto.code == "ACCOUNT_ALREADY_EXISTS" -> MomentsTransportFailure.AccountAlreadyExists(dto.message)
@@ -539,35 +529,11 @@ class HttpMomentsTransport(
             refreshToken = refreshToken,
         )
 
-    override suspend fun createAccount(
-        provider: MomentAuthProvider,
-        providerToken: String,
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Boolean,
-        providerNonce: String?,
-    ): MomentsTransportResult<MomentsSessionPayload> {
-        val body =
-            json.encodeToString(
-                WireCreateAccountBody(
-                    authProvider = provider.name,
-                    providerToken = providerToken,
-                    providerNonce = providerNonce?.trim()?.takeIf { it.isNotEmpty() },
-                    displayName = displayName,
-                    dateOfBirth = dateOfBirth,
-                    ageAttested16Plus = ageAttested16Plus,
-                ),
-            )
-        return when (val res = callJson<WireAuthSessionDto>("POST", "/accounts", body = body)) {
-            is MomentsTransportResult.Failure -> res
-            is MomentsTransportResult.Success -> mapDecoded { res.value.toSessionPayload(defaultProvider = provider) }
-        }
-    }
-
     override suspend fun createSession(
         provider: MomentAuthProvider,
         providerToken: String,
         providerNonce: String?,
+        displayName: String?,
     ): MomentsTransportResult<MomentsSessionPayload> {
         val body =
             json.encodeToString(
@@ -575,6 +541,7 @@ class HttpMomentsTransport(
                     authProvider = provider.name,
                     providerToken = providerToken,
                     providerNonce = providerNonce?.trim()?.takeIf { it.isNotEmpty() },
+                    displayName = displayName?.trim()?.takeIf { it.isNotEmpty() },
                 ),
             )
         return when (val res = callJson<WireAuthSessionDto>("POST", "/sessions", body = body)) {

@@ -12,6 +12,7 @@ import com.wordway.shared.core.IdGenerator
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.Track
 import com.wordway.shared.core.demo.StarterCardCatalog
+import com.wordway.shared.core.progress.XpProgress
 import com.wordway.shared.core.streak.LearningActivityType
 import com.wordway.shared.core.streak.StreakEngine
 import com.wordway.shared.core.streak.StreakTracker
@@ -25,6 +26,7 @@ import kotlinx.serialization.json.Json
 
 internal class CardManager(
     private val database: WordwayDatabase,
+    private val learnerId: String,
     private val clock: Clock,
     private val idGenerator: IdGenerator,
     private val streakTracker: StreakTracker,
@@ -1222,6 +1224,11 @@ internal class CardManager(
                 activityType = LearningActivityType.CARD_SAVED,
                 observedUtcMs = now,
                 tzOffsetMinutes = tzOffsetMinutes,
+            )
+            database.learnerProfileQueries.addLearnerXp(
+                total_xp = XpProgress.XP_PER_NEW_CARD.toLong(),
+                updated_at_utc_ms = now,
+                id = learnerId,
             )
         }
 

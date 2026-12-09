@@ -249,6 +249,7 @@ class LocalEngine(
             var completedResponse: ResponseContract? = null
             inferencePort.streamInference(input).collect { event ->
                 when (event) {
+                    is EngineAskEvent.StageChanged -> emit(event)
                     is EngineAskEvent.ObjectDetected -> emit(event)
                     is EngineAskEvent.TextDelta -> emit(event)
                     is EngineAskEvent.Segment -> emit(event)
@@ -298,6 +299,7 @@ class LocalEngine(
 
         streamAsk(request).collect { event ->
             when (event) {
+                is EngineAskEvent.StageChanged -> Unit
                 is EngineAskEvent.ObjectDetected -> Unit
                 is EngineAskEvent.TextDelta -> Unit
                 is EngineAskEvent.Segment -> Unit
