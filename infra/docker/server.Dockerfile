@@ -1,6 +1,6 @@
 # Multi-module Node.js runtime container for Wordway Modular Monolith (ADR-0001).
 # Set WORDWAY_MODULE=cloud | moments | admin-web at runtime.
-FROM node:22-slim AS base
+FROM node:26-slim AS base
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends curl ca-certificates \
@@ -28,7 +28,7 @@ COPY server/packages/server-auth/package.json ./server/packages/server-auth/pack
 
 RUN pnpm --dir server install --frozen-lockfile --prod
 
-FROM node:22-slim AS runner
+FROM node:26-slim AS runner
 
 WORKDIR /app
 
