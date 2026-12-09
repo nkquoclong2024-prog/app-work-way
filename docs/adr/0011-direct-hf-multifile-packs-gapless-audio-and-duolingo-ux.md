@@ -1,5 +1,7 @@
 # Direct Multi-File HuggingFace Speech Packs, Gapless Hardware BGM & Duolingo UX Polish
 
+> **Partially superseded by `ADR-0012` and `ADR-0013`**: `Scenario` (`Hội thoại tình huống`) is removed completely, `Chụp` is elevated as a focal center button on the docked bottom bar, `VieNeu-TTS` is removed from the mobile catalog, and Android `AudioTrack` `MODE_STATIC` initialization and BGM gain are refined in `ADR-0013`.
+
 We extend `ModelPack` transfers to support direct multi-file HuggingFace downloads (`MULTI_FILE_MANIFEST`), replace `MediaPlayer` BGM looping with sample-accurate hardware `AudioTrack` looping plus soft TTS ducking, and refine Wordway's navigation bar, camera `Nhập` dock, onboarding account fork, and Moments auth layout against Duolingo iOS references.
 
 ## Considered Options

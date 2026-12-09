@@ -1,5 +1,7 @@
 # Unified Moments Auth (No 16+ Gate), Learning Hub Navigation, Persisted XP Levels & Gemini-Style Thinking UX
 
+> **Partially superseded by `ADR-0013`**: `Scenario` (`Hội thoại tình huống`) is removed end-to-end, `Chụp` is elevated as a prominent center button on the bottom bar, Card Detail adds in-place photo/sticker editing, and the screen-edge glow thinking overlay is replaced by a 3D Fibonacci dotted-sphere particle orb.
+
 We supersede the `ADR-0004` / `ADR-0009` 16+ age-gate and `date_of_birth` requirement in favor of single-step unified Moments authentication, fix pre-onboarding sign-in back-navigation, merge Cards + Review + Play into a `Học tập` hub so Settings occupies bottom-bar Slot 5, persist real XP levels (`Cấp 1, 2, 3...`) with tiered milestones aligned to `Track.level` (`A1`–`C1`), redesign Card Detail into a compact horizontal hero layout, simplify Ask Results to one clean card + two actions (`"Hỏi ảnh mới"` and `"Lưu vào Bộ thẻ"`), and replace the static Ask thinking card with a full-screen Gemini-style edge glow wave plus real KMP `ThinkingStage` status lines.
 
 ## Considered Options

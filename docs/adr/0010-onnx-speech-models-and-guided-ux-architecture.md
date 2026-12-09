@@ -1,5 +1,7 @@
 # Shared ONNX Speech Models (TTS/ASR) and Guided Learning UX
 
+> **Partially superseded by `ADR-0013`**: `VieNeu-TTS` is removed from the mobile download catalog in favor of real multi-model `onnxruntime-android` pipelines for `Supertonic 3` (covering Vietnamese + 5 target languages), `Zipformer-vi`, and `Whisper-base`.
+
 We adopt a two-spec phased architecture (`Spec A`: guided UX overhaul, 3-style camera `AskInputStyle`, celebratory audio/haptics, and KMP speech/audio ports; `Spec B`: shared ONNX Runtime / `sherpa-onnx` TTS and ASR models across offline mobile and Cloud) so learners get immediate Duolingo-grade UX clarity while keeping mobile binaries GPLv3-free and RAM-safe alongside Gemma 4.
 
 ## Considered Options

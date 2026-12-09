@@ -19,11 +19,11 @@ The Learner's self-selected proficiency (`A1`–`C1`) within a Track, used to ta
 _Avoid_: Grade, Rank
 
 **Persona (Phong cách gia sư)**:
-The Learner-scoped conversational personality for the AI tutor (Buddy, Coach, or Traveler) that shapes the tone of every Response across all Tracks without changing Track Level or Scenario goals.
+The Learner-scoped conversational personality for the AI tutor (Buddy, Coach, or Traveler) that shapes the tone of every Response across all Tracks without changing Track Level.
 _Avoid_: TutorMode, Character, VoiceStyle
 
 **Ask (Lượt hỏi)**:
-A single spoken or typed question submitted by a Learner—typically accompanied by a photo—to receive a bilingual Response. Each turn in a Scenario is also an Ask.
+A single spoken or typed question submitted by a Learner—typically accompanied by a photo—to receive a bilingual Response.
 _Avoid_: Query, Prompt, Request
 
 **AskSession (Phiên hỏi)**:
@@ -37,10 +37,6 @@ _Avoid_: CameraMode, CaptureMode, InputMode
 **QueuedAsk (Lượt hỏi chờ xử lý)**:
 An Ask captured while offline in Cloud Mode that waits in a bounded local queue with an expiration window until connectivity returns.
 _Avoid_: PendingJob, DraftAsk
-
-**Scenario (Hội thoại tình huống)**:
-A curated, goal-oriented multi-turn conversational practice session around a real-life situation without a photo, capped in length, where each turn is an Ask producing a Response and CardCandidates.
-_Avoid_: RoleplayMode, Chatbot, DialogueMode
 
 **Response (Phản hồi)**:
 A bilingual answer to an Ask segmented by language so voice playback switches languages smoothly within a single utterance.
@@ -118,7 +114,7 @@ _Avoid_: Rank, Grade, ScoreLevel
 
 **ProcessingMode (Chế độ xử lý)**:
 Where an Ask is processed: `OFFLINE` (on-device by default) or `CLOUD` (on Wordway servers, opt-in only). This is the only concept in Wordway called a "chế độ" ("mode").
-_Avoid_: Mode (for any other setting such as BatterySaver, HandsFree, or Scenario)
+_Avoid_: Mode (for any other setting such as BatterySaver or HandsFree)
 
 **DeviceTier (Nhóm thiết bị)**:
 Hardware capability classification (`A`, `B`, or `C`) used solely to recommend a ProcessingMode, never to override the Learner's choice.
