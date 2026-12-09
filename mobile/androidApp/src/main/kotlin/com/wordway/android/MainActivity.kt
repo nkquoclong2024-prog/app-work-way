@@ -151,6 +151,15 @@ class MainActivity : ComponentActivity() {
             AndroidSpeechRecognizerPortAdapter(
                 adapter = speechAdapter,
                 isNetworkConnected = { !connectivityPort.isOffline() },
+                requireOnDeviceOnly = {
+                    val mode =
+                        core
+                            ?.learner
+                            ?.state
+                            ?.value
+                            ?.processingMode
+                    mode != ProcessingMode.CLOUD
+                },
             )
         val soundEffects = AndroidSoundEffectsAdapter(applicationContext)
         soundEffectsAdapter = soundEffects

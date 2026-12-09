@@ -16,6 +16,8 @@ internal interface SpeechDictationBridge {
 
     fun isNetworkConnected(): Boolean = false
 
+    fun requireOnDeviceOnly(): Boolean = false
+
     fun deviceDefaultLanguage(): LanguageCode? = LanguageCode.VI
 
     fun startListening(
@@ -33,12 +35,15 @@ internal interface SpeechDictationBridge {
 private class AndroidSpeechRecognizerBridge(
     private val adapter: AndroidSpeechRecognizerAdapter,
     private val isNetworkConnectedProvider: () -> Boolean = { false },
+    private val requireOnDeviceOnlyProvider: () -> Boolean = { false },
 ) : SpeechDictationBridge {
     override fun currentAvailability(): SpeechRecognitionAvailability = adapter.currentAvailability()
 
     override fun isOnDeviceRecognitionAvailable(): Boolean = adapter.isOnDeviceRecognitionAvailable()
 
     override fun isNetworkConnected(): Boolean = runCatching { isNetworkConnectedProvider() }.getOrDefault(false)
+
+    override fun requireOnDeviceOnly(): Boolean = runCatching { requireOnDeviceOnlyProvider() }.getOrDefault(false)
 
     override fun deviceDefaultLanguage(): LanguageCode? =
         runCatching { LanguageCode.fromIsoCode(Locale.getDefault().language) }.getOrNull()
@@ -75,22 +80,24 @@ class AndroidSpeechRecognizerPortAdapter internal constructor(
     constructor(
         adapter: AndroidSpeechRecognizerAdapter,
         isNetworkConnected: () -> Boolean = { false },
-    ) : this(AndroidSpeechRecognizerBridge(adapter, isNetworkConnected))
+        requireOnDeviceOnly: () -> Boolean = { false },
+    ) : this(AndroidSpeechRecognizerBridge(adapter, isNetworkConnected, requireOnDeviceOnly))
 
     private val lock = Any()
     private var activeContinuation: CancellableContinuation<SpeechRecognitionResult>? = null
 
-    override fun isAvailable(language: LanguageCode): Boolean =
-        when (bridge.currentAvailability()) {
+    override fun isAvailable(language: LanguageCode): Boolean {
+        val onlineAllowed = !bridge.requireOnDeviceOnly() && bridge.isNetworkConnected()
+        return when (bridge.currentAvailability()) {
             SpeechRecognitionAvailability.ON_DEVICE_READY ->
                 (bridge.isOnDeviceRecognitionAvailable() && language == bridge.deviceDefaultLanguage()) ||
-                    bridge.isNetworkConnected()
-            SpeechRecognitionAvailability.SYSTEM_READY ->
-                bridge.isNetworkConnected()
+                    onlineAllowed
+            SpeechRecognitionAvailability.SYSTEM_READY -> onlineAllowed
             SpeechRecognitionAvailability.PERMISSION_REQUIRED,
             SpeechRecognitionAvailability.UNAVAILABLE,
             -> false
         }
+    }
 
     override suspend fun listenOnce(
         languageTag: String,

@@ -9,8 +9,6 @@ import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.LocalDateCodec
 import com.wordway.shared.core.demo.StarterCardCatalog
 import com.wordway.shared.core.review.RecallOutcome
-import com.wordway.shared.core.speech.OfflineAsrStrategy
-import com.wordway.shared.core.speech.offlineAsrStrategy
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -296,8 +294,6 @@ internal class MinigameEngine(
             if (kind == MinigameKind.SAY_THE_WORD &&
                 processingMode == ProcessingMode.OFFLINE &&
                 targetLanguage != null &&
-                offlineAsrStrategy(targetLanguage) ==
-                OfflineAsrStrategy.OS_OFFLINE_OR_KEYBOARD_FALLBACK &&
                 !osOfflineAsrAvailable
             ) {
                 return@map MinigameAvailability(
@@ -307,7 +303,7 @@ internal class MinigameEngine(
                     lockReason = MinigameLockReason.OFFLINE_ASR_UNAVAILABLE,
                     lockMessageVi =
                         "${com.wordway.shared.core.WordwayDisplayLabels.targetLanguageNameVi(targetLanguage)} " +
-                            "chưa hỗ trợ nhận giọng nói ngoại tuyến. Hãy bật nhận giọng nói của máy hoặc AI đám mây.",
+                            "chưa có gói nhận giọng nói ngoại tuyến. Hãy tải Whisper trong Cài đặt hoặc bật giọng nói ngoại tuyến của máy.",
                 )
             }
 

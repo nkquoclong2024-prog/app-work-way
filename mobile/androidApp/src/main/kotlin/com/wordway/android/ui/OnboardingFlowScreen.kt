@@ -660,7 +660,7 @@ private fun OnboardingLevelStep(
     Level.entries.forEachIndexed { idx, level ->
         val selected = level == selectedLevel
         val levelCode = WordwayDisplayLabels.levelCode(selectedLanguage, level)
-        val tierLabel = WordwayDisplayLabels.levelDescriptionVi(selectedLanguage, level)
+        val tierLabel = WordwayDisplayLabels.levelDescriptionVi(level)
         val description =
             when (level) {
                 Level.A1 -> "Mới bắt đầu làm quen"

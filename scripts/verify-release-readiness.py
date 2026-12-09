@@ -1981,10 +1981,7 @@ def _check_android_onnx_pipes(repo_root: Path, errors: list[str]) -> None:
         if entry_body is None:
             errors.append(f"AndroidOnnxSpeechRuntime.kt {runner_cls} missing {entry_method}")
             continue
-        silent_catch_scope = (
-            entry_body if runner_cls == "class AndroidOnnxTtsRunner" else runner_block
-        )
-        if SILENT_THROW_CATCH_RE.search(silent_catch_scope):
+        if SILENT_THROW_CATCH_RE.search(runner_block):
             errors.append(
                 f"AndroidOnnxSpeechRuntime.kt {runner_cls} must not silently swallow "
                 "OrtException via catch (_: Throwable) (ADR-0013)"
@@ -3071,12 +3068,25 @@ def _check_adr14_android_camera_and_fast_tts(repo_root: Path, errors: list[str])
         if tts_runner_block is None:
             errors.append("AndroidOnnxSpeechRuntime.kt missing class AndroidOnnxTtsRunner")
         else:
-            for token in ("TtsPcmLruCache(", "AtomicLong(", "incrementAndGet()"):
+            for token in ("TtsPcmLruCache(", "AtomicLong(", "incrementAndGet()", "playbackMutex"):
                 if token not in tts_runner_block:
                     errors.append(
                         f"AndroidOnnxSpeechRuntime.kt AndroidOnnxTtsRunner missing {token} "
                         "(ADR-0014)"
                     )
+        static_play_body = _extract_function_body(runtime_text, "private fun playStaticTrack(")
+        if static_play_body is None:
+            errors.append(
+                "AndroidOnnxSpeechRuntime.kt missing private fun playStaticTrack( (ADR-0014)"
+            )
+        else:
+            write_pos = static_play_body.find("track.write(")
+            pre_write = static_play_body[:write_pos] if write_pos != -1 else static_play_body
+            if "STATE_INITIALIZED" in pre_write or "STATE_UNINITIALIZED" not in pre_write:
+                errors.append(
+                    "AndroidOnnxSpeechRuntime.kt playStaticTrack() must check STATE_UNINITIALIZED "
+                    "(never STATE_INITIALIZED) before track.write() for MODE_STATIC (ADR-0014)"
+                )
 
     supertonic_kt = platform_dir / "Supertonic3OnnxTtsPipeline.kt"
     if not supertonic_kt.is_file():
@@ -3224,7 +3234,7 @@ def _check_adr14_v1_language_pickers_parity(repo_root: Path, errors: list[str]) 
                 )
 
 
-def verify_adr0014_inference_tts_and_scales_parity(repo_root: Path = REPO_ROOT) -> list[str]:
+def verify_adr0014_parity(repo_root: Path = REPO_ROOT) -> list[str]:
     """Verify Spec #116 (ADR-0014) smooth camera/thinking, fast single-flight TTS, 4 v1 langs & native scales."""
     errors: list[str] = []
     _check_adr14_model_agnostic_thinking_and_scales(repo_root, errors)
@@ -3247,7 +3257,7 @@ def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
         *verify_onnx_speech_compliance(repo_root),
         *verify_hf_audio_ux_parity(repo_root),
         *verify_unified_ux_parity(repo_root),
-        *verify_adr0014_inference_tts_and_scales_parity(repo_root),
+        *verify_adr0014_parity(repo_root),
     ]
 
 

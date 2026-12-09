@@ -27,6 +27,7 @@ import com.wordway.shared.core.engine.NativeLiteRtRuntimePort
 import com.wordway.shared.core.engine.OnDeviceInferenceInput
 import com.wordway.shared.core.engine.StreamingEngine
 import com.wordway.shared.core.minigame.MinigameKind
+import com.wordway.shared.core.minigame.MinigameLockReason
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.progress.PersonalMilestoneId
 import com.wordway.shared.core.speech.CompositeNeuralSpeechRecognizerPort
@@ -123,7 +124,7 @@ class WordwaySpec116CoreTest {
 
         for (lang in TargetLanguage.entries) {
             for (level in Level.entries) {
-                assertTrue(ProficiencyScale.levelDescriptionVi(lang, level).isNotBlank())
+                assertTrue(ProficiencyScale.levelDescriptionVi(level).isNotBlank())
                 assertEquals(
                     ProficiencyScale.levelCode(lang, level),
                     WordwayDisplayLabels.levelCode(lang, level),
@@ -925,5 +926,78 @@ class WordwaySpec116CoreTest {
                     assertNull(core.ask.state.value.ttsState.activeUtteranceKey)
                 }
             }
+        }
+
+    @Test
+    fun offlineSayTheWordLocksForAllLanguagesIncludingEnglishWhenOfflineAsrUnavailable() =
+        runTest(StandardTestDispatcher()) {
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(driver = driver, clock = FakeClock(utcMs = baseUtcMs), sessionScope = this).use { core ->
+                    for (lang in WordwayDisplayLabels.supportedV1TargetLanguages) {
+                        core.learner.createTrack(targetLanguage = lang, level = Level.A1, activate = true)
+                        core.cards.createManualCard(
+                            ManualCardInput(
+                                term = "test-${lang.isoCode}",
+                                sense = "nghĩa thử",
+                            ),
+                        )
+                        val locked =
+                            core.cards
+                                .minigameAvailability(osOfflineAsrAvailable = false)
+                                .first { it.kind == MinigameKind.SAY_THE_WORD }
+                        assertFalse(locked.isAvailable, "SAY_THE_WORD must lock offline for $lang without ASR")
+                        assertEquals(MinigameLockReason.OFFLINE_ASR_UNAVAILABLE, locked.lockReason)
+
+                        val unlocked =
+                            core.cards
+                                .minigameAvailability(osOfflineAsrAvailable = true)
+                                .first { it.kind == MinigameKind.SAY_THE_WORD }
+                        assertTrue(unlocked.isAvailable, "SAY_THE_WORD must unlock for $lang when ASR is ready")
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun ttsOrchestratorStopDoesNotWipeNewerGenerationStartedInsidePortStop() =
+        runTest(StandardTestDispatcher()) {
+            val holdSecond = CompletableDeferred<Unit>()
+            val startedSecond = CompletableDeferred<Unit>()
+            lateinit var tts: TtsOrchestrator
+            var reentered = false
+            val port =
+                object : TextToSpeechPort {
+                    override suspend fun speak(
+                        text: String,
+                        language: LanguageCode,
+                        speechRate: Float,
+                        voiceId: String?,
+                    ) {
+                        if (text == "newer") {
+                            startedSecond.complete(Unit)
+                            holdSecond.await()
+                        }
+                    }
+
+                    override fun hasVoiceFor(language: LanguageCode): Boolean = true
+
+                    override fun stop() {
+                        if (!reentered) {
+                            reentered = true
+                            // Simulate a concurrent speakText claiming a newer generation before stop() finishes
+                            launch { tts.speakText("newer", LanguageCode.EN, slow = false) }
+                            testScheduler.runCurrent()
+                        }
+                    }
+                }
+            tts = TtsOrchestrator(port = port)
+            tts.stop()
+            startedSecond.await()
+            assertTrue(tts.state.value.isSpeaking, "Older stop() must not wipe newer generation's isSpeaking")
+            assertEquals("en|false|newer", tts.state.value.activeUtteranceKey)
+            holdSecond.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(tts.state.value.isSpeaking)
+            assertNull(tts.state.value.activeUtteranceKey)
         }
 }

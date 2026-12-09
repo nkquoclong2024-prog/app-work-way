@@ -69,12 +69,25 @@ final class IosDeviceCapabilityProbe {
 /// Native iOS `AVSpeechSynthesizer` TTS bridge satisfying KMP `IosTextToSpeechBridge` (PRD F-16..F-20, EC-09).
 final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
+    private let synthesizerQueue = DispatchQueue(label: "com.wordway.ios.tts.serial")
     private let lock = NSLock()
     private var activeGeneration: UInt64 = 0
     private var pendingCompletions: [ObjectIdentifier: () -> Void] = [:]
     var speechRate: Float = AVSpeechUtteranceDefaultSpeechRate
     var autoPlay: Bool = true
-    var missingVoiceWarnings: [String] = []
+    private var _missingVoiceWarnings: [String] = []
+    var missingVoiceWarnings: [String] {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _missingVoiceWarnings
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _missingVoiceWarnings = newValue
+        }
+    }
 
     override init() {
         super.init()
@@ -87,6 +100,16 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
 
     func hasVoiceFor(language: LanguageCode) -> Bool {
         hasVoice(for: language)
+    }
+
+    private func claimNextGenerationAndDrain() -> (generation: UInt64, staleCallbacks: [() -> Void]) {
+        lock.lock()
+        activeGeneration &+= 1
+        let gen = activeGeneration
+        let callbacks = Array(pendingCompletions.values)
+        pendingCompletions.removeAll()
+        lock.unlock()
+        return (gen, callbacks)
     }
 
     func speak(
@@ -102,18 +125,7 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
             return
         }
 
-        // Single-flight latest-wins: increment generation & drain stale completions before halting
-        // prior speech so superseded continuations resolve cleanly without leaking or queueing.
-        let myGeneration: UInt64
-        let staleCallbacks: [() -> Void]
-        lock.lock()
-        activeGeneration &+= 1
-        myGeneration = activeGeneration
-        staleCallbacks = Array(pendingCompletions.values)
-        pendingCompletions.removeAll()
-        lock.unlock()
-
-        synthesizer.stopSpeaking(at: .immediate)
+        let (myGeneration, staleCallbacks) = claimNextGenerationAndDrain()
         staleCallbacks.forEach { $0() }
 
         let tag = bcp47Tag(for: language)
@@ -127,68 +139,85 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
         utterance.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, scaledRate))
         let key = ObjectIdentifier(utterance)
 
-        lock.lock()
-        guard activeGeneration == myGeneration else {
-            lock.unlock()
-            completion()
-            return
+        synthesizerQueue.async { [weak self] in
+            guard let self else {
+                completion()
+                return
+            }
+            self.synthesizer.stopSpeaking(at: .immediate)
+            self.lock.lock()
+            guard self.activeGeneration == myGeneration else {
+                self.lock.unlock()
+                completion()
+                return
+            }
+            self.pendingCompletions[key] = completion
+            self.lock.unlock()
+            self.synthesizer.speak(utterance)
         }
-        pendingCompletions[key] = completion
-        lock.unlock()
-
-        synthesizer.speak(utterance)
     }
 
     func speak(text: String, language: LanguageCode, slow: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        let myGeneration: UInt64
-        let staleCallbacks: [() -> Void]
-        lock.lock()
-        activeGeneration &+= 1
-        myGeneration = activeGeneration
-        staleCallbacks = Array(pendingCompletions.values)
-        pendingCompletions.removeAll()
-        lock.unlock()
-
-        synthesizer.stopSpeaking(at: .immediate)
+        let (myGeneration, staleCallbacks) = claimNextGenerationAndDrain()
         staleCallbacks.forEach { $0() }
 
-        lock.lock()
-        let stillCurrent = activeGeneration == myGeneration
-        lock.unlock()
-        guard stillCurrent else { return }
-
-        enqueueUtterance(trimmed, language: language, slow: slow)
+        synthesizerQueue.async { [weak self] in
+            guard let self else { return }
+            self.synthesizer.stopSpeaking(at: .immediate)
+            self.lock.lock()
+            let stillCurrent = self.activeGeneration == myGeneration
+            self.lock.unlock()
+            guard stillCurrent else { return }
+            self.enqueueUtteranceOnSerialQueue(trimmed, language: language, slow: slow)
+        }
     }
 
     func speakResponse(_ response: Response, slow: Bool = false) {
-        stop()
-        for segment in response.segments {
-            enqueueUtterance(segment.text, language: segment.lang, slow: slow)
+        let (myGeneration, staleCallbacks) = claimNextGenerationAndDrain()
+        staleCallbacks.forEach { $0() }
+        let segments = response.segments
+        synthesizerQueue.async { [weak self] in
+            guard let self else { return }
+            self.synthesizer.stopSpeaking(at: .immediate)
+            self.lock.lock()
+            let stillCurrent = self.activeGeneration == myGeneration
+            self.lock.unlock()
+            guard stillCurrent else { return }
+            for segment in segments {
+                self.enqueueUtteranceOnSerialQueue(segment.text, language: segment.lang, slow: slow)
+            }
         }
     }
 
     func speakWordByWord(text: String, language: LanguageCode) {
-        stop()
-        for token in text.split(whereSeparator: { $0.isWhitespace }) {
-            enqueueUtterance(String(token), language: language, slow: true)
+        let (myGeneration, staleCallbacks) = claimNextGenerationAndDrain()
+        staleCallbacks.forEach { $0() }
+        let tokens = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        synthesizerQueue.async { [weak self] in
+            guard let self else { return }
+            self.synthesizer.stopSpeaking(at: .immediate)
+            self.lock.lock()
+            let stillCurrent = self.activeGeneration == myGeneration
+            self.lock.unlock()
+            guard stillCurrent else { return }
+            for token in tokens {
+                self.enqueueUtteranceOnSerialQueue(token, language: language, slow: true)
+            }
         }
     }
 
     func stop() {
-        let callbacks: [() -> Void]
-        lock.lock()
-        activeGeneration &+= 1
-        callbacks = Array(pendingCompletions.values)
-        pendingCompletions.removeAll()
-        lock.unlock()
-        synthesizer.stopSpeaking(at: .immediate)
+        let (_, callbacks) = claimNextGenerationAndDrain()
         callbacks.forEach { $0() }
+        synthesizerQueue.async { [weak self] in
+            self?.synthesizer.stopSpeaking(at: .immediate)
+        }
     }
 
-    private func enqueueUtterance(_ rawText: String, language: LanguageCode, slow: Bool) {
+    private func enqueueUtteranceOnSerialQueue(_ rawText: String, language: LanguageCode, slow: Bool) {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -196,9 +225,11 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
         if AVSpeechSynthesisVoice(language: tag) == nil {
             let langName = WordwayDisplayLabels.shared.languageNameVi(language: language)
             let warning = "Thiết bị chưa có giọng đọc cho \(langName); đang dùng giọng mặc định."
-            if !missingVoiceWarnings.contains(warning) {
-                missingVoiceWarnings.append(warning)
+            lock.lock()
+            if !_missingVoiceWarnings.contains(warning) {
+                _missingVoiceWarnings.append(warning)
             }
+            lock.unlock()
         }
 
         let utterance = AVSpeechUtterance(string: trimmed)

@@ -376,6 +376,7 @@ struct WordwayOnboardingView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.titleVi(for: draft.targetLanguage))
                                 .font(WordwayFonts.titleSmall)
+                                .monospacedDigit()
                                 .foregroundColor(WordwayColors.inkPrimary)
                             Text(item.subtitleVi)
                                 .font(WordwayFonts.bodySmall)

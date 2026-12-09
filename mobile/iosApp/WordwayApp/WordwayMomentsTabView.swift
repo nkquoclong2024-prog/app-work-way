@@ -1235,6 +1235,7 @@ private struct DiscoverCardStackView: View {
                         HStack {
                             Text("\(sourceBadge) · \(difficultyLabel)")
                                 .font(WordwayFonts.labelChip)
+                                .monospacedDigit()
                                 .foregroundColor(WordwayColors.inkOnDark)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)

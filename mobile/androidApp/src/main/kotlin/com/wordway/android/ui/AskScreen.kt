@@ -139,8 +139,6 @@ fun AskScreen(
     onPickGalleryPhoto: () -> Unit,
     onOpenSettings: () -> Unit = {},
     onShowError: (String) -> Unit = {},
-    onDarkStageChanged: (Boolean) -> Unit = {},
-    onResultsSheetOpenChanged: (Boolean) -> Unit = {},
     onHideBottomBarChanged: (Boolean) -> Unit = {},
     onPrewarmTtsTerm: suspend (text: String, language: LanguageCode) -> Unit = { _, _ -> },
 ) {
@@ -281,10 +279,6 @@ fun AskScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        onDarkStageChanged(true)
-    }
-
     val hideBottomBar =
         AskInputFlowPolicy.shouldHideBottomNavBar(
             showResultOverlay = showResultOverlay,
@@ -293,10 +287,6 @@ fun AskScreen(
             isImeVisible = isImeVisible,
         )
 
-    LaunchedEffect(showResultOverlay) {
-        onResultsSheetOpenChanged(showResultOverlay)
-    }
-
     LaunchedEffect(hideBottomBar) {
         onHideBottomBarChanged(hideBottomBar)
     }
@@ -304,7 +294,6 @@ fun AskScreen(
     DisposableEffect(Unit) {
         onDispose {
             onHideBottomBarChanged(false)
-            onResultsSheetOpenChanged(false)
         }
     }
 
@@ -358,9 +347,10 @@ fun AskScreen(
             .firstOrNull()
             ?.term
             ?.trim()
-    LaunchedEffect(askState.phase, primaryCandidateTerm, targetLanguage, learnerState.learner.ttsAutoPlay) {
+    val ttsBusy = askState.ttsState.isSpeaking || askState.ttsState.isSynthesizing
+    LaunchedEffect(askState.phase, primaryCandidateTerm, targetLanguage, ttsBusy) {
         if (askState.phase is AskPhase.Answered &&
-            !learnerState.learner.ttsAutoPlay &&
+            !ttsBusy &&
             !primaryCandidateTerm.isNullOrEmpty()
         ) {
             onPrewarmTtsTerm(primaryCandidateTerm, targetLanguage.languageCode)
@@ -1995,11 +1985,27 @@ private fun SingleVocabAskResultOverlay(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            WordwayText(
-                                text = activeCandidate.term,
-                                style = WordwayDesign.typography.headlineSmall,
-                                color = WordwayColors.InkPrimary,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                WordwayText(
+                                    text = activeCandidate.term,
+                                    style = WordwayDesign.typography.headlineSmall,
+                                    color = WordwayColors.InkPrimary,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                WordwayPillTag(
+                                    text =
+                                        WordwayDisplayLabels.difficultyCode(
+                                            targetLanguage = activeCandidate.targetLanguage,
+                                            difficulty = activeCandidate.difficulty,
+                                        ),
+                                    background = WordwayColors.SurfaceTonal,
+                                    contentColor = WordwayColors.ActionOrangeInk,
+                                    borderColor = WordwayColors.BorderTonal,
+                                )
+                            }
                             activeCandidate.phonetic?.takeIf { it.isNotBlank() }?.let { ipa ->
                                 WordwayText(
                                     text = ipa,

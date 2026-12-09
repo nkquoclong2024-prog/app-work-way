@@ -726,81 +726,27 @@ class AskSession internal constructor(
                                             lang = event.lang,
                                             text = (existing?.text ?: "") + event.delta,
                                         )
-                                    lock.withLock {
-                                        if (turnEpoch != turnPrep.turnEpoch) return@withLock
-                                        activeAskId = event.askId
-                                        when (val currentPhase = _state.value.phase) {
-                                            is AskPhase.Thinking -> {
-                                                if (currentPhase.stage != ThinkingStage.BUILDING_CARDS ||
-                                                    currentPhase.askId != event.askId
-                                                ) {
-                                                    _state.value =
-                                                        _state.value.copy(
-                                                            phase =
-                                                                currentPhase.copy(
-                                                                    askId = event.askId,
-                                                                    stage = ThinkingStage.BUILDING_CARDS,
-                                                                ),
-                                                        )
-                                                }
-                                            }
-                                            is AskPhase.Answered -> {
-                                                _state.value =
-                                                    _state.value.copy(
-                                                        phase =
-                                                            currentPhase.copy(
-                                                                askId = event.askId,
-                                                                detectedObject = detectedPreview,
-                                                                segments = liveSegmentsBySeq.values.sortedBy { it.seq },
-                                                                response = latestResponse,
-                                                                candidates = latestCandidates,
-                                                                isStillStreaming = true,
-                                                            ),
-                                                    )
-                                            }
-                                            else -> Unit
-                                        }
-                                    }
+                                    applyStreamProgressLocked(
+                                        expectedEpoch = turnPrep.turnEpoch,
+                                        askId = event.askId,
+                                        detectedPreview = detectedPreview,
+                                        liveSegmentsBySeq = liveSegmentsBySeq,
+                                        latestResponse = latestResponse,
+                                        latestCandidates = latestCandidates,
+                                    )
                                 }
 
                                 is AskStreamEvent.Segment -> {
                                     currentThinkingStage = ThinkingStage.BUILDING_CARDS
                                     liveSegmentsBySeq[event.segment.seq] = event.segment
-                                    lock.withLock {
-                                        if (turnEpoch != turnPrep.turnEpoch) return@withLock
-                                        activeAskId = event.askId
-                                        when (val currentPhase = _state.value.phase) {
-                                            is AskPhase.Thinking -> {
-                                                if (currentPhase.stage != ThinkingStage.BUILDING_CARDS ||
-                                                    currentPhase.askId != event.askId
-                                                ) {
-                                                    _state.value =
-                                                        _state.value.copy(
-                                                            phase =
-                                                                currentPhase.copy(
-                                                                    askId = event.askId,
-                                                                    stage = ThinkingStage.BUILDING_CARDS,
-                                                                ),
-                                                        )
-                                                }
-                                            }
-                                            is AskPhase.Answered -> {
-                                                _state.value =
-                                                    _state.value.copy(
-                                                        phase =
-                                                            currentPhase.copy(
-                                                                askId = event.askId,
-                                                                detectedObject = detectedPreview,
-                                                                segments = liveSegmentsBySeq.values.sortedBy { it.seq },
-                                                                response = latestResponse,
-                                                                candidates = latestCandidates,
-                                                                isStillStreaming = true,
-                                                            ),
-                                                    )
-                                            }
-                                            else -> Unit
-                                        }
-                                    }
+                                    applyStreamProgressLocked(
+                                        expectedEpoch = turnPrep.turnEpoch,
+                                        askId = event.askId,
+                                        detectedPreview = detectedPreview,
+                                        liveSegmentsBySeq = liveSegmentsBySeq,
+                                        latestResponse = latestResponse,
+                                        latestCandidates = latestCandidates,
+                                    )
                                 }
 
                                 is AskStreamEvent.ResponseCompleted -> {
@@ -809,41 +755,14 @@ class AskSession internal constructor(
                                     if (liveSegmentsBySeq.isEmpty()) {
                                         event.response.segments.forEach { seg -> liveSegmentsBySeq[seg.seq] = seg }
                                     }
-                                    lock.withLock {
-                                        if (turnEpoch != turnPrep.turnEpoch) return@withLock
-                                        activeAskId = event.askId
-                                        when (val currentPhase = _state.value.phase) {
-                                            is AskPhase.Thinking -> {
-                                                if (currentPhase.stage != ThinkingStage.BUILDING_CARDS ||
-                                                    currentPhase.askId != event.askId
-                                                ) {
-                                                    _state.value =
-                                                        _state.value.copy(
-                                                            phase =
-                                                                currentPhase.copy(
-                                                                    askId = event.askId,
-                                                                    stage = ThinkingStage.BUILDING_CARDS,
-                                                                ),
-                                                        )
-                                                }
-                                            }
-                                            is AskPhase.Answered -> {
-                                                _state.value =
-                                                    _state.value.copy(
-                                                        phase =
-                                                            currentPhase.copy(
-                                                                askId = event.askId,
-                                                                detectedObject = detectedPreview,
-                                                                segments = liveSegmentsBySeq.values.sortedBy { it.seq },
-                                                                response = latestResponse,
-                                                                candidates = latestCandidates,
-                                                                isStillStreaming = true,
-                                                            ),
-                                                    )
-                                            }
-                                            else -> Unit
-                                        }
-                                    }
+                                    applyStreamProgressLocked(
+                                        expectedEpoch = turnPrep.turnEpoch,
+                                        askId = event.askId,
+                                        detectedPreview = detectedPreview,
+                                        liveSegmentsBySeq = liveSegmentsBySeq,
+                                        latestResponse = latestResponse,
+                                        latestCandidates = latestCandidates,
+                                    )
                                 }
 
                                 is AskStreamEvent.CardCandidatesReady -> {
@@ -1707,6 +1626,51 @@ class AskSession internal constructor(
         val targetLanguage = activeTrack()?.targetLanguage ?: TargetLanguage.EN
         val targetLanguageName = WordwayDisplayLabels.targetLanguageNameVi(targetLanguage)
         return "Vật trong ảnh này $targetLanguageName gọi là gì?"
+    }
+
+    private fun applyStreamProgressLocked(
+        expectedEpoch: Long,
+        askId: String,
+        detectedPreview: DetectedObjectPreview?,
+        liveSegmentsBySeq: Map<Int, ResponseSegment>,
+        latestResponse: Response?,
+        latestCandidates: List<CardCandidate>,
+    ) {
+        lock.withLock {
+            if (turnEpoch != expectedEpoch) return@withLock
+            activeAskId = askId
+            when (val currentPhase = _state.value.phase) {
+                is AskPhase.Thinking -> {
+                    if (currentPhase.stage != ThinkingStage.BUILDING_CARDS ||
+                        currentPhase.askId != askId
+                    ) {
+                        _state.value =
+                            _state.value.copy(
+                                phase =
+                                    currentPhase.copy(
+                                        askId = askId,
+                                        stage = ThinkingStage.BUILDING_CARDS,
+                                    ),
+                            )
+                    }
+                }
+                is AskPhase.Answered -> {
+                    _state.value =
+                        _state.value.copy(
+                            phase =
+                                currentPhase.copy(
+                                    askId = askId,
+                                    detectedObject = detectedPreview,
+                                    segments = liveSegmentsBySeq.values.sortedBy { it.seq },
+                                    response = latestResponse,
+                                    candidates = latestCandidates,
+                                    isStillStreaming = true,
+                                ),
+                        )
+                }
+                else -> Unit
+            }
+        }
     }
 
     private fun updateStreamingPhase(

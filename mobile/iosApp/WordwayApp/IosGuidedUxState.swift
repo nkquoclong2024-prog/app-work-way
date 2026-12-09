@@ -129,7 +129,7 @@ enum IosOnboardingLevel: String, CaseIterable, Identifiable, Equatable, Sendable
 
     func titleVi(for language: IosOnboardingLanguage) -> String {
         let code = IosProficiencyScale.levelCode(for: language, level: self)
-        let desc = IosProficiencyScale.levelDescriptionVi(for: language, level: self)
+        let desc = IosProficiencyScale.levelDescriptionVi(level: self)
         return "\(code) · \(desc)"
     }
 }
@@ -181,11 +181,7 @@ enum IosProficiencyScale {
         }
     }
 
-    static func levelDescriptionVi(
-        for language: IosOnboardingLanguage,
-        level: IosOnboardingLevel
-    ) -> String {
-        _ = language
+    static func levelDescriptionVi(level: IosOnboardingLevel) -> String {
         switch level {
         case .a1: return "Mới bắt đầu"
         case .a2: return "Sơ cấp"

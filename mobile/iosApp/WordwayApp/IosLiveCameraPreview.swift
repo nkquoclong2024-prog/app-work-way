@@ -253,7 +253,7 @@ extension IosCameraController: AVCapturePhotoCaptureDelegate {
                 self.resumePendingCapture(nil)
                 return
             }
-            let captured: (uri: String, image: UIImage)? = await Task.detached(priority: .userInitiated) {
+            let capturedUri: String? = await Task.detached(priority: .userInitiated) {
                 guard let image = UIImage(data: data),
                       let savedUrl = IosPhotoCompressor.compressAndStripExif(
                           image: image,
@@ -261,12 +261,9 @@ extension IosCameraController: AVCapturePhotoCaptureDelegate {
                       ) else {
                     return nil
                 }
-                return (uri: savedUrl.absoluteString, image: image)
+                return savedUrl.absoluteString
             }.value
-            if let captured, IosAsyncImageCache.shared.cachedImage(uriString: captured.uri) == nil {
-                IosAsyncImageCache.shared.store(image: captured.image, uriString: captured.uri)
-            }
-            self.resumePendingCapture(captured?.uri)
+            self.resumePendingCapture(capturedUri)
         }
     }
 }

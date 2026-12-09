@@ -179,5 +179,36 @@ class AndroidSpeechRecognizerAdapterTest {
             )
         assertFalse(deniedOnline.isAvailable(LanguageCode.VI))
         assertFalse(deniedOnline.isAvailable(LanguageCode.EN))
+
+        // OFFLINE ProcessingMode (requireOnDeviceOnly = true) MUST NOT return true solely because Wi-Fi is on
+        val offlineModeOnWifi =
+            AndroidSpeechRecognizerPortAdapter(
+                object : SpeechDictationBridge {
+                    override fun currentAvailability(): SpeechRecognitionAvailability =
+                        SpeechRecognitionAvailability.ON_DEVICE_READY
+
+                    override fun isOnDeviceRecognitionAvailable(): Boolean = true
+
+                    override fun isNetworkConnected(): Boolean = true
+
+                    override fun requireOnDeviceOnly(): Boolean = true
+
+                    override fun deviceDefaultLanguage(): LanguageCode = LanguageCode.VI
+
+                    override fun startListening(
+                        localeTag: String,
+                        onPartial: (String) -> Unit,
+                        onRmsChanged: (Float) -> Unit,
+                        onResult: (SpeechDictationResult) -> Unit,
+                    ): Boolean = true
+
+                    override fun stopListening() = Unit
+
+                    override fun cancel() = Unit
+                },
+            )
+        assertTrue(offlineModeOnWifi.isAvailable(LanguageCode.VI))
+        assertFalse(offlineModeOnWifi.isAvailable(LanguageCode.EN))
+        assertFalse(offlineModeOnWifi.isAvailable(LanguageCode.JA))
     }
 }

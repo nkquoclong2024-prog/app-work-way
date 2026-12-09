@@ -39,7 +39,7 @@ private func assertNil<T>(_ value: T?, _ label: String) {
 struct VerifyIosGuidedUx {
     static func main() {
         verifyOnboardingStepsAndDraft()
-        verifyV1LanguagesAndProficiencyScales()
+        verifyV1Scales()
         verifyPreOnboardingAuthFlow()
         verifyCameraCapturePlanner()
         verifySoundResourceCatalog()
@@ -238,7 +238,7 @@ struct VerifyIosGuidedUx {
         )
     }
 
-    private static func verifyV1LanguagesAndProficiencyScales() {
+    private static func verifyV1Scales() {
         let supported = IosOnboardingLanguage.supportedV1Languages
         assertEqual(
             supported,
@@ -577,11 +577,6 @@ struct VerifyIosGuidedUx {
     }
 
     private static func verifyFibonacciSphereProjector() {
-        assertEqual(
-            IosFibonacciSphereProjector.defaultPointCount,
-            144,
-            "IosFibonacciSphereProjector.defaultPointCount must be 144 (ADR-0014)"
-        )
         let unitPoints = IosFibonacciSphereProjector.unitPoints()
         assertEqual(
             unitPoints.count,

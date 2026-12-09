@@ -784,7 +784,7 @@ class AndroidAudioTrackPlayer : PcmAudioPlayer {
                     .build()
             }.getOrNull() ?: return null
 
-        if (track.state != AudioTrack.STATE_INITIALIZED) {
+        if (track.state == AudioTrack.STATE_UNINITIALIZED) {
             runCatching { track.release() }
             return null
         }
@@ -798,7 +798,7 @@ class AndroidAudioTrackPlayer : PcmAudioPlayer {
         }
         return try {
             val written = track.write(pcm16, 0, pcm16.size)
-            if (written <= 0 || playbackGen.get() != generation) {
+            if (written <= 0 || track.state != AudioTrack.STATE_INITIALIZED || playbackGen.get() != generation) {
                 return false
             }
             track.play()
@@ -1063,6 +1063,7 @@ class AndroidOnnxTtsRunner(
     private val supertonicPipeline = Supertonic3OnnxTtsPipeline(sessionCache = sessionCache)
     private val activeGeneration = AtomicLong(0L)
     private val synthesisMutex = Mutex()
+    private val playbackMutex = Mutex()
     private val pcmCache = TtsPcmLruCache()
     private val manifestLock = Any()
     private var cachedPackValidation: ValidatedPackCacheEntry? = null
@@ -1181,8 +1182,11 @@ class AndroidOnnxTtsRunner(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Throwable) {
-                // Pre-warm is strictly best-effort and must never surface errors or disturb playback.
+            } catch (err: Throwable) {
+                logOnnxSpeechWarning(
+                    "ONNX TTS prewarm bỏ qua (${pack.packId}, ${language.isoCode}): ${err.message}",
+                    err,
+                )
             }
         }
     }
@@ -1258,10 +1262,15 @@ class AndroidOnnxTtsRunner(
                     return@withContext
                 }
                 val played =
-                    audioPlayer.playPcm16(
-                        pcm16 = readyAudio.samples,
-                        sampleRateHz = readyAudio.sampleRateHz,
-                    )
+                    playbackMutex.withLock {
+                        if (activeGeneration.get() != myGen || !isActive) {
+                            return@withLock null
+                        }
+                        audioPlayer.playPcm16(
+                            pcm16 = readyAudio.samples,
+                            sampleRateHz = readyAudio.sampleRateHz,
+                        )
+                    } ?: return@withContext
                 if (!played && activeGeneration.get() == myGen) {
                     throw OnnxSpeechFallbackException(
                         "AudioTrack không thể phát âm thanh ${readyAudio.sampleRateHz}Hz từ gói '${pack.packId}'.",

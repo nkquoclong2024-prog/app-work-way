@@ -623,7 +623,7 @@ struct AskTabView: View {
             let activeStyle = askState.inputStyle
             Task {
                 #if canImport(UIKit)
-                var savedResult: (rawUri: String, croppedUri: String?, image: UIImage)? = nil
+                var savedResult: (rawUri: String, croppedUri: String?)? = nil
                 if let data = try? await newItem.loadTransferable(type: Data.self) {
                     savedResult = await Task.detached(priority: .userInitiated) {
                         guard let uiImage = UIImage(data: data),
@@ -641,7 +641,7 @@ struct AskTabView: View {
                             zoom: 1.45,
                             batterySaver: batterySaver
                         )?.absoluteString ?? rawUri
-                        return (rawUri: rawUri, croppedUri: cropped, image: uiImage)
+                        return (rawUri: rawUri, croppedUri: cropped)
                     }.value
                 }
                 #else
@@ -649,11 +649,6 @@ struct AskTabView: View {
                 #endif
                 await MainActor.run {
                     if let saved = savedResult {
-                        #if canImport(UIKit)
-                        if IosAsyncImageCache.shared.cachedImage(uriString: saved.rawUri) == nil {
-                            IosAsyncImageCache.shared.store(image: saved.image, uriString: saved.rawUri)
-                        }
-                        #endif
                         let plan = IosCameraCapturePlanner.planGallerySelection()
                         hasEphemeralLiveVoiceAnchor = false
                         store.selectedPhotoUri = saved.rawUri

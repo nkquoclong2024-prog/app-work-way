@@ -2338,7 +2338,7 @@ def test_espeak_guard_allows_benign_english_identifiers_while_blocking_real_espe
 
 
 def _clone_adr0014_tree(tmp_path: Path) -> Path:
-    """Copy all files inspected by verify_adr0014_inference_tts_and_scales_parity into tmp_path."""
+    """Copy all files inspected by verify_adr0014_parity into tmp_path."""
     rel_paths = [
         "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/WordwayDisplayLabels.kt",
         "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/ProficiencyScale.kt",
@@ -2364,9 +2364,9 @@ def _clone_adr0014_tree(tmp_path: Path) -> Path:
 
 def test_adr0014_parity_passes_repo_and_fails_closed_on_missing_tree(tmp_path: Path) -> None:
     verifier = _load_verifier()
-    assert verifier.verify_adr0014_inference_tts_and_scales_parity(REPO_ROOT) == []
+    assert verifier.verify_adr0014_parity(REPO_ROOT) == []
 
-    missing_errors = verifier.verify_adr0014_inference_tts_and_scales_parity(tmp_path)
+    missing_errors = verifier.verify_adr0014_parity(tmp_path)
     for expected_file in (
         "WordwayDisplayLabels.kt",
         "ProficiencyScale.kt",
@@ -2389,7 +2389,7 @@ def test_adr0014_rejects_gemma4_thinking_label_and_missing_kmp_scale_or_tts_canc
 ) -> None:
     verifier = _load_verifier()
     clean_root = _clone_adr0014_tree(tmp_path / "clean")
-    assert verifier.verify_adr0014_inference_tts_and_scales_parity(clean_root) == []
+    assert verifier.verify_adr0014_parity(clean_root) == []
 
     root = _clone_adr0014_tree(tmp_path / "regressed")
     labels_kt = (
@@ -2431,7 +2431,7 @@ def test_adr0014_rejects_gemma4_thinking_label_and_missing_kmp_scale_or_tts_canc
         encoding="utf-8",
     )
 
-    errors = verifier.verify_adr0014_inference_tts_and_scales_parity(root)
+    errors = verifier.verify_adr0014_parity(root)
     assert any("WordwayDisplayLabels.kt" in err and "Gemma 4" in err for err in errors), errors
     assert any("TargetLanguage.ZH" in err for err in errors), errors
     assert any("ProficiencyScale.kt" in err and '"JLPT"' in err for err in errors), errors
@@ -2478,7 +2478,11 @@ def test_adr0014_rejects_surfaceview_camera_and_missing_fast_tts_or_cjk_chunking
         .replace("OptLevel.ALL_OPT", "OptLevel.BASIC_OPT")
         .replace("OrtProvider.XNNPACK", "OrtProvider.CPU")
         .replace("TtsPcmLruCache", "RemovedPcmCache")
-        .replace("AtomicLong", "AtomicBoolean"),
+        .replace("AtomicLong", "AtomicBoolean")
+        .replace(
+            "track.state == AudioTrack.STATE_UNINITIALIZED",
+            "track.state != AudioTrack.STATE_INITIALIZED",
+        ),
         encoding="utf-8",
     )
 
@@ -2496,7 +2500,7 @@ def test_adr0014_rejects_surfaceview_camera_and_missing_fast_tts_or_cjk_chunking
         encoding="utf-8",
     )
 
-    errors = verifier.verify_adr0014_inference_tts_and_scales_parity(root)
+    errors = verifier.verify_adr0014_parity(root)
     assert any("AndroidCameraController.kt" in err and "PERFORMANCE" in err for err in errors), (
         errors
     )
@@ -2512,6 +2516,9 @@ def test_adr0014_rejects_surfaceview_camera_and_missing_fast_tts_or_cjk_chunking
     )
     assert any("AndroidOnnxSpeechRuntime.kt" in err and "ALL_OPT" in err for err in errors), errors
     assert any("AndroidOnnxSpeechRuntime.kt" in err and "XNNPACK" in err for err in errors), errors
+    assert any("playStaticTrack()" in err and "STATE_UNINITIALIZED" in err for err in errors), (
+        errors
+    )
     assert any(
         "AndroidOnnxSpeechRuntime.kt" in err and "TtsPcmLruCache" in err for err in errors
     ), errors
@@ -2578,7 +2585,7 @@ def test_adr0014_rejects_zh_exposure_in_android_and_ios_language_pickers(tmp_pat
         encoding="utf-8",
     )
 
-    errors = verifier.verify_adr0014_inference_tts_and_scales_parity(root)
+    errors = verifier.verify_adr0014_parity(root)
     assert any(
         "OnboardingFlowScreen.kt" in err and "supportedV1TargetLanguages" in err for err in errors
     ), errors

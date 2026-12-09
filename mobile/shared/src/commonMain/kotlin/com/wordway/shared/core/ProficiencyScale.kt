@@ -84,27 +84,14 @@ object ProficiencyScale {
                 }
         }
 
-    fun levelDescriptionVi(
-        targetLanguage: TargetLanguage,
-        level: Level,
-    ): String {
-        val tierLabel =
-            when (level) {
-                Level.A1 -> "Mới bắt đầu"
-                Level.A2 -> "Sơ cấp"
-                Level.B1 -> "Trung cấp"
-                Level.B2 -> "Trung cao cấp"
-                Level.C1 -> "Thành thạo"
-            }
-        return when (targetLanguage) {
-            TargetLanguage.EN,
-            TargetLanguage.JA,
-            TargetLanguage.KO,
-            TargetLanguage.FR,
-            TargetLanguage.ZH,
-            -> tierLabel
+    fun levelDescriptionVi(level: Level): String =
+        when (level) {
+            Level.A1 -> "Mới bắt đầu"
+            Level.A2 -> "Sơ cấp"
+            Level.B1 -> "Trung cấp"
+            Level.B2 -> "Trung cao cấp"
+            Level.C1 -> "Thành thạo"
         }
-    }
 
     fun trackBadge(
         targetLanguage: TargetLanguage,

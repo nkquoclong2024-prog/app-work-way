@@ -372,9 +372,11 @@ class TtsOrchestrator(
         }
 
     fun stop() {
+        var stoppedGen = 0L
         val (prevPlayback, prevQueue, prevChannel) =
             lock.withLock {
                 playbackGeneration += 1L
+                stoppedGen = playbackGeneration
                 val oldPlayback = activePlaybackJob
                 val oldQueue = activeQueueJob
                 val oldChannel = activeSegmentChannel
@@ -387,14 +389,18 @@ class TtsOrchestrator(
         prevQueue?.cancel()
         prevChannel?.close()
         port.stop()
-        updateState {
-            it.copy(
-                isSpeaking = false,
-                isSynthesizing = false,
-                activeSegmentSeq = null,
-                activeLanguage = null,
-                activeUtteranceKey = null,
-            )
+        lock.withLock {
+            if (playbackGeneration == stoppedGen) {
+                updateState {
+                    it.copy(
+                        isSpeaking = false,
+                        isSynthesizing = false,
+                        activeSegmentSeq = null,
+                        activeLanguage = null,
+                        activeUtteranceKey = null,
+                    )
+                }
+            }
         }
     }
 

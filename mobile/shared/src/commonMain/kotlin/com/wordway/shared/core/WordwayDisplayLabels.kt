@@ -39,10 +39,7 @@ object WordwayDisplayLabels {
         difficulty: Difficulty,
     ): String = ProficiencyScale.difficultyCode(targetLanguage, difficulty)
 
-    fun levelDescriptionVi(
-        targetLanguage: TargetLanguage,
-        level: Level,
-    ): String = ProficiencyScale.levelDescriptionVi(targetLanguage, level)
+    fun levelDescriptionVi(level: Level): String = ProficiencyScale.levelDescriptionVi(level)
 
     fun trackBadge(
         targetLanguage: TargetLanguage,

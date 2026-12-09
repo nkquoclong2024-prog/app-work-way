@@ -519,6 +519,7 @@ struct HomeTabView: View {
                             )
                             Text("\(langName) · Trình độ \(levelCode)")
                                 .font(WordwayFonts.labelChip)
+                                .monospacedDigit()
                                 .foregroundColor(WordwayColors.inkSecondary)
                         }
                     }
