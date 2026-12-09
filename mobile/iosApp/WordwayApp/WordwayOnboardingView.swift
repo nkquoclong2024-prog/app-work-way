@@ -1,6 +1,46 @@
 import SwiftUI
 import WordwayShared
 
+extension IosOnboardingLanguage {
+    var domainTargetLanguage: TargetLanguageCode {
+        switch self {
+        case .en: return .en
+        case .ja: return .ja
+        case .ko: return .ko
+        case .zh: return .zh
+        case .fr: return .fr
+        }
+    }
+}
+
+extension IosOnboardingLevel {
+    var domainLevel: Level {
+        switch self {
+        case .a1: return .a1
+        case .a2: return .a2
+        case .b1: return .b1
+        case .b2: return .b2
+        case .c1: return .c1
+        }
+    }
+}
+
+extension IosOnboardingPersona {
+    var domainPersona: Persona {
+        switch self {
+        case .buddy: return .buddy
+        case .coach: return .coach
+        case .traveler: return .traveler
+        }
+    }
+}
+
+extension IosOnboardingDraft {
+    var domainTargetLanguage: TargetLanguageCode { targetLanguage.domainTargetLanguage }
+    var domainLevel: Level { level.domainLevel }
+    var domainPersona: Persona { persona.domainPersona }
+}
+
 /// Duolingo-inspired single-decision first-run onboarding wizard (CanvasCream, glossy 3D progress bar,
 /// Bé Cam poses + speech bubbles, split Level/Persona steps, Camera/Mic permission pre-primers,
 /// non-blocking AI setup, and optional Moments vs. Offline choice gated by `enableMoments`).
@@ -35,42 +75,6 @@ struct WordwayOnboardingView: View {
         store.learnerState.learner.hapticsEnabled
     }
 
-    private var selectedTargetLanguage: TargetLanguageCode {
-        switch draft.targetLanguage {
-        case .en: return .en
-        case .ja: return .ja
-        case .ko: return .ko
-        case .zh: return .zh
-        case .fr: return .fr
-        }
-    }
-
-    private var selectedLevel: Level {
-        switch draft.level {
-        case .a1: return .a1
-        case .a2: return .a2
-        case .b1: return .b1
-        case .b2: return .b2
-        case .c1: return .c1
-        }
-    }
-
-    private var selectedPersona: Persona {
-        switch draft.persona {
-        case .buddy: return .buddy
-        case .coach: return .coach
-        case .traveler: return .traveler
-        }
-    }
-
-    private func domainPersona(for option: IosOnboardingPersona) -> Persona {
-        switch option {
-        case .buddy: return .buddy
-        case .coach: return .coach
-        case .traveler: return .traveler
-        }
-    }
-
     private var isCameraGranted: Bool {
         store.cameraController.availability == .liveReady
     }
@@ -100,9 +104,9 @@ struct WordwayOnboardingView: View {
     private func finishOnboarding() {
         store.setBackgroundMusicActive(false)
         let ok = store.completeOnboarding(
-            targetLanguage: selectedTargetLanguage,
-            level: selectedLevel,
-            persona: selectedPersona,
+            targetLanguage: draft.domainTargetLanguage,
+            level: draft.domainLevel,
+            persona: draft.domainPersona,
             dailyGoalMinutes: draft.dailyGoalMinutes
         )
         guard ok else { return }
@@ -386,7 +390,7 @@ struct WordwayOnboardingView: View {
 
         VStack(spacing: 10) {
             ForEach(IosOnboardingPersona.allCases) { item in
-                let persona = domainPersona(for: item)
+                let persona = item.domainPersona
                 let selected = draft.persona == item
                 OnboardingSelectionCard(selected: selected) {
                     store.playSoundEffect(.tap)

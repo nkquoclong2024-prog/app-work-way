@@ -409,32 +409,6 @@ final class WordwayStore {
         }
     }
 
-    func completeReviewSession(
-        reviewedCount: Int,
-        passedCount: Int,
-        elapsedSeconds: Int
-    ) -> LearningSessionSummary {
-        core.cards.completeReviewSession(
-            reviewedCount: Int32(reviewedCount),
-            passedCount: Int32(passedCount),
-            elapsedSeconds: Int32(elapsedSeconds)
-        )
-    }
-
-    func completeMinigameRound(
-        gameTitleVi: String,
-        totalQuestions: Int,
-        correctCount: Int,
-        elapsedSeconds: Int
-    ) -> LearningSessionSummary {
-        core.cards.completeMinigameRound(
-            gameTitleVi: gameTitleVi,
-            totalQuestions: Int32(totalQuestions),
-            correctCount: Int32(correctCount),
-            elapsedSeconds: Int32(elapsedSeconds)
-        )
-    }
-
     // MARK: - Direct Moments, Circle & Safety
 
     private func syncWidgetCache(_ snapshot: WidgetMomentSnapshot?) {

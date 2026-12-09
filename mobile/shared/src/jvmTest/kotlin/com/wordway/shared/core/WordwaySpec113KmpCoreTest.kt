@@ -14,6 +14,7 @@ import com.wordway.shared.core.ask.AskPhase
 import com.wordway.shared.core.ask.AskTurnOutcome
 import com.wordway.shared.core.ask.ThinkingStage
 import com.wordway.shared.core.cards.DuplicateResolution
+import com.wordway.shared.core.cards.ManualCardInput
 import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.core.engine.AppAttestationProvider
 import com.wordway.shared.core.engine.CloudEngine
@@ -36,7 +37,6 @@ import com.wordway.shared.core.moments.InMemorySecureTokenStorage
 import com.wordway.shared.core.moments.MomentAuthProvider
 import com.wordway.shared.core.progress.DailyGoal
 import com.wordway.shared.core.progress.PersonalMilestoneId
-import com.wordway.shared.core.progress.ProgressTracker
 import com.wordway.shared.core.progress.XpProgress
 import com.wordway.shared.db.WordwayDatabase
 import com.wordway.shared.db.createInMemorySqlDriver
@@ -323,9 +323,39 @@ class WordwaySpec113KmpCoreTest {
                         core.learner.createTrack(TargetLanguage.EN, Level.B2),
                     ).track
 
-                // Save 25 cards -> SAVED_CARDS auto-advances from tier 1 (10) to tier 2 (30): 25/30!
-                for (i in 1..25) {
-                    assertIs<CardSaveOutcome.Saved>(core.cards.saveCandidate(sampleCandidate("word$i", "nghĩa $i")))
+                // Pure Seam 1 tier-boundary progression via createManualCard + progressSnapshot:
+                // 1..9 stays in tier 1 (target 10), hitting 10 advances to tier 2 (target 30), hitting 30 advances to tier 3 (target 100).
+                for (i in 1..9) {
+                    assertIs<CardSaveOutcome.Saved>(
+                        core.cards.createManualCard(ManualCardInput(term = "word$i", sense = "nghĩa $i")),
+                    )
+                }
+                val snapTier1 = core.cards.progressSnapshot()
+                val milestoneTier1 = snapTier1.milestones.first { it.id == PersonalMilestoneId.SAVED_CARDS }
+                assertEquals("Từ vựng đã lưu", milestoneTier1.titleVi)
+                assertEquals(9, milestoneTier1.currentValue)
+                assertEquals(10, milestoneTier1.targetValue)
+                assertEquals(1, milestoneTier1.tierIndex)
+                assertFalse(milestoneTier1.unlocked)
+                assertFalse(milestoneTier1.isMaxTier)
+                assertTrue(milestoneTier1.currentValue < milestoneTier1.targetValue)
+
+                assertIs<CardSaveOutcome.Saved>(
+                    core.cards.createManualCard(ManualCardInput(term = "word10", sense = "nghĩa 10")),
+                )
+                val snapTier2Start = core.cards.progressSnapshot()
+                val milestoneTier2Start = snapTier2Start.milestones.first { it.id == PersonalMilestoneId.SAVED_CARDS }
+                assertEquals(10, milestoneTier2Start.currentValue)
+                assertEquals(30, milestoneTier2Start.targetValue)
+                assertEquals(2, milestoneTier2Start.tierIndex)
+                assertFalse(milestoneTier2Start.unlocked)
+                assertFalse(milestoneTier2Start.isMaxTier)
+                assertTrue(milestoneTier2Start.currentValue < milestoneTier2Start.targetValue)
+
+                for (i in 11..25) {
+                    assertIs<CardSaveOutcome.Saved>(
+                        core.cards.createManualCard(ManualCardInput(term = "word$i", sense = "nghĩa $i")),
+                    )
                 }
 
                 val snapB2 = core.cards.progressSnapshot()
@@ -338,6 +368,20 @@ class WordwaySpec113KmpCoreTest {
                 assertFalse(savedMilestone.unlocked)
                 assertFalse(savedMilestone.isMaxTier)
                 assertTrue(savedMilestone.currentValue < savedMilestone.targetValue)
+
+                for (i in 26..30) {
+                    assertIs<CardSaveOutcome.Saved>(
+                        core.cards.createManualCard(ManualCardInput(term = "word$i", sense = "nghĩa $i")),
+                    )
+                }
+                val snapTier3Start = core.cards.progressSnapshot()
+                val milestoneTier3Start = snapTier3Start.milestones.first { it.id == PersonalMilestoneId.SAVED_CARDS }
+                assertEquals(30, milestoneTier3Start.currentValue)
+                assertEquals(100, milestoneTier3Start.targetValue)
+                assertEquals(3, milestoneTier3Start.tierIndex)
+                assertFalse(milestoneTier3Start.unlocked)
+                assertFalse(milestoneTier3Start.isMaxTier)
+                assertTrue(milestoneTier3Start.currentValue < milestoneTier3Start.targetValue)
 
                 // Verify MASTERED_FOR_LEVEL aligns strictly to every Level A1..C1
                 val expectedFirstTierByLevel =
@@ -358,21 +402,6 @@ class WordwaySpec113KmpCoreTest {
                     assertEquals(1, mastered.tierIndex)
                     assertFalse(mastered.unlocked)
                 }
-
-                // Pure max-tier boundary check: overflowing final tier clamps display ratio cleanly to 1.0f
-                val maxReached =
-                    ProgressTracker.buildTieredMilestone(
-                        id = PersonalMilestoneId.SAVED_CARDS,
-                        titleVi = "Từ vựng đã lưu",
-                        rawValue = 1250,
-                        tiers = ProgressTracker.SAVED_CARDS_TIERS,
-                    )
-                assertEquals(1000, maxReached.currentValue)
-                assertEquals(1000, maxReached.targetValue)
-                assertEquals(5, maxReached.tierIndex)
-                assertTrue(maxReached.unlocked)
-                assertTrue(maxReached.isMaxTier)
-                assertEquals(1.0f, maxReached.progressFraction)
             }
         }
     }

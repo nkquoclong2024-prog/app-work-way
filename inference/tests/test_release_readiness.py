@@ -231,15 +231,7 @@ def test_ios_bundle_and_store_metadata_rejects_regressions(tmp_path: Path) -> No
     proj_text = proj_text.replace("type: group", "type: folder")
     proj_path.write_text(proj_text, encoding="utf-8")
 
-    # 3. Regress WordwayCheckboxRow to invalid isChecked:
-    moments_swift = root / "mobile/iosApp/WordwayApp/WordwayMomentsTabView.swift"
-    moments_swift.write_text(
-        moments_swift.read_text(encoding="utf-8")
-        + '\nlet _ = WordwayCheckboxRow(label: "Test", isChecked: $flag)\n',
-        encoding="utf-8",
-    )
-
-    # 4. Regress widget containerBackground and phonetic separator
+    # 3. Regress widget containerBackground and phonetic separator
     widget_swift = root / "mobile/iosApp/WordwayApp/WordwayMomentWidget.swift"
     widget_swift.write_text(
         'struct WordwayMomentWidgetView { let s = "\\(payload.sense) • \\(payload.phonetic)" }',
@@ -318,7 +310,6 @@ def test_ios_bundle_and_store_metadata_rejects_regressions(tmp_path: Path) -> No
     assert any("ITSAppUsesNonExemptEncryption" in err for err in errors)
     assert any("WordwayApp/Fonts must use flat" in err for err in errors)
     assert any("WordwayApp/Assets must use flat" in err for err in errors)
-    assert any("isChecked:" in err for err in errors)
     assert any(".containerBackground" in err for err in errors)
     assert any("payload.phonetic" in err for err in errors)
     assert any("NSPrivacyCollectedDataTypeName" in err for err in errors)

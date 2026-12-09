@@ -643,7 +643,10 @@ fun AskScreen(
                     hasPhoto = hasAnchoredPhoto,
                     detectedObject = askState.detectedObject,
                     stickerBitmap = stickerPreviewBitmap,
-                    onCancel = { returnToLiveCamera() },
+                    onCancel = {
+                        cancelActiveVoiceCapture()
+                        flowCoordinator.cancelThinking(onReturnToLiveCamera = { returnToLiveCamera() })
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
 

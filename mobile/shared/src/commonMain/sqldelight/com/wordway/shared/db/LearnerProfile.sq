@@ -140,9 +140,3 @@ UPDATE learner_profile
 SET total_xp = total_xp + ?,
     updated_at_utc_ms = ?
 WHERE id = ?;
-
-updateLearnerTotalXp:
-UPDATE learner_profile
-SET total_xp = ?,
-    updated_at_utc_ms = ?
-WHERE id = ?;

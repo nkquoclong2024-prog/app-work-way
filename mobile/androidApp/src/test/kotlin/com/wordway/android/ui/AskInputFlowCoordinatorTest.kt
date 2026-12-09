@@ -24,17 +24,19 @@ import com.wordway.shared.core.speech.SoundEffectsPort
 import com.wordway.shared.core.speech.SpeechRecognitionResult
 import com.wordway.shared.core.speech.SpeechRecognizerPort
 import com.wordway.shared.db.WordwayDatabase
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AskInputFlowCoordinatorTest {
-    private class RecordingEngine : Engine {
+    private open class RecordingEngine : Engine {
         val requests = mutableListOf<EngineAskRequest>()
 
         override suspend fun submitAsk(request: EngineAskRequest): EngineAskResult {
@@ -535,5 +537,107 @@ class AskInputFlowCoordinatorTest {
         val scenarioAnswered = answered.copy(activeScenario = scenario)
         assertEquals(AskOverlayPresentation.SCENARIO_CONVERSATION, AskInputFlowPolicy.classifyOverlay(scenarioAnswered))
         assertTrue(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.SCENARIO_CONVERSATION))
+    }
+
+    @Test
+    fun thinkingCancelPreservesActiveScenarioHistoryAndResetsStandaloneCamera() {
+        val gate = CompletableDeferred<Unit>()
+        var blockNextAsk = false
+        val gatedEngine =
+            object : RecordingEngine() {
+                override suspend fun submitAsk(request: EngineAskRequest): EngineAskResult {
+                    if (blockNextAsk) {
+                        gate.await()
+                    }
+                    return super.submitAsk(request)
+                }
+            }
+        val speechPort =
+            object : SpeechRecognizerPort {
+                override fun isAvailable(language: LanguageCode): Boolean = true
+
+                override suspend fun listenOnce(
+                    languageTag: String,
+                    onPartial: (String) -> Unit,
+                    onRmsChanged: (Float) -> Unit,
+                ): SpeechRecognitionResult = SpeechRecognitionResult.Cancelled
+
+                override fun stopListening() = Unit
+
+                override fun cancel() = Unit
+            }
+
+        withCore(engine = gatedEngine, speechPort = speechPort) { core, _ ->
+            val coordinator =
+                AskInputFlowCoordinator(
+                    askSession = core.ask,
+                    speechRecognizer = speechPort,
+                    captureLiveFrame = { CapturedCameraPhoto("file:///raw.jpg", "file:///crop.jpg") },
+                    prepareGalleryPhoto = { uri -> CapturedCameraPhoto(uri, uri) },
+                    isLiveViewfinderReady = { true },
+                )
+
+            // 1. Start a Scenario and complete one turn so Scenario history is populated
+            val scenario = CuratedScenarioCatalog.scenarios.first()
+            core.ask.startScenario(scenario.code)
+            coordinator.submitTextAsk(
+                questionText = "Cho tôi gọi một ly cà phê.",
+                includePhoto = false,
+                isFollowUp = true,
+            )
+            awaitAnsweredPhase(core, expectedRequestCount = 1, engine = gatedEngine)
+            assertEquals(
+                scenario.code,
+                core.ask.state.value.activeScenario
+                    ?.code,
+            )
+            val sessionBeforeCancel = assertNotNull(core.ask.state.value.activeScenarioSession)
+
+            // 2. Start a follow-up turn that pauses in AskPhase.Thinking, then cancel Thinking
+            blockNextAsk = true
+            coordinator.submitTextAsk(questionText = "Thêm ít đá nhé.", includePhoto = false, isFollowUp = true)
+            repeat(60) {
+                if (core.ask.state.value.phase is AskPhase.Thinking) return@repeat
+                delay(20L)
+            }
+            assertIs<AskPhase.Thinking>(core.ask.state.value.phase)
+
+            var standaloneResetCalls = 0
+            coordinator.cancelThinking(onReturnToLiveCamera = { standaloneResetCalls += 1 })
+            assertEquals(0, standaloneResetCalls, "Active scenario cancel must NOT reset to live camera")
+            assertEquals(AskPhase.Viewfinder, core.ask.state.value.phase)
+            assertEquals(
+                scenario.code,
+                core.ask.state.value.activeScenario
+                    ?.code,
+            )
+            assertEquals(
+                sessionBeforeCancel.id,
+                core.ask.state.value.activeScenarioSession
+                    ?.id,
+                "Scenario session history must stay intact",
+            )
+
+            // 3. End Scenario and start a standalone photo ask -> cancelThinking resets to live camera
+            core.ask.endScenario()
+            coordinator.handleGalleryPhotoSelected("file:///gallery/mug.jpg")
+            coordinator.triggerPhotoShutter()
+            repeat(60) {
+                if (core.ask.state.value.phase is AskPhase.Thinking) return@repeat
+                delay(20L)
+            }
+            assertIs<AskPhase.Thinking>(core.ask.state.value.phase)
+
+            coordinator.cancelThinking(
+                onReturnToLiveCamera = {
+                    standaloneResetCalls += 1
+                    coordinator.returnToLiveCamera()
+                },
+            )
+            assertEquals(1, standaloneResetCalls)
+            assertEquals(AskPhase.Viewfinder, core.ask.state.value.phase)
+            assertNull(core.ask.state.value.rawPhotoUri)
+            gate.complete(Unit)
+        }
     }
 }

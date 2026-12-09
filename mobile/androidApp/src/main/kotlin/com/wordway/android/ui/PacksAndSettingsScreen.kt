@@ -74,10 +74,8 @@ fun PacksAndSettingsScreen(
     ttsOrchestrator: TtsOrchestrator,
     isCloudConfigured: Boolean = false,
     enableMoments: Boolean = true,
-    showBackButton: Boolean = true,
     onOpenMoments: () -> Unit = {},
     onShowError: (String) -> Unit = {},
-    onNavigateBack: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -199,24 +197,11 @@ fun PacksAndSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (showBackButton) {
-                        WordwayTonalChip(
-                            text = "Quay lại",
-                            icon = WordwayIconGlyph.BACK,
-                            onClick = onNavigateBack,
-                        )
-                    }
-                    WordwayText(
-                        text = "Cài đặt",
-                        style = WordwayDesign.typography.headlineLarge,
-                        color = WordwayColors.InkPrimary,
-                    )
-                }
+                WordwayText(
+                    text = "Cài đặt",
+                    style = WordwayDesign.typography.headlineLarge,
+                    color = WordwayColors.InkPrimary,
+                )
             }
 
             // Group 1: Học tập

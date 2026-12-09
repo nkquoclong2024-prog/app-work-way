@@ -2,7 +2,7 @@ import { createHash, createSign, generateKeyPairSync, sign } from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
 import { describe, expect, it } from "vitest";
-import { OidcJwksStaffAuthVerifier } from "@wordway/server-auth";
+import { createStaticStaffBearerVerifier, OidcJwksStaffAuthVerifier } from "@wordway/server-auth";
 import {
   AppleIdTokenVerifier,
   buildMomentsServiceFromEnv,
@@ -934,6 +934,9 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
     const setCalls: Array<{ key: string; value: string; ttlMs: number }> = [];
     const seenKeys = new Set<string>();
     const fakeRedisClient: RedisNonceReplayClient = {
+      async exists(key) {
+        return seenKeys.has(key);
+      },
       async setNxPx(key, value, ttlMs) {
         setCalls.push({ key, value, ttlMs });
         if (seenKeys.has(key)) {
@@ -1013,8 +1016,9 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
       ttlMs: 300_000,
     });
 
-    // Replaying the same Google JWT + providerNonce is rejected!
+    // Replaying the same Google JWT + providerNonce is rejected cleanly without an extra write!
     expect(await googleVerifier.verifyIdToken(validGoogleJwt, { providerNonce: rawNonce })).toBeNull();
+    expect(setCalls).toHaveLength(1);
 
     // Apple JWT with short remaining lifetime enforces minimum 60_000ms TTL and rejects replay
     const validAppleJwt = appleKey.signJwt({
@@ -1028,7 +1032,7 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
       provider: "APPLE",
       subject: "apple:apple-user-1",
     });
-    expect(setCalls[2]).toEqual({
+    expect(setCalls[1]).toEqual({
       key: `wordway:moments:nonce:apple:${expectedNonceHash}`,
       value: "1",
       ttlMs: 60_000,
@@ -1129,5 +1133,199 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
     } finally {
       await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
     }
+  });
+
+  it("defers Google and Apple OAuth provider_nonce commit until commit() so 403 ACCOUNT_SUSPENDED never consumes the nonce", async () => {
+    const nowSec = Math.floor(Date.parse("2026-12-05T10:00:00Z") / 1000);
+    const googleKey = createRsaSigner("google-suspend-kid");
+    const appleKey = createRsaSigner("apple-suspend-kid");
+    const nonceStore = new InMemoryNonceReplayStore({ maxEntries: 100 });
+    const repo = new InMemoryMomentsRepository();
+
+    const googleVerifier = new GoogleIdTokenVerifier({
+      clientIds: ["wordway-client"],
+      clock: () => new Date(nowSec * 1000),
+      nonceReplayStore: nonceStore,
+      fetchFn: async () => new Response(JSON.stringify({ keys: [googleKey.jwk] }), { status: 200 }),
+    });
+    const appleVerifier = new AppleIdTokenVerifier({
+      bundleId: "com.wordway.app",
+      clock: () => new Date(nowSec * 1000),
+      nonceReplayStore: nonceStore,
+      fetchFn: async () => new Response(JSON.stringify({ keys: [appleKey.jwk] }), { status: 200 }),
+    });
+
+    const moderatorToken = "mod-oauth-nonce-token";
+    const service = new MomentsService({
+      repository: repo,
+      clock: () => new Date(nowSec * 1000),
+      providerTokenVerifier: new ProductionProviderTokenVerifier({
+        googleVerifier,
+        appleVerifier,
+        nodeEnv: "production",
+      }),
+      moderatorAuthVerifier: createStaticStaffBearerVerifier({
+        [moderatorToken]: { subject: "mod@wordway.app", role: "MODERATOR" },
+      }),
+    });
+
+    // 1. Create Google & Apple accounts via unified POST /sessions
+    const gInitNonce = "google-init-nonce-1";
+    const gInitJwt = googleKey.signJwt({
+      iss: "https://accounts.google.com",
+      aud: "wordway-client",
+      sub: "g-suspend-user",
+      email: "gsuspend@gmail.com",
+      email_verified: true,
+      nonce: createHash("sha256").update(gInitNonce, "utf8").digest("hex"),
+      exp: nowSec + 300,
+    });
+    const gCreated = await service.createSession({
+      auth_provider: "GOOGLE",
+      provider_token: gInitJwt,
+      provider_nonce: gInitNonce,
+    });
+    expect(gCreated.statusCode).toBe(200);
+    const googleAccountId = (gCreated.body as { account: { account_id: string } }).account.account_id;
+
+    const aInitNonce = "apple-init-nonce-1";
+    const aInitJwt = appleKey.signJwt({
+      iss: "https://appleid.apple.com",
+      aud: "com.wordway.app",
+      sub: "a-suspend-user",
+      email: "asuspend@privaterelay.appleid.com",
+      nonce: createHash("sha256").update(aInitNonce, "utf8").digest("hex"),
+      exp: nowSec + 300,
+    });
+    const aCreated = await service.createSession({
+      auth_provider: "APPLE",
+      provider_token: aInitJwt,
+      provider_nonce: aInitNonce,
+    });
+    expect(aCreated.statusCode).toBe(200);
+    const appleAccountId = (aCreated.body as { account: { account_id: string } }).account.account_id;
+
+    // 2. Suspend both accounts
+    expect(
+      (
+        await service.suspendAccount(`Bearer ${moderatorToken}`, googleAccountId, {
+          reason: "Safety review",
+          audit_notes: "Temporary hold",
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await service.suspendAccount(`Bearer ${moderatorToken}`, appleAccountId, {
+          reason: "Safety review",
+          audit_notes: "Temporary hold",
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    // 3. Sign-in while SUSPENDED returns 403 ACCOUNT_SUSPENDED without consuming either nonce!
+    const gSuspendedNonce = "google-suspended-nonce-2";
+    const gSuspendedHash = createHash("sha256").update(gSuspendedNonce, "utf8").digest("hex");
+    const gSuspendedJwt = googleKey.signJwt({
+      iss: "https://accounts.google.com",
+      aud: "wordway-client",
+      sub: "g-suspend-user",
+      email: "gsuspend@gmail.com",
+      email_verified: true,
+      nonce: gSuspendedHash,
+      exp: nowSec + 300,
+    });
+    const gSuspendedRes = await service.createSession({
+      auth_provider: "GOOGLE",
+      provider_token: gSuspendedJwt,
+      provider_nonce: gSuspendedNonce,
+    });
+    expect(gSuspendedRes.statusCode).toBe(403);
+    expect(gSuspendedRes.body).toMatchObject({ code: "ACCOUNT_SUSPENDED" });
+    expect(
+      await nonceStore.hasNonce(`wordway:moments:nonce:google:${gSuspendedHash}`, nowSec * 1000),
+    ).toBe(false);
+
+    const aSuspendedNonce = "apple-suspended-nonce-2";
+    const aSuspendedHash = createHash("sha256").update(aSuspendedNonce, "utf8").digest("hex");
+    const aSuspendedJwt = appleKey.signJwt({
+      iss: "https://appleid.apple.com",
+      aud: "com.wordway.app",
+      sub: "a-suspend-user",
+      email: "asuspend@privaterelay.appleid.com",
+      nonce: aSuspendedHash,
+      exp: nowSec + 300,
+    });
+    const aSuspendedRes = await service.createSession({
+      auth_provider: "APPLE",
+      provider_token: aSuspendedJwt,
+      provider_nonce: aSuspendedNonce,
+    });
+    expect(aSuspendedRes.statusCode).toBe(403);
+    expect(aSuspendedRes.body).toMatchObject({ code: "ACCOUNT_SUSPENDED" });
+    expect(
+      await nonceStore.hasNonce(`wordway:moments:nonce:apple:${aSuspendedHash}`, nowSec * 1000),
+    ).toBe(false);
+
+    // 4. Unsuspend both -> the exact same nonces succeed once, then replay is rejected 401
+    expect((await service.unsuspendAccount(`Bearer ${moderatorToken}`, googleAccountId)).statusCode).toBe(200);
+    expect((await service.unsuspendAccount(`Bearer ${moderatorToken}`, appleAccountId)).statusCode).toBe(200);
+
+    const gRecovered = await service.createSession({
+      auth_provider: "GOOGLE",
+      provider_token: gSuspendedJwt,
+      provider_nonce: gSuspendedNonce,
+    });
+    expect(gRecovered.statusCode).toBe(200);
+    expect(
+      await nonceStore.hasNonce(`wordway:moments:nonce:google:${gSuspendedHash}`, nowSec * 1000),
+    ).toBe(true);
+    const gReplay = await service.createSession({
+      auth_provider: "GOOGLE",
+      provider_token: gSuspendedJwt,
+      provider_nonce: gSuspendedNonce,
+    });
+    expect(gReplay.statusCode).toBe(401);
+
+    const aRecovered = await service.createSession({
+      auth_provider: "APPLE",
+      provider_token: aSuspendedJwt,
+      provider_nonce: aSuspendedNonce,
+    });
+    expect(aRecovered.statusCode).toBe(200);
+    expect(
+      await nonceStore.hasNonce(`wordway:moments:nonce:apple:${aSuspendedHash}`, nowSec * 1000),
+    ).toBe(true);
+    const aReplay = await service.createSession({
+      auth_provider: "APPLE",
+      provider_token: aSuspendedJwt,
+      provider_nonce: aSuspendedNonce,
+    });
+    expect(aReplay.statusCode).toBe(401);
+
+    // 5. Concurrent replay race on commit() yields strictly one 200 and one 401
+    const raceNonce = "google-concurrent-race-nonce-3";
+    const raceJwt = googleKey.signJwt({
+      iss: "https://accounts.google.com",
+      aud: "wordway-client",
+      sub: "g-suspend-user",
+      email: "gsuspend@gmail.com",
+      email_verified: true,
+      nonce: createHash("sha256").update(raceNonce, "utf8").digest("hex"),
+      exp: nowSec + 300,
+    });
+    const [raceA, raceB] = await Promise.all([
+      service.createSession({
+        auth_provider: "GOOGLE",
+        provider_token: raceJwt,
+        provider_nonce: raceNonce,
+      }),
+      service.createSession({
+        auth_provider: "GOOGLE",
+        provider_token: raceJwt,
+        provider_nonce: raceNonce,
+      }),
+    ]);
+    expect([raceA.statusCode, raceB.statusCode].sort()).toEqual([200, 401]);
   });
 });

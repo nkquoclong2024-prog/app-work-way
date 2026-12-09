@@ -297,6 +297,60 @@ function parseOptionalDisplayName(
   return { ok: true, value: trimmed };
 }
 
+interface ParsedProviderAuthPayload {
+  readonly authProvider: AuthProvider;
+  readonly providerToken: string;
+  readonly providerNonce: string | undefined;
+  readonly displayName: string | undefined;
+}
+
+function parseProviderAuthPayload(
+  payload: unknown,
+):
+  | { readonly ok: true; readonly value: ParsedProviderAuthPayload }
+  | { readonly ok: false; readonly error: ServiceResult<never> } {
+  if (!payload || typeof payload !== "object") {
+    return { ok: false, error: fail(400, "BAD_REQUEST", "Request body must be a JSON object") };
+  }
+  const req = payload as Partial<CreateAccountRequest & CreateSessionRequest>;
+  if (typeof req.auth_provider !== "string" || !ALLOWED_AUTH_PROVIDERS.has(req.auth_provider)) {
+    return {
+      ok: false,
+      error: fail(
+        400,
+        "BAD_REQUEST",
+        "auth_provider must be EMAIL_OTP, GOOGLE, or APPLE (SMS OTP is not supported)",
+      ),
+    };
+  }
+  if (typeof req.provider_token !== "string" || req.provider_token.trim().length === 0) {
+    return { ok: false, error: fail(400, "BAD_REQUEST", "provider_token is required") };
+  }
+  let providerNonce: string | undefined;
+  if (req.provider_nonce !== undefined) {
+    if (typeof req.provider_nonce !== "string" || req.provider_nonce.trim().length === 0) {
+      return {
+        ok: false,
+        error: fail(400, "BAD_REQUEST", "provider_nonce must be a non-empty string when provided"),
+      };
+    }
+    providerNonce = req.provider_nonce.trim();
+  }
+  const parsedDisplayName = parseOptionalDisplayName(req.display_name);
+  if (!parsedDisplayName.ok) {
+    return parsedDisplayName;
+  }
+  return {
+    ok: true,
+    value: {
+      authProvider: req.auth_provider as AuthProvider,
+      providerToken: req.provider_token,
+      providerNonce,
+      displayName: parsedDisplayName.value,
+    },
+  };
+}
+
 function encodeCursor(offset: number): string {
   return Buffer.from(String(offset), "utf8").toString("base64url");
 }
@@ -650,36 +704,66 @@ export class MomentsService {
     };
   }
 
+  private buildNewAccountRecord(
+    verified: VerifiedProviderIdentity,
+    requestedDisplayName: string | undefined,
+    nowMs: number,
+  ): PersistedAccountRecord {
+    return {
+      accountId: randomUUID(),
+      provider: verified.provider,
+      providerSubject: verified.subject,
+      displayName: resolveAccountDisplayName(requestedDisplayName, verified),
+      discoverEnabled: false,
+      status: "ACTIVE",
+      warningCount: 0,
+      publicPostingSuspendedUntilMs: null,
+      rejectionTimestampsMs: [],
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+      deletedAtMs: null,
+    };
+  }
+
+  private buildAuthSessionResponse(
+    statusCode: number,
+    session: ReturnType<MomentsService["createSessionTokens"]>,
+    account: PersistedAccountRecord,
+    circleCount: number,
+  ): ServiceResult<AuthSessionResponse> {
+    return {
+      statusCode,
+      body: {
+        access_token: session.accessToken,
+        refresh_token: session.refreshToken,
+        expires_at_utc: new Date(session.expiresAtMs).toISOString(),
+        account: this.toAccountSummary(account, circleCount),
+      },
+    };
+  }
+
+  private async issueSessionForAccount(
+    account: PersistedAccountRecord,
+    nowMs: number,
+  ): Promise<ServiceResult<AuthSessionResponse>> {
+    const session = this.createSessionTokens(account.accountId, nowMs);
+    const [, circleCount] = await Promise.all([
+      this.repository.saveSession(session.record),
+      this.repository.countFriendsForAccount(account.accountId),
+    ]);
+    return this.buildAuthSessionResponse(200, session, account, circleCount);
+  }
+
   async createAccount(payload: unknown): Promise<ServiceResult<AuthSessionResponse>> {
-    if (!payload || typeof payload !== "object") {
-      return fail(400, "BAD_REQUEST", "Request body must be a JSON object");
+    const parsed = parseProviderAuthPayload(payload);
+    if (!parsed.ok) {
+      return parsed.error;
     }
-    const req = payload as Partial<CreateAccountRequest>;
-    if (typeof req.auth_provider !== "string" || !ALLOWED_AUTH_PROVIDERS.has(req.auth_provider)) {
-      return fail(
-        400,
-        "BAD_REQUEST",
-        "auth_provider must be EMAIL_OTP, GOOGLE, or APPLE (SMS OTP is not supported)",
-      );
-    }
-    if (typeof req.provider_token !== "string" || req.provider_token.trim().length === 0) {
-      return fail(400, "BAD_REQUEST", "provider_token is required");
-    }
-    let providerNonce: string | undefined;
-    if (req.provider_nonce !== undefined) {
-      if (typeof req.provider_nonce !== "string" || req.provider_nonce.trim().length === 0) {
-        return fail(400, "BAD_REQUEST", "provider_nonce must be a non-empty string when provided");
-      }
-      providerNonce = req.provider_nonce.trim();
-    }
-    const parsedDisplayName = parseOptionalDisplayName(req.display_name);
-    if (!parsedDisplayName.ok) {
-      return parsedDisplayName.error;
-    }
+    const { authProvider, providerToken, providerNonce, displayName } = parsed.value;
 
     const prepared = await this.prepareProviderAuth(
-      req.auth_provider as AuthProvider,
-      req.provider_token,
+      authProvider,
+      providerToken,
       providerNonce !== undefined ? { providerNonce } : undefined,
     );
     if (!prepared) {
@@ -704,23 +788,9 @@ export class MomentsService {
       return fail(401, "UNAUTHORIZED", "Invalid provider authentication token");
     }
 
-    const accountId = randomUUID();
     const nowMs = this.nowMs();
-    const account: PersistedAccountRecord = {
-      accountId,
-      provider: verified.provider,
-      providerSubject: verified.subject,
-      displayName: resolveAccountDisplayName(parsedDisplayName.value, verified),
-      discoverEnabled: false,
-      status: "ACTIVE",
-      warningCount: 0,
-      publicPostingSuspendedUntilMs: null,
-      rejectionTimestampsMs: [],
-      createdAtMs: nowMs,
-      updatedAtMs: nowMs,
-      deletedAtMs: null,
-    };
-    const session = this.createSessionTokens(accountId, nowMs);
+    const account = this.buildNewAccountRecord(verified, displayName, nowMs);
+    const session = this.createSessionTokens(account.accountId, nowMs);
     const created = await this.repository.createAccountWithSession(account, session.record);
     if (!created.ok) {
       return fail(
@@ -730,47 +800,19 @@ export class MomentsService {
       );
     }
 
-    return {
-      statusCode: 201,
-      body: {
-        access_token: session.accessToken,
-        refresh_token: session.refreshToken,
-        expires_at_utc: new Date(session.expiresAtMs).toISOString(),
-        account: this.toAccountSummary(account, 0),
-      },
-    };
+    return this.buildAuthSessionResponse(201, session, account, 0);
   }
 
   async createSession(payload: unknown): Promise<ServiceResult<AuthSessionResponse>> {
-    if (!payload || typeof payload !== "object") {
-      return fail(400, "BAD_REQUEST", "Request body must be a JSON object");
+    const parsed = parseProviderAuthPayload(payload);
+    if (!parsed.ok) {
+      return parsed.error;
     }
-    const req = payload as Partial<CreateSessionRequest>;
-    if (typeof req.auth_provider !== "string" || !ALLOWED_AUTH_PROVIDERS.has(req.auth_provider)) {
-      return fail(
-        400,
-        "BAD_REQUEST",
-        "auth_provider must be EMAIL_OTP, GOOGLE, or APPLE (SMS OTP is not supported)",
-      );
-    }
-    if (typeof req.provider_token !== "string" || req.provider_token.trim().length === 0) {
-      return fail(400, "BAD_REQUEST", "provider_token is required");
-    }
-    let providerNonce: string | undefined;
-    if (req.provider_nonce !== undefined) {
-      if (typeof req.provider_nonce !== "string" || req.provider_nonce.trim().length === 0) {
-        return fail(400, "BAD_REQUEST", "provider_nonce must be a non-empty string when provided");
-      }
-      providerNonce = req.provider_nonce.trim();
-    }
-    const parsedDisplayName = parseOptionalDisplayName(req.display_name);
-    if (!parsedDisplayName.ok) {
-      return parsedDisplayName.error;
-    }
+    const { authProvider, providerToken, providerNonce, displayName } = parsed.value;
 
     const prepared = await this.prepareProviderAuth(
-      req.auth_provider as AuthProvider,
-      req.provider_token,
+      authProvider,
+      providerToken,
       providerNonce !== undefined ? { providerNonce } : undefined,
     );
     if (!prepared) {
@@ -793,49 +835,14 @@ export class MomentsService {
 
     const nowMs = this.nowMs();
     if (existing && existing.status === "ACTIVE" && existing.deletedAtMs === null) {
-      const session = this.createSessionTokens(existing.accountId, nowMs);
-      const [, circleCount] = await Promise.all([
-        this.repository.saveSession(session.record),
-        this.repository.countFriendsForAccount(existing.accountId),
-      ]);
-      return {
-        statusCode: 200,
-        body: {
-          access_token: session.accessToken,
-          refresh_token: session.refreshToken,
-          expires_at_utc: new Date(session.expiresAtMs).toISOString(),
-          account: this.toAccountSummary(existing, circleCount),
-        },
-      };
+      return this.issueSessionForAccount(existing, nowMs);
     }
 
-    const accountId = randomUUID();
-    const newAccount: PersistedAccountRecord = {
-      accountId,
-      provider: verified.provider,
-      providerSubject: verified.subject,
-      displayName: resolveAccountDisplayName(parsedDisplayName.value, verified),
-      discoverEnabled: false,
-      status: "ACTIVE",
-      warningCount: 0,
-      publicPostingSuspendedUntilMs: null,
-      rejectionTimestampsMs: [],
-      createdAtMs: nowMs,
-      updatedAtMs: nowMs,
-      deletedAtMs: null,
-    };
-    const newSession = this.createSessionTokens(accountId, nowMs);
+    const newAccount = this.buildNewAccountRecord(verified, displayName, nowMs);
+    const newSession = this.createSessionTokens(newAccount.accountId, nowMs);
     const created = await this.repository.createAccountWithSession(newAccount, newSession.record);
     if (created.ok) {
-      return {
-        statusCode: 200,
-        body: {
-          access_token: newSession.accessToken,
-          refresh_token: newSession.refreshToken,
-          expires_at_utc: new Date(newSession.expiresAtMs).toISOString(),
-          account: this.toAccountSummary(newAccount, 0),
-        },
-      };
+      return this.buildAuthSessionResponse(200, newSession, newAccount, 0);
     }
 
     const racedAccount = await this.repository.findActiveAccountByProvider(
@@ -849,20 +856,7 @@ export class MomentsService {
       return fail(403, "ACCOUNT_SUSPENDED", "Account is suspended");
     }
 
-    const fallbackSession = this.createSessionTokens(racedAccount.accountId, nowMs);
-    const [, circleCount] = await Promise.all([
-      this.repository.saveSession(fallbackSession.record),
-      this.repository.countFriendsForAccount(racedAccount.accountId),
-    ]);
-    return {
-      statusCode: 200,
-      body: {
-        access_token: fallbackSession.accessToken,
-        refresh_token: fallbackSession.refreshToken,
-        expires_at_utc: new Date(fallbackSession.expiresAtMs).toISOString(),
-        account: this.toAccountSummary(racedAccount, circleCount),
-      },
-    };
+    return this.issueSessionForAccount(racedAccount, nowMs);
   }
 
   async refreshSession(payload: unknown): Promise<ServiceResult<AuthSessionResponse>> {

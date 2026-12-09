@@ -369,7 +369,6 @@ fun WordwayAppShell(
                                                 core = core,
                                                 ttsOrchestrator = ttsOrchestrator,
                                                 audioRecorder = audioRecorder,
-                                                showStandaloneHeader = false,
                                                 onImmersiveChanged = { isPlayImmersive = it },
                                                 onOpenScenarioConversation = { activeTab = WordwayNavTab.CAMERA },
                                             )
@@ -411,9 +410,7 @@ fun WordwayAppShell(
                                     ttsOrchestrator = ttsOrchestrator,
                                     isCloudConfigured = isCloudConfigured,
                                     enableMoments = false,
-                                    showBackButton = false,
                                     onShowError = { shellErrorNotice = it },
-                                    onNavigateBack = { activeTab = WordwayNavTab.HOME },
                                 )
                             }
                         WordwayNavTab.SETTINGS ->
@@ -422,10 +419,8 @@ fun WordwayAppShell(
                                 ttsOrchestrator = ttsOrchestrator,
                                 isCloudConfigured = isCloudConfigured,
                                 enableMoments = enableMoments,
-                                showBackButton = false,
                                 onOpenMoments = { activeTab = WordwayNavTab.MOMENTS },
                                 onShowError = { shellErrorNotice = it },
-                                onNavigateBack = { activeTab = WordwayNavTab.HOME },
                             )
                     }
                 }
@@ -538,7 +533,7 @@ private fun LearnSegmentedHeader(
                 )
                 WordwayText(
                     text = subtitleText,
-                    style = WordwayDesign.typography.labelChip,
+                    style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.InkSecondary,
                 )
             }

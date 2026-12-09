@@ -60,37 +60,12 @@ struct WordwayRootView: View {
         activeTab = .settings
     }
 
-    private func completeOnboardingFromDraftAndOpenMoments() {
+    private func finishOnboardingToMoments() {
         let draft = onboardingFlow.draft
-        let targetLang: TargetLanguageCode = {
-            switch draft.targetLanguage {
-            case .en: return .en
-            case .ja: return .ja
-            case .ko: return .ko
-            case .zh: return .zh
-            case .fr: return .fr
-            }
-        }()
-        let level: Level = {
-            switch draft.level {
-            case .a1: return .a1
-            case .a2: return .a2
-            case .b1: return .b1
-            case .b2: return .b2
-            case .c1: return .c1
-            }
-        }()
-        let persona: Persona = {
-            switch draft.persona {
-            case .buddy: return .buddy
-            case .coach: return .coach
-            case .traveler: return .traveler
-            }
-        }()
         let ok = store.completeOnboarding(
-            targetLanguage: targetLang,
-            level: level,
-            persona: persona,
+            targetLanguage: draft.domainTargetLanguage,
+            level: draft.domainLevel,
+            persona: draft.domainPersona,
             dailyGoalMinutes: draft.dailyGoalMinutes
         )
         guard ok else { return }
@@ -148,7 +123,7 @@ struct WordwayRootView: View {
                                 }
                             },
                             onAuthSucceeded: {
-                                completeOnboardingFromDraftAndOpenMoments()
+                                finishOnboardingToMoments()
                             }
                         )
                         .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -1843,10 +1818,10 @@ struct ReviewTabView: View {
         pronunciationMessage = nil
         if store.core.cards.reviewQueue(limit: nil).isEmpty && reviewedInSession > 0 {
             let elapsed = max(1, Int(Date().timeIntervalSince(sessionStartedAt ?? Date())))
-            completedSummary = store.completeReviewSession(
-                reviewedCount: reviewedInSession,
-                passedCount: passedInSession,
-                elapsedSeconds: elapsed
+            completedSummary = store.core.cards.completeReviewSession(
+                reviewedCount: Int32(reviewedInSession),
+                passedCount: Int32(passedInSession),
+                elapsedSeconds: Int32(elapsed)
             )
             onCelebrationChanged(true)
         }
@@ -2341,11 +2316,11 @@ struct ProgressPlayTabView: View {
         stopActiveVoiceCapture()
         store.setBackgroundMusicActive(false)
         let resolvedElapsed = elapsedSeconds ?? Int32(max(1, Int(Date().timeIntervalSince(roundStartedAt))))
-        completedSummary = store.completeMinigameRound(
+        completedSummary = store.core.cards.completeMinigameRound(
             gameTitleVi: cleanTitle(kind),
-            totalQuestions: Int(totalQuestions),
-            correctCount: Int(correctCount),
-            elapsedSeconds: Int(resolvedElapsed)
+            totalQuestions: totalQuestions,
+            correctCount: correctCount,
+            elapsedSeconds: resolvedElapsed
         )
     }
 

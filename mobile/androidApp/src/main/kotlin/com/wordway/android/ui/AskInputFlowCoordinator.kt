@@ -256,6 +256,15 @@ class AskInputFlowCoordinator(
         return true
     }
 
+    fun cancelThinking(onReturnToLiveCamera: () -> Unit = { returnToLiveCamera() }) {
+        if (askSession.state.value.activeScenario != null) {
+            speechRecognizer.cancel()
+            askSession.cancelCurrentAsk()
+        } else {
+            onReturnToLiveCamera()
+        }
+    }
+
     fun returnToLiveCamera() {
         hasEphemeralLiveAnchor = false
         speechRecognizer.cancel()

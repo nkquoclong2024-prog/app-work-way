@@ -104,6 +104,7 @@ const GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 const APPLE_JWKS_URL = "https://appleid.apple.com/auth/keys";
 
 export interface NonceReplayStore {
+  hasNonce(key: string, nowMs: number): Promise<boolean>;
   claimNonce(key: string, ttlMs: number, nowMs: number): Promise<boolean>;
   close?(): Promise<void>;
 }
@@ -121,6 +122,18 @@ export class InMemoryNonceReplayStore implements NonceReplayStore {
 
   constructor(options: InMemoryNonceReplayStoreOptions = {}) {
     this.maxEntries = resolveMaxEntries(options.maxEntries);
+  }
+
+  async hasNonce(key: string, nowMs: number): Promise<boolean> {
+    const existingExpiry = this.entries.get(key);
+    if (existingExpiry === undefined) {
+      return false;
+    }
+    if (existingExpiry <= nowMs) {
+      this.entries.delete(key);
+      return false;
+    }
+    return true;
   }
 
   async claimNonce(key: string, ttlMs: number, nowMs: number): Promise<boolean> {
@@ -153,6 +166,10 @@ export class InMemoryNonceReplayStore implements NonceReplayStore {
  */
 export class RedisNonceReplayStore implements NonceReplayStore {
   constructor(private readonly client: RedisNonceReplayClient) {}
+
+  async hasNonce(key: string, _nowMs: number): Promise<boolean> {
+    return this.client.exists(key);
+  }
 
   async claimNonce(key: string, ttlMs: number, _nowMs: number): Promise<boolean> {
     return this.client.setNxPx(key, "1", Math.max(1, Math.trunc(ttlMs)));
@@ -942,7 +959,7 @@ const GOOGLE_ALLOWED_ISSUERS: ReadonlySet<string> = new Set([
   "accounts.google.com",
 ]);
 
-async function verifyOidcNonceClaimAndReplay(params: {
+async function prepareOidcVerification(params: {
   readonly verifier: Rs256JwksVerifier;
   readonly idToken: string;
   readonly allowedIssuers: ReadonlySet<string>;
@@ -952,7 +969,7 @@ async function verifyOidcNonceClaimAndReplay(params: {
   readonly clock: () => Date;
   readonly nonceReplayStore: NonceReplayStore;
   readonly options?: ProviderTokenVerifyOptions | undefined;
-}): Promise<VerifiedProviderIdentity | null> {
+}): Promise<PreparedProviderVerification | null> {
   let expectedNonceHash: string | undefined;
   if (params.options?.providerNonce !== undefined) {
     const rawNonce = params.options.providerNonce.trim();
@@ -973,15 +990,13 @@ async function verifyOidcNonceClaimAndReplay(params: {
   }
 
   const providerKey = params.provider.toLowerCase();
-  if (expectedNonceHash !== undefined) {
+  const nonceKey =
+    expectedNonceHash !== undefined
+      ? `wordway:moments:nonce:${providerKey}:${expectedNonceHash}`
+      : undefined;
+  if (nonceKey !== undefined) {
     const nowMs = params.clock().getTime();
-    const ttlMs = Math.max(MIN_NONCE_REPLAY_TTL_MS, Math.ceil(payload.exp * 1000 - nowMs));
-    const claimed = await params.nonceReplayStore.claimNonce(
-      `wordway:moments:nonce:${providerKey}:${expectedNonceHash}`,
-      ttlMs,
-      nowMs,
-    );
-    if (!claimed) {
+    if (await params.nonceReplayStore.hasNonce(nonceKey, nowMs)) {
       return null;
     }
   }
@@ -992,11 +1007,24 @@ async function verifyOidcNonceClaimAndReplay(params: {
       : typeof payload.given_name === "string" && payload.given_name.trim().length > 0
         ? payload.given_name.trim()
         : "";
-  return {
+  const identity: VerifiedProviderIdentity = {
     provider: params.provider,
     subject: `${providerKey}:${payload.sub.trim()}`,
     ...(rawEmail.length > 0 ? { email: rawEmail } : {}),
     ...(rawName.length > 0 ? { name: rawName } : {}),
+  };
+  const expMs = payload.exp * 1000;
+
+  return {
+    identity,
+    commit: async () => {
+      if (nonceKey === undefined) {
+        return true;
+      }
+      const commitNowMs = params.clock().getTime();
+      const ttlMs = Math.max(MIN_NONCE_REPLAY_TTL_MS, Math.ceil(expMs - commitNowMs));
+      return params.nonceReplayStore.claimNonce(nonceKey, ttlMs, commitNowMs);
+    },
   };
 }
 
@@ -1029,11 +1057,11 @@ export class GoogleIdTokenVerifier {
     });
   }
 
-  async verifyIdToken(
+  async prepareIdTokenVerification(
     idToken: string,
     options?: ProviderTokenVerifyOptions,
-  ): Promise<VerifiedProviderIdentity | null> {
-    return verifyOidcNonceClaimAndReplay({
+  ): Promise<PreparedProviderVerification | null> {
+    return prepareOidcVerification({
       verifier: this.verifier,
       idToken,
       allowedIssuers: GOOGLE_ALLOWED_ISSUERS,
@@ -1044,6 +1072,17 @@ export class GoogleIdTokenVerifier {
       nonceReplayStore: this.nonceReplayStore,
       options,
     });
+  }
+
+  async verifyIdToken(
+    idToken: string,
+    options?: ProviderTokenVerifyOptions,
+  ): Promise<VerifiedProviderIdentity | null> {
+    const prepared = await this.prepareIdTokenVerification(idToken, options);
+    if (!prepared) {
+      return null;
+    }
+    return (await prepared.commit()) ? prepared.identity : null;
   }
 }
 
@@ -1088,11 +1127,11 @@ export class AppleIdTokenVerifier {
     });
   }
 
-  async verifyIdToken(
+  async prepareIdTokenVerification(
     idToken: string,
     options?: ProviderTokenVerifyOptions,
-  ): Promise<VerifiedProviderIdentity | null> {
-    return verifyOidcNonceClaimAndReplay({
+  ): Promise<PreparedProviderVerification | null> {
+    return prepareOidcVerification({
       verifier: this.verifier,
       idToken,
       allowedIssuers: APPLE_ALLOWED_ISSUERS,
@@ -1103,6 +1142,17 @@ export class AppleIdTokenVerifier {
       nonceReplayStore: this.nonceReplayStore,
       options,
     });
+  }
+
+  async verifyIdToken(
+    idToken: string,
+    options?: ProviderTokenVerifyOptions,
+  ): Promise<VerifiedProviderIdentity | null> {
+    const prepared = await this.prepareIdTokenVerification(idToken, options);
+    if (!prepared) {
+      return null;
+    }
+    return (await prepared.commit()) ? prepared.identity : null;
   }
 }
 
@@ -1136,22 +1186,11 @@ export class ProductionProviderTokenVerifier implements ProviderTokenVerifier {
     token: string,
     options?: ProviderTokenVerifyOptions,
   ): Promise<VerifiedProviderIdentity | null> {
-    const trimmed = token.trim();
-    if (trimmed.length === 0) {
+    const prepared = await this.prepareVerification(provider, token, options);
+    if (!prepared) {
       return null;
     }
-    if (this.isProduction && provider !== "EMAIL_OTP" && trimmed.toLowerCase().startsWith("dev-")) {
-      return null;
-    }
-
-    switch (provider) {
-      case "EMAIL_OTP":
-        return this.emailOtpProvider ? this.emailOtpProvider.verifyToken(trimmed) : null;
-      case "GOOGLE":
-        return this.googleVerifier ? this.googleVerifier.verifyIdToken(trimmed, options) : null;
-      case "APPLE":
-        return this.appleVerifier ? this.appleVerifier.verifyIdToken(trimmed, options) : null;
-    }
+    return (await prepared.commit()) ? prepared.identity : null;
   }
 
   async prepareVerification(
@@ -1167,28 +1206,29 @@ export class ProductionProviderTokenVerifier implements ProviderTokenVerifier {
       return null;
     }
 
-    if (provider === "EMAIL_OTP") {
-      if (!this.emailOtpProvider) {
-        return null;
+    switch (provider) {
+      case "EMAIL_OTP": {
+        if (!this.emailOtpProvider) {
+          return null;
+        }
+        const otpProvider = this.emailOtpProvider;
+        const peeked = await otpProvider.peekToken(trimmed);
+        if (!peeked) {
+          return null;
+        }
+        return {
+          identity: peeked.identity,
+          commit: () => otpProvider.consumeChallenge(peeked.challengeId),
+        };
       }
-      const otpProvider = this.emailOtpProvider;
-      const peeked = await otpProvider.peekToken(trimmed);
-      if (!peeked) {
-        return null;
-      }
-      return {
-        identity: peeked.identity,
-        commit: () => otpProvider.consumeChallenge(peeked.challengeId),
-      };
+      case "GOOGLE":
+        return this.googleVerifier
+          ? this.googleVerifier.prepareIdTokenVerification(trimmed, options)
+          : null;
+      case "APPLE":
+        return this.appleVerifier
+          ? this.appleVerifier.prepareIdTokenVerification(trimmed, options)
+          : null;
     }
-
-    const identity = await this.verify(provider, trimmed, options);
-    if (!identity) {
-      return null;
-    }
-    return {
-      identity,
-      commit: async () => true,
-    };
   }
 }

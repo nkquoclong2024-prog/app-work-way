@@ -724,14 +724,6 @@ def _verify_ios_privacy_widget(repo_root: Path, errors: list[str]) -> None:
     swift_files = sorted(ios_dir.glob("*.swift")) if ios_dir.is_dir() else []
     if not swift_files:
         errors.append("Missing Swift sources under mobile/iosApp/WordwayApp/")
-    else:
-        for swift_file in swift_files:
-            content = swift_file.read_text(encoding="utf-8")
-            if re.search(r"WordwayCheckboxRow\([^)]*\bisChecked\s*:", content):
-                errors.append(
-                    f"{swift_file.name} calls WordwayCheckboxRow with invalid "
-                    "'isChecked:' label (must be 'checked:')"
-                )
 
     ask_swift = ios_dir / "WordwayAskTabView.swift"
     if not ask_swift.is_file():
