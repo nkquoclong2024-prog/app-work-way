@@ -1202,8 +1202,15 @@ private fun OnboardingAiSetupStep(
                             progress = recommendedItem.progressFraction,
                             fillColor = WordwayColors.BrandTangerine,
                         )
+                        val detail = resolvePackStatusDetailVi(recommendedItem)
+                        val statusText =
+                            if (detail != null) {
+                                "${recommendedItem.percent}% · $detail"
+                            } else {
+                                "Đang tải chạy nền · ${recommendedItem.percent}%"
+                            }
                         WordwayText(
-                            text = "Đang tải chạy nền · ${recommendedItem.percent}%",
+                            text = statusText,
                             style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                             color = WordwayColors.ActionOrangeInk,
                         )
@@ -1214,7 +1221,7 @@ private fun OnboardingAiSetupStep(
                             fillColor = WordwayColors.ActionGreenPrimary,
                         )
                         WordwayText(
-                            text = "Đang xác minh gói AI...",
+                            text = resolvePackStatusDetailVi(recommendedItem) ?: "Đang xác minh gói AI...",
                             style = WordwayDesign.typography.labelChip,
                             color = WordwayColors.PamGoodInk,
                         )
@@ -1429,8 +1436,15 @@ private fun OnboardingSpeechPackRow(
                     progress = item.progressFraction,
                     fillColor = WordwayColors.BrandTangerine,
                 )
+                val detail = resolvePackStatusDetailVi(item)
+                val statusText =
+                    if (detail != null) {
+                        "${item.percent}% · $detail"
+                    } else {
+                        "Đang tải · ${item.percent}%"
+                    }
                 WordwayText(
-                    text = "Đang tải · ${item.percent}%",
+                    text = statusText,
                     style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.ActionOrangeInk,
                 )
@@ -1441,7 +1455,7 @@ private fun OnboardingSpeechPackRow(
                     fillColor = WordwayColors.ActionGreenPrimary,
                 )
                 WordwayText(
-                    text = "Đang xác minh tệp...",
+                    text = resolvePackStatusDetailVi(item) ?: "Đang xác minh tệp...",
                     style = WordwayDesign.typography.labelNav,
                     color = WordwayColors.PamGoodInk,
                 )

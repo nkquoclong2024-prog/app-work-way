@@ -204,16 +204,29 @@ class WordwayNavigationPolicyTest {
         val maxFrontRadius = frontDots.maxOf { it.radiusPx }
         val minBackRadius = backDots.minOf { it.radiusPx }
         val maxBackRadius = backDots.maxOf { it.radiusPx }
-        assertTrue(minFrontRadius >= 3.59f && maxFrontRadius <= 5.81f)
-        assertTrue(minBackRadius >= 1.39f && maxBackRadius <= 2.61f)
+        assertTrue(
+            minFrontRadius >= 1.50f && maxFrontRadius <= 3.21f,
+            "Front pinpoint cores must stay in 1.5..3.2dp (got $minFrontRadius..$maxFrontRadius)",
+        )
+        assertTrue(
+            minBackRadius >= 0.89f && maxBackRadius <= 1.80f,
+            "Back pinpoint cores must stay in 0.9..1.8dp (got $minBackRadius..$maxBackRadius)",
+        )
         assertTrue(minFrontRadius > maxBackRadius, "Front dots must always render larger than back dots")
 
         val minFrontAlpha = frontDots.minOf { it.alpha }
         val maxFrontAlpha = frontDots.maxOf { it.alpha }
         val minBackAlpha = backDots.minOf { it.alpha }
         val maxBackAlpha = backDots.maxOf { it.alpha }
-        assertTrue(minFrontAlpha >= 0.71f && maxFrontAlpha <= 1.001f)
-        assertTrue(minBackAlpha >= 0.15f && maxBackAlpha <= 0.43f)
+        assertTrue(minFrontAlpha >= 0.67f && maxFrontAlpha <= 1.001f)
+        assertTrue(minBackAlpha >= 0.14f && maxBackAlpha <= 0.43f)
         assertTrue(minFrontAlpha > maxBackAlpha, "Front dots must always render brighter than back dots")
+
+        val maxFrontHalo = frontDots.maxOf { it.haloAlpha }
+        val minBackHalo = backDots.minOf { it.haloAlpha }
+        val maxBackHalo = backDots.maxOf { it.haloAlpha }
+        assertTrue(maxFrontHalo <= 0.221f, "Front halo alpha must stay subtle (<= 0.22, got $maxFrontHalo)")
+        assertTrue(minBackHalo <= 0.005f, "Far-back halo alpha must fade near 0 (got $minBackHalo)")
+        assertTrue(maxFrontHalo > maxBackHalo, "Front halo alpha must exceed back halo alpha")
     }
 }

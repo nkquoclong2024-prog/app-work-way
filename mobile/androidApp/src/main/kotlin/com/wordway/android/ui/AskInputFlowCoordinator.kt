@@ -1,6 +1,8 @@
 package com.wordway.android.ui
 
 import com.wordway.android.platform.SpeechDictationPolicy
+import com.wordway.shared.contracts.CardCandidate
+import com.wordway.shared.contracts.ResponseSegment
 import com.wordway.shared.core.ask.AskInputStyle
 import com.wordway.shared.core.ask.AskPhase
 import com.wordway.shared.core.ask.AskSession
@@ -55,6 +57,72 @@ object AskInputFlowPolicy {
             showCropSheet ||
             showPersonaSheet ||
             isImeVisible
+
+    fun shouldInterceptBack(
+        presentation: AskOverlayPresentation,
+        isListening: Boolean,
+    ): Boolean = presentation != AskOverlayPresentation.NONE || isListening
+}
+
+private val EXAMPLE_LEAD_TAIL_REGEX =
+    Regex("""(?:^|[\s.,;—–\-·]+)(?:Ví dụ|Example)\s*:?\s*$""", RegexOption.IGNORE_CASE)
+private val EMPTY_WRAPPERS_REGEX = Regex("""\(\s*\)|\[\s*]|"\s*"|“\s*”|'\s*'""")
+private val MULTI_SPACE_REGEX = Regex("""\s+""")
+private val SPACE_BEFORE_PUNCT_REGEX = Regex("""\s+([.,;:!?])""")
+private val STRAY_MID_SEP_REGEX = Regex("""([.!?])\s*[:;—–\-·]+\s*""")
+private val TRAILING_SEP_REGEX = Regex("""[\s:;\-–—·,/]+$""")
+private val LEADING_SEP_REGEX = Regex("""^[\s:;\-–—·,/]+""")
+
+internal fun buildDedupedAskNote(
+    segments: List<ResponseSegment>,
+    candidate: CardCandidate?,
+): String? {
+    val combined =
+        segments
+            .map { it.text.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+            .trim()
+    if (combined.isEmpty()) return null
+    if (candidate == null) return combined
+
+    var cleaned = combined
+    val exampleCandidates =
+        listOf(candidate.example.target.trim(), candidate.example.native.trim())
+            .filter { it.length >= 4 }
+            .sortedByDescending { it.length }
+
+    var removedExample = false
+    for (snippet in exampleCandidates) {
+        val withLead = Regex("""(?:(?:Ví dụ|Example)\s*:?\s*)?${Regex.escape(snippet)}""", RegexOption.IGNORE_CASE)
+        if (withLead.containsMatchIn(cleaned)) {
+            cleaned = withLead.replace(cleaned, " ")
+            removedExample = true
+        }
+    }
+
+    if (removedExample) {
+        cleaned = EMPTY_WRAPPERS_REGEX.replace(cleaned, " ")
+        cleaned = MULTI_SPACE_REGEX.replace(cleaned, " ").trim()
+        cleaned = EXAMPLE_LEAD_TAIL_REGEX.replace(cleaned, "").trim()
+        cleaned = STRAY_MID_SEP_REGEX.replace(cleaned, "$1 ").trim()
+        cleaned = TRAILING_SEP_REGEX.replace(cleaned, "").trim()
+    }
+
+    cleaned = SPACE_BEFORE_PUNCT_REGEX.replace(cleaned, "$1")
+    cleaned = MULTI_SPACE_REGEX.replace(cleaned, " ").trim()
+    cleaned = LEADING_SEP_REGEX.replace(cleaned, "").trim()
+    if (cleaned.isEmpty()) return null
+
+    // Suppress trivial echoes that only restate the card's Term and Sense already shown above.
+    var remainder = cleaned
+    for (known in listOf(candidate.term.trim(), candidate.sense.trim()).filter { it.isNotEmpty() }) {
+        remainder = Regex(Regex.escape(known), RegexOption.IGNORE_CASE).replace(remainder, " ")
+    }
+    val meaningfulLetters = remainder.count { it.isLetterOrDigit() }
+    if (meaningfulLetters <= 12) return null
+
+    return cleaned
 }
 
 /**
