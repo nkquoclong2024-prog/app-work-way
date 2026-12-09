@@ -922,6 +922,7 @@ class WordwaySpecAGuidedUxAudioTest {
                         rawPhotoUri = "file:///raw_mug.jpg",
                         croppedPhotoUri = "file:///cropped_mug.jpg",
                     )
+                    core.ask.triggerPendingStickerCutout()
                     advanceUntilIdle()
                     assertEquals(1, cutoutCalls)
                     assertEquals("file:///raw_mug.jpg", core.ask.state.value.rawPhotoUri)
@@ -978,10 +979,10 @@ class WordwaySpecAGuidedUxAudioTest {
                             ),
                         )
                     assertEquals(language, first.track.targetLanguage)
-                    assertEquals(3, core.cards.state.value.savedCardCount)
-                    assertEquals(3, core.cards.state.value.dueReviewCount)
-                    assertEquals(3, core.cards.collection().size)
-                    assertEquals(3, core.cards.reviewQueue().size)
+                    assertEquals(4, core.cards.state.value.savedCardCount)
+                    assertEquals(4, core.cards.state.value.dueReviewCount)
+                    assertEquals(4, core.cards.collection().size)
+                    assertEquals(4, core.cards.reviewQueue().size)
                     assertEquals(0, core.learner.state.value.streakCount, "Starter seeding must not forge a streak")
 
                     // Re-running completeOnboarding on the same track MUST NOT duplicate starter cards
@@ -993,8 +994,8 @@ class WordwaySpecAGuidedUxAudioTest {
                             dailyGoalMinutes = 15,
                         ),
                     )
-                    assertEquals(3, core.cards.state.value.savedCardCount)
-                    assertEquals(3, core.cards.collection().size)
+                    assertEquals(4, core.cards.state.value.savedCardCount)
+                    assertEquals(4, core.cards.collection().size)
                 }
             }
         }

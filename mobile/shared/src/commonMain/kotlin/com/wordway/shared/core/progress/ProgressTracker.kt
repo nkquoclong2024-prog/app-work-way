@@ -4,6 +4,8 @@ import com.wordway.shared.contracts.Mastery
 import com.wordway.shared.core.Clock
 import com.wordway.shared.core.Learner
 import com.wordway.shared.core.Level
+import com.wordway.shared.core.ProficiencyScale
+import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.Track
 import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.LocalDateCodec
@@ -327,6 +329,7 @@ internal class ProgressTracker(
                 }.sortedByDescending { it.totalCards }
 
         val targetLevel = activeTrack?.level ?: Level.A1
+        val targetLanguage = activeTrack?.targetLanguage ?: TargetLanguage.EN
         val effectiveDailyGoal = currentDailyGoal(learner.dailyGoalMinutes)
         val milestones =
             listOf(
@@ -344,7 +347,7 @@ internal class ProgressTracker(
                 ),
                 buildTieredMilestone(
                     id = PersonalMilestoneId.MASTERED_FOR_LEVEL,
-                    titleVi = "Từ đã thuộc (${targetLevel.name})",
+                    titleVi = "Từ đã thuộc (${ProficiencyScale.levelCode(targetLanguage, targetLevel)})",
                     rawValue = masteredCount,
                     tiers = masteredTiersForLevel(targetLevel),
                 ),

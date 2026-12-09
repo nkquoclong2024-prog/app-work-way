@@ -7,7 +7,7 @@ import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.LocalDateCodec
-import com.wordway.shared.core.demo.OfflineDemoBundle
+import com.wordway.shared.core.demo.StarterCardCatalog
 import com.wordway.shared.core.review.RecallOutcome
 import com.wordway.shared.core.speech.OfflineAsrStrategy
 import com.wordway.shared.core.speech.offlineAsrStrategy
@@ -418,14 +418,18 @@ internal class MinigameEngine(
 
     /**
      * Generates a 60-second Arcade Blitz round (`ARCADE_BLITZ`) prioritizing real saved Cards and
-     * topping up with demo cards/distractors when the learner has fewer than 4 complete cards.
-     * Demo items are tagged `isDemoRound = true` so `submitAnswer` records SRS Recalls ONLY for real cards.
+     * topping up with language-matched [StarterCardCatalog] cards when the learner has fewer than
+     * 4 complete cards (`ADR-0014` — never pads non-English tracks with English cards).
+     * Starter padding items are tagged `isDemoRound = true` so `submitAnswer` records SRS Recalls
+     * ONLY for real saved cards.
      */
     fun startArcadeBlitzRound(
         eligibleCards: List<Card>,
+        targetLanguage: TargetLanguage = TargetLanguage.EN,
         maxQuestions: Int = 16,
     ): MinigameRound {
         val today = LocalDateCodec.localDateString(clock)
+        val starterCards = StarterCardCatalog.cardsFor(targetLanguage)
         val prioritizedReal =
             eligibleCards.sortedWith(
                 compareBy<Card> { it.mastery == Mastery.MASTERED }
@@ -442,22 +446,22 @@ internal class MinigameEngine(
                     photoUri = card.coverPhoto?.uri,
                 )
             }
-        val demoChoices =
-            OfflineDemoBundle.demoCards.mapIndexed { idx, c ->
+        val starterChoices =
+            starterCards.mapIndexed { idx, c ->
                 MinigameChoice(
-                    cardId = "demo-card-$idx",
+                    cardId = "starter-${targetLanguage.isoCode}-$idx",
                     term = c.term,
                     sense = c.sense,
-                    photoUri = "demo://photos/${c.canonicalTerm.replace(' ', '-')}.jpg",
+                    photoUri = null,
                 )
             }
         val combinedPool =
-            (realChoices + demoChoices).distinctBy { it.term.trim().lowercase() }
+            (realChoices + starterChoices).distinctBy { it.term.trim().lowercase() }
 
         val targetCount = maxQuestions.coerceIn(4, 24)
         val questions = mutableListOf<MinigameQuestion>()
 
-        // Queue real cards first, then fill remaining slots with demo cards (if < 4 real) or cycle real cards.
+        // Queue real cards first, then fill remaining slots with language-matched starter cards (if < 4 real).
         var idx = 0
         for (card in prioritizedReal) {
             if (questions.size >= targetCount) break
@@ -482,13 +486,13 @@ internal class MinigameEngine(
 
         if (prioritizedReal.size < 4) {
             val realTermsLower = prioritizedReal.map { it.term.trim().lowercase() }.toSet()
-            val unusedDemo =
-                OfflineDemoBundle.demoCards.mapIndexedNotNull { demoIdx, c ->
-                    if (c.term.trim().lowercase() in realTermsLower) null else demoIdx to c
+            val unusedStarter =
+                starterCards.mapIndexedNotNull { starterIdx, c ->
+                    if (c.term.trim().lowercase() in realTermsLower) null else starterIdx to c
                 }
-            for ((demoIdx, c) in unusedDemo) {
+            for ((starterIdx, c) in unusedStarter) {
                 if (questions.size >= targetCount) break
-                val selfId = "demo-card-$demoIdx"
+                val selfId = "starter-${targetLanguage.isoCode}-$starterIdx"
                 val distractors =
                     combinedPool.filter { it.cardId != selfId && !it.term.equals(c.term, ignoreCase = true) }
                 questions.add(
@@ -497,7 +501,7 @@ internal class MinigameEngine(
                         targetId = selfId,
                         targetTerm = c.term,
                         targetSense = c.sense,
-                        photoUri = "demo://photos/${c.canonicalTerm.replace(' ', '-')}.jpg",
+                        photoUri = null,
                         exampleTarget = c.example.target,
                         distractorPool = rotateList(distractors, idx),
                         seedIndex = idx,
@@ -508,7 +512,7 @@ internal class MinigameEngine(
             }
         }
 
-        // Top up to targetCount for rapid 60-second play by cycling existing real/demo prompts cleanly.
+        // Top up to targetCount for rapid 60-second play by cycling existing real/starter prompts cleanly.
         val baseQuestions = questions.toList()
         while (questions.size < targetCount && baseQuestions.isNotEmpty()) {
             val source = baseQuestions[questions.size % baseQuestions.size]
@@ -523,31 +527,33 @@ internal class MinigameEngine(
     }
 
     /**
-     * EC-29: Fallback demo round using OfflineDemoBundle cards when learner has < 4 complete cards.
-     * Demo rounds never mutate FSRS-5 schedules or real saved cards.
+     * EC-29: Fallback demo round using language-matched [StarterCardCatalog] cards when learner
+     * has < 4 complete cards. Demo rounds never mutate FSRS-5 schedules or real saved cards.
      */
     fun startDemoRound(
         kind: MinigameKind,
+        targetLanguage: TargetLanguage = TargetLanguage.EN,
         maxQuestions: Int = 4,
     ): MinigameRound {
+        val starterCards = StarterCardCatalog.cardsFor(targetLanguage)
         val demoChoices =
-            OfflineDemoBundle.demoCards.mapIndexed { idx, c ->
+            starterCards.mapIndexed { idx, c ->
                 MinigameChoice(
-                    cardId = "demo-card-$idx",
+                    cardId = "starter-${targetLanguage.isoCode}-$idx",
                     term = c.term,
                     sense = c.sense,
-                    photoUri = "demo://photos/${c.canonicalTerm.replace(' ', '-')}.jpg",
+                    photoUri = null,
                 )
             }
         val questions =
-            OfflineDemoBundle.demoCards.take(maxQuestions.coerceIn(1, demoChoices.size)).mapIndexed { idx, c ->
-                val selfId = "demo-card-$idx"
+            starterCards.take(maxQuestions.coerceIn(1, demoChoices.size)).mapIndexed { idx, c ->
+                val selfId = "starter-${targetLanguage.isoCode}-$idx"
                 buildQuestion(
                     kind = kind,
                     targetId = selfId,
                     targetTerm = c.term,
                     targetSense = c.sense,
-                    photoUri = "demo://photos/${c.canonicalTerm.replace(' ', '-')}.jpg",
+                    photoUri = null,
                     exampleTarget = c.example.target,
                     distractorPool = demoChoices.filter { it.cardId != selfId },
                     seedIndex = idx,

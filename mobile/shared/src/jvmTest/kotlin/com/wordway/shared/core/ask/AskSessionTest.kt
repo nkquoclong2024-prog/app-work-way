@@ -226,7 +226,8 @@ class AskSessionTest {
                     rawPhotoUri = "file:///tmp/raw-cup.jpg",
                     croppedPhotoUri = "file:///tmp/crop-cup.jpg",
                 )
-                // Sticker finishes BEFORE engine completes AutoSave
+                // Sticker triggered explicitly & finishes BEFORE engine completes AutoSave
+                core.ask.triggerPendingStickerCutout()
                 cutoutPort.gateFor("file:///tmp/raw-cup.jpg").complete(
                     ObjectStickerResult(stickerUri = "file:///tmp/sticker-obj-1.png", usedOnDeviceSegmenter = true),
                 )
@@ -347,7 +348,9 @@ class AskSessionTest {
             val engine = ScriptedStreamingEngine { _, _ -> }
             withCore(this, engine = engine, cutoutPort = cutoutPort) { core ->
                 core.ask.attachCapturedPhoto("file:///tmp/photo-A.jpg", "file:///tmp/crop-A.jpg")
+                core.ask.triggerPendingStickerCutout()
                 core.ask.attachCapturedPhoto("file:///tmp/photo-B.jpg", "file:///tmp/crop-B.jpg")
+                core.ask.triggerPendingStickerCutout()
 
                 cutoutPort.gateFor("file:///tmp/photo-A.jpg").complete(
                     ObjectStickerResult(stickerUri = "file:///tmp/sticker-obj-A.png", usedOnDeviceSegmenter = true),
@@ -382,13 +385,9 @@ class AskSessionTest {
             withCore(this, engine = engine, ttsPort = ttsPort) { core ->
                 val turn1 = async { core.ask.submitAsk("Câu hỏi 1") }
                 advanceUntilIdle()
-                assertIs<AskPhase.Thinking>(core.ask.state.value.phase)
-                assertEquals(
-                    "Đang ",
-                    core.ask.state.value.segments
-                        .single()
-                        .text,
-                )
+                val thinkingPhase = assertIs<AskPhase.Thinking>(core.ask.state.value.phase)
+                assertEquals(ThinkingStage.BUILDING_CARDS, thinkingPhase.stage)
+                assertTrue(thinkingPhase.streamedSegments.isEmpty())
 
                 core.ask.resetToViewfinder()
                 advanceUntilIdle()
@@ -510,7 +509,7 @@ class AskSessionTest {
                         EngineAskEvent.RuntimeFallback(
                             askId = req.askId,
                             reason = "OutOfMemoryError",
-                            noticeVi = "RAM thiết bị chưa đủ cho Gemma 4 — đang dùng bản mẫu ngoại tuyến",
+                            noticeVi = "RAM thiết bị chưa đủ cho AI trên máy — đang dùng bản mẫu ngoại tuyến",
                         ),
                     )
                     val resp = sampleResponse(req, "resp-${req.askId}")
@@ -522,7 +521,7 @@ class AskSessionTest {
                 val turn = assertIs<AskTurnOutcome.Completed>(core.ask.submitAsk("Cái này là gì?"))
                 assertEquals(1, turn.candidates.size)
                 assertEquals(
-                    "RAM thiết bị chưa đủ cho Gemma 4 — đang dùng bản mẫu ngoại tuyến",
+                    "RAM thiết bị chưa đủ cho AI trên máy — đang dùng bản mẫu ngoại tuyến",
                     core.ask.state.value.runtimeFallbackNoticeVi,
                 )
                 core.ask.dismissRuntimeFallbackNotice()

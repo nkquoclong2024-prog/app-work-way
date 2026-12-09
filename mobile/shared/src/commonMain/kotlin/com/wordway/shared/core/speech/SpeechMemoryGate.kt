@@ -28,11 +28,23 @@ class SpeechMemoryGate(
     }
 
     fun onBeforeCoreInference() {
+        val constrained = runCatching { isLowRamConstrained() }.getOrDefault(true)
         val listenersSnapshot =
             lock.withLock {
                 coreInferenceDepth += 1
-                evictionListeners.toList()
+                if (constrained) evictionListeners.toList() else emptyList()
             }
+        listenersSnapshot.forEach { listener ->
+            runCatching { listener() }
+        }
+    }
+
+    /**
+     * Unconditionally evicts all registered ONNX speech sessions (e.g. on OS `onTrimMemory` /
+     * low-memory pressure regardless of total device RAM).
+     */
+    fun evictAll() {
+        val listenersSnapshot = lock.withLock { evictionListeners.toList() }
         listenersSnapshot.forEach { listener ->
             runCatching { listener() }
         }

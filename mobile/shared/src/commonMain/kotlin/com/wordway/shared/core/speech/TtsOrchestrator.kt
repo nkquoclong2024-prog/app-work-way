@@ -6,15 +6,19 @@ import com.wordway.shared.core.ask.SessionLock
 import com.wordway.shared.core.engine.AskStreamEvent
 import com.wordway.shared.core.engine.ResponseContract
 import com.wordway.shared.core.engine.ResponseSegmentContract
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -61,12 +65,15 @@ data class TtsPlaybackState(
     val activeLanguage: LanguageCode? = null,
     val speechRate: Float = TtsPreferences.DEFAULT_SPEECH_RATE,
     val warnings: List<TtsWarning> = emptyList(),
+    val isSynthesizing: Boolean = false,
+    val activeUtteranceKey: String? = null,
 )
 
 /**
- * Streaming bilingual TTS orchestrator (PRD F-16..F-20, EC-09, AC-01.1).
- * Speaks language-tagged segments immediately as they stream in, switches voices per segment,
- * supports replay / slow / word-by-word controls, and degrades gracefully when a voice pack is missing.
+ * Streaming bilingual TTS orchestrator (PRD F-16..F-20, EC-09, AC-01.1, ADR-0014).
+ * Enforces monotonic generation-token single-flight latest-wins cancellation across all screens,
+ * coalesces duplicate taps on the active utterance, exposes synthesizing/speaking state for
+ * speaker-button feedback, and degrades gracefully when a voice pack is missing.
  */
 class TtsOrchestrator(
     private val port: TextToSpeechPort,
@@ -80,6 +87,8 @@ class TtsOrchestrator(
     private val _state = MutableStateFlow(TtsPlaybackState(speechRate = initialPreferences.speechRate))
     val state: StateFlow<TtsPlaybackState> = _state.asStateFlow()
 
+    private var playbackGeneration: Long = 0L
+    private var activePlaybackJob: Job? = null
     private var activeQueueJob: Job? = null
     private var activeSegmentChannel: Channel<ResponseSegmentContract>? = null
     private val stateListeners = mutableListOf<(TtsPlaybackState) -> Unit>()
@@ -102,11 +111,18 @@ class TtsOrchestrator(
     private fun updateState(transform: (TtsPlaybackState) -> TtsPlaybackState) {
         val (next, listeners) =
             lock.withLock {
-                val updated = transform(_state.value)
-                _state.value = updated
-                updated to stateListeners.toList()
+                val current = _state.value
+                val updated = transform(current)
+                if (updated == current) {
+                    null to emptyList()
+                } else {
+                    _state.value = updated
+                    updated to stateListeners.toList()
+                }
             }
-        listeners.forEach { it(next) }
+        if (next != null) {
+            listeners.forEach { it(next) }
+        }
     }
 
     fun updatePreferences(
@@ -155,60 +171,23 @@ class TtsOrchestrator(
     ) {
         val text = segment.text.trim()
         if (text.isEmpty()) return
-
-        val hasVoice = port.hasVoiceFor(segment.lang)
-        val (rate, preferredVoice, nextState, listeners) =
-            lock.withLock {
-                val prefs = _preferences.value
-                val effectiveRate =
-                    (rateOverride ?: prefs.speechRate)
-                        .coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE)
-                val currentWarnings = _state.value.warnings
-                val updatedWarnings =
-                    if (!hasVoice && currentWarnings.none { it.language == segment.lang }) {
-                        currentWarnings +
-                            TtsWarning(
-                                language = segment.lang,
-                                message =
-                                    "Thiết bị chưa cài giọng đọc ${
-                                        WordwayDisplayLabels.languageNameVi(segment.lang)
-                                    }. Đang dùng giọng mặc định.",
-                            )
-                    } else {
-                        currentWarnings
-                    }
-                val updatedState =
-                    _state.value.copy(
-                        isSpeaking = true,
-                        activeSegmentSeq = segment.seq,
-                        activeLanguage = segment.lang,
-                        speechRate = effectiveRate,
-                        warnings = updatedWarnings,
-                    )
-                _state.value = updatedState
-                SpeakDispatch(
-                    rate = effectiveRate,
-                    voiceId = prefs.preferredVoices[segment.lang],
-                    state = updatedState,
-                    listeners = stateListeners.toList(),
-                )
-            }
-        listeners.forEach { it(nextState) }
-        try {
-            port.speak(
-                text = text,
-                language = segment.lang,
-                speechRate = rate,
-                voiceId = preferredVoice,
+        val slow = rateOverride == TtsPreferences.SLOW_SPEECH_RATE
+        val key = utteranceKey(text = text, language = segment.lang, slow = slow)
+        val generation =
+            claimPlaybackGeneration(
+                utteranceKey = key,
+                initialLanguage = segment.lang,
+                initialSeq = segment.seq,
+                markActiveImmediately = true,
             )
-        } finally {
-            updateState {
-                it.copy(
-                    isSpeaking = false,
-                    activeSegmentSeq = null,
-                    activeLanguage = null,
-                )
-            }
+        runSingleFlight(generation) {
+            speakSegmentForGeneration(
+                generation = generation,
+                segment = segment.copy(text = text),
+                rateOverride = rateOverride,
+                utteranceKey = key,
+                clearOnFinish = false,
+            )
         }
     }
 
@@ -216,9 +195,29 @@ class TtsOrchestrator(
         response: ResponseContract,
         slow: Boolean = false,
     ) {
+        val segments = response.segments.sortedBy { it.seq }.filter { it.text.isNotBlank() }
+        if (segments.isEmpty()) return
         val rate = if (slow) TtsPreferences.SLOW_SPEECH_RATE else lock.withLock { _preferences.value.speechRate }
-        for (segment in response.segments.sortedBy { it.seq }) {
-            speakSegment(segment = segment, rateOverride = rate)
+        val key = "response|${response.responseId}|$slow"
+        val first = segments.first()
+        val generation =
+            claimPlaybackGeneration(
+                utteranceKey = key,
+                initialLanguage = first.lang,
+                initialSeq = first.seq,
+                markActiveImmediately = true,
+            )
+        runSingleFlight(generation) {
+            for (segment in segments) {
+                if (!isGenerationCurrent(generation)) break
+                speakSegmentForGeneration(
+                    generation = generation,
+                    segment = segment,
+                    rateOverride = rate,
+                    utteranceKey = key,
+                    clearOnFinish = false,
+                )
+            }
         }
     }
 
@@ -229,16 +228,36 @@ class TtsOrchestrator(
     ) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
+        val key = utteranceKey(text = cleaned, language = language, slow = slow)
+        val shouldCoalesce =
+            lock.withLock {
+                val current = _state.value
+                (current.isSpeaking || current.isSynthesizing) && current.activeUtteranceKey == key
+            }
+        if (shouldCoalesce) return
+
         val rate = if (slow) TtsPreferences.SLOW_SPEECH_RATE else lock.withLock { _preferences.value.speechRate }
-        speakSegment(
-            segment =
-                ResponseSegmentContract(
-                    seq = 0,
-                    lang = language,
-                    text = cleaned,
-                ),
-            rateOverride = rate,
-        )
+        val generation =
+            claimPlaybackGeneration(
+                utteranceKey = key,
+                initialLanguage = language,
+                initialSeq = 0,
+                markActiveImmediately = true,
+            )
+        runSingleFlight(generation) {
+            speakSegmentForGeneration(
+                generation = generation,
+                segment =
+                    ResponseSegmentContract(
+                        seq = 0,
+                        lang = language,
+                        text = cleaned,
+                    ),
+                rateOverride = rate,
+                utteranceKey = key,
+                clearOnFinish = false,
+            )
+        }
     }
 
     suspend fun speakWordByWord(
@@ -246,16 +265,31 @@ class TtsOrchestrator(
         language: LanguageCode,
     ) {
         val tokens = tokenizeForWordByWord(text = text, language = language)
-        tokens.forEachIndexed { idx, token ->
-            speakSegment(
-                segment =
-                    ResponseSegmentContract(
-                        seq = idx,
-                        lang = language,
-                        text = token,
-                    ),
-                rateOverride = TtsPreferences.SLOW_SPEECH_RATE,
+        if (tokens.isEmpty()) return
+        val key = "words|${language.isoCode}|${text.trim()}"
+        val generation =
+            claimPlaybackGeneration(
+                utteranceKey = key,
+                initialLanguage = language,
+                initialSeq = 0,
+                markActiveImmediately = true,
             )
+        runSingleFlight(generation) {
+            tokens.forEachIndexed { idx, token ->
+                if (!isGenerationCurrent(generation)) return@runSingleFlight
+                speakSegmentForGeneration(
+                    generation = generation,
+                    segment =
+                        ResponseSegmentContract(
+                            seq = idx,
+                            lang = language,
+                            text = token,
+                        ),
+                    rateOverride = TtsPreferences.SLOW_SPEECH_RATE,
+                    utteranceKey = key,
+                    clearOnFinish = false,
+                )
+            }
         }
     }
 
@@ -271,26 +305,63 @@ class TtsOrchestrator(
     ): Flow<AskStreamEvent> =
         flow {
             val channel = Channel<ResponseSegmentContract>(capacity = STREAM_CHANNEL_CAPACITY)
-            val (prevJob, prevChannel, createdJob) =
-                lock.withLock {
-                    val oldJob = activeQueueJob
-                    val oldChannel = activeSegmentChannel
-                    val nextJob =
-                        playbackScope.launch(start = CoroutineStart.LAZY) {
-                            for (segment in channel) {
-                                speakSegment(segment)
+            val streamGeneration =
+                claimPlaybackGeneration(
+                    utteranceKey = null,
+                    initialLanguage = null,
+                    initialSeq = null,
+                    markActiveImmediately = false,
+                )
+            val createdJob =
+                playbackScope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        for (segment in channel) {
+                            if (!isGenerationCurrent(streamGeneration)) break
+                            speakSegmentForGeneration(
+                                generation = streamGeneration,
+                                segment = segment,
+                                rateOverride = null,
+                                utteranceKey = "stream|$streamGeneration|${segment.seq}",
+                                clearOnFinish = true,
+                            )
+                        }
+                    } finally {
+                        lock.withLock {
+                            if (activeSegmentChannel === channel) {
+                                activeSegmentChannel = null
                             }
                         }
-                    activeSegmentChannel = channel
-                    activeQueueJob = nextJob
-                    Triple(oldJob, oldChannel, nextJob)
+                        clearPlaybackStateIfCurrent(streamGeneration)
+                    }
                 }
-            prevJob?.cancel()
-            prevChannel?.close()
-            createdJob.start()
+            val accepted =
+                lock.withLock {
+                    if (playbackGeneration == streamGeneration) {
+                        activeSegmentChannel = channel
+                        activeQueueJob = createdJob
+                        true
+                    } else {
+                        false
+                    }
+                }
+            if (accepted) {
+                createdJob.invokeOnCompletion {
+                    lock.withLock {
+                        if (activeQueueJob === createdJob) {
+                            activeQueueJob = null
+                        }
+                    }
+                }
+                createdJob.start()
+            } else {
+                channel.close()
+                createdJob.cancel()
+            }
             try {
                 events.collect { event ->
-                    if (event is AskStreamEvent.Segment && lock.withLock { _preferences.value.autoPlay }) {
+                    if (event is AskStreamEvent.Segment &&
+                        lock.withLock { _preferences.value.autoPlay && playbackGeneration == streamGeneration }
+                    ) {
                         channel.trySend(event.segment)
                     }
                     emit(event)
@@ -301,25 +372,250 @@ class TtsOrchestrator(
         }
 
     fun stop() {
-        val (prevJob, prevChannel) =
+        val (prevPlayback, prevQueue, prevChannel) =
             lock.withLock {
-                val oldJob = activeQueueJob
+                playbackGeneration += 1L
+                val oldPlayback = activePlaybackJob
+                val oldQueue = activeQueueJob
                 val oldChannel = activeSegmentChannel
+                activePlaybackJob = null
                 activeQueueJob = null
                 activeSegmentChannel = null
-                oldJob to oldChannel
+                Triple(oldPlayback, oldQueue, oldChannel)
             }
-        prevJob?.cancel()
+        prevPlayback?.cancel()
+        prevQueue?.cancel()
         prevChannel?.close()
         port.stop()
         updateState {
             it.copy(
                 isSpeaking = false,
+                isSynthesizing = false,
                 activeSegmentSeq = null,
                 activeLanguage = null,
+                activeUtteranceKey = null,
             )
         }
     }
+
+    private fun isGenerationCurrent(generation: Long): Boolean = lock.withLock { playbackGeneration == generation }
+
+    private fun claimPlaybackGeneration(
+        utteranceKey: String?,
+        initialLanguage: LanguageCode?,
+        initialSeq: Int?,
+        markActiveImmediately: Boolean,
+    ): Long {
+        val claimed =
+            lock.withLock {
+                val current = _state.value
+                val wasActive =
+                    activePlaybackJob?.isActive == true ||
+                        activeQueueJob?.isActive == true ||
+                        current.isSpeaking ||
+                        current.isSynthesizing
+                playbackGeneration += 1L
+                val nextGen = playbackGeneration
+                val oldPlayback = activePlaybackJob
+                val oldQueue = activeQueueJob
+                val oldChannel = activeSegmentChannel
+                activePlaybackJob = null
+                activeQueueJob = null
+                activeSegmentChannel = null
+                val (nextState, listeners) =
+                    if (markActiveImmediately) {
+                        val updated =
+                            current.copy(
+                                isSpeaking = true,
+                                isSynthesizing = true,
+                                activeSegmentSeq = initialSeq,
+                                activeLanguage = initialLanguage,
+                                activeUtteranceKey = utteranceKey,
+                            )
+                        _state.value = updated
+                        if (updated != current) {
+                            updated to stateListeners.toList()
+                        } else {
+                            null to emptyList()
+                        }
+                    } else {
+                        null to emptyList()
+                    }
+                ClaimedGeneration(
+                    generation = nextGen,
+                    wasActive = wasActive,
+                    previousPlaybackJob = oldPlayback,
+                    previousQueueJob = oldQueue,
+                    previousChannel = oldChannel,
+                    stateToPublish = nextState,
+                    listeners = listeners,
+                )
+            }
+
+        claimed.previousPlaybackJob?.cancel()
+        claimed.previousQueueJob?.cancel()
+        claimed.previousChannel?.close()
+        if (claimed.wasActive) {
+            runCatching { port.stop() }
+        }
+        if (claimed.stateToPublish != null) {
+            claimed.listeners.forEach { it(claimed.stateToPublish) }
+        }
+        return claimed.generation
+    }
+
+    private suspend fun runSingleFlight(
+        generation: Long,
+        block: suspend () -> Unit,
+    ) {
+        try {
+            coroutineScope {
+                val child = launch(start = CoroutineStart.LAZY) { block() }
+                val accepted =
+                    lock.withLock {
+                        if (playbackGeneration == generation) {
+                            activePlaybackJob = child
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                if (!accepted) {
+                    child.cancel()
+                    return@coroutineScope
+                }
+                child.start()
+                try {
+                    child.join()
+                } finally {
+                    lock.withLock {
+                        if (activePlaybackJob === child) {
+                            activePlaybackJob = null
+                        }
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            val superseded = lock.withLock { playbackGeneration != generation }
+            if (!superseded) {
+                runCatching { port.stop() }
+            }
+            if (!superseded || !currentCoroutineContext().isActive) {
+                throw cancelled
+            }
+        } finally {
+            clearPlaybackStateIfCurrent(generation)
+        }
+    }
+
+    private suspend fun speakSegmentForGeneration(
+        generation: Long,
+        segment: ResponseSegmentContract,
+        rateOverride: Float?,
+        utteranceKey: String,
+        clearOnFinish: Boolean,
+    ) {
+        val text = segment.text.trim()
+        if (text.isEmpty() || !isGenerationCurrent(generation)) return
+
+        val hasVoice = port.hasVoiceFor(segment.lang)
+        val dispatch =
+            lock.withLock {
+                if (playbackGeneration != generation) {
+                    return@withLock null
+                }
+                val prefs = _preferences.value
+                val effectiveRate =
+                    (rateOverride ?: prefs.speechRate)
+                        .coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE)
+                val current = _state.value
+                val updatedWarnings =
+                    if (!hasVoice && current.warnings.none { it.language == segment.lang }) {
+                        current.warnings +
+                            TtsWarning(
+                                language = segment.lang,
+                                message =
+                                    "Thiết bị chưa cài giọng đọc ${
+                                        WordwayDisplayLabels.languageNameVi(segment.lang)
+                                    }. Đang dùng giọng mặc định.",
+                            )
+                    } else {
+                        current.warnings
+                    }
+                val updatedState =
+                    current.copy(
+                        isSpeaking = true,
+                        isSynthesizing = true,
+                        activeSegmentSeq = segment.seq,
+                        activeLanguage = segment.lang,
+                        activeUtteranceKey = utteranceKey,
+                        speechRate = effectiveRate,
+                        warnings = updatedWarnings,
+                    )
+                val changed = updatedState != current
+                _state.value = updatedState
+                SpeakDispatch(
+                    rate = effectiveRate,
+                    voiceId = prefs.preferredVoices[segment.lang],
+                    state = if (changed) updatedState else null,
+                    listeners = if (changed) stateListeners.toList() else emptyList(),
+                )
+            } ?: return
+
+        if (dispatch.state != null) {
+            dispatch.listeners.forEach { it(dispatch.state) }
+        }
+        if (!isGenerationCurrent(generation)) return
+
+        try {
+            port.speak(
+                text = text,
+                language = segment.lang,
+                speechRate = dispatch.rate,
+                voiceId = dispatch.voiceId,
+            )
+        } finally {
+            if (clearOnFinish) {
+                clearPlaybackStateIfCurrent(generation)
+            }
+        }
+    }
+
+    private fun clearPlaybackStateIfCurrent(generation: Long) {
+        val (next, listeners) =
+            lock.withLock {
+                if (playbackGeneration != generation) {
+                    return@withLock null to emptyList()
+                }
+                val current = _state.value
+                val cleared =
+                    current.copy(
+                        isSpeaking = false,
+                        isSynthesizing = false,
+                        activeSegmentSeq = null,
+                        activeLanguage = null,
+                        activeUtteranceKey = null,
+                    )
+                if (cleared == current) {
+                    return@withLock null to emptyList()
+                }
+                _state.value = cleared
+                cleared to stateListeners.toList()
+            }
+        if (next != null) {
+            listeners.forEach { it(next) }
+        }
+    }
+
+    private data class ClaimedGeneration(
+        val generation: Long,
+        val wasActive: Boolean,
+        val previousPlaybackJob: Job?,
+        val previousQueueJob: Job?,
+        val previousChannel: Channel<ResponseSegmentContract>?,
+        val stateToPublish: TtsPlaybackState?,
+        val listeners: List<(TtsPlaybackState) -> Unit>,
+    )
 
     private data class PrefsUpdate(
         val preferences: TtsPreferences,
@@ -331,12 +627,19 @@ class TtsOrchestrator(
     private data class SpeakDispatch(
         val rate: Float,
         val voiceId: String?,
-        val state: TtsPlaybackState,
+        val state: TtsPlaybackState?,
         val listeners: List<(TtsPlaybackState) -> Unit>,
     )
 
     companion object {
         private const val STREAM_CHANNEL_CAPACITY = 64
+
+        fun utteranceKey(
+            text: String,
+            language: LanguageCode,
+            slow: Boolean = false,
+        ): String = "${language.isoCode}|$slow|${text.trim()}"
+
         private val CJK_PUNCTUATION =
             setOf(
                 '。',
