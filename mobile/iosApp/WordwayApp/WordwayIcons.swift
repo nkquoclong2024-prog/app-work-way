@@ -453,7 +453,7 @@ struct WordwayTabHomeIcon: View {
     }
 }
 
-/// Chunky golden stacked Card icon for the Review / Collection tab.
+/// Chunky golden stacked Card icon for the Learning Hub (`Học tập`) tab.
 struct WordwayTabReviewIcon: View {
     var selected: Bool = false
     var isDarkStage: Bool = false
@@ -551,49 +551,6 @@ struct WordwayTabCameraIcon: View {
     }
 }
 
-/// Chunky coral/gold Play controller badge icon for the Minigames tab.
-struct WordwayTabPlayIcon: View {
-    var selected: Bool = false
-    var isDarkStage: Bool = false
-    var size: CGFloat = 26
-
-    var body: some View {
-        Canvas { ctx, s in
-            let w = s.width
-            let h = s.height
-            let outline = isDarkStage
-                ? (selected ? Color.white : Color.white.opacity(0.75))
-                : (selected ? WordwayColors.inkPrimary : WordwayColors.inkSecondary)
-            let stroke = StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
-
-            let pad = Path(
-                roundedRect: CGRect(x: w * 0.09, y: h * 0.25, width: w * 0.82, height: h * 0.52),
-                cornerRadius: w * 0.25
-            )
-            ctx.fill(pad, with: .color(selected ? Color(hex: 0xF46036) : Color(hex: 0xE69578)))
-            ctx.stroke(pad, with: .color(outline), style: stroke)
-
-            var dpad = Path()
-            dpad.move(to: CGPoint(x: w * 0.24, y: h * 0.51))
-            dpad.addLine(to: CGPoint(x: w * 0.42, y: h * 0.51))
-            dpad.move(to: CGPoint(x: w * 0.33, y: h * 0.42))
-            dpad.addLine(to: CGPoint(x: w * 0.33, y: h * 0.60))
-            ctx.stroke(
-                dpad,
-                with: .color(WordwayColors.sunGold),
-                style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
-            )
-
-            let btnTop = Path(ellipseIn: CGRect(x: w * 0.60, y: h * 0.38, width: w * 0.12, height: h * 0.12))
-            ctx.fill(btnTop, with: .color(WordwayColors.sunGold))
-            let btnBottom = Path(ellipseIn: CGRect(x: w * 0.70, y: h * 0.51, width: w * 0.12, height: h * 0.12))
-            ctx.fill(btnBottom, with: .color(selected ? WordwayColors.brandGreen : Color(hex: 0xD8E8A8)))
-        }
-        .frame(width: size, height: size)
-        .opacity(selected ? 1.0 : 0.84)
-    }
-}
-
 /// Chunky warm heart-circle icon for the Moments social tab.
 struct WordwayTabMomentsIcon: View {
     var selected: Bool = false
@@ -647,7 +604,7 @@ struct WordwayTabMomentsIcon: View {
     }
 }
 
-/// Chunky multi-tone sliders icon used when Settings occupies the 5th bottom tab (`enableMoments == false`).
+/// Chunky multi-tone sliders icon permanently hosting the Settings (`Cài đặt`) bottom tab.
 struct WordwayTabSettingsIcon: View {
     var selected: Bool = false
     var isDarkStage: Bool = false
