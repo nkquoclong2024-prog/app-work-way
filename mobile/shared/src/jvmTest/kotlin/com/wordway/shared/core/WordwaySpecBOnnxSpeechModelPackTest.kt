@@ -153,7 +153,7 @@ class WordwaySpecBOnnxSpeechModelPackTest {
             ),
             ModelPackCatalog.onboardingSpeechPackIds(TargetLanguage.EN),
         )
-        listOf(TargetLanguage.JA, TargetLanguage.KO, TargetLanguage.ZH, TargetLanguage.FR).forEach { targetLang ->
+        listOf(TargetLanguage.JA, TargetLanguage.KO, TargetLanguage.FR).forEach { targetLang ->
             assertEquals(
                 listOf(
                     ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
@@ -162,6 +162,10 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                 ModelPackCatalog.onboardingSpeechPackIds(targetLang),
             )
         }
+        assertEquals(
+            listOf(ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID),
+            ModelPackCatalog.onboardingSpeechPackIds(TargetLanguage.ZH),
+        )
 
         val sha256HexRegex = Regex("^[0-9a-f]{64}$")
 
@@ -731,16 +735,19 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     assertFalse(gate.isCoreInferenceActive)
                     assertTrue(gate.canLoadOnnxSpeech())
 
-                    // 4. High-RAM device (> 6 GB) allows concurrent ONNX speech even during core inference
+                    // 4. High-RAM device (> 6 GB) retains warm ONNX speech sessions across core inference (ADR-0014)
                     val highRamGate = SpeechMemoryGate(isLowRamConstrained = { false })
                     var highRamEvictions = 0
                     highRamGate.registerEvictionListener { highRamEvictions++ }
                     highRamGate.onBeforeCoreInference()
-                    assertEquals(1, highRamEvictions)
+                    assertEquals(0, highRamEvictions)
                     assertTrue(highRamGate.isCoreInferenceActive)
                     assertTrue(highRamGate.canLoadOnnxSpeech())
                     highRamGate.onAfterCoreInference()
                     assertFalse(highRamGate.isCoreInferenceActive)
+                    // Explicit OS memory-pressure eviction (onTrimMemory) still evicts unconditionally
+                    highRamGate.evictAll()
+                    assertEquals(1, highRamEvictions)
                 }
             }
         }

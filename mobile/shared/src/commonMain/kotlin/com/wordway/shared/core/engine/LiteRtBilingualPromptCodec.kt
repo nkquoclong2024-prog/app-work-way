@@ -10,6 +10,7 @@ import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.Level
 import com.wordway.shared.core.Persona
 import com.wordway.shared.core.ProcessingMode
+import com.wordway.shared.core.ProficiencyScale
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.cards.TermNormalizer
 import kotlinx.serialization.SerializationException
@@ -63,16 +64,17 @@ object LiteRtBilingualPromptCodec {
         val nativeName = languageDisplayName(req.nativeLanguage)
         val targetName = targetLanguageDisplayName(req.targetLanguage)
         val phoneticGuide = phoneticHintFor(req.targetLanguage)
+        val levelPhrase = ProficiencyScale.promptLevelPhrase(req.targetLanguage, req.level)
         val brevityLine =
             if (req.batterySaver) {
                 "BatterySaver: 1 short sentence per line, max 1 card."
             } else {
-                "Keep answers natural, concise, and tailored to CEFR ${req.level.name}."
+                "Keep answers natural, concise, and tailored to $levelPhrase."
             }
 
         val lines = mutableListOf<String>()
         lines.add(
-            "You are Wordway, an offline $nativeName ($nativeIso) tutor teaching $targetName ($targetIso) at CEFR ${req.level.name}.",
+            "You are Wordway, an offline $nativeName ($nativeIso) tutor teaching $targetName ($targetIso) at $levelPhrase.",
         )
         lines.add(personaInstruction(req.persona))
         lines.add(brevityLine)
@@ -81,19 +83,13 @@ object LiteRtBilingualPromptCodec {
         lines.add("$nativeTag: <1-2 natural $nativeIso sentences answering directly>")
         lines.add("$targetTag: <key $targetIso phrase — 1 short natural example>")
         lines.add(
-            "CARD: <noun|verb|adjective|adverb|phrase|other> | <short $nativeIso topic> | <A1|A2|B1|B2|C1|C2> | <$targetIso example> | <$nativeIso translation>",
+            "CARD: <noun|verb|adjective|adverb|phrase|other> | <short $nativeIso topic> | <canonical CEFR A1|A2|B1|B2|C1|C2> | <$targetIso example> | <$nativeIso translation>",
         )
         lines.add("NEXT: <1 short $nativeIso follow-up question>")
         lines.add("Example:")
-        lines.add("OBJ: mug | cốc sứ có quai | /mʌɡ/")
-        lines.add("$nativeTag: Trong tiếng Anh, cốc sứ có quai gọi là 'mug' (còn 'cup' là cốc nói chung).")
-        lines.add("$targetTag: coffee mug — I drink hot tea from a ceramic mug every morning.")
+        lines.addAll(fewShotExampleLines(req.targetLanguage, nativeTag))
         lines.add(
-            "CARD: noun | Đồ dùng | A1 | I drink coffee from a ceramic mug. | Tôi uống cà phê bằng cốc sứ có quai.",
-        )
-        lines.add("NEXT: Bạn có muốn học thêm từ về đồ uống không?")
-        lines.add(
-            "Rules: Identify the primary object/text directly right away. Never repeat the question. If the photo is completely unreadable, output LOW_CONFIDENCE: true and $nativeTag: <short apology> without OBJ/CARD. For multi-item photos (e.g. menu), you may add CARD2: <term> | <sense> | <phonetic> | <pos> | <topic> | <CEFR> | <$targetIso example> | <$nativeIso translation>.",
+            "Rules: Identify the primary object/text directly right away. Never repeat the question. Emit canonical CEFR A1..C2 in CARD. If the photo is completely unreadable, output LOW_CONFIDENCE: true and $nativeTag: <short apology> without OBJ/CARD. For multi-item photos (e.g. menu), you may add CARD2: <term> | <sense> | <phonetic> | <pos> | <topic> | <CEFR> | <$targetIso example> | <$nativeIso translation>.",
         )
 
         val effectivePhotoUri = input.effectivePhotoUri?.trim()
@@ -132,6 +128,53 @@ object LiteRtBilingualPromptCodec {
             request = request,
             modelVersion = modelVersion.trim().ifEmpty { DEFAULT_MODEL_VERSION },
         )
+
+    private fun fewShotExampleLines(
+        targetLanguage: TargetLanguage,
+        nativeTag: String,
+    ): List<String> =
+        when (targetLanguage) {
+            TargetLanguage.EN ->
+                listOf(
+                    "OBJ: mug | cốc sứ có quai | /mʌɡ/",
+                    "$nativeTag: Trong tiếng Anh, cốc sứ có quai gọi là 'mug' (còn 'cup' là cốc nói chung).",
+                    "EN: coffee mug — I drink hot tea from a ceramic mug every morning.",
+                    "CARD: noun | Đồ dùng | A1 | I drink coffee from a ceramic mug. | Tôi uống cà phê bằng cốc sứ có quai.",
+                    "NEXT: Bạn có muốn học thêm từ về đồ uống không?",
+                )
+            TargetLanguage.JA ->
+                listOf(
+                    "OBJ: マグカップ | cốc sứ có quai | まぐかっぷ / magukappu",
+                    "$nativeTag: Trong tiếng Nhật, cốc sứ có quai gọi là 'マグカップ' (まぐかっぷ / magukappu).",
+                    "JA: マグカップ — 毎朝マグカップで温かいお茶を飲みます。",
+                    "CARD: noun | Đồ dùng | A1 | 毎朝マグカップで温かいお茶を飲みます。 | Mỗi sáng tôi uống trà nóng bằng cốc sứ có quai.",
+                    "NEXT: Bạn có muốn học thêm từ về đồ uống tiếng Nhật không?",
+                )
+            TargetLanguage.KO ->
+                listOf(
+                    "OBJ: 머그컵 | cốc sứ có quai | meo-geu-keop",
+                    "$nativeTag: Trong tiếng Hàn, cốc sứ có quai gọi là '머그컵' (meo-geu-keop).",
+                    "KO: 머그컵 — 매일 아침 머그컵에 따뜻한 커피를 마셔요.",
+                    "CARD: noun | Đồ dùng | A1 | 매일 아침 머그컵에 따뜻한 커피를 마셔요. | Mỗi sáng tôi uống cà phê ấm bằng cốc sứ có quai.",
+                    "NEXT: Bạn có muốn học thêm từ về đồ uống tiếng Hàn không?",
+                )
+            TargetLanguage.FR ->
+                listOf(
+                    "OBJ: tasse | tách sứ có quai | /tas/",
+                    "$nativeTag: Trong tiếng Pháp, tách sứ có quai gọi là 'tasse' (giống cái: une tasse).",
+                    "FR: une tasse — Je bois du café chaud dans une tasse chaque matin.",
+                    "CARD: noun | Đồ dùng | A1 | Je bois du café chaud dans une tasse chaque matin. | Mỗi sáng tôi uống cà phê nóng bằng tách sứ.",
+                    "NEXT: Bạn có muốn học thêm từ về đồ uống tiếng Pháp không?",
+                )
+            TargetLanguage.ZH ->
+                listOf(
+                    "OBJ: 马克杯 | cốc sứ có quai | mǎkèbēi",
+                    "$nativeTag: Trong tiếng Trung, cốc sứ có quai gọi là '马克杯' (mǎkèbēi).",
+                    "ZH: 马克杯 — 我每天早上用马克杯喝热茶。",
+                    "CARD: noun | Đồ dùng | A1 | 我每天早上用马克杯喝热茶。 | Mỗi sáng tôi uống trà nóng bằng cốc sứ có quai.",
+                    "NEXT: Bạn có muốn học thêm từ về đồ uống tiếng Trung không?",
+                )
+        }
 
     private fun personaInstruction(persona: Persona): String =
         when (persona) {
@@ -478,34 +521,88 @@ object LiteRtBilingualPromptCodec {
     private fun detectFallbackLanguage(
         text: String,
         request: EngineAskRequest,
-    ): LanguageCode {
-        if (containsVietnameseDiacritic(text)) {
-            return request.nativeLanguage
-        }
-        return when (request.targetLanguage) {
+    ): LanguageCode =
+        when (request.targetLanguage) {
             TargetLanguage.JA ->
-                if (text.any { ch -> ch in '\u3040'..'\u30FF' || ch in '\u4E00'..'\u9FFF' }) {
-                    LanguageCode.JA
-                } else {
-                    request.nativeLanguage
+                when {
+                    containsVietnameseDiacritic(text) -> request.nativeLanguage
+                    text.any { ch -> ch in '\u3040'..'\u30FF' || ch in '\u4E00'..'\u9FFF' } -> LanguageCode.JA
+                    else -> request.nativeLanguage
                 }
             TargetLanguage.KO ->
-                if (text.any { ch -> ch in '\uAC00'..'\uD7AF' || ch in '\u1100'..'\u11FF' }) {
-                    LanguageCode.KO
-                } else {
-                    request.nativeLanguage
+                when {
+                    containsVietnameseDiacritic(text) -> request.nativeLanguage
+                    text.any { ch -> ch in '\uAC00'..'\uD7AF' || ch in '\u1100'..'\u11FF' } -> LanguageCode.KO
+                    else -> request.nativeLanguage
                 }
             TargetLanguage.ZH ->
-                if (text.any { ch -> ch in '\u4E00'..'\u9FFF' }) {
-                    LanguageCode.ZH
-                } else {
-                    request.nativeLanguage
+                when {
+                    containsVietnameseDiacritic(text) -> request.nativeLanguage
+                    text.any { ch -> ch in '\u4E00'..'\u9FFF' } -> LanguageCode.ZH
+                    else -> request.nativeLanguage
                 }
-            TargetLanguage.EN, TargetLanguage.FR -> request.nativeLanguage
+            TargetLanguage.EN ->
+                when {
+                    containsVietnameseDiacritic(text) -> request.nativeLanguage
+                    text.any { ch -> ch in 'A'..'Z' || ch in 'a'..'z' } -> LanguageCode.EN
+                    else -> request.nativeLanguage
+                }
+            TargetLanguage.FR -> detectFrenchOrNativeLanguage(text, request.nativeLanguage)
+        }
+
+    private fun detectFrenchOrNativeLanguage(
+        text: String,
+        nativeLanguage: LanguageCode,
+    ): LanguageCode {
+        if (containsVietnameseExclusiveChar(text)) {
+            return nativeLanguage
+        }
+        if (containsFrenchExclusiveChar(text)) {
+            return LanguageCode.FR
+        }
+        val words = tokenizeLatinWords(text)
+        var viHits = 0
+        var frHits = 0
+        for (word in words) {
+            if (word in VIETNAMESE_SHARED_WORDS) {
+                viHits += 1
+            }
+            if (word in FRENCH_MARKER_WORDS ||
+                FRENCH_ELISION_PREFIXES.any { prefix -> word.startsWith(prefix) && word.length > prefix.length }
+            ) {
+                frHits += 1
+            }
+        }
+        return when {
+            viHits > frHits -> nativeLanguage
+            frHits > 0 || text.any { ch -> ch.isLetter() } -> LanguageCode.FR
+            else -> nativeLanguage
         }
     }
 
+    private fun tokenizeLatinWords(text: String): List<String> {
+        val result = mutableListOf<String>()
+        val current = StringBuilder()
+        for (ch in text.lowercase()) {
+            if (ch.isLetter() || ch == '\'' || ch == '’') {
+                current.append(if (ch == '’') '\'' else ch)
+            } else if (current.isNotEmpty()) {
+                result.add(current.toString().trim('\''))
+                current.clear()
+            }
+        }
+        if (current.isNotEmpty()) {
+            result.add(current.toString().trim('\''))
+        }
+        return result.filter { it.isNotEmpty() }
+    }
+
     private fun containsVietnameseDiacritic(text: String): Boolean = text.any { ch -> ch in VIETNAMESE_MARKER_CHARS }
+
+    private fun containsVietnameseExclusiveChar(text: String): Boolean =
+        text.any { ch -> ch in VIETNAMESE_EXCLUSIVE_CHARS }
+
+    private fun containsFrenchExclusiveChar(text: String): Boolean = text.any { ch -> ch in FRENCH_EXCLUSIVE_CHARS }
 
     private fun parsePartOfSpeech(raw: String?): PartOfSpeech {
         val normalized = raw?.trim()?.lowercase()?.trimEnd('.') ?: return PartOfSpeech.OTHER
@@ -529,9 +626,8 @@ object LiteRtBilingualPromptCodec {
         raw: String?,
         fallbackLevel: Level,
     ): Difficulty {
-        val normalized = raw?.trim()?.uppercase()
-        if (!normalized.isNullOrEmpty()) {
-            Difficulty.entries.firstOrNull { it.name == normalized }?.let { return it }
+        if (!raw.isNullOrBlank()) {
+            ProficiencyScale.normalizeDifficultyToken(raw)?.let { return it }
         }
         return when (fallbackLevel) {
             Level.A1 -> Difficulty.A1
@@ -556,8 +652,8 @@ object LiteRtBilingualPromptCodec {
 
     private fun phoneticHintFor(language: TargetLanguage): String =
         when (language) {
-            TargetLanguage.EN, TargetLanguage.FR -> "IPA"
-            TargetLanguage.JA -> "romaji or hiragana"
+            TargetLanguage.EN, TargetLanguage.FR -> "/IPA/"
+            TargetLanguage.JA -> "hiragana / romaji"
             TargetLanguage.KO -> "romanization"
             TargetLanguage.ZH -> "pinyin"
         }
@@ -710,6 +806,79 @@ object LiteRtBilingualPromptCodec {
 
     private val VIETNAMESE_MARKER_CHARS: Set<Char> =
         "ăĂâÂđĐêÊôÔơƠưƯáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ".toSet()
+
+    private val VIETNAMESE_EXCLUSIVE_CHARS: Set<Char> =
+        (
+            "ăĂđĐơƠưƯáÁíÍóÓúÚýÝìÌòÒỳỲ" +
+                "ảẢẻẺỉỈỏỎủỦỷỶãÃẽẼĩĨõÕũŨỹỸạẠẹẸịỊọỌụỤỵỴ" +
+                "ấẤầẦẩẨẫẪậẬắẮằẰẳẲẵẴặẶếẾềỀểỂễỄệỆốỐồỒổỔỗỖộỘớỚờỜởỞỡỠợỢứỨừỪửỬữỮựỰ"
+        ).toSet()
+
+    private val FRENCH_EXCLUSIVE_CHARS: Set<Char> =
+        "çÇœŒæÆëËïÏüÜÿŸîÎûÛ".toSet()
+
+    private val VIETNAMESE_SHARED_WORDS: Set<String> =
+        setOf(
+            "trà",
+            "cà",
+            "phê",
+            "nhà",
+            "và",
+            "là",
+            "bà",
+            "mà",
+            "về",
+            "cô",
+            "tô",
+            "dù",
+            "gà",
+            "chè",
+            "hè",
+        )
+
+    private val FRENCH_MARKER_WORDS: Set<String> =
+        setOf(
+            "le",
+            "la",
+            "les",
+            "un",
+            "une",
+            "des",
+            "du",
+            "de",
+            "je",
+            "tu",
+            "il",
+            "elle",
+            "nous",
+            "vous",
+            "ils",
+            "elles",
+            "est",
+            "sont",
+            "dans",
+            "avec",
+            "pour",
+            "sur",
+            "c'est",
+            "s'il",
+            "bonjour",
+            "merci",
+            "très",
+            "voici",
+            "voilà",
+            "mais",
+            "chaque",
+            "cette",
+            "mon",
+            "ma",
+            "mes",
+            "votre",
+            "notre",
+        )
+
+    private val FRENCH_ELISION_PREFIXES: List<String> =
+        listOf("l'", "d'", "c'", "j'", "n'", "s'", "qu'", "m'", "t'")
 }
 
 /**

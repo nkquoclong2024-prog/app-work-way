@@ -78,7 +78,7 @@ class LiteRtOnDeviceInferencePort(
                                 idempotencyKey = req.idempotencyKey,
                                 failure =
                                     EngineFailure.ModelUnavailable(
-                                        "Chưa tải mô hình ngoại tuyến Gemma 4. Hãy tải gói mô hình để hỏi ngoại tuyến.",
+                                        "Chưa tải gói AI ngoại tuyến. Hãy tải gói mô hình để hỏi ngoại tuyến.",
                                     ),
                             ),
                         )
@@ -398,9 +398,9 @@ class LiteRtOnDeviceInferencePort(
         private const val MAX_CANCELLED_ASK_IDS = 256
 
         const val OOM_FALLBACK_NOTICE_VI =
-            "RAM thiết bị chưa đủ cho Gemma 4 — đang dùng bản mẫu ngoại tuyến"
+            "RAM thiết bị chưa đủ cho AI trên máy — đang dùng bản mẫu ngoại tuyến"
         const val RUNTIME_UNAVAILABLE_FALLBACK_NOTICE_VI =
-            "Không thể khởi chạy Gemma 4 trên máy — đang dùng bản mẫu ngoại tuyến"
+            "Không thể khởi chạy AI trên máy — đang dùng bản mẫu ngoại tuyến"
 
         fun describeRuntimeFallbackNoticeVi(err: Throwable): String {
             val simpleName = err::class.simpleName.orEmpty()

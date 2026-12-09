@@ -149,7 +149,7 @@ class CompositeNeuralTextToSpeechPort(
     companion object {
         const val ENGINE_SYSTEM_TTS = "system"
         const val LOW_RAM_TTS_FALLBACK_REASON_VI =
-            "RAM đang ưu tiên Gemma 4 — tạm dùng giọng hệ thống."
+            "RAM đang ưu tiên AI trên máy — tạm dùng giọng hệ thống."
     }
 }
 
@@ -281,7 +281,7 @@ class CompositeNeuralSpeechRecognizerPort(
     companion object {
         const val ENGINE_SYSTEM_ASR = "system"
         const val LOW_RAM_ASR_FALLBACK_REASON_VI =
-            "RAM đang ưu tiên Gemma 4 — tạm dùng nhận dạng giọng nói hệ thống."
+            "RAM đang ưu tiên AI trên máy — tạm dùng nhận dạng giọng nói hệ thống."
     }
 }
 

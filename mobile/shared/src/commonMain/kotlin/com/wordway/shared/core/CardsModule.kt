@@ -641,13 +641,19 @@ class CardsModule internal constructor(
     fun startArcadeBlitzRound(maxQuestions: Int = 16): MinigameRound =
         minigameEngine.startArcadeBlitzRound(
             eligibleCards = minigameEligibleCards(),
+            targetLanguage = activeTrack()?.targetLanguage ?: TargetLanguage.EN,
             maxQuestions = maxQuestions,
         )
 
     fun startDemoMinigameRound(
         kind: MinigameKind,
         maxQuestions: Int = 4,
-    ): MinigameRound = minigameEngine.startDemoRound(kind = kind, maxQuestions = maxQuestions)
+    ): MinigameRound =
+        minigameEngine.startDemoRound(
+            kind = kind,
+            targetLanguage = activeTrack()?.targetLanguage ?: TargetLanguage.EN,
+            maxQuestions = maxQuestions,
+        )
 
     fun submitMinigameAnswer(
         question: MinigameQuestion,

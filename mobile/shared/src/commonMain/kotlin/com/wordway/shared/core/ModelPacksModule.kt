@@ -195,6 +195,9 @@ class ModelPacksModule internal constructor(
     fun onboardingSpeechPackIds(targetLanguage: TargetLanguage): List<String> =
         ModelPackCatalog.onboardingSpeechPackIds(targetLanguage)
 
+    fun optionalOnboardingAsrPackId(targetLanguage: TargetLanguage): String? =
+        ModelPackCatalog.optionalOnboardingAsrPackId(targetLanguage)
+
     private fun descriptorFor(packId: String): ModelPackDescriptor? = catalogDescriptors.firstOrNull { it.id == packId }
 
     // -----------------------------------------------------------------------
