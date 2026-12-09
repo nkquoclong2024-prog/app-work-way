@@ -15,7 +15,7 @@ A pair of one native language and one target language belonging to a Learner, ow
 _Avoid_: Course, LanguagePair, Profile
 
 **Level (Trình độ)**:
-The Learner's self-selected proficiency (`A1`–`C1`) within a Track, used to tailor explanation difficulty and Discover ranking.
+The Learner's self-selected proficiency tier within a Track (stored canonically as 5 normalized tiers `A1`–`C1` and projected onto each target language's native proficiency scale: CEFR `A1`–`C1` for English/French, JLPT `N5`–`N1` for Japanese, TOPIK `1`–`5–6` for Korean), used to tailor explanation difficulty, milestones, and Discover ranking.
 _Avoid_: Grade, Rank
 
 **Persona (Phong cách gia sư)**:
@@ -67,7 +67,7 @@ A background-removed cutout of the main subject isolated from a captured Photo, 
 _Avoid_: Cutout, StickerAsset, MaskImage
 
 **Difficulty (Độ khó)**:
-The estimated CEFR complexity (`A1`–`C2`) of a Card's Term, editable by the Learner and compared against the Track's Level.
+The estimated complexity tier of a Card's Term (stored canonically as 6 normalized tiers `A1`–`C2` and displayed on the Track's native proficiency scale: CEFR `A1`–`C2`, JLPT `N5`–`N1+`, TOPIK `1`–`6`), editable by the Learner and compared against the Track's Level.
 _Avoid_: CardLevel
 
 **IncompleteCard (Thẻ chưa đầy đủ)**:
