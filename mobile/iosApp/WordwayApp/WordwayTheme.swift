@@ -232,6 +232,53 @@ struct WordwayTactileButtonStyle: ButtonStyle {
     }
 }
 
+/// Subtle animated pulse ring overlay shown around active/synthesizing speaker buttons (`ADR-0014`).
+/// Respects OS Reduce Motion and background scene phase without using stock UIKit spinners.
+struct WordwayTtsPulseRing<S: Shape>: View {
+    let active: Bool
+    let shape: S
+    var tint: Color = WordwayColors.actionOrangePrimary
+    var lineWidth: CGFloat = 2.2
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pulseExpanded: Bool = false
+
+    private var shouldAnimate: Bool {
+        active && !reduceMotion && scenePhase == .active
+    }
+
+    private func syncAnimation() {
+        if shouldAnimate {
+            pulseExpanded = false
+            withAnimation(.easeOut(duration: 0.95).repeatForever(autoreverses: false)) {
+                pulseExpanded = true
+            }
+        } else {
+            withAnimation(.linear(duration: 0.12)) {
+                pulseExpanded = false
+            }
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            if active {
+                shape
+                    .stroke(tint, lineWidth: lineWidth)
+                    .scaleEffect(shouldAnimate && pulseExpanded ? 1.16 : 1.0)
+                    .opacity(shouldAnimate ? (pulseExpanded ? 0.0 : 0.72) : 0.65)
+                shape
+                    .stroke(tint.opacity(0.65), lineWidth: 1.5)
+            }
+        }
+        .allowsHitTesting(false)
+        .onAppear { syncAnimation() }
+        .onDisappear { pulseExpanded = false }
+        .onChange(of: shouldAnimate) { _, _ in syncAnimation() }
+    }
+}
+
 struct WordwayIconButton: View {
     let glyph: WordwayIconGlyph
     var size: CGFloat = 44
@@ -240,11 +287,15 @@ struct WordwayIconButton: View {
     var borderColor: Color = WordwayColors.borderCrisp
     var lipColor: Color = WordwayColors.lipNeutral
     var tint: Color = WordwayColors.inkPrimary
+    var isActive: Bool = false
     var accessibilityLabelText: String? = nil
     let action: () -> Void
 
     var body: some View {
         let hitSize = max(44, size)
+        let resolvedFace = isActive ? WordwayColors.surfaceWarmActive : faceColor
+        let resolvedBorder = isActive ? WordwayColors.actionOrangePrimary : borderColor
+        let resolvedTint = isActive ? WordwayColors.actionOrangePrimary : tint
         Button {
             WordwayHaptics.impact(.light)
             action()
@@ -255,13 +306,20 @@ struct WordwayIconButton: View {
                     .frame(width: size, height: size)
                     .offset(y: 3)
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(faceColor)
+                    .fill(resolvedFace)
                     .frame(width: size, height: size)
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .stroke(borderColor, lineWidth: 1.5)
+                            .stroke(resolvedBorder, lineWidth: isActive ? 2 : 1.5)
                     )
-                    .overlay(WordwayIcon(glyph: glyph, tint: tint, size: 20))
+                    .overlay(
+                        WordwayTtsPulseRing(
+                            active: isActive,
+                            shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+                            tint: WordwayColors.actionOrangePrimary
+                        )
+                    )
+                    .overlay(WordwayIcon(glyph: glyph, tint: resolvedTint, size: 20))
             }
             .frame(width: size, height: size + 3)
             .frame(minWidth: hitSize, minHeight: hitSize)
@@ -1187,6 +1245,15 @@ final class IosAsyncImageCache {
         return cache.object(forKey: path as NSString)
     }
 
+    /// Synchronously pre-populates the bounded memory cache so freshly captured or selected
+    /// local photos hit Frame 0 immediately with zero dark-placeholder flash (`ADR-0014`).
+    func store(image: UIImage, uriString: String?) {
+        guard let path = Self.resolveLocalPath(uriString: uriString) else { return }
+        let prepared = image.preparingForDisplay() ?? image
+        let cost = Int(prepared.size.width * prepared.size.height * prepared.scale * prepared.scale * 4)
+        cache.setObject(prepared, forKey: path as NSString, cost: max(1, cost))
+    }
+
     func loadImage(uriString: String?) async -> UIImage? {
         guard let path = Self.resolveLocalPath(uriString: uriString) else { return nil }
         if let cached = cache.object(forKey: path as NSString) {
@@ -1218,6 +1285,7 @@ struct WordwayPhotoVisual: View {
 
     #if canImport(UIKit)
     @State private var loadedLocalImage: UIImage? = nil
+    @State private var loadedLocalUri: String? = nil
     #endif
 
     private var isStarterVirtualUri: Bool {
@@ -1290,7 +1358,8 @@ struct WordwayPhotoVisual: View {
                 }
             } else {
                 #if canImport(UIKit)
-                if let img = loadedLocalImage ?? IosAsyncImageCache.shared.cachedImage(uriString: photoUri) {
+                if let img = IosAsyncImageCache.shared.cachedImage(uriString: photoUri)
+                    ?? (loadedLocalUri == photoUri ? loadedLocalImage : nil) {
                     if isStickerUri {
                         Image(uiImage: img)
                             .resizable()
@@ -1337,13 +1406,17 @@ struct WordwayPhotoVisual: View {
         .task(id: photoUri) {
             guard remoteImageUrl == nil else {
                 loadedLocalImage = nil
+                loadedLocalUri = nil
                 return
             }
             if let cached = IosAsyncImageCache.shared.cachedImage(uriString: photoUri) {
                 loadedLocalImage = cached
+                loadedLocalUri = photoUri
                 return
             }
-            loadedLocalImage = await IosAsyncImageCache.shared.loadImage(uriString: photoUri)
+            let decoded = await IosAsyncImageCache.shared.loadImage(uriString: photoUri)
+            loadedLocalImage = decoded
+            loadedLocalUri = photoUri
         }
         #endif
     }
@@ -1642,6 +1715,7 @@ struct WordwayPhotoZoomLightbox: View {
 
     #if canImport(UIKit)
     @State private var loadedLocalImage: UIImage? = nil
+    @State private var loadedLocalUri: String? = nil
     #endif
 
     private var remoteImageUrl: URL? {
@@ -1694,7 +1768,8 @@ struct WordwayPhotoZoomLightbox: View {
                         }
                     } else {
                         #if canImport(UIKit)
-                        if let img = loadedLocalImage ?? IosAsyncImageCache.shared.cachedImage(uriString: photoUri) {
+                        if let img = IosAsyncImageCache.shared.cachedImage(uriString: photoUri)
+                            ?? (loadedLocalUri == photoUri ? loadedLocalImage : nil) {
                             Image(uiImage: img)
                                 .resizable()
                                 .scaledToFit()
@@ -1730,21 +1805,26 @@ struct WordwayPhotoZoomLightbox: View {
         .task(id: photoUri) {
             guard remoteImageUrl == nil else {
                 loadedLocalImage = nil
+                loadedLocalUri = nil
                 return
             }
             if let cached = IosAsyncImageCache.shared.cachedImage(uriString: photoUri) {
                 loadedLocalImage = cached
+                loadedLocalUri = photoUri
                 return
             }
-            loadedLocalImage = await IosAsyncImageCache.shared.loadImage(uriString: photoUri)
+            let decoded = await IosAsyncImageCache.shared.loadImage(uriString: photoUri)
+            loadedLocalImage = decoded
+            loadedLocalUri = photoUri
         }
         #endif
     }
 }
 
-/// 3D Fibonacci dotted-sphere particle thinking orb + centered live `ThinkingStage` overlay
-/// (`ADR-0013`). Projects ~180 glowing warm-palette particles (`#EA580C → #F59E0B → #10B981 → #F43F5E`)
-/// back-to-front via `IosFibonacciSphereProjector`, honoring Reduce Motion and scene-phase pausing.
+/// Lightweight 3D Fibonacci dotted-sphere particle thinking orb + centered live `ThinkingStage`
+/// overlay (`ADR-0013`, `ADR-0014`). Projects ~144 warm-palette particles back-to-front via
+/// `IosFibonacciSphereProjector` using shader-free two-pass flat alpha glow discs + pinpoint cores
+/// (zero per-dot `Gradient` allocations at 60–120 Hz), honoring Reduce Motion and scene-phase pausing.
 struct WordwayThinkingSphereOverlay: View {
     let stage: ThinkingStage
     let hasPhoto: Bool
@@ -1757,6 +1837,12 @@ struct WordwayThinkingSphereOverlay: View {
     private static let spherePoints: [IosSphereUnitPoint] =
         IosFibonacciSphereProjector.unitPoints(count: IosFibonacciSphereProjector.defaultPointCount)
 
+    private static let ambientAuraGradient = Gradient(colors: [
+        Color(hex: 0xF59E0B).opacity(0.16),
+        Color(hex: 0xEA580C).opacity(0.07),
+        Color.clear,
+    ])
+
     private static let paletteStops: [(r: Double, g: Double, b: Double)] = [
         (234.0 / 255.0, 88.0 / 255.0, 12.0 / 255.0),   // #EA580C
         (245.0 / 255.0, 158.0 / 255.0, 11.0 / 255.0),  // #F59E0B
@@ -1764,9 +1850,11 @@ struct WordwayThinkingSphereOverlay: View {
         (244.0 / 255.0, 63.0 / 255.0, 94.0 / 255.0),   // #F43F5E
     ]
 
-    private static func paletteColor(at phase: Double) -> Color {
-        let clamped = phase - floor(phase)
-        let scaled = clamped * Double(paletteStops.count)
+    private static let paletteLutSize: Int = 64
+
+    private static let paletteLut: [Color] = (0..<paletteLutSize).map { idx in
+        let phase = Double(idx) / Double(paletteLutSize)
+        let scaled = phase * Double(paletteStops.count)
         let idx0 = Int(floor(scaled)) % paletteStops.count
         let idx1 = (idx0 + 1) % paletteStops.count
         let frac = scaled - floor(scaled)
@@ -1779,6 +1867,12 @@ struct WordwayThinkingSphereOverlay: View {
             blue: c0.b + (c1.b - c0.b) * frac,
             opacity: 1.0
         )
+    }
+
+    private static func paletteColor(at phase: Double) -> Color {
+        let wrapped = phase - floor(phase)
+        let idx = Int(wrapped * Double(paletteLutSize)) & (paletteLutSize - 1)
+        return paletteLut[idx]
     }
 
     var body: some View {
@@ -1807,25 +1901,21 @@ struct WordwayThinkingSphereOverlay: View {
                             let cy = Double(size.height) * 0.5
                             let sphereRadius = min(Double(size.width), Double(size.height)) * 0.388
 
-                            // Subtle warm volumetric aura behind the 3D particle lattice
+                            // Single outer ambient glow layer outside the per-dot loop
+                            let auraRadius = sphereRadius * 1.38
                             let auraRect = CGRect(
-                                x: cx - sphereRadius * 1.38,
-                                y: cy - sphereRadius * 1.38,
-                                width: sphereRadius * 2.76,
-                                height: sphereRadius * 2.76
+                                x: cx - auraRadius,
+                                y: cy - auraRadius,
+                                width: auraRadius * 2.0,
+                                height: auraRadius * 2.0
                             )
-                            let auraGradient = Gradient(colors: [
-                                Color(hex: 0xF59E0B).opacity(0.16),
-                                Color(hex: 0xEA580C).opacity(0.07),
-                                Color.clear,
-                            ])
                             context.fill(
                                 Path(ellipseIn: auraRect),
                                 with: .radialGradient(
-                                    auraGradient,
+                                    Self.ambientAuraGradient,
                                     center: CGPoint(x: cx, y: cy),
                                     startRadius: 4,
-                                    endRadius: sphereRadius * 1.38
+                                    endRadius: auraRadius
                                 )
                             )
 
@@ -1841,33 +1931,24 @@ struct WordwayThinkingSphereOverlay: View {
                             for dot in projectedDots {
                                 let baseColor = Self.paletteColor(at: dot.colorPhase)
 
-                                // Delicate luminous glow halo fading to 0 on the back hemisphere (max opacity <= 0.20)
+                                // Pass 1: shader-free soft flat alpha halo disc on front hemisphere
                                 if dot.depth > 0.45 {
                                     let frontFactor = (dot.depth - 0.45) / 0.55
-                                    let haloOpacity = min(0.20, dot.alpha * frontFactor * 0.20)
-                                    let haloRadius = dot.radius * 2.05
+                                    let haloOpacity = min(0.18, dot.alpha * frontFactor * 0.18)
+                                    let haloRadius = dot.radius * 1.95
                                     let haloRect = CGRect(
                                         x: dot.x - haloRadius,
                                         y: dot.y - haloRadius,
                                         width: haloRadius * 2.0,
                                         height: haloRadius * 2.0
                                     )
-                                    let haloGradient = Gradient(colors: [
-                                        baseColor.opacity(haloOpacity),
-                                        baseColor.opacity(haloOpacity * 0.35),
-                                        Color.clear,
-                                    ])
                                     context.fill(
                                         Path(ellipseIn: haloRect),
-                                        with: .radialGradient(
-                                            haloGradient,
-                                            center: CGPoint(x: dot.x, y: dot.y),
-                                            startRadius: 0,
-                                            endRadius: haloRadius
-                                        )
+                                        with: .color(baseColor.opacity(haloOpacity))
                                     )
                                 }
 
+                                // Pass 2: luminous pinpoint core
                                 let coreRect = CGRect(
                                     x: dot.x - dot.radius,
                                     y: dot.y - dot.radius,
@@ -1879,6 +1960,7 @@ struct WordwayThinkingSphereOverlay: View {
                                     with: .color(baseColor.opacity(dot.alpha))
                                 )
 
+                                // Subtle front specular pinpoint
                                 if dot.depth > 0.70 {
                                     let glintRadius = dot.radius * 0.36
                                     let glintRect = CGRect(

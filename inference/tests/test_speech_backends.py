@@ -282,12 +282,32 @@ def test_onnx_tts_backends_enforce_supertonic3_and_vieneu_nano_language_matrix(
         model_dir=supertonic_dir,
         session_factory=lambda kind, _path: _StubTtsSession(kind),
     )
-    for lang in ALL_LANGUAGES:
+    supertonic_langs: tuple[LanguageCode, ...] = ("vi", "en", "ja", "ko", "fr")
+    for lang in supertonic_langs:
         res = supertonic.synthesize(
             InferSpeechSynthesizeRequest(text="Hello Wordway", language=lang)
         )
         assert res.backend_kind == "supertonic3"
         assert res.wav_bytes[:4] == b"RIFF"
+
+    with pytest.raises(WorkerDomainError) as zh_exc:
+        supertonic.synthesize(InferSpeechSynthesizeRequest(text="你好", language="zh"))
+    assert zh_exc.value.status_code == 422
+    assert zh_exc.value.code == "LANGUAGE_NOT_CALIBRATED"
+    assert "supertonic3" in zh_exc.value.message
+    assert "zh" in zh_exc.value.message
+
+    fixture_tts = FixtureSpeechBackend()
+    zh_fixture = fixture_tts.synthesize(InferSpeechSynthesizeRequest(text="你好", language="zh"))
+    assert zh_fixture.backend_kind == "fixture"
+    assert zh_fixture.wav_bytes[:4] == b"RIFF"
+
+    with pytest.raises(WorkerDomainError) as fixture_zh_exc:
+        fixture_tts.synthesize(
+            InferSpeechSynthesizeRequest(text="你好", language="zh", tts_backend="supertonic3")
+        )
+    assert fixture_zh_exc.value.status_code == 422
+    assert fixture_zh_exc.value.code == "LANGUAGE_NOT_CALIBRATED"
 
     vieneu = OnnxTtsBackend(
         backend_kind="vieneu_nano",
@@ -650,3 +670,70 @@ def test_sherpa_onnx_whisper_asr_session_passes_language_per_recognizer(
     assert ja_cached_text == "decoded-ja"
     assert created_languages == ["ja", "vi"]
     session.close()
+
+
+def test_sherpa_onnx_whisper_resolves_base_tokens_and_fails_closed_when_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model_dir = tmp_path / "sherpa-onnx-whisper-base"
+    model_dir.mkdir()
+    (model_dir / "base-tokens.txt").write_text("a 1\n", encoding="utf-8")
+    (model_dir / "base-encoder.int8.onnx").write_bytes(b"enc")
+    (model_dir / "base-decoder.int8.onnx").write_bytes(b"dec")
+
+    seen_tokens_paths: list[str] = []
+
+    class _FakeStream:
+        def __init__(self) -> None:
+            self.result = types.SimpleNamespace(text="bonjour")
+
+        def accept_waveform(self, sample_rate: int, samples: list[float]) -> None:
+            assert sample_rate == 16_000
+            assert len(samples) > 0
+
+    class _FakeRecognizer:
+        def create_stream(self) -> _FakeStream:
+            return _FakeStream()
+
+        def decode_stream(self, stream: _FakeStream) -> None:
+            assert isinstance(stream, _FakeStream)
+
+    class _FakeFactory:
+        @staticmethod
+        def from_whisper(
+            *,
+            encoder: str,
+            decoder: str,
+            tokens: str,
+            language: str,
+        ) -> _FakeRecognizer:
+            assert encoder.endswith("base-encoder.int8.onnx")
+            assert decoder.endswith("base-decoder.int8.onnx")
+            assert language == "fr"
+            seen_tokens_paths.append(tokens)
+            return _FakeRecognizer()
+
+    monkeypatch.setitem(
+        sys.modules,
+        "sherpa_onnx",
+        types.SimpleNamespace(OfflineRecognizer=_FakeFactory),
+    )
+
+    session = _SherpaOnnxAsrSession("whisper_base", model_dir)
+    pcm = bytearray(struct.pack("<160h", *([1000] * 160)))
+    text, duration_ms = session.transcribe(pcm, language="fr")
+    assert text == "bonjour"
+    assert duration_ms > 0
+    assert seen_tokens_paths == [str(model_dir / "base-tokens.txt")]
+    session.close()
+
+    empty_dir = tmp_path / "whisper-missing-tokens"
+    empty_dir.mkdir()
+    (empty_dir / "base-encoder.int8.onnx").write_bytes(b"enc")
+    (empty_dir / "base-decoder.int8.onnx").write_bytes(b"dec")
+    with pytest.raises(WorkerDomainError) as missing_exc:
+        _SherpaOnnxAsrSession("whisper_base", empty_dir)
+    assert missing_exc.value.status_code == 503
+    assert missing_exc.value.code == "SERVICE_UNAVAILABLE"
+    assert "base-tokens.txt" in missing_exc.value.message

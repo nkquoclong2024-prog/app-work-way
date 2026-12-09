@@ -50,7 +50,7 @@ ASR_SUPPORTED_LANGUAGES: dict[AsrBackendKind, frozenset[LanguageCode]] = {
 
 TTS_SUPPORTED_LANGUAGES: dict[TtsBackendKind, frozenset[LanguageCode]] = {
     "fixture": ALL_SPEECH_LANGUAGES,
-    "supertonic3": ALL_SPEECH_LANGUAGES,
+    "supertonic3": frozenset({"vi", "en", "ja", "ko", "fr"}),
     "vieneu_nano": frozenset({"vi", "en"}),
 }
 
@@ -551,6 +551,23 @@ def _decode_audio_to_float_samples(audio_buf: bytearray) -> tuple[list[float], i
     return ([sample / 32768.0 for sample in unpacked], DEFAULT_SPEECH_SAMPLE_RATE_HZ)
 
 
+def _resolve_asr_tokens_path(backend_kind: OnnxAsrBackendKind, model_dir: Path) -> Path:
+    candidates = (
+        (model_dir / "base-tokens.txt", model_dir / "tokens.txt")
+        if backend_kind == "whisper_base"
+        else (model_dir / "tokens.txt",)
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    expected = " or ".join(candidate.name for candidate in candidates)
+    raise WorkerDomainError(
+        503,
+        "SERVICE_UNAVAILABLE",
+        f"ASR model directory '{model_dir.name}' is missing {expected}.",
+    )
+
+
 class _SherpaOnnxAsrSession:
     """Lazy-imported sherpa-onnx offline recognizer wrapper (zero hard dep in CI)."""
 
@@ -564,13 +581,7 @@ class _SherpaOnnxAsrSession:
                 f"Optional ONNX ASR runtime 'sherpa_onnx' is not installed for '{backend_kind}'.",
             ) from exc
 
-        tokens_path = model_dir / "tokens.txt"
-        if not tokens_path.is_file():
-            raise WorkerDomainError(
-                503,
-                "SERVICE_UNAVAILABLE",
-                f"ASR model directory '{model_dir.name}' is missing tokens.txt.",
-            )
+        tokens_path = _resolve_asr_tokens_path(backend_kind, model_dir)
 
         self._backend_kind: OnnxAsrBackendKind = backend_kind
         self._sherpa_onnx: Any = sherpa_onnx
@@ -862,7 +873,7 @@ class OnnxAsrBackend:
 
 
 class OnnxTtsBackend:
-    """Pluggable ONNX TTS backend supporting supertonic3 (6/6 langs) and vieneu_nano (vi/en)."""
+    """Pluggable ONNX TTS backend supporting supertonic3 (vi/en/ja/ko/fr) and vieneu_nano (vi/en)."""
 
     def __init__(
         self,

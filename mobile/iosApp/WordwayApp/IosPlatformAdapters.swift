@@ -69,11 +69,25 @@ final class IosDeviceCapabilityProbe {
 /// Native iOS `AVSpeechSynthesizer` TTS bridge satisfying KMP `IosTextToSpeechBridge` (PRD F-16..F-20, EC-09).
 final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
+    private let synthesizerQueue = DispatchQueue(label: "com.wordway.ios.tts.serial")
     private let lock = NSLock()
+    private var activeGeneration: UInt64 = 0
     private var pendingCompletions: [ObjectIdentifier: () -> Void] = [:]
     var speechRate: Float = AVSpeechUtteranceDefaultSpeechRate
     var autoPlay: Bool = true
-    var missingVoiceWarnings: [String] = []
+    private var _missingVoiceWarnings: [String] = []
+    var missingVoiceWarnings: [String] {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _missingVoiceWarnings
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _missingVoiceWarnings = newValue
+        }
+    }
 
     override init() {
         super.init()
@@ -88,6 +102,16 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
         hasVoice(for: language)
     }
 
+    private func claimNextGenerationAndDrain() -> (generation: UInt64, staleCallbacks: [() -> Void]) {
+        lock.lock()
+        activeGeneration &+= 1
+        let gen = activeGeneration
+        let callbacks = Array(pendingCompletions.values)
+        pendingCompletions.removeAll()
+        lock.unlock()
+        return (gen, callbacks)
+    }
+
     func speak(
         text: String,
         language: LanguageCode,
@@ -100,6 +124,10 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
             completion()
             return
         }
+
+        let (myGeneration, staleCallbacks) = claimNextGenerationAndDrain()
+        staleCallbacks.forEach { $0() }
+
         let tag = bcp47Tag(for: language)
         let utterance = AVSpeechUtterance(string: trimmed)
         if let voiceId, !voiceId.isEmpty, let matched = AVSpeechSynthesisVoice(identifier: voiceId) {
@@ -110,52 +138,104 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
         let scaledRate = AVSpeechUtteranceDefaultSpeechRate * speechRate
         utterance.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, scaledRate))
         let key = ObjectIdentifier(utterance)
-        lock.lock()
-        pendingCompletions[key] = completion
-        lock.unlock()
-        synthesizer.speak(utterance)
+
+        synthesizerQueue.async { [weak self] in
+            guard let self else {
+                completion()
+                return
+            }
+            self.synthesizer.stopSpeaking(at: .immediate)
+            self.lock.lock()
+            guard self.activeGeneration == myGeneration else {
+                self.lock.unlock()
+                completion()
+                return
+            }
+            self.pendingCompletions[key] = completion
+            self.lock.unlock()
+            self.synthesizer.speak(utterance)
+        }
     }
 
     func speak(text: String, language: LanguageCode, slow: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
+        let (myGeneration, staleCallbacks) = claimNextGenerationAndDrain()
+        staleCallbacks.forEach { $0() }
+
+        synthesizerQueue.async { [weak self] in
+            guard let self else { return }
+            self.synthesizer.stopSpeaking(at: .immediate)
+            self.lock.lock()
+            let stillCurrent = self.activeGeneration == myGeneration
+            self.lock.unlock()
+            guard stillCurrent else { return }
+            self.enqueueUtteranceOnSerialQueue(trimmed, language: language, slow: slow)
+        }
+    }
+
+    func speakResponse(_ response: Response, slow: Bool = false) {
+        let (myGeneration, staleCallbacks) = claimNextGenerationAndDrain()
+        staleCallbacks.forEach { $0() }
+        let segments = response.segments
+        synthesizerQueue.async { [weak self] in
+            guard let self else { return }
+            self.synthesizer.stopSpeaking(at: .immediate)
+            self.lock.lock()
+            let stillCurrent = self.activeGeneration == myGeneration
+            self.lock.unlock()
+            guard stillCurrent else { return }
+            for segment in segments {
+                self.enqueueUtteranceOnSerialQueue(segment.text, language: segment.lang, slow: slow)
+            }
+        }
+    }
+
+    func speakWordByWord(text: String, language: LanguageCode) {
+        let (myGeneration, staleCallbacks) = claimNextGenerationAndDrain()
+        staleCallbacks.forEach { $0() }
+        let tokens = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        synthesizerQueue.async { [weak self] in
+            guard let self else { return }
+            self.synthesizer.stopSpeaking(at: .immediate)
+            self.lock.lock()
+            let stillCurrent = self.activeGeneration == myGeneration
+            self.lock.unlock()
+            guard stillCurrent else { return }
+            for token in tokens {
+                self.enqueueUtteranceOnSerialQueue(token, language: language, slow: true)
+            }
+        }
+    }
+
+    func stop() {
+        let (_, callbacks) = claimNextGenerationAndDrain()
+        callbacks.forEach { $0() }
+        synthesizerQueue.async { [weak self] in
+            self?.synthesizer.stopSpeaking(at: .immediate)
+        }
+    }
+
+    private func enqueueUtteranceOnSerialQueue(_ rawText: String, language: LanguageCode, slow: Bool) {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
         let tag = bcp47Tag(for: language)
         if AVSpeechSynthesisVoice(language: tag) == nil {
             let langName = WordwayDisplayLabels.shared.languageNameVi(language: language)
             let warning = "Thiết bị chưa có giọng đọc cho \(langName); đang dùng giọng mặc định."
-            if !missingVoiceWarnings.contains(warning) {
-                missingVoiceWarnings.append(warning)
+            lock.lock()
+            if !_missingVoiceWarnings.contains(warning) {
+                _missingVoiceWarnings.append(warning)
             }
+            lock.unlock()
         }
 
         let utterance = AVSpeechUtterance(string: trimmed)
         utterance.voice = AVSpeechSynthesisVoice(language: tag)
         utterance.rate = slow ? (AVSpeechUtteranceDefaultSpeechRate * 0.75) : speechRate
         synthesizer.speak(utterance)
-    }
-
-    func speakResponse(_ response: Response, slow: Bool = false) {
-        stop()
-        for segment in response.segments {
-            speak(text: segment.text, language: segment.lang, slow: slow)
-        }
-    }
-
-    func speakWordByWord(text: String, language: LanguageCode) {
-        stop()
-        for token in text.split(whereSeparator: { $0.isWhitespace }) {
-            speak(text: String(token), language: language, slow: true)
-        }
-    }
-
-    func stop() {
-        synthesizer.stopSpeaking(at: .immediate)
-        lock.lock()
-        let callbacks = Array(pendingCompletions.values)
-        pendingCompletions.removeAll()
-        lock.unlock()
-        callbacks.forEach { $0() }
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
@@ -351,6 +431,7 @@ enum IosPhotoCompressor {
             let destination = dir.appendingPathComponent("photo-\(UUID().uuidString).jpg")
             try data.write(to: destination, options: .atomic)
             IosMediaStorage.excludeFromBackupBestEffort(destination)
+            IosAsyncImageCache.shared.store(image: resized, uriString: destination.absoluteString)
             IosMediaStorage.pruneDirectory(
                 dir,
                 maxFiles: IosMediaStorage.maxPhotoFiles,
@@ -409,6 +490,7 @@ enum IosPhotoCompressor {
             let destination = dir.appendingPathComponent("card-obj-\(UUID().uuidString).jpg")
             try data.write(to: destination, options: .atomic)
             IosMediaStorage.excludeFromBackupBestEffort(destination)
+            IosAsyncImageCache.shared.store(image: cropped, uriString: destination.absoluteString)
             IosMediaStorage.pruneDirectory(
                 dir,
                 maxFiles: IosMediaStorage.maxPhotoFiles,
@@ -2628,6 +2710,29 @@ final class IosSpeechRecognizerAdapter: NSObject {
             return false
         }
         return recognizer.isAvailable && recognizer.supportsOnDeviceRecognition
+        #else
+        return false
+        #endif
+    }
+
+    func isAvailable(language: LanguageCode, isOnline: Bool = false) -> Bool {
+        #if canImport(Speech) && os(iOS) && !targetEnvironment(simulator)
+        let tag: String = {
+            switch language {
+            case .vi: return "vi-VN"
+            case .en: return "en-US"
+            case .ja: return "ja-JP"
+            case .ko: return "ko-KR"
+            case .zh: return "zh-CN"
+            case .fr: return "fr-FR"
+            default: return "vi-VN"
+            }
+        }()
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: tag)),
+              recognizer.isAvailable else {
+            return false
+        }
+        return recognizer.supportsOnDeviceRecognition || isOnline
         #else
         return false
         #endif

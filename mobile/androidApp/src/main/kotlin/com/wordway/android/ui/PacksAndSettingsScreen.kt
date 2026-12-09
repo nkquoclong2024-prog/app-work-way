@@ -94,6 +94,7 @@ fun PacksAndSettingsScreen(
     val learnerState by core.learner.state.collectAsState()
     val modelPacksState by core.modelPacks.state.collectAsState()
     val ttsPrefs by ttsOrchestrator.preferences.collectAsState()
+    val ttsState by ttsOrchestrator.state.collectAsState()
     val lastTtsEngineUsed by core.lastTtsEngineUsed.collectAsState()
     val lastOnnxTtsFallbackReason by core.lastOnnxTtsFallbackReason.collectAsState()
     val lastAsrEngineUsed by core.lastAsrEngineUsed.collectAsState()
@@ -236,7 +237,7 @@ fun PacksAndSettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        TargetLanguage.entries.forEach { lang ->
+                        WordwayDisplayLabels.supportedV1TargetLanguages.forEach { lang ->
                             val existing = learnerState.tracks.firstOrNull { it.targetLanguage == lang }
                             WordwayTonalChip(
                                 text = WordwayDisplayLabels.targetLanguageNameVi(lang),
@@ -260,8 +261,10 @@ fun PacksAndSettingsScreen(
 
                     WordwayDivider()
 
+                    val activeLanguage = activeTrack?.targetLanguage ?: TargetLanguage.EN
+                    val scaleName = WordwayDisplayLabels.levelScaleName(activeLanguage)
                     WordwayText(
-                        text = "Trình độ",
+                        text = "Trình độ ($scaleName)",
                         style = WordwayDesign.typography.titleSmall,
                     )
                     FlowRow(
@@ -270,7 +273,7 @@ fun PacksAndSettingsScreen(
                     ) {
                         Level.entries.forEach { level ->
                             WordwayTonalChip(
-                                text = level.name,
+                                text = WordwayDisplayLabels.levelCode(activeLanguage, level),
                                 selected = activeTrack?.level == level,
                                 onClick = {
                                     val trackId = activeTrack?.id ?: return@WordwayTonalChip
@@ -559,7 +562,9 @@ fun PacksAndSettingsScreen(
                                             lastTtsEngineUsed == ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
                                     ttsFallbackReason =
                                         if (isTtsPack) lastOnnxTtsFallbackReason else null,
-                                    isTestingTts = isTtsPack && isTestingTts,
+                                    isTestingTts =
+                                        isTtsPack && (isTestingTts || ttsState.isSynthesizing || ttsState.isSpeaking),
+                                    isSynthesizingTts = isTtsPack && ttsState.isSynthesizing,
                                     onTestSpeak =
                                         if (isTtsPack) {
                                             {
@@ -889,6 +894,7 @@ private fun OfflineModelPackRowCard(
     ttsEngineIsOnnx: Boolean = false,
     ttsFallbackReason: String? = null,
     isTestingTts: Boolean = false,
+    isSynthesizingTts: Boolean = false,
     onTestSpeak: (() -> Unit)? = null,
     onDownload: () -> Unit,
     onPause: () -> Unit,
@@ -1152,8 +1158,14 @@ private fun OfflineModelPackRowCard(
                                 )
                             }
                             if (onTestSpeak != null) {
+                                val speakCta =
+                                    when {
+                                        isSynthesizingTts -> "Đang tổng hợp..."
+                                        isTestingTts -> "Đang phát..."
+                                        else -> "Nghe thử"
+                                    }
                                 WordwaySecondaryButton(
-                                    text = if (isTestingTts) "Đang phát..." else "Nghe thử",
+                                    text = speakCta,
                                     icon = WordwayIconGlyph.SPEAKER,
                                     compact = true,
                                     enabled = !isTestingTts,

@@ -583,7 +583,7 @@ private fun OnboardingLanguageStep(
         background = WordwayColors.SurfaceTonal,
         contentColor = WordwayColors.InkSecondary,
     )
-    TargetLanguage.entries.forEach { lang ->
+    WordwayDisplayLabels.supportedV1TargetLanguages.forEach { lang ->
         val selected = lang == selectedLanguage
         val subtitle =
             when (lang) {
@@ -646,13 +646,21 @@ private fun OnboardingLevelStep(
     onSelectLevel: (Level) -> Unit,
 ) {
     val langName = WordwayDisplayLabels.targetLanguageNameVi(selectedLanguage)
+    val scaleName = WordwayDisplayLabels.levelScaleName(selectedLanguage)
     OnboardingMascotSpeechRow(
         pose = WordwayMascotPose.BOOK,
         messageVi = "Trình độ $langName hiện tại của bạn đang ở mức nào?",
     )
+    WordwayPillTag(
+        text = "Thang $scaleName",
+        background = WordwayColors.SurfaceTonal,
+        contentColor = WordwayColors.ActionOrangeInk,
+    )
 
     Level.entries.forEachIndexed { idx, level ->
         val selected = level == selectedLevel
+        val levelCode = WordwayDisplayLabels.levelCode(selectedLanguage, level)
+        val tierLabel = WordwayDisplayLabels.levelDescriptionVi(level)
         val description =
             when (level) {
                 Level.A1 -> "Mới bắt đầu làm quen"
@@ -673,8 +681,8 @@ private fun OnboardingLevelStep(
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 WordwayText(
-                    text = level.name,
-                    style = WordwayDesign.typography.titleMedium,
+                    text = "$levelCode · $tierLabel",
+                    style = WordwayDesign.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                     color = if (selected) WordwayColors.ActionOrangePrimary else WordwayColors.InkPrimary,
                 )
                 WordwayText(
@@ -1117,6 +1125,18 @@ private fun OnboardingAiSetupStep(
             val byId = modelPacksState.speechPackItems.associateBy { it.descriptor.id }
             onboardingSpeechIds.mapNotNull { byId[it] }
         }
+    val optionalAsrPackId =
+        remember(selectedLanguage) {
+            core.modelPacks.optionalOnboardingAsrPackId(selectedLanguage)
+        }
+    val optionalAsrItem =
+        remember(optionalAsrPackId, onboardingSpeechIds, modelPacksState.speechPackItems) {
+            if (optionalAsrPackId == null || optionalAsrPackId in onboardingSpeechIds) {
+                null
+            } else {
+                modelPacksState.speechPackItems.firstOrNull { it.descriptor.id == optionalAsrPackId }
+            }
+        }
 
     WordwayCard(
         cornerRadius = 22.dp,
@@ -1322,6 +1342,28 @@ private fun OnboardingAiSetupStep(
                         }
                     },
                     onPause = { core.modelPacks.pauseDownload(speechItem.descriptor.id) },
+                )
+            }
+            if (optionalAsrItem != null) {
+                WordwayDivider()
+                WordwayText(
+                    text = "Tùy chọn: Nhận dạng giọng nói đa ngôn ngữ (Whisper) cho trò chơi nói từ",
+                    style = WordwayDesign.typography.labelChip,
+                    color = WordwayColors.InkSecondary,
+                )
+                OnboardingSpeechPackRow(
+                    item = optionalAsrItem,
+                    onDownload = {
+                        when (val res = core.modelPacks.downloadPack(optionalAsrItem.descriptor.id)) {
+                            is PackDownloadOutcome.Failed -> onShowError(res.messageVi)
+                            is PackDownloadOutcome.Started,
+                            is PackDownloadOutcome.AlreadyInstalled,
+                            is PackDownloadOutcome.AlreadyDownloading,
+                            is PackDownloadOutcome.PromptRequired,
+                            -> Unit
+                        }
+                    },
+                    onPause = { core.modelPacks.pauseDownload(optionalAsrItem.descriptor.id) },
                 )
             }
         }

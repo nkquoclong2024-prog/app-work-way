@@ -219,12 +219,17 @@ struct MomentsTabView: View {
                             if !account.discoverEnabled {
                                 discoverOptInCard()
                             } else if let topItem = store.momentsState.discoverFeed.first {
+                                let topLang = LanguageCode.companion.fromIsoCode(isoCode: topItem.targetLanguage.isoCode)
                                 DiscoverCardStackView(
                                     item: topItem,
                                     remainingCount: store.momentsState.discoverFeed.count,
+                                    isSpeaking: store.isUtteranceActive(
+                                        text: topItem.term,
+                                        language: topLang,
+                                        slow: false
+                                    ),
                                     onSpeak: {
-                                        let lang = LanguageCode.companion.fromIsoCode(isoCode: topItem.targetLanguage.isoCode)
-                                        store.tts.speak(text: topItem.term, language: lang)
+                                        store.speakText(topItem.term, language: topLang, slow: false)
                                     },
                                     onSave: { store.saveDiscoverMoment(momentId: topItem.momentId) },
                                     onNext: { store.markDiscoverSeen(momentId: topItem.momentId) },
@@ -383,15 +388,27 @@ struct MomentsTabView: View {
                                 .lineLimit(2)
                         }
                         Spacer()
+                        let momentLang = LanguageCode.companion.fromIsoCode(isoCode: moment.targetLanguage.isoCode)
+                        let isMomentSpeaking = store.isUtteranceActive(
+                            text: moment.term,
+                            language: momentLang,
+                            slow: false
+                        )
                         Button {
-                            let lang = LanguageCode.companion.fromIsoCode(isoCode: moment.targetLanguage.isoCode)
-                            store.tts.speak(text: moment.term, language: lang)
+                            store.speakText(moment.term, language: momentLang, slow: false)
                         } label: {
                             WordwayIcon(glyph: .speaker, tint: WordwayColors.inkPrimary, size: 19)
                                 .frame(width: 44, height: 44)
                                 .background(WordwayColors.brandTangerine)
                                 .clipShape(Circle())
                                 .overlay(Circle().stroke(WordwayColors.surfaceElevated, lineWidth: 2))
+                                .overlay(
+                                    WordwayTtsPulseRing(
+                                        active: isMomentSpeaking,
+                                        shape: Circle(),
+                                        tint: WordwayColors.brandTangerine
+                                    )
+                                )
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Nghe phát âm")
@@ -1172,6 +1189,7 @@ private struct MomentsAuthProviderBadge: View {
 private struct DiscoverCardStackView: View {
     let item: DiscoverMoment
     let remainingCount: Int
+    var isSpeaking: Bool = false
     let onSpeak: () -> Void
     let onSave: () -> Void
     let onNext: () -> Void
@@ -1180,6 +1198,10 @@ private struct DiscoverCardStackView: View {
 
     var body: some View {
         let sourceBadge = item.isOfficialSeed ? "Từ Wordway" : item.senderDisplayName
+        let difficultyLabel = WordwayDisplayLabels.shared.difficultyCode(
+            targetLanguage: item.targetLanguage,
+            difficulty: item.difficulty
+        )
         VStack(spacing: 14) {
             ZStack(alignment: .top) {
                 if remainingCount >= 3 {
@@ -1211,8 +1233,9 @@ private struct DiscoverCardStackView: View {
 
                     VStack {
                         HStack {
-                            Text("\(sourceBadge) · \(item.difficulty.name)")
+                            Text("\(sourceBadge) · \(difficultyLabel)")
                                 .font(WordwayFonts.labelChip)
+                                .monospacedDigit()
                                 .foregroundColor(WordwayColors.inkOnDark)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
@@ -1255,6 +1278,13 @@ private struct DiscoverCardStackView: View {
                                     .background(WordwayColors.brandTangerine)
                                     .clipShape(Circle())
                                     .overlay(Circle().stroke(WordwayColors.surfaceElevated, lineWidth: 2))
+                                    .overlay(
+                                        WordwayTtsPulseRing(
+                                            active: isSpeaking,
+                                            shape: Circle(),
+                                            tint: WordwayColors.brandTangerine
+                                        )
+                                    )
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Nghe phát âm")

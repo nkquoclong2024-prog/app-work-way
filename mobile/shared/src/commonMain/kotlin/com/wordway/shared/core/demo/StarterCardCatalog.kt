@@ -75,6 +75,23 @@ object StarterCardCatalog {
                 nativeLanguage = LanguageCode.VI,
                 confidence = 1.0,
             ),
+            CardCandidate(
+                term = "backpack",
+                canonicalTerm = "backpack",
+                partOfSpeech = PartOfSpeech.NOUN,
+                sense = "ba lô",
+                phonetic = "/ˈbæk.pæk/",
+                example =
+                    CardExample(
+                        target = "Put your water bottle inside the backpack.",
+                        native = "Hãy cất chai nước vào trong ba lô nhé.",
+                    ),
+                topic = "Đời sống",
+                difficulty = Difficulty.A1,
+                targetLanguage = TargetLanguage.EN,
+                nativeLanguage = LanguageCode.VI,
+                confidence = 1.0,
+            ),
         )
 
     private val japaneseStarterCards: List<CardCandidate> =
@@ -118,13 +135,30 @@ object StarterCardCatalog {
                 canonicalTerm = "駅",
                 partOfSpeech = PartOfSpeech.NOUN,
                 sense = "nhà ga",
-                phonetic = "eki",
+                phonetic = "えき / eki",
                 example =
                     CardExample(
                         target = "一番近い駅はどこですか？",
                         native = "Nhà ga gần nhất ở đâu vậy?",
                     ),
                 topic = "Du lịch",
+                difficulty = Difficulty.A1,
+                targetLanguage = TargetLanguage.JA,
+                nativeLanguage = LanguageCode.VI,
+                confidence = 1.0,
+            ),
+            CardCandidate(
+                term = "傘",
+                canonicalTerm = "傘",
+                partOfSpeech = PartOfSpeech.NOUN,
+                sense = "cái ô, cây dù",
+                phonetic = "かさ / kasa",
+                example =
+                    CardExample(
+                        target = "雨が降りそうなので、傘を持って行きます。",
+                        native = "Trời sắp mưa nên tôi mang theo ô.",
+                    ),
+                topic = "Đời sống",
                 difficulty = Difficulty.A1,
                 targetLanguage = TargetLanguage.JA,
                 nativeLanguage = LanguageCode.VI,
@@ -185,6 +219,23 @@ object StarterCardCatalog {
                 nativeLanguage = LanguageCode.VI,
                 confidence = 1.0,
             ),
+            CardCandidate(
+                term = "우산",
+                canonicalTerm = "우산",
+                partOfSpeech = PartOfSpeech.NOUN,
+                sense = "cái ô, cây dù",
+                phonetic = "usan",
+                example =
+                    CardExample(
+                        target = "비가 오니까 우산을 챙기세요.",
+                        native = "Trời đang mưa nên nhớ mang theo ô nhé.",
+                    ),
+                topic = "Đời sống",
+                difficulty = Difficulty.A1,
+                targetLanguage = TargetLanguage.KO,
+                nativeLanguage = LanguageCode.VI,
+                confidence = 1.0,
+            ),
         )
 
     private val chineseStarterCards: List<CardCandidate> =
@@ -240,6 +291,23 @@ object StarterCardCatalog {
                 nativeLanguage = LanguageCode.VI,
                 confidence = 1.0,
             ),
+            CardCandidate(
+                term = "雨伞",
+                canonicalTerm = "雨伞",
+                partOfSpeech = PartOfSpeech.NOUN,
+                sense = "cái ô, cây dù",
+                phonetic = "yǔsǎn",
+                example =
+                    CardExample(
+                        target = "外面下雨了，记得带雨伞。",
+                        native = "Ngoài trời đang mưa rồi, nhớ mang theo ô nhé.",
+                    ),
+                topic = "Đời sống",
+                difficulty = Difficulty.A1,
+                targetLanguage = TargetLanguage.ZH,
+                nativeLanguage = LanguageCode.VI,
+                confidence = 1.0,
+            ),
         )
 
     private val frenchStarterCards: List<CardCandidate> =
@@ -290,6 +358,23 @@ object StarterCardCatalog {
                         native = "Đây là vé và hộ chiếu của tôi.",
                     ),
                 topic = "Du lịch",
+                difficulty = Difficulty.A1,
+                targetLanguage = TargetLanguage.FR,
+                nativeLanguage = LanguageCode.VI,
+                confidence = 1.0,
+            ),
+            CardCandidate(
+                term = "parapluie",
+                canonicalTerm = "parapluie",
+                partOfSpeech = PartOfSpeech.NOUN,
+                sense = "cái ô, cây dù",
+                phonetic = "/pa.ʁa.plɥi/",
+                example =
+                    CardExample(
+                        target = "N'oubliez pas votre parapluie, il va pleuvoir.",
+                        native = "Đừng quên mang theo ô nhé, trời sắp mưa rồi.",
+                    ),
+                topic = "Đời sống",
                 difficulty = Difficulty.A1,
                 targetLanguage = TargetLanguage.FR,
                 nativeLanguage = LanguageCode.VI,

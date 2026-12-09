@@ -722,6 +722,7 @@ fun WordwayIconButton(
     lipColor: Color = WordwayColors.LipNeutral,
     tint: Color = WordwayColors.InkPrimary,
     contentDescription: String? = null,
+    isPulsing: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -770,7 +771,11 @@ fun WordwayIconButton(
                     .border(1.5.dp, borderColor, shape),
             contentAlignment = Alignment.Center,
         ) {
-            WordwayIcon(glyph = glyph, tint = tint, modifier = Modifier.size(20.dp))
+            if (isPulsing && glyph == WordwayIconGlyph.SPEAKER) {
+                WordwaySpeakerGlyph(isActive = true, tint = tint, iconSize = 20.dp)
+            } else {
+                WordwayIcon(glyph = glyph, tint = tint, modifier = Modifier.size(20.dp))
+            }
         }
     }
 }

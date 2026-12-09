@@ -47,7 +47,6 @@ struct WordwayRootView: View {
     @State private var isPlayImmersive: Bool = false
     @State private var isReviewCelebrating: Bool = false
     @State private var isReviewFocused: Bool = false
-    @State private var isCameraDarkStage: Bool = true
     @State private var isCameraSheetOpen: Bool = false
     @State private var isCameraKeyboardVisible: Bool = false
     @State private var isModalSheetPresented: Bool = false
@@ -81,10 +80,13 @@ struct WordwayRootView: View {
 
     var body: some View {
         let isOnboardingPending = !store.learnerState.learner.onboardingCompleted
-        let isDarkTop = !isOnboardingPending && activeTab == .camera && isCameraDarkStage
+        // Derive dark-stage synchronously from activeTab == .camera so the bottom bar
+        // never flashes light for 1 frame during sheet/overlay transitions (`ADR-0014`).
+        let isCameraTabActive = !isOnboardingPending && activeTab == .camera
+        let isCameraResultVisible = store.askState.showResultOverlay || isCameraSheetOpen
         let hideCameraBottomBar = activeTab == .camera
             && IosCameraCapturePlanner.shouldHideBottomNavBar(
-                isResultVisible: isCameraSheetOpen,
+                isResultVisible: isCameraResultVisible,
                 isKeyboardVisible: isCameraKeyboardVisible,
                 isSheetOpen: isModalSheetPresented
             )
@@ -101,7 +103,7 @@ struct WordwayRootView: View {
             || zoomedPhoto != nil
 
         ZStack(alignment: .bottom) {
-            (isDarkTop ? WordwayColors.cameraDark : WordwayColors.sunlitCream).ignoresSafeArea()
+            (isCameraTabActive ? WordwayColors.cameraDark : WordwayColors.sunlitCream).ignoresSafeArea()
             if isOnboardingPending {
                 ZStack {
                     WordwayOnboardingView(
@@ -223,6 +225,7 @@ struct WordwayRootView: View {
                                     ProgressPlayTabView(
                                         store: store,
                                         audioRecorder: store.audioRecorder,
+                                        onOpenSettings: { openSettings() },
                                         onImmersiveChanged: { isPlayImmersive = $0 }
                                     )
                                 }
@@ -234,7 +237,6 @@ struct WordwayRootView: View {
                                 audioRecorder: store.audioRecorder,
                                 speechRecognizer: store.speechRecognizer,
                                 onOpenSettings: { openSettings() },
-                                onDarkStageChanged: { isCameraDarkStage = $0 },
                                 onResultsSheetOpenChanged: { isCameraSheetOpen = $0 },
                                 onKeyboardVisibleChanged: { isCameraKeyboardVisible = $0 },
                                 onSheetPresentedChanged: { isModalSheetPresented = $0 }
@@ -273,7 +275,7 @@ struct WordwayRootView: View {
                         activeTab: $activeTab,
                         dueReviewCount: Int(store.cardsState.dueReviewCount),
                         enableMoments: enableMoments,
-                        isDarkStage: isDarkTop && !isCameraSheetOpen
+                        isDarkStage: isCameraTabActive
                     )
                 }
 
@@ -347,7 +349,11 @@ private struct LearnHubHeader: View {
             }
             if let track = learnerState.activeTrack {
                 let langName = WordwayDisplayLabels.shared.targetLanguageNameVi(language: track.targetLanguage)
-                return "\(langName) · Trình độ \(track.level.name)"
+                let levelCode = WordwayDisplayLabels.shared.levelCode(
+                    targetLanguage: track.targetLanguage,
+                    level: track.level
+                )
+                return "\(langName) · Trình độ \(levelCode)"
             }
             return "Sổ từ vựng cá nhân"
         case .review:
@@ -498,15 +504,33 @@ struct HomeTabView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        WordwayWordmark(fontSize: 27, showRays: false, showOrangeEmblem: true)
-                        Spacer()
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            WordwayWordmark(fontSize: 27, showRays: false, showOrangeEmblem: true)
+                            Spacer()
+                        }
+                        if let activeTrack = store.learnerState.activeTrack {
+                            let langName = WordwayDisplayLabels.shared.targetLanguageNameVi(
+                                language: activeTrack.targetLanguage
+                            )
+                            let levelCode = WordwayDisplayLabels.shared.levelCode(
+                                targetLanguage: activeTrack.targetLanguage,
+                                level: activeTrack.level
+                            )
+                            Text("\(langName) · Trình độ \(levelCode)")
+                                .font(WordwayFonts.labelChip)
+                                .monospacedDigit()
+                                .foregroundColor(WordwayColors.inkSecondary)
+                        }
                     }
 
                     // Clean Duolingo-style top status strip: Track badge + Streak flame + Daily goal
                     HStack(spacing: 8) {
                         let trackBadge = store.learnerState.activeTrack.map {
-                            "\($0.targetLanguage.isoCode.uppercased()) · \($0.level.name)"
+                            WordwayDisplayLabels.shared.trackBadge(
+                                targetLanguage: $0.targetLanguage,
+                                level: $0.level
+                            )
                         } ?? "EN · A1"
                         let isOffline = store.learnerState.processingMode == ProcessingMode.offline
                         let aiSuffix = isOffline ? "Ngoại tuyến" : "AI đám mây"
@@ -818,7 +842,12 @@ struct HomeTabView: View {
                             fillColor: WordwayColors.brandTangerine,
                             height: 12
                         )
-                        Text("Tổng \(xp.totalXp) XP · Trình độ mục tiêu \(snap.targetLevel.name)")
+                        let activeTargetLang = store.learnerState.activeTrack?.targetLanguage ?? TargetLanguageCode.en
+                        let targetLevelCode = WordwayDisplayLabels.shared.levelCode(
+                            targetLanguage: activeTargetLang,
+                            level: snap.targetLevel
+                        )
+                        Text("Tổng \(xp.totalXp) XP · Trình độ mục tiêu \(targetLevelCode)")
                             .font(WordwayFonts.bodySmall)
                             .monospacedDigit()
                             .foregroundColor(WordwayColors.inkSecondary)
@@ -1002,6 +1031,7 @@ struct CollectionTabView: View {
     @State private var manualTerm: String = ""
     @State private var manualSense: String = ""
     @State private var manualTopic: String = "Đời sống"
+    @State private var manualDifficulty: Difficulty = .a2
     @State private var tripNameDraft: String = ""
     @State private var tripDateDraft: String = ""
     @State private var noticeMessage: String? = nil
@@ -1207,6 +1237,26 @@ struct CollectionTabView: View {
                             }
                         }
                     }
+
+                    let activeLang = store.learnerState.activeTrack?.targetLanguage ?? TargetLanguageCode.en
+                    let scaleName = WordwayDisplayLabels.shared.levelScaleName(targetLanguage: activeLang)
+                    let difficultyOptions: [Difficulty] = [.a1, .a2, .b1, .b2, .c1, .c2]
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Độ khó (\(scaleName))")
+                            .font(WordwayFonts.titleSmall)
+                            .foregroundColor(WordwayColors.inkSecondary)
+                        WordwayWrapLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                            ForEach(difficultyOptions, id: \.name) { diff in
+                                let label = WordwayDisplayLabels.shared.difficultyCode(
+                                    targetLanguage: activeLang,
+                                    difficulty: diff
+                                )
+                                WordwayTonalChip(text: label, selected: manualDifficulty == diff) {
+                                    manualDifficulty = diff
+                                }
+                            }
+                        }
+                    }
                 } footerContent: {
                     VStack(spacing: 0) {
                         WordwayDivider()
@@ -1232,7 +1282,7 @@ struct CollectionTabView: View {
                                         example: nil,
                                         topicName: manualTopic.trimmingCharacters(in: .whitespaces).isEmpty ? nil : manualTopic,
                                         tripId: nil,
-                                        difficulty: Difficulty.a2,
+                                        difficulty: manualDifficulty,
                                         photoUri: nil
                                     ),
                                     resolution: DuplicateResolutionPromptOnSenseMismatch.shared
@@ -1258,6 +1308,11 @@ struct CollectionTabView: View {
 
             if showTripSheet {
                 tripManagementSheet()
+            }
+        }
+        .onChange(of: showManualForm) { _, presented in
+            if presented, let activeLevel = store.learnerState.activeTrack?.level {
+                manualDifficulty = WordwayDisplayLabels.shared.normalizeDifficultyToken(raw: activeLevel.name) ?? .a2
             }
         }
         .onChange(of: showTripSheet) { _, presented in
@@ -1347,6 +1402,7 @@ struct CollectionTabView: View {
                         borderColor: WordwayColors.borderTonal,
                         lipColor: WordwayColors.borderCrisp,
                         tint: WordwayColors.actionOrangeInk,
+                        isActive: store.isTermSpeaking(card.term, slow: false),
                         accessibilityLabelText: "Nghe phát âm"
                     ) {
                         speakTerm(card.term, slow: false)
@@ -1714,8 +1770,16 @@ private struct WordwayCardDetailOverlay: View {
                             borderColor: WordwayColors.borderCrisp
                         )
                         if let difficulty = card.difficulty {
+                            let cardTargetLang = store.learnerState.tracks
+                                .first(where: { $0.id == card.trackId })?.targetLanguage
+                                ?? store.learnerState.activeTrack?.targetLanguage
+                                ?? TargetLanguageCode.en
+                            let difficultyLabel = WordwayDisplayLabels.shared.difficultyCode(
+                                targetLanguage: cardTargetLang,
+                                difficulty: difficulty
+                            )
                             WordwayPillTag(
-                                text: difficulty.name,
+                                text: difficultyLabel,
                                 background: WordwayColors.surfaceWarmActive,
                                 foreground: WordwayColors.actionOrangeInk,
                                 borderColor: nil
@@ -1729,6 +1793,8 @@ private struct WordwayCardDetailOverlay: View {
                         )
                     }
 
+                    let isCardSpeakingNormal = store.isTermSpeaking(card.term, slow: false)
+                    let isCardSpeakingSlow = store.isTermSpeaking(card.term, slow: true)
                     HStack(spacing: 8) {
                         Button {
                             WordwayHaptics.selection(enabled: store.learnerState.learner.hapticsEnabled)
@@ -1744,7 +1810,19 @@ private struct WordwayCardDetailOverlay: View {
                             .frame(minHeight: 38)
                             .background(WordwayColors.brandTangerine)
                             .clipShape(Capsule())
-                            .overlay(Capsule().stroke(WordwayColors.brandTangerineBorder, lineWidth: 1.2))
+                            .overlay(
+                                Capsule().stroke(
+                                    isCardSpeakingNormal ? WordwayColors.actionOrangePrimary : WordwayColors.brandTangerineBorder,
+                                    lineWidth: isCardSpeakingNormal ? 2 : 1.2
+                                )
+                            )
+                            .overlay(
+                                WordwayTtsPulseRing(
+                                    active: isCardSpeakingNormal,
+                                    shape: Capsule(),
+                                    tint: WordwayColors.actionOrangePrimary
+                                )
+                            )
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Nghe phát âm chuẩn")
@@ -1762,9 +1840,21 @@ private struct WordwayCardDetailOverlay: View {
                             }
                             .padding(.horizontal, 11)
                             .frame(minHeight: 38)
-                            .background(WordwayColors.surfaceTonal)
+                            .background(isCardSpeakingSlow ? WordwayColors.surfaceWarmActive : WordwayColors.surfaceTonal)
                             .clipShape(Capsule())
-                            .overlay(Capsule().stroke(WordwayColors.borderTonal, lineWidth: 1.2))
+                            .overlay(
+                                Capsule().stroke(
+                                    isCardSpeakingSlow ? WordwayColors.actionOrangePrimary : WordwayColors.borderTonal,
+                                    lineWidth: isCardSpeakingSlow ? 2 : 1.2
+                                )
+                            )
+                            .overlay(
+                                WordwayTtsPulseRing(
+                                    active: isCardSpeakingSlow,
+                                    shape: Capsule(),
+                                    tint: WordwayColors.actionOrangePrimary
+                                )
+                            )
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Nghe phát âm chậm 0.75x")
@@ -2257,11 +2347,15 @@ struct ReviewTabView: View {
                                             borderColor: WordwayColors.borderTonal,
                                             lipColor: WordwayColors.borderCrisp,
                                             tint: WordwayColors.actionOrangeInk,
+                                            isActive: store.isTermSpeaking(card.term, slow: false),
                                             accessibilityLabelText: "Nghe mẫu"
                                         ) {
                                             speakTerm(card.term, slow: false)
                                         }
-                                        WordwayTurtleSlowButton(compact: true) {
+                                        WordwayTurtleSlowButton(
+                                            compact: true,
+                                            isActive: store.isTermSpeaking(card.term, slow: true)
+                                        ) {
                                             speakTerm(card.term, slow: true)
                                         }
                                     }
@@ -2294,11 +2388,15 @@ struct ReviewTabView: View {
                                         borderColor: WordwayColors.borderTonal,
                                         lipColor: WordwayColors.borderCrisp,
                                         tint: WordwayColors.actionOrangeInk,
+                                        isActive: store.isTermSpeaking(card.term, slow: false),
                                         accessibilityLabelText: "Nghe mẫu"
                                     ) {
                                         speakTerm(card.term, slow: false)
                                     }
-                                    WordwayTurtleSlowButton(compact: true) {
+                                    WordwayTurtleSlowButton(
+                                        compact: true,
+                                        isActive: store.isTermSpeaking(card.term, slow: true)
+                                    ) {
                                         speakTerm(card.term, slow: true)
                                     }
                                 }
@@ -2599,6 +2697,7 @@ private struct MinigameAnswerFeedback: Equatable {
 struct ProgressPlayTabView: View {
     var store: WordwayStore
     var audioRecorder: IosAudioRecorderAdapter
+    var onOpenSettings: () -> Void = {}
     var onImmersiveChanged: (Bool) -> Void = { _ in }
     @State private var activeRound: MinigameRound?
     @State private var questionIndex: Int = 0
@@ -2732,8 +2831,9 @@ struct ProgressPlayTabView: View {
                             sayWordFeedback = "Bạn vừa đọc: \"\(transcript)\", chưa khớp '\(q.targetTerm)'. Hãy thử đọc lại!"
                         }
                     case .unavailable:
+                        let langName = WordwayDisplayLabels.shared.targetLanguageNameVi(language: targetLang)
                         sayWordFeedbackIsError = true
-                        sayWordFeedback = "Thiết bị chưa có nhận diện giọng nói ngoại tuyến cho ngôn ngữ này. Hãy bật AI đám mây trong Cài đặt hoặc bỏ qua câu này."
+                        sayWordFeedback = "Thiết bị chưa có nhận diện giọng nói ngoại tuyến cho \(langName). Hãy mở Cài đặt → Gói giọng nói ngoại tuyến hoặc bật AI đám mây."
                     case .failed(let failed):
                         let trimmedReason = failed.reason.trimmingCharacters(in: .whitespacesAndNewlines)
                         sayWordFeedbackIsError = true
@@ -2978,10 +3078,13 @@ struct ProgressPlayTabView: View {
         let _ = store.cardsState.revision
         let _ = store.modelPacksState.packs
         let activeTargetLang = store.learnerState.activeTrack?.targetLanguage ?? TargetLanguageCode.en
+        let activeTargetLangName = WordwayDisplayLabels.shared.targetLanguageNameVi(language: activeTargetLang)
         let activeLanguageCode = LanguageCode.companion.fromIsoCode(isoCode: activeTargetLang.isoCode)
         let asrLocale = WordwayDisplayLabels.shared.speechLocaleTag(language: activeTargetLang)
+        let isTargetAsrReady = store.core.speechRecognizer.isAvailable(language: activeLanguageCode)
+        let isOfflineProcessing = store.learnerState.processingMode == ProcessingMode.offline
         let availability = store.core.cards.minigameAvailability(
-            osOfflineAsrAvailable: store.core.speechRecognizer.isAvailable(language: activeLanguageCode),
+            osOfflineAsrAvailable: isTargetAsrReady,
             remainingCloudAsks: nil,
             includeObjectHunt: false
         )
@@ -3111,7 +3214,11 @@ struct ProgressPlayTabView: View {
                                             WordwayPulsingOrb(glyph: .speaker, orbSize: 86) {
                                                 speakTerm(q.targetTerm, slow: false)
                                             }
-                                            WordwayTurtleSlowButton { speakTerm(q.targetTerm, slow: true) }
+                                            WordwayTurtleSlowButton(
+                                                isActive: store.isTermSpeaking(q.targetTerm, slow: true)
+                                            ) {
+                                                speakTerm(q.targetTerm, slow: true)
+                                            }
                                         }
                                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                                             ForEach(q.choices, id: \.cardId) { choice in
@@ -3174,9 +3281,26 @@ struct ProgressPlayTabView: View {
                                         if let fb = sayWordFeedback, pendingFeedback == nil {
                                             WordwayNoticeBanner(text: fb, isError: sayWordFeedbackIsError)
                                         }
+                                        if isOfflineProcessing && !isTargetAsrReady && pendingFeedback == nil {
+                                            WordwayNoticeBanner(
+                                                text: "Chưa có nhận giọng nói ngoại tuyến cho \(activeTargetLangName). Tải gói Whisper hoặc bật nhận giọng nói trên máy trong Cài đặt.",
+                                                actionLabel: "Gói giọng nói ngoại tuyến"
+                                            ) {
+                                                stopActiveVoiceCapture()
+                                                store.setBackgroundMusicActive(false)
+                                                activeRound = nil
+                                                onImmersiveChanged(false)
+                                                onOpenSettings()
+                                            }
+                                        }
                                         let liveMicLevel = isSayWordAsrListening ? sayWordAsrRms : audioRecorder.normalizedLevel
                                         HStack(spacing: 18) {
-                                            WordwayTurtleSlowButton(compact: true) { speakTerm(q.targetTerm, slow: true) }
+                                            WordwayTurtleSlowButton(
+                                                compact: true,
+                                                isActive: store.isTermSpeaking(q.targetTerm, slow: true)
+                                            ) {
+                                                speakTerm(q.targetTerm, slow: true)
+                                            }
                                             WordwayPulsingOrb(glyph: .mic, orbSize: 86, isPulsing: !isQuestionLocked) {
                                                 guard !isQuestionLocked else { return }
                                                 triggerSayWordCapture(q, isDemoRound: round.isDemoRound)
@@ -3213,6 +3337,7 @@ struct ProgressPlayTabView: View {
                                             faceColor: WordwayColors.surfaceTonal,
                                             borderColor: WordwayColors.borderTonal,
                                             tint: WordwayColors.actionOrangePrimary,
+                                            isActive: store.isTermSpeaking(q.targetTerm, slow: false),
                                             accessibilityLabelText: "Nghe từ"
                                         ) {
                                             speakTerm(q.targetTerm, slow: false)
@@ -3286,6 +3411,7 @@ struct ProgressPlayTabView: View {
                                     LetterScrambleArenaView(
                                         question: q,
                                         isLocked: isQuestionLocked,
+                                        isSpeaking: store.isTermSpeaking(q.targetTerm, slow: false),
                                         onSpeak: { speakTerm(q.targetTerm, slow: false) },
                                         onPrefixHint: { tiles, targetTerm, selected in
                                             store.core.cards.letterScramblePrefixHint(
@@ -3376,9 +3502,22 @@ struct ProgressPlayTabView: View {
                                     WordwayMascotView(pose: gamePose(entry.kind), height: 54, animated: false, showShadow: false)
                                 }
                                 if entry.isAvailable {
+                                    if entry.kind == .sayTheWord && isOfflineProcessing && !isTargetAsrReady {
+                                        Text("Chưa có nhận giọng nói ngoại tuyến cho \(activeTargetLangName) — mở Cài đặt → Gói giọng nói ngoại tuyến để tải Whisper hoặc bật nhận giọng nói trên máy.")
+                                            .font(WordwayFonts.labelNav)
+                                            .foregroundColor(WordwayColors.actionOrangeInk)
+                                        WordwayGhostButton(text: "Gói giọng nói ngoại tuyến", icon: .settings, action: onOpenSettings)
+                                    }
                                     WordwayPrimaryButton(text: "Chơi ngay", icon: .gamepad, tone: .tangerine, compact: true) {
                                         launchGame(kind: entry.kind, useDemo: false)
                                     }
+                                } else if entry.lockReason == .offlineAsrUnavailable {
+                                    WordwaySecondaryButton(
+                                        text: "Mở Gói giọng nói ngoại tuyến",
+                                        icon: .settings,
+                                        compact: true,
+                                        action: onOpenSettings
+                                    )
                                 } else if entry.canTryWithDemoCards {
                                     WordwayPrimaryButton(text: "Chơi bằng bộ từ khởi động", icon: .gamepad, tone: .tangerine, compact: true) {
                                         launchGame(kind: entry.kind, useDemo: true)
@@ -3540,6 +3679,7 @@ struct ProgressPlayTabView: View {
 struct LetterScrambleArenaView: View {
     let question: MinigameQuestion
     var isLocked: Bool = false
+    var isSpeaking: Bool = false
     let onSpeak: () -> Void
     let onPrefixHint: ([String], String, [Int]) -> [Int]
     let onEvaluate: ([String], String, [Int]) -> LetterScrambleEvaluation
@@ -3589,6 +3729,7 @@ struct LetterScrambleArenaView: View {
                         borderColor: WordwayColors.borderTonal,
                         lipColor: WordwayColors.blobPeach,
                         tint: WordwayColors.actionOrangePrimary,
+                        isActive: isSpeaking,
                         accessibilityLabelText: "Nghe gợi ý phát âm",
                         action: onSpeak
                     )
@@ -3703,7 +3844,9 @@ struct PacksSettingsTabView: View {
     @State private var showOssLicensesSheet: Bool = false
     @State private var showDiagnostics: Bool = false
 
-    private let supportedLanguages: [TargetLanguageCode] = [.en, .ja, .ko, .zh, .fr]
+    private var supportedLanguages: [TargetLanguageCode] {
+        WordwayDisplayLabels.shared.supportedV1TargetLanguages
+    }
     private let supportedLevels: [Level] = [.a1, .a2, .b1, .b2, .c1]
     private let supportedPersonas: [Persona] = [.buddy, .coach, .traveler]
     private let dailyGoalOptions: [Int] = IosOnboardingDraft.validDailyGoalMinutes
@@ -3841,14 +3984,20 @@ struct PacksSettingsTabView: View {
 
                         WordwayDivider()
 
-                        Text("Trình độ")
+                        let activeLang = store.learnerState.activeTrack?.targetLanguage ?? TargetLanguageCode.en
+                        let scaleName = WordwayDisplayLabels.shared.levelScaleName(targetLanguage: activeLang)
+                        Text("Trình độ (\(scaleName))")
                             .font(WordwayFonts.titleSmall)
                             .foregroundColor(WordwayColors.inkSecondary)
 
-                        HStack(spacing: 8) {
+                        WordwayWrapLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                             ForEach(supportedLevels, id: \.name) { lvl in
                                 let isSelected = store.learnerState.activeTrack?.level == lvl
-                                WordwayTonalChip(text: lvl.name, selected: isSelected) {
+                                let levelLabel = WordwayDisplayLabels.shared.levelCode(
+                                    targetLanguage: activeLang,
+                                    level: lvl
+                                )
+                                WordwayTonalChip(text: levelLabel, selected: isSelected) {
                                     store.playSoundEffect(.tap)
                                     store.updateTrackLevel(lvl)
                                 }
@@ -4742,12 +4891,27 @@ private struct ModelPackSettingsSectionView: View {
                     }
 
                     if desc.packRole == ModelPackRole.speechTts {
-                        WordwaySecondaryButton(text: "Nghe thử", icon: .speaker, compact: true) {
+                        let isTestingThisPack = lastTestedTtsPackId == desc.id && store.isPreviewTtsActive()
+                        WordwaySecondaryButton(
+                            text: "Nghe thử",
+                            icon: .speaker,
+                            compact: true,
+                            borderColor: isTestingThisPack ? WordwayColors.actionOrangePrimary : WordwayColors.borderCrisp,
+                            inkColor: isTestingThisPack ? WordwayColors.actionOrangePrimary : WordwayColors.inkPrimary
+                        ) {
                             store.playSoundEffect(.tap)
                             WordwayHaptics.selection(enabled: store.learnerState.learner.hapticsEnabled)
                             lastTestedTtsPackId = desc.id
                             store.previewInstalledTtsPack(packId: desc.id)
                         }
+                        .overlay(
+                            WordwayTtsPulseRing(
+                                active: isTestingThisPack,
+                                shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
+                                tint: WordwayColors.actionOrangePrimary
+                            )
+                            .padding(.bottom, 3)
+                        )
                         let engineUsed = store.lastTtsEngineUsed
                         let fallbackReason = store.lastOnnxTtsFallbackReason
                         if engineUsed == desc.id && (fallbackReason?.isEmpty ?? true) {

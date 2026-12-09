@@ -316,7 +316,7 @@ struct WordwayOnboardingView: View {
         )
 
         VStack(spacing: 10) {
-            ForEach(IosOnboardingLanguage.allCases) { item in
+            ForEach(IosOnboardingLanguage.supportedV1Languages) { item in
                 let selected = draft.targetLanguage == item
                 OnboardingSelectionCard(selected: selected) {
                     store.playSoundEffect(.tap)
@@ -349,9 +349,18 @@ struct WordwayOnboardingView: View {
 
     @ViewBuilder
     private func levelStepContent() -> some View {
+        let scaleName = IosProficiencyScale.levelScaleName(for: draft.targetLanguage)
         mascotSpeechHeader(
             pose: .book,
-            message: "Trình độ hiện tại của bạn đang ở mức nào? Bé Cam sẽ điều chỉnh độ khó lời giải thích vừa vặn nhất."
+            message: "Trình độ \(draft.targetLanguage.titleVi) hiện tại của bạn đang ở mức nào? Bé Cam sẽ điều chỉnh độ khó lời giải thích vừa vặn nhất."
+        )
+
+        WordwayPillTag(
+            text: "Thang \(scaleName) · \(draft.targetLanguage.titleVi)",
+            icon: .star,
+            background: WordwayColors.surfaceTonal,
+            foreground: WordwayColors.actionOrangeInk,
+            borderColor: WordwayColors.borderTonal
         )
 
         VStack(spacing: 10) {
@@ -365,8 +374,9 @@ struct WordwayOnboardingView: View {
                     HStack(spacing: 12) {
                         OnboardingSignalBars(filledBars: item.signalBars, active: selected)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item.titleVi)
+                            Text(item.titleVi(for: draft.targetLanguage))
                                 .font(WordwayFonts.titleSmall)
+                                .monospacedDigit()
                                 .foregroundColor(WordwayColors.inkPrimary)
                             Text(item.subtitleVi)
                                 .font(WordwayFonts.bodySmall)
@@ -668,12 +678,18 @@ struct WordwayOnboardingView: View {
         let onboardingSpeechIds = store.core.modelPacks.onboardingSpeechPackIds(
             targetLanguage: draft.domainTargetLanguage
         )
+        let optionalAsrPackId = ModelPackCatalog.shared.optionalOnboardingAsrPackId(
+            targetLanguage: draft.domainTargetLanguage
+        )
         let speechById = Dictionary(
             uniqueKeysWithValues: store.modelPacksState.speechPackItems.map { ($0.descriptor.id, $0) }
         )
         let displaySpeechItems = onboardingSpeechIds.compactMap { speechById[$0] }
+        let optionalAsrItem: ModelPackItemUi? = optionalAsrPackId.flatMap { optId in
+            onboardingSpeechIds.contains(optId) ? nil : speechById[optId]
+        }
 
-        if !displaySpeechItems.isEmpty {
+        if !displaySpeechItems.isEmpty || optionalAsrItem != nil {
             WordwayCard(cornerRadius: 22, padding: 16, showBottomLip: true) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Giọng nói ngoại tuyến (TTS & ASR)")
@@ -686,7 +702,10 @@ struct WordwayOnboardingView: View {
 
                 VStack(spacing: 10) {
                     ForEach(displaySpeechItems, id: \.descriptor.id) { speechItem in
-                        onboardingSpeechPackRow(item: speechItem)
+                        onboardingSpeechPackRow(item: speechItem, isOptionalExtra: false)
+                    }
+                    if let optionalAsrItem {
+                        onboardingSpeechPackRow(item: optionalAsrItem, isOptionalExtra: true)
                     }
                 }
             }
@@ -734,7 +753,10 @@ struct WordwayOnboardingView: View {
     }
 
     @ViewBuilder
-    private func onboardingSpeechPackRow(item: ModelPackItemUi) -> some View {
+    private func onboardingSpeechPackRow(
+        item: ModelPackItemUi,
+        isOptionalExtra: Bool = false
+    ) -> some View {
         let desc = item.descriptor
         let isAsr = desc.packRole == ModelPackRole.speechAsr
         let title = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: desc.id)
@@ -743,13 +765,23 @@ struct WordwayOnboardingView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    WordwayPillTag(
-                        text: isAsr ? "Nhận dạng ASR" : "Giọng đọc TTS",
-                        icon: isAsr ? .mic : .speaker,
-                        background: WordwayColors.heroMintBg,
-                        foreground: WordwayColors.pamGoodInk,
-                        borderColor: nil
-                    )
+                    HStack(spacing: 6) {
+                        WordwayPillTag(
+                            text: isAsr ? "Nhận dạng ASR" : "Giọng đọc TTS",
+                            icon: isAsr ? .mic : .speaker,
+                            background: WordwayColors.heroMintBg,
+                            foreground: WordwayColors.pamGoodInk,
+                            borderColor: nil
+                        )
+                        if isOptionalExtra {
+                            WordwayPillTag(
+                                text: "Tùy chọn · Luyện nói",
+                                background: WordwayColors.surfaceTonal,
+                                foreground: WordwayColors.actionOrangeInk,
+                                borderColor: WordwayColors.borderTonal
+                            )
+                        }
+                    }
                     Text(title)
                         .font(WordwayFonts.titleSmall)
                         .foregroundColor(WordwayColors.inkPrimary)

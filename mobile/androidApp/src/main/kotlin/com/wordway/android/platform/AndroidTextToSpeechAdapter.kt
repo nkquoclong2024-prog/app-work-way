@@ -3,9 +3,14 @@ package com.wordway.android.platform
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.speech.TextToSpeechPort
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
 import java.util.UUID
@@ -63,8 +68,11 @@ internal class TtsUtteranceContinuationRegistry {
  */
 class AndroidTextToSpeechAdapter(
     context: Context,
+    private val onMissingLocaleMessage: ((String) -> Unit)? = null,
 ) : TextToSpeechPort {
     private val registry = TtsUtteranceContinuationRegistry()
+    private val _lastErrorMessageVi = MutableStateFlow<String?>(null)
+    val lastErrorMessageVi: StateFlow<String?> = _lastErrorMessageVi.asStateFlow()
 
     @Volatile
     private var ready: Boolean = false
@@ -120,9 +128,16 @@ class AndroidTextToSpeechAdapter(
         if (!ready || text.isBlank()) return
 
         val locale = language.toAndroidLocale()
-        if (engine.isLanguageAvailable(locale) >= TextToSpeech.LANG_AVAILABLE) {
-            engine.language = locale
+        val localeAvailability = engine.isLanguageAvailable(locale)
+        if (!isLocaleReady(localeAvailability)) {
+            val message = missingLocaleMessageVi(language)
+            _lastErrorMessageVi.value = message
+            runCatching { Log.w(TTS_LOG_TAG, message) }
+            runCatching { onMissingLocaleMessage?.invoke(message) }
+            return
         }
+        _lastErrorMessageVi.value = null
+        engine.language = locale
         if (!voiceId.isNullOrBlank()) {
             engine.voices?.firstOrNull { it.name == voiceId }?.let { engine.voice = it }
         }
@@ -162,4 +177,14 @@ class AndroidTextToSpeechAdapter(
             LanguageCode.ZH -> Locale.SIMPLIFIED_CHINESE
             LanguageCode.FR -> Locale.FRANCE
         }
+
+    companion object {
+        private const val TTS_LOG_TAG = "WordwayAndroidTts"
+
+        internal fun isLocaleReady(availabilityCode: Int): Boolean = availabilityCode >= TextToSpeech.LANG_AVAILABLE
+
+        internal fun missingLocaleMessageVi(language: LanguageCode): String =
+            "Máy chưa có gói giọng hệ thống cho ${WordwayDisplayLabels.languageNameVi(language)}. " +
+                "Hãy tải gói giọng đọc Supertonic 3 trong Cài đặt."
+    }
 }

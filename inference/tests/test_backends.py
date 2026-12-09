@@ -16,14 +16,18 @@ from wordway_inference.backends import (
     WorkerDomainError,
     WorkerStartupError,
     build_backend_from_env,
+    format_native_level,
+    normalize_difficulty_token,
 )
 from wordway_inference.contracts import (
     Band,
     ContractValidator,
     Difficulty,
     LanguageCode,
+    Level,
     PartOfSpeech,
     PhonemeErrorType,
+    TargetLanguageCode,
 )
 
 
@@ -1254,3 +1258,209 @@ def test_upstream_http_error_matrix_for_openai_and_gemini(
 
     assert exc_info.value.status_code == expected_status
     assert exc_info.value.code == expected_code
+
+
+@pytest.mark.parametrize(
+    ("target_lang", "level", "expected_prompt", "expected_lead"),
+    [
+        ("ja", "A1", "JLPT N5 (canonical A1)", "Ở trình độ JLPT N5, từ phù hợp là"),
+        ("ja", "C1", "JLPT N1 (canonical C1)", "Ở trình độ JLPT N1, từ phù hợp là"),
+        ("ko", "A2", "TOPIK 2 (canonical A2)", "Ở trình độ TOPIK 2, từ phù hợp là"),
+        ("ko", "C1", "TOPIK 5–6 (canonical C1)", "Ở trình độ TOPIK 5–6, từ phù hợp là"),
+        ("en", "A1", "CEFR A1", "Ở trình độ A1, từ phù hợp là"),
+        ("fr", "B2", "CEFR B2", "Ở trình độ B2, từ phù hợp là"),
+        ("zh", "A2", "HSK 2 (canonical A2)", "Ở trình độ HSK 2, từ phù hợp là"),
+    ],
+)
+def test_native_proficiency_scale_injected_into_prompts_and_fixture(
+    target_lang: TargetLanguageCode,
+    level: Level,
+    expected_prompt: str,
+    expected_lead: str,
+) -> None:
+    openai_bodies: list[dict[str, Any]] = []
+    gemini_bodies: list[dict[str, Any]] = []
+    valid_json = {
+        "response": {
+            "confidence": 0.92,
+            "is_low_confidence": False,
+            "segments": [{"seq": 0, "lang": "vi", "text": "Giải thích ngắn gọn."}],
+        },
+        "card_candidates": [],
+    }
+
+    def openai_handler(req: httpx.Request) -> httpx.Response:
+        openai_bodies.append(json.loads(req.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": json.dumps(valid_json)}}]},
+        )
+
+    def gemini_handler(req: httpx.Request) -> httpx.Response:
+        gemini_bodies.append(json.loads(req.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": json.dumps(valid_json)}]}}]},
+        )
+
+    request = InferAskRequest(
+        ask_id=f"ask-scale-{target_lang}-{level}",
+        native_language="vi",
+        target_language=target_lang,
+        level=level,
+        question_text="Từ này gọi là gì?",
+    )
+
+    openai_backend = OpenAICompatibleBackend(
+        backend_kind="vllm",
+        base_url="http://vllm.internal:8000",
+        transport=httpx.MockTransport(openai_handler),
+    )
+    gemini_backend = GeminiApiBackend(
+        api_key="AIza-test",
+        transport=httpx.MockTransport(gemini_handler),
+    )
+    try:
+        openai_backend.infer_ask(request, photo_buf=None, audio_buf=None)
+        gemini_backend.infer_ask(request, photo_buf=None, audio_buf=None)
+    finally:
+        openai_backend.close()
+        gemini_backend.close()
+
+    openai_sys = openai_bodies[0]["messages"][0]["content"]
+    openai_user = openai_bodies[0]["messages"][1]["content"][0]["text"]
+    assert expected_prompt in openai_sys
+    assert f"level: {expected_prompt}" in openai_user
+    if target_lang in {"ja", "ko", "zh"}:
+        assert "CEFR Level" not in openai_sys
+
+    gemini_sys = gemini_bodies[0]["systemInstruction"]["parts"][0]["text"]
+    gemini_user = gemini_bodies[0]["contents"][0]["parts"][0]["text"]
+    assert expected_prompt in gemini_sys
+    assert f"level: {expected_prompt}" in gemini_user
+
+    fixture_out = FixtureInferenceBackend().infer_ask(request, photo_buf=None, audio_buf=None)
+    assert fixture_out.response_payload["segments"][0]["text"] == expected_lead
+    assert fixture_out.card_candidate_payloads[0]["difficulty"] == level
+    assert format_native_level(target_lang, level) in expected_lead
+
+
+@pytest.mark.parametrize(
+    ("target_lang", "raw_difficulty", "expected_canonical"),
+    [
+        ("ja", "N5", "A1"),
+        ("ja", "JLPT N4", "A2"),
+        ("ja", "jlpt-n3", "B1"),
+        ("ja", "JLPT N1+", "C2"),
+        ("ja", "JLPT N5 (canonical A1)", "A1"),
+        ("ko", "TOPIK 1", "A1"),
+        ("ko", "TOPIK 3", "B1"),
+        ("ko", "TOPIK 5–6", "C1"),
+        ("ko", "TOPIK 6", "C2"),
+        ("ko", "TOPIK 2 (canonical A2)", "A2"),
+        ("zh", "HSK 2", "A2"),
+        ("zh", "HSK 6", "C2"),
+        ("en", "CEFR B2", "B2"),
+        ("fr", "c1", "C1"),
+    ],
+)
+def test_ask_normalizer_maps_native_difficulty_tokens_to_canonical_cefr(
+    target_lang: TargetLanguageCode,
+    raw_difficulty: str,
+    expected_canonical: Difficulty,
+) -> None:
+    model_json = {
+        "response": {
+            "confidence": 0.91,
+            "is_low_confidence": False,
+            "segments": [{"seq": 0, "lang": "vi", "text": "Từ phù hợp là"}],
+        },
+        "card_candidates": [
+            {
+                "term": "matcha",
+                "canonical_term": "matcha",
+                "part_of_speech": "noun",
+                "sense": "trà xanh",
+                "phonetic": "matcha",
+                "example": {"target": "Matcha", "native": "Trà xanh"},
+                "topic": "Cafe",
+                "difficulty": raw_difficulty,
+            }
+        ],
+    }
+
+    backend = OpenAICompatibleBackend(
+        backend_kind="vllm",
+        base_url="http://vllm.internal:8000",
+        max_repair_attempts=0,
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(model_json)}}]},
+            )
+        ),
+    )
+    try:
+        out = backend.infer_ask(
+            InferAskRequest(
+                ask_id=f"ask-norm-{target_lang}-{expected_canonical}",
+                target_language=target_lang,
+                level="A1",
+                question_text="Cái này là gì?",
+            ),
+            photo_buf=None,
+            audio_buf=None,
+        )
+    finally:
+        backend.close()
+
+    assert out.card_candidate_payloads[0]["difficulty"] == expected_canonical
+    assert out.validated_candidates is not None
+    assert out.validated_candidates[0].difficulty == expected_canonical
+
+
+@pytest.mark.parametrize("bad_token", ["N6", "TOPIK 7", "HSK 9", "INVALID", "UNKNOWN (A1)"])
+def test_ask_normalizer_rejects_unknown_difficulty_tokens(bad_token: str) -> None:
+    assert normalize_difficulty_token(bad_token) is None
+    model_json = {
+        "response": {
+            "confidence": 0.9,
+            "is_low_confidence": False,
+            "segments": [{"seq": 0, "lang": "vi", "text": "Từ phù hợp."}],
+        },
+        "card_candidates": [
+            {
+                "term": "cup",
+                "canonical_term": "cup",
+                "part_of_speech": "noun",
+                "sense": "cái tách",
+                "phonetic": "/kʌp/",
+                "example": {"target": "A cup", "native": "Một cái tách"},
+                "topic": "Dining",
+                "difficulty": bad_token,
+            }
+        ],
+    }
+    backend = OpenAICompatibleBackend(
+        backend_kind="vllm",
+        base_url="http://vllm.internal:8000",
+        max_repair_attempts=0,
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(model_json)}}]},
+            )
+        ),
+    )
+    try:
+        with pytest.raises(WorkerDomainError) as exc_info:
+            backend.infer_ask(
+                InferAskRequest(ask_id="ask-bad-diff", target_language="ja", level="A1"),
+                photo_buf=None,
+                audio_buf=None,
+            )
+    finally:
+        backend.close()
+
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.code == "INFERENCE_CONTRACT_VIOLATION"

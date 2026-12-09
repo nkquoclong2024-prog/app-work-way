@@ -1736,7 +1736,12 @@ def verify_guided_ux_and_audio_parity(repo_root: Path = REPO_ROOT) -> list[str]:
 # Spec B (#110): Zero-espeak Mobile Guard, ONNX Speech Runtimes & License Parity
 # ---------------------------------------------------------------------------
 
-ESPEAK_FORBIDDEN_PATTERN = re.compile(r"espeak(?:[-_]?ng)?", flags=re.IGNORECASE)
+ESPEAK_FORBIDDEN_PATTERN = re.compile(
+    r"(?i:espeak[-_]?ng)"
+    r"|(?:(?<![A-Za-z0-9])|(?i:\blib)|-l)(?i:espeak)(?![a-z])"
+    r"|E[sS]peak(?![a-z])"
+    r"|ESPEAK(?![A-Z])"
+)
 OPEN_RAIL_M_PATTERN = re.compile(r"Open\s*RAIL-M")
 
 MOBILE_ESPEAK_BUILD_FILES = (
@@ -1951,13 +1956,15 @@ def _check_android_onnx_pipes(repo_root: Path, errors: list[str]) -> None:
         errors.append(
             "AndroidOnnxSpeechRuntime.kt must wire RmsVadEndpointDetector for ASR endpointing"
         )
-    for runner_cls, required_refs in (
+    for runner_cls, entry_method, required_refs in (
         (
             "class AndroidOnnxTtsRunner",
+            "override suspend fun speak(",
             ("Supertonic3OnnxTtsPipeline", "logOnnxSpeechWarning("),
         ),
         (
             "class AndroidOnnxAsrRunner",
+            "override suspend fun listenOnce(",
             ("ZipformerOnnxAsrPipeline", "WhisperOnnxAsrPipeline", "logOnnxSpeechWarning("),
         ),
     ):
@@ -1970,6 +1977,10 @@ def _check_android_onnx_pipes(repo_root: Path, errors: list[str]) -> None:
                 errors.append(
                     f"AndroidOnnxSpeechRuntime.kt {runner_cls} missing required pipeline ref: {ref}"
                 )
+        entry_body = _extract_function_body(runner_block, entry_method)
+        if entry_body is None:
+            errors.append(f"AndroidOnnxSpeechRuntime.kt {runner_cls} missing {entry_method}")
+            continue
         if SILENT_THROW_CATCH_RE.search(runner_block):
             errors.append(
                 f"AndroidOnnxSpeechRuntime.kt {runner_cls} must not silently swallow "
@@ -2876,6 +2887,362 @@ def verify_hf_audio_ux_parity(repo_root: Path = REPO_ROOT) -> list[str]:
     return errors
 
 
+# ---------------------------------------------------------------------------
+# Spec #116 (ADR-0014): Smooth Inference, Fast Single-Flight TTS & Native Scales
+# ---------------------------------------------------------------------------
+
+GEMMA4_RUNTIME_LABEL_RE = re.compile(r"gemma\s*4", flags=re.IGNORECASE)
+V1_TARGET_LANGUAGE_TOKENS: tuple[str, ...] = (
+    "TargetLanguage.EN",
+    "TargetLanguage.JA",
+    "TargetLanguage.KO",
+    "TargetLanguage.FR",
+)
+V1_IOS_LANGUAGE_TOKENS: tuple[str, ...] = (".en", ".ja", ".ko", ".fr")
+
+
+def _check_adr14_model_agnostic_thinking_and_scales(repo_root: Path, errors: list[str]) -> None:
+    labels_path = (
+        repo_root
+        / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/WordwayDisplayLabels.kt"
+    )
+    if not labels_path.is_file():
+        errors.append(f"Missing {labels_path.relative_to(repo_root).as_posix()} (ADR-0014)")
+    else:
+        labels_text = labels_path.read_text(encoding="utf-8")
+        thinking_body = _extract_function_body(labels_text, "fun thinkingStageLabelVi(")
+        if thinking_body is None:
+            errors.append(
+                "WordwayDisplayLabels.kt missing fun thinkingStageLabelVi( for runtime copy check "
+                "(ADR-0014)"
+            )
+        elif GEMMA4_RUNTIME_LABEL_RE.search(thinking_body):
+            errors.append(
+                "WordwayDisplayLabels.kt thinkingStageLabelVi() must stay model-agnostic and "
+                "must not contain 'Gemma 4' (ADR-0014)"
+            )
+
+        v1_match = re.search(
+            r"\bval\s+supportedV1TargetLanguages\b[^=]*=\s*listOf\s*\(",
+            labels_text,
+            flags=re.DOTALL,
+        )
+        v1_block = (
+            _extract_paren_block(labels_text, v1_match.end() - 1) if v1_match is not None else None
+        )
+        if v1_block is None:
+            errors.append(
+                "WordwayDisplayLabels.kt missing supportedV1TargetLanguages = listOf(...) "
+                "(ADR-0014)"
+            )
+        else:
+            for token in V1_TARGET_LANGUAGE_TOKENS:
+                if token not in v1_block:
+                    errors.append(
+                        f"WordwayDisplayLabels.kt supportedV1TargetLanguages missing {token} "
+                        "(ADR-0014)"
+                    )
+            if "TargetLanguage.ZH" in v1_block:
+                errors.append(
+                    "WordwayDisplayLabels.kt supportedV1TargetLanguages must exclude "
+                    "TargetLanguage.ZH in v1.0 learner pickers (ADR-0014)"
+                )
+
+    scale_path = (
+        repo_root
+        / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/ProficiencyScale.kt"
+    )
+    if not scale_path.is_file():
+        errors.append(f"Missing {scale_path.relative_to(repo_root).as_posix()} (ADR-0014)")
+    else:
+        scale_text = scale_path.read_text(encoding="utf-8")
+        for token in (
+            "object ProficiencyScale",
+            "fun levelScaleName(",
+            "fun levelCode(",
+            "fun difficultyCode(",
+            "fun trackBadge(",
+            "fun normalizeDifficultyToken(",
+            '"CEFR"',
+            '"JLPT"',
+            '"TOPIK"',
+            '"N5"',
+            '"N1"',
+            '"TOPIK 1"',
+            '"TOPIK 5–6"',
+        ):
+            if token not in scale_text:
+                errors.append(
+                    f"ProficiencyScale.kt missing native proficiency token: {token} (ADR-0014)"
+                )
+
+    tts_orch_path = (
+        repo_root
+        / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/speech/TtsOrchestrator.kt"
+    )
+    if not tts_orch_path.is_file():
+        errors.append(f"Missing {tts_orch_path.relative_to(repo_root).as_posix()} (ADR-0014)")
+    else:
+        tts_orch_text = tts_orch_path.read_text(encoding="utf-8")
+        for token in (
+            "playbackGeneration",
+            "fun claimPlaybackGeneration(",
+            "suspend fun runSingleFlight(",
+            "isSynthesizing",
+            "activeUtteranceKey",
+            "fun utteranceKey(",
+        ):
+            if token not in tts_orch_text:
+                errors.append(
+                    f"TtsOrchestrator.kt missing single-flight generation cancellation primitive: "
+                    f"{token} (ADR-0014)"
+                )
+
+
+def _check_adr14_android_camera_and_fast_tts(repo_root: Path, errors: list[str]) -> None:
+    platform_dir = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform"
+    ui_dir = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui"
+
+    camera_kt = platform_dir / "AndroidCameraController.kt"
+    if not camera_kt.is_file():
+        errors.append(f"Missing {camera_kt.relative_to(repo_root).as_posix()} (ADR-0014)")
+    else:
+        camera_text = camera_kt.read_text(encoding="utf-8")
+        if (
+            "ImplementationMode.PERFORMANCE" in camera_text
+            or re.search(r'"PERFORMANCE"', camera_text) is not None
+        ):
+            errors.append(
+                "AndroidCameraController.kt must not use SurfaceView ImplementationMode.PERFORMANCE "
+                "(ADR-0014)"
+            )
+        bind_body = _extract_function_body(camera_text, "fun bindToPreview(")
+        preview_body = _extract_function_body(camera_text, "fun WordwayLiveCameraPreview(")
+        has_direct_compatible = "ImplementationMode.COMPATIBLE" in camera_text
+        has_helper_compatible = (
+            "implementationMode" in camera_text
+            and '"COMPATIBLE"' in camera_text
+            and bind_body is not None
+            and "applyCompatiblePreview(" in bind_body
+            and preview_body is not None
+            and "applyCompatiblePreview(" in preview_body
+        )
+        if not has_direct_compatible and not has_helper_compatible:
+            errors.append(
+                "AndroidCameraController.kt must configure TextureView ImplementationMode.COMPATIBLE "
+                "(ADR-0014)"
+            )
+        snapshot_body = _extract_function_body(camera_text, "fun capturePreviewSnapshotBitmap(")
+        if snapshot_body is None or ".bitmap" not in snapshot_body:
+            errors.append(
+                "AndroidCameraController.kt must expose capturePreviewSnapshotBitmap() reading "
+                "TextureView preview.bitmap for Frame-0 capture (ADR-0014)"
+            )
+
+    ask_kt = ui_dir / "AskScreen.kt"
+    if not ask_kt.is_file():
+        errors.append(f"Missing {ask_kt.relative_to(repo_root).as_posix()} (ADR-0014)")
+    elif "capturePreviewSnapshotBitmap(" not in ask_kt.read_text(encoding="utf-8"):
+        errors.append(
+            "AskScreen.kt must invoke capturePreviewSnapshotBitmap( for zero-flash Frame-0 "
+            "shutter snapshot capture (ADR-0014)"
+        )
+
+    runtime_kt = platform_dir / "AndroidOnnxSpeechRuntime.kt"
+    if not runtime_kt.is_file():
+        errors.append(f"Missing {runtime_kt.relative_to(repo_root).as_posix()} (ADR-0014)")
+    else:
+        runtime_text = runtime_kt.read_text(encoding="utf-8")
+        for token in (
+            "OptLevel.ALL_OPT",
+            "OrtProvider.XNNPACK",
+            "class TtsPcmLruCache",
+            "AtomicLong",
+        ):
+            if token not in runtime_text:
+                errors.append(
+                    f"AndroidOnnxSpeechRuntime.kt missing fast TTS optimization primitive: "
+                    f"{token} (ADR-0014)"
+                )
+        tts_runner_block = _extract_class_body(runtime_text, "class AndroidOnnxTtsRunner")
+        if tts_runner_block is None:
+            errors.append("AndroidOnnxSpeechRuntime.kt missing class AndroidOnnxTtsRunner")
+        else:
+            for token in ("TtsPcmLruCache(", "AtomicLong(", "incrementAndGet()", "playbackMutex"):
+                if token not in tts_runner_block:
+                    errors.append(
+                        f"AndroidOnnxSpeechRuntime.kt AndroidOnnxTtsRunner missing {token} "
+                        "(ADR-0014)"
+                    )
+        static_play_body = _extract_function_body(runtime_text, "private fun playStaticTrack(")
+        if static_play_body is None:
+            errors.append(
+                "AndroidOnnxSpeechRuntime.kt missing private fun playStaticTrack( (ADR-0014)"
+            )
+        else:
+            write_pos = static_play_body.find("track.write(")
+            pre_write = static_play_body[:write_pos] if write_pos != -1 else static_play_body
+            if "STATE_INITIALIZED" in pre_write or "STATE_UNINITIALIZED" not in pre_write:
+                errors.append(
+                    "AndroidOnnxSpeechRuntime.kt playStaticTrack() must check STATE_UNINITIALIZED "
+                    "(never STATE_INITIALIZED) before track.write() for MODE_STATIC (ADR-0014)"
+                )
+
+    supertonic_kt = platform_dir / "Supertonic3OnnxTtsPipeline.kt"
+    if not supertonic_kt.is_file():
+        errors.append(f"Missing {supertonic_kt.relative_to(repo_root).as_posix()} (ADR-0014)")
+    else:
+        supertonic_text = supertonic_kt.read_text(encoding="utf-8")
+        if "fun resolveDiffusionSteps(" not in supertonic_text:
+            errors.append(
+                "Supertonic3OnnxTtsPipeline.kt must expose fun resolveDiffusionSteps( (ADR-0014)"
+            )
+        synth_body = _extract_function_body(supertonic_text, "fun synthesize(")
+        if synth_body is None or "resolveDiffusionSteps(" not in synth_body:
+            errors.append(
+                "Supertonic3OnnxTtsPipeline.kt synthesize() must invoke resolveDiffusionSteps( "
+                "(ADR-0014)"
+            )
+        for punct in ("。", "！", "？", "、"):
+            if punct not in supertonic_text:
+                errors.append(
+                    f"Supertonic3OnnxTtsPipeline.kt missing CJK punctuation chunking delimiter "
+                    f"{punct!r} (ADR-0014)"
+                )
+
+
+def _check_adr14_v1_language_pickers_parity(repo_root: Path, errors: list[str]) -> None:
+    android_ui = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui"
+    ios_dir = repo_root / "mobile/iosApp/WordwayApp"
+
+    onboarding_kt = android_ui / "OnboardingFlowScreen.kt"
+    if not onboarding_kt.is_file():
+        errors.append(f"Missing {onboarding_kt.relative_to(repo_root).as_posix()} (ADR-0014)")
+    else:
+        ob_kt_text = onboarding_kt.read_text(encoding="utf-8")
+        lang_step_body = _extract_function_body(ob_kt_text, "private fun OnboardingLanguageStep(")
+        if lang_step_body is None:
+            errors.append("OnboardingFlowScreen.kt missing private fun OnboardingLanguageStep(")
+        else:
+            if "WordwayDisplayLabels.supportedV1TargetLanguages" not in lang_step_body:
+                errors.append(
+                    "OnboardingFlowScreen.kt OnboardingLanguageStep must use "
+                    "WordwayDisplayLabels.supportedV1TargetLanguages (ADR-0014)"
+                )
+            if (
+                "TargetLanguage.entries" in lang_step_body
+                or "TargetLanguage.values(" in lang_step_body
+            ):
+                errors.append(
+                    "OnboardingFlowScreen.kt OnboardingLanguageStep must not iterate all "
+                    "TargetLanguage entries exposing ZH (ADR-0014)"
+                )
+
+    settings_kt = android_ui / "PacksAndSettingsScreen.kt"
+    if not settings_kt.is_file():
+        errors.append(f"Missing {settings_kt.relative_to(repo_root).as_posix()} (ADR-0014)")
+    else:
+        settings_text = settings_kt.read_text(encoding="utf-8")
+        if "WordwayDisplayLabels.supportedV1TargetLanguages" not in settings_text:
+            errors.append(
+                "PacksAndSettingsScreen.kt must use WordwayDisplayLabels.supportedV1TargetLanguages "
+                "(ADR-0014)"
+            )
+        if "TargetLanguage.entries" in settings_text or "TargetLanguage.values(" in settings_text:
+            errors.append(
+                "PacksAndSettingsScreen.kt must not iterate all TargetLanguage entries exposing ZH "
+                "(ADR-0014)"
+            )
+
+    guided_swift = ios_dir / "IosGuidedUxState.swift"
+    if not guided_swift.is_file():
+        errors.append(f"Missing {guided_swift.relative_to(repo_root).as_posix()} (ADR-0014)")
+    else:
+        guided_text = guided_swift.read_text(encoding="utf-8")
+        v1_swift_match = re.search(
+            r"static\s+let\s+supportedV1Languages\s*:\s*\[IosOnboardingLanguage\]\s*=\s*\[([^\]]*)\]",
+            guided_text,
+        )
+        if v1_swift_match is None:
+            errors.append(
+                "IosGuidedUxState.swift missing static let supportedV1Languages: "
+                "[IosOnboardingLanguage] (ADR-0014)"
+            )
+        else:
+            v1_list = v1_swift_match.group(1)
+            for token in V1_IOS_LANGUAGE_TOKENS:
+                if token not in v1_list:
+                    errors.append(
+                        f"IosGuidedUxState.swift supportedV1Languages missing {token} (ADR-0014)"
+                    )
+            if ".zh" in v1_list:
+                errors.append(
+                    "IosGuidedUxState.swift supportedV1Languages must exclude .zh (ADR-0014)"
+                )
+        for token in (
+            "enum IosProficiencyScale",
+            '"CEFR"',
+            '"JLPT"',
+            '"TOPIK"',
+            '"N5"',
+            '"TOPIK 1"',
+            '"TOPIK 5–6"',
+            "defaultPointCount: Int = 144",
+        ):
+            if token not in guided_text:
+                errors.append(
+                    f"IosGuidedUxState.swift missing ADR-0014 scale/sphere token: {token}"
+                )
+
+    onboarding_swift = ios_dir / "WordwayOnboardingView.swift"
+    if not onboarding_swift.is_file():
+        errors.append(f"Missing {onboarding_swift.relative_to(repo_root).as_posix()} (ADR-0014)")
+    else:
+        ob_swift_text = onboarding_swift.read_text(encoding="utf-8")
+        if "IosOnboardingLanguage.supportedV1Languages" not in ob_swift_text:
+            errors.append(
+                "WordwayOnboardingView.swift must use IosOnboardingLanguage.supportedV1Languages "
+                "(ADR-0014)"
+            )
+        if "IosOnboardingLanguage.allCases" in ob_swift_text:
+            errors.append(
+                "WordwayOnboardingView.swift must not iterate IosOnboardingLanguage.allCases "
+                "exposing .zh (ADR-0014)"
+            )
+
+    tabs_swift = ios_dir / "WordwayTabsView.swift"
+    if not tabs_swift.is_file():
+        errors.append(f"Missing {tabs_swift.relative_to(repo_root).as_posix()} (ADR-0014)")
+    else:
+        tabs_text = tabs_swift.read_text(encoding="utf-8")
+        settings_block = _extract_brace_block(tabs_text, "struct PacksSettingsTabView")
+        if settings_block is None:
+            errors.append("WordwayTabsView.swift missing struct PacksSettingsTabView (ADR-0014)")
+        else:
+            if "WordwayDisplayLabels.shared.supportedV1TargetLanguages" not in settings_block:
+                errors.append(
+                    "WordwayTabsView.swift PacksSettingsTabView must use "
+                    "WordwayDisplayLabels.shared.supportedV1TargetLanguages (ADR-0014)"
+                )
+            if (
+                re.search(r"(?<![A-Za-z0-9_])\.zh(?![A-Za-z0-9_])", settings_block) is not None
+                or "TargetLanguageCode.allCases" in settings_block
+            ):
+                errors.append(
+                    "WordwayTabsView.swift PacksSettingsTabView must not expose unsupported .zh "
+                    "(ADR-0014)"
+                )
+
+
+def verify_adr0014_parity(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify Spec #116 (ADR-0014) smooth camera/thinking, fast single-flight TTS, 4 v1 langs & native scales."""
+    errors: list[str] = []
+    _check_adr14_model_agnostic_thinking_and_scales(repo_root, errors)
+    _check_adr14_android_camera_and_fast_tts(repo_root, errors)
+    _check_adr14_v1_language_pickers_parity(repo_root, errors)
+    return errors
+
+
 def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
     return [
         *verify_privacy_manifest(repo_root),
@@ -2890,6 +3257,7 @@ def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
         *verify_onnx_speech_compliance(repo_root),
         *verify_hf_audio_ux_parity(repo_root),
         *verify_unified_ux_parity(repo_root),
+        *verify_adr0014_parity(repo_root),
     ]
 
 

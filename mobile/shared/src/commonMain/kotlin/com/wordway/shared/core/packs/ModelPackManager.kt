@@ -9,9 +9,7 @@ import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.ModelPackTier
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayEndpointConfig
-import com.wordway.shared.core.speech.OfflineAsrStrategy
 import com.wordway.shared.core.speech.OnnxSpeechPackManifest
-import com.wordway.shared.core.speech.offlineAsrStrategy
 import com.wordway.shared.db.WordwayDatabase
 import kotlinx.serialization.Serializable
 import kotlin.concurrent.Volatile
@@ -306,7 +304,7 @@ object ModelPackCatalog {
                 id = CORE_OFFLINE_PACK_ID,
                 tier = ModelPackTier.CORE_OFFLINE,
                 targetLanguage = null,
-                displayName = "Gói AI Tiêu chuẩn (Gemma 4 E2B)",
+                displayName = "Gói AI Tiêu chuẩn · Nhanh & Gọn",
                 version = "1.0.0",
                 sizeBytes = 2_588_147_712L,
                 checksumSha256 = "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
@@ -322,7 +320,7 @@ object ModelPackCatalog {
                 id = CORE_OFFLINE_E4B_PACK_ID,
                 tier = ModelPackTier.CORE_OFFLINE,
                 targetLanguage = null,
-                displayName = "Gói AI Cao cấp (Gemma 4 E4B)",
+                displayName = "Gói AI Cao cấp · Chi tiết cao",
                 version = "1.0.0",
                 sizeBytes = 3_659_530_240L,
                 checksumSha256 = "0b2a8980ce155fd97673d8e820b4d29d9c7d99b8fa6806f425d969b145bd52e0",
@@ -555,23 +553,44 @@ object ModelPackCatalog {
     fun speechPackDescriptors(): List<ModelPackDescriptor> = entries.filter { isSpeechPack(it) && it.isDirectoryPack }
 
     /**
-     * Ordered ONNX speech pack IDs surfaced in Onboarding `AI_SETUP` (ADR-0013):
-     * strictly 2 packs (`1 TTS + 1 ASR`) matched to [targetLanguage]:
-     * - `EN` (`LITERT_ON_DEVICE`): `Supertonic 3` TTS + ultra-light `Zipformer-vi` ASR (Gemma 4 handles English audio).
-     * - `JA, KO, ZH, FR`: `Supertonic 3` TTS + 6-language `Whisper-base` ASR.
+     * Ordered ONNX speech pack IDs surfaced in Onboarding `AI_SETUP` (ADR-0013, ADR-0014):
+     * - `EN`: `Supertonic 3` TTS + ultra-light `Zipformer-vi` ASR.
+     * - `JA, KO, FR`: `Supertonic 3` TTS + multilingual `Whisper-base` ASR.
+     * - `ZH` (compatibility fallback): `Whisper-base` ASR only (`Supertonic 3` omits Chinese).
      */
     fun onboardingSpeechPackIds(targetLanguage: TargetLanguage): List<String> =
-        when (offlineAsrStrategy(targetLanguage)) {
-            OfflineAsrStrategy.LITERT_ON_DEVICE ->
+        when (targetLanguage) {
+            TargetLanguage.EN ->
                 listOf(
                     SPEECH_TTS_SUPERTONIC3_PACK_ID,
                     SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
                 )
-            OfflineAsrStrategy.OS_OFFLINE_OR_KEYBOARD_FALLBACK ->
+            TargetLanguage.JA,
+            TargetLanguage.KO,
+            TargetLanguage.FR,
+            ->
                 listOf(
                     SPEECH_TTS_SUPERTONIC3_PACK_ID,
                     SPEECH_ASR_WHISPER_BASE_PACK_ID,
                 )
+            TargetLanguage.ZH ->
+                listOf(
+                    SPEECH_ASR_WHISPER_BASE_PACK_ID,
+                )
+        }
+
+    /**
+     * Optional extra ASR pack ID surfaced in Onboarding for learners wanting offline speaking
+     * practice (`SayTheWord` / `WordCheck`) in [targetLanguage] beyond the default lightweight set.
+     */
+    fun optionalOnboardingAsrPackId(targetLanguage: TargetLanguage): String? =
+        when (targetLanguage) {
+            TargetLanguage.EN -> SPEECH_ASR_WHISPER_BASE_PACK_ID
+            TargetLanguage.JA,
+            TargetLanguage.KO,
+            TargetLanguage.ZH,
+            TargetLanguage.FR,
+            -> null
         }
 }
 

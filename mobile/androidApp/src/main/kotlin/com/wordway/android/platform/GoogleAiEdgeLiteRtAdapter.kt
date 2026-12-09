@@ -2,6 +2,8 @@ package com.wordway.android.platform
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.Process
 import android.util.Log
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
@@ -34,6 +36,82 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import com.google.ai.edge.litertlm.Engine as LiteRtEngine
+
+internal object LiteRtBackendPolicy {
+    private val OPENCL_LIBRARY_PATHS =
+        listOf(
+            "/vendor/lib64/libOpenCL.so",
+            "/system/vendor/lib64/libOpenCL.so",
+            "/system/lib64/libOpenCL.so",
+            "/vendor/lib/libOpenCL.so",
+        )
+
+    private val WEAK_GPU_MARKERS =
+        listOf(
+            "mt67",
+            "mt68",
+            "helio",
+            "mali-g52",
+            "mali-g57",
+            "mali-g72",
+            "ranchu",
+            "goldfish",
+            "cutf",
+        )
+
+    fun computeCpuThreadCount(availableCores: Int = Runtime.getRuntime().availableProcessors()): Int =
+        (availableCores - 2).coerceIn(2, 4)
+
+    fun hasSystemOpenClLibrary(): Boolean =
+        OPENCL_LIBRARY_PATHS.any { path ->
+            runCatching { File(path).isFile }.getOrDefault(false)
+        }
+
+    fun shouldAvoidGpuBackend(
+        hardware: String,
+        socModel: String,
+        board: String,
+        hasOpenClLib: Boolean,
+    ): Boolean {
+        if (!hasOpenClLib) return true
+        val combined = "$hardware $socModel $board".lowercase()
+        return WEAK_GPU_MARKERS.any { marker -> combined.contains(marker) }
+    }
+
+    fun shouldAvoidGpuOnCurrentDevice(): Boolean {
+        val hardware = runCatching { Build.HARDWARE.orEmpty() }.getOrDefault("")
+        val board = runCatching { Build.BOARD.orEmpty() }.getOrDefault("")
+        val socModel =
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Build.SOC_MODEL.orEmpty()
+                } else {
+                    ""
+                }
+            }.getOrDefault("")
+        return shouldAvoidGpuBackend(
+            hardware = hardware,
+            socModel = socModel,
+            board = board,
+            hasOpenClLib = hasSystemOpenClLibrary(),
+        )
+    }
+}
+
+private inline fun <T> runAtLowerThreadPriority(block: () -> T): T {
+    val tid = runCatching { Process.myTid() }.getOrNull()
+    val previousPriority = tid?.let { runCatching { Process.getThreadPriority(it) }.getOrNull() }
+    if (tid != null) {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_LESS_FAVORABLE) }
+    }
+    return try {
+        block()
+    } finally {
+        if (tid != null && previousPriority != null) {
+            runCatching { Process.setThreadPriority(tid, previousPriority) }
+        }
+    }
+}
 
 internal data class LiteRtNativeBenchmarkSnapshot(
     val initTimeSec: Double,
@@ -427,7 +505,7 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 throw CancellationException("LiteRT Ask $askId cancelled before conversation")
             }
 
-            conversation = slot.engine.createConversation()
+            conversation = runAtLowerThreadPriority { slot.engine.createConversation() }
 
             val abortReason =
                 synchronized(stateLock) {
@@ -570,7 +648,9 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                 val initializedEngine =
                     try {
                         val cacheDir = runCatching { cacheDirProvider() }.getOrNull()?.takeIf { it.isNotBlank() }
-                        initializeEngine(modelPath = modelFile.absolutePath, cacheDir = cacheDir)
+                        runAtLowerThreadPriority {
+                            initializeEngine(modelPath = modelFile.absolutePath, cacheDir = cacheDir)
+                        }
                     } catch (err: Throwable) {
                         val waiterToComplete: CompletableDeferred<Unit>?
                         val cancelScopeNow: Boolean
@@ -695,11 +775,13 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
         modelPath: String,
         cacheDir: String?,
     ): LiteRtEngine {
+        val cpuThreads = LiteRtBackendPolicy.computeCpuThreadCount()
+        val skipGpu = preferredBackend == null && LiteRtBackendPolicy.shouldAvoidGpuOnCurrentDevice()
         val candidates =
-            when (preferredBackend) {
-                BackendStrategy.CPU_WITH_AUDIO ->
+            when {
+                preferredBackend == BackendStrategy.CPU_WITH_AUDIO || skipGpu ->
                     listOf(BackendStrategy.CPU_WITH_AUDIO, BackendStrategy.CPU_VISION_ONLY)
-                BackendStrategy.CPU_VISION_ONLY ->
+                preferredBackend == BackendStrategy.CPU_VISION_ONLY ->
                     listOf(BackendStrategy.CPU_VISION_ONLY)
                 else ->
                     listOf(
@@ -719,22 +801,22 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
                                 modelPath = modelPath,
                                 backend = Backend.GPU(),
                                 visionBackend = Backend.GPU(),
-                                audioBackend = Backend.CPU(),
+                                audioBackend = Backend.CPU(threadCount = cpuThreads),
                                 cacheDir = cacheDir,
                             )
                         BackendStrategy.CPU_WITH_AUDIO ->
                             createAndInitializeEngine(
                                 modelPath = modelPath,
-                                backend = Backend.CPU(),
-                                visionBackend = Backend.CPU(),
-                                audioBackend = Backend.CPU(),
+                                backend = Backend.CPU(threadCount = cpuThreads),
+                                visionBackend = Backend.CPU(threadCount = cpuThreads),
+                                audioBackend = Backend.CPU(threadCount = cpuThreads),
                                 cacheDir = cacheDir,
                             )
                         BackendStrategy.CPU_VISION_ONLY ->
                             createAndInitializeEngine(
                                 modelPath = modelPath,
-                                backend = Backend.CPU(),
-                                visionBackend = Backend.CPU(),
+                                backend = Backend.CPU(threadCount = cpuThreads),
+                                visionBackend = Backend.CPU(threadCount = cpuThreads),
                                 audioBackend = null,
                                 cacheDir = cacheDir,
                             )
@@ -808,30 +890,32 @@ class GoogleAiEdgeLiteRtAdapter internal constructor(
             }
 
             try {
-                conversation.sendMessageAsync(
-                    prompt = prompt,
-                    photoBytes = photoBytes,
-                    audioBytes = audioBytes,
-                    onChunk = { chunk ->
-                        synchronized(buffer) {
-                            buffer.append(chunk)
-                        }
-                        if (!finished.get() && !isAskCancelled(askId)) {
-                            runCatching { onChunk(chunk) }
-                        }
-                    },
-                    onDone = {
-                        if (finished.compareAndSet(false, true) && cont.isActive) {
-                            val text = synchronized(buffer) { buffer.toString() }
-                            cont.resume(text)
-                        }
-                    },
-                    onError = { throwable ->
-                        if (finished.compareAndSet(false, true) && cont.isActive) {
-                            cont.resumeWithException(throwable)
-                        }
-                    },
-                )
+                runAtLowerThreadPriority {
+                    conversation.sendMessageAsync(
+                        prompt = prompt,
+                        photoBytes = photoBytes,
+                        audioBytes = audioBytes,
+                        onChunk = { chunk ->
+                            synchronized(buffer) {
+                                buffer.append(chunk)
+                            }
+                            if (!finished.get() && !isAskCancelled(askId)) {
+                                runCatching { onChunk(chunk) }
+                            }
+                        },
+                        onDone = {
+                            if (finished.compareAndSet(false, true) && cont.isActive) {
+                                val text = synchronized(buffer) { buffer.toString() }
+                                cont.resume(text)
+                            }
+                        },
+                        onError = { throwable ->
+                            if (finished.compareAndSet(false, true) && cont.isActive) {
+                                cont.resumeWithException(throwable)
+                            }
+                        },
+                    )
+                }
             } catch (err: Throwable) {
                 if (finished.compareAndSet(false, true) && cont.isActive) {
                     cont.resumeWithException(err)

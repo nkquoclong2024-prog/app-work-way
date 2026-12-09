@@ -1,5 +1,6 @@
 package com.wordway.shared.core
 
+import com.wordway.shared.contracts.Difficulty
 import com.wordway.shared.contracts.PartOfSpeech
 import com.wordway.shared.core.ask.ThinkingStage
 import com.wordway.shared.core.moments.DirectMomentTtl
@@ -13,6 +14,40 @@ import kotlin.math.roundToLong
  * used consistently across Android and iOS.
  */
 object WordwayDisplayLabels {
+    /**
+     * Learner-facing v1.0 target languages verified end-to-end across Gemma 4, Supertonic 3 ONNX
+     * TTS, and Whisper-base ASR (`ADR-0014`). `TargetLanguage.ZH` remains in canonical enums and
+     * wire/DB schemas for compatibility while hidden from v1.0 learner pickers.
+     */
+    val supportedV1TargetLanguages: List<TargetLanguage> =
+        listOf(
+            TargetLanguage.EN,
+            TargetLanguage.JA,
+            TargetLanguage.KO,
+            TargetLanguage.FR,
+        )
+
+    fun levelScaleName(targetLanguage: TargetLanguage): String = ProficiencyScale.levelScaleName(targetLanguage)
+
+    fun levelCode(
+        targetLanguage: TargetLanguage,
+        level: Level,
+    ): String = ProficiencyScale.levelCode(targetLanguage, level)
+
+    fun difficultyCode(
+        targetLanguage: TargetLanguage,
+        difficulty: Difficulty,
+    ): String = ProficiencyScale.difficultyCode(targetLanguage, difficulty)
+
+    fun levelDescriptionVi(level: Level): String = ProficiencyScale.levelDescriptionVi(level)
+
+    fun trackBadge(
+        targetLanguage: TargetLanguage,
+        level: Level,
+    ): String = ProficiencyScale.trackBadge(targetLanguage, level)
+
+    fun normalizeDifficultyToken(raw: String): Difficulty? = ProficiencyScale.normalizeDifficultyToken(raw)
+
     fun targetLanguageNameVi(language: TargetLanguage): String =
         when (language) {
             TargetLanguage.EN -> "Tiếng Anh"
@@ -83,7 +118,7 @@ object WordwayDisplayLabels {
             ThinkingStage.PREPARING_MEDIA ->
                 if (hasPhoto) "Đang chuẩn bị ảnh chụp..." else "Đang chuẩn bị câu hỏi..."
             ThinkingStage.RUNNING_ON_DEVICE ->
-                if (hasPhoto) "Gemma 4 đang phân tích ảnh trên máy..." else "Gemma 4 đang suy nghĩ trên máy..."
+                if (hasPhoto) "Đang phân tích ảnh trên máy..." else "Đang suy nghĩ trên máy..."
             ThinkingStage.CONTACTING_CLOUD ->
                 if (hasPhoto) "Đang gửi ảnh lên AI đám mây..." else "Đang hỏi AI đám mây..."
             ThinkingStage.OBJECT_DETECTED ->

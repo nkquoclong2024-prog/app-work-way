@@ -432,4 +432,38 @@ class OnnxSpeechPipelinesUnitTest {
             packDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `Supertonic 3 text processor splits CJK punctuation and resolves adaptive diffusion steps`() {
+        // CJK sentence boundaries without ASCII spaces (。！？、) must chunk cleanly <= 120 chars
+        val longJapanese =
+            "こんにちは、今日はとてもいい天気ですね！一緒にカフェで美味しいコーヒーを飲みましょう。" +
+                "駅の近くにある新しいお店を知っていますか？とても静かで勉強しやすい場所ですよ！" +
+                "午後は図書館に行って、日本語の単語をたくさん復習する予定です。本当に楽しみですね。"
+        val jaChunks = Supertonic3TextProcessor.chunkText(longJapanese, langTag = "ja")
+        assertTrue(jaChunks.size >= 2, "Long Japanese paragraph must split on CJK punctuation (got ${jaChunks.size})")
+        jaChunks.forEach { chunk ->
+            assertTrue(chunk.length <= 120, "Each JA chunk must fit <= 120 chars (got ${chunk.length}: $chunk)")
+            assertTrue(chunk.isNotBlank())
+        }
+
+        // Oversized Japanese single sentence with 、 clauses splits cleanly without exceeding 120 chars
+        val oversizedClause = List(12) { "毎朝美味しいコーヒーを飲んで" }.joinToString("、") + "。"
+        val clauseChunks = Supertonic3TextProcessor.chunkText(oversizedClause, langTag = "ja")
+        assertTrue(clauseChunks.size >= 2)
+        clauseChunks.forEach { chunk ->
+            assertTrue(chunk.length <= 120, "Oversized JA clause chunk exceeded 120 chars: ${chunk.length}")
+        }
+
+        // Adaptive diffusion steps: <= 25 chars -> 3 steps, > 25 chars -> 5 steps
+        assertEquals(3, Supertonic3OnnxTtsPipeline.resolveDiffusionSteps("coffee"))
+        assertEquals(3, Supertonic3OnnxTtsPipeline.resolveDiffusionSteps("  こんにちは  "))
+        assertEquals(3, Supertonic3OnnxTtsPipeline.resolveDiffusionSteps("a".repeat(25)))
+        assertEquals(5, Supertonic3OnnxTtsPipeline.resolveDiffusionSteps("a".repeat(26)))
+        assertEquals(
+            5,
+            Supertonic3OnnxTtsPipeline.resolveDiffusionSteps("I drink a warm cup of coffee every morning."),
+        )
+        assertEquals(2, Supertonic3OnnxTtsPipeline.resolveDiffusionSteps("coffee", defaultSteps = 2))
+    }
 }

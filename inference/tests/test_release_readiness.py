@@ -2315,3 +2315,295 @@ def test_unified_ux_parity_rejects_migration_and_nav_detail_regressions(tmp_path
     assert any(
         "IosGuidedUxState.swift" in err and "IosFibonacciSphereProjector" in err for err in errors
     ), errors
+
+
+def test_espeak_guard_allows_benign_english_identifiers_while_blocking_real_espeak(
+    tmp_path: Path,
+) -> None:
+    """Regression test (#116): camelCase identifiers like exampleSpeaking must not false-positive."""
+    verifier = _load_verifier()
+    root = _clone_onnx_speech_tree(tmp_path)
+
+    benign_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/BenignSpeakerUi.kt"
+    benign_kt.write_text(
+        "val exampleSpeaking = true\nval useSpeaker = false\nval activeSpeakingKey = null\n",
+        encoding="utf-8",
+    )
+    assert verifier.verify_onnx_speech_compliance(root) == []
+
+    for token in ("eSpeak", "espeak-ng", "FakeEspeakBridge", "-lespeak-ng", "libespeak.so"):
+        assert verifier.ESPEAK_FORBIDDEN_PATTERN.search(token) is not None, token
+    for benign in ("exampleSpeaking", "useSpeaker", "activeSpeaking", "voiceSpeaker"):
+        assert verifier.ESPEAK_FORBIDDEN_PATTERN.search(benign) is None, benign
+
+
+def _clone_adr0014_tree(tmp_path: Path) -> Path:
+    """Copy all files inspected by verify_adr0014_parity into tmp_path."""
+    rel_paths = [
+        "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/WordwayDisplayLabels.kt",
+        "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/ProficiencyScale.kt",
+        "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/speech/TtsOrchestrator.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/AndroidCameraController.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/AndroidOnnxSpeechRuntime.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/Supertonic3OnnxTtsPipeline.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/OnboardingFlowScreen.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt",
+        "mobile/iosApp/WordwayApp/IosGuidedUxState.swift",
+        "mobile/iosApp/WordwayApp/WordwayOnboardingView.swift",
+        "mobile/iosApp/WordwayApp/WordwayTabsView.swift",
+    ]
+    for rel in rel_paths:
+        src = REPO_ROOT / rel
+        assert src.is_file(), f"Expected source file missing: {rel}"
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    return tmp_path
+
+
+def test_adr0014_parity_passes_repo_and_fails_closed_on_missing_tree(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    assert verifier.verify_adr0014_parity(REPO_ROOT) == []
+
+    missing_errors = verifier.verify_adr0014_parity(tmp_path)
+    for expected_file in (
+        "WordwayDisplayLabels.kt",
+        "ProficiencyScale.kt",
+        "TtsOrchestrator.kt",
+        "AndroidCameraController.kt",
+        "AskScreen.kt",
+        "AndroidOnnxSpeechRuntime.kt",
+        "Supertonic3OnnxTtsPipeline.kt",
+        "OnboardingFlowScreen.kt",
+        "PacksAndSettingsScreen.kt",
+        "IosGuidedUxState.swift",
+        "WordwayOnboardingView.swift",
+        "WordwayTabsView.swift",
+    ):
+        assert any(expected_file in err for err in missing_errors), (expected_file, missing_errors)
+
+
+def test_adr0014_rejects_gemma4_thinking_label_and_missing_kmp_scale_or_tts_cancellation(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    clean_root = _clone_adr0014_tree(tmp_path / "clean")
+    assert verifier.verify_adr0014_parity(clean_root) == []
+
+    root = _clone_adr0014_tree(tmp_path / "regressed")
+    labels_kt = (
+        root / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/WordwayDisplayLabels.kt"
+    )
+    labels_kt.write_text(
+        labels_kt.read_text(encoding="utf-8")
+        .replace(
+            '"Đang phân tích ảnh trên máy..."',
+            '"Gemma 4 đang phân tích ảnh trên máy..."',
+        )
+        .replace(
+            "TargetLanguage.FR,\n        )",
+            "TargetLanguage.FR,\n            TargetLanguage.ZH,\n        )",
+        ),
+        encoding="utf-8",
+    )
+
+    scale_kt = (
+        root / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/ProficiencyScale.kt"
+    )
+    scale_kt.write_text(
+        scale_kt.read_text(encoding="utf-8")
+        .replace('"JLPT"', '"CEFR_ALT"')
+        .replace('"TOPIK"', '"CEFR_ALT"')
+        .replace('"TOPIK 5–6"', '"C1"'),
+        encoding="utf-8",
+    )
+
+    tts_kt = (
+        root
+        / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/speech/TtsOrchestrator.kt"
+    )
+    tts_kt.write_text(
+        tts_kt.read_text(encoding="utf-8")
+        .replace("fun claimPlaybackGeneration(", "fun removedClaim(")
+        .replace("suspend fun runSingleFlight(", "suspend fun removedSingleFlight(")
+        .replace("isSynthesizing", "removedSynthFlag"),
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_adr0014_parity(root)
+    assert any("WordwayDisplayLabels.kt" in err and "Gemma 4" in err for err in errors), errors
+    assert any("TargetLanguage.ZH" in err for err in errors), errors
+    assert any("ProficiencyScale.kt" in err and '"JLPT"' in err for err in errors), errors
+    assert any("ProficiencyScale.kt" in err and '"TOPIK"' in err for err in errors), errors
+    assert any("ProficiencyScale.kt" in err and '"TOPIK 5–6"' in err for err in errors), errors
+    assert any(
+        "TtsOrchestrator.kt" in err and "claimPlaybackGeneration" in err for err in errors
+    ), errors
+    assert any("TtsOrchestrator.kt" in err and "runSingleFlight" in err for err in errors), errors
+    assert any("TtsOrchestrator.kt" in err and "isSynthesizing" in err for err in errors), errors
+
+
+def test_adr0014_rejects_surfaceview_camera_and_missing_fast_tts_or_cjk_chunking(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    root = _clone_adr0014_tree(tmp_path)
+
+    camera_kt = (
+        root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/AndroidCameraController.kt"
+    )
+    camera_kt.write_text(
+        camera_kt.read_text(encoding="utf-8")
+        .replace('"COMPATIBLE"', '"PERFORMANCE"')
+        .replace("fun capturePreviewSnapshotBitmap(", "fun removedSnapshot("),
+        encoding="utf-8",
+    )
+
+    ask_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt"
+    ask_kt.write_text(
+        ask_kt.read_text(encoding="utf-8").replace(
+            "capturePreviewSnapshotBitmap(", "removedSnapshot("
+        ),
+        encoding="utf-8",
+    )
+
+    runtime_kt = (
+        root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/AndroidOnnxSpeechRuntime.kt"
+    )
+    runtime_kt.write_text(
+        runtime_kt.read_text(encoding="utf-8")
+        .replace("OptLevel.ALL_OPT", "OptLevel.BASIC_OPT")
+        .replace("OrtProvider.XNNPACK", "OrtProvider.CPU")
+        .replace("TtsPcmLruCache", "RemovedPcmCache")
+        .replace("AtomicLong", "AtomicBoolean")
+        .replace(
+            "track.state == AudioTrack.STATE_UNINITIALIZED",
+            "track.state != AudioTrack.STATE_INITIALIZED",
+        ),
+        encoding="utf-8",
+    )
+
+    supertonic_kt = (
+        root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/Supertonic3OnnxTtsPipeline.kt"
+    )
+    supertonic_kt.write_text(
+        supertonic_kt.read_text(encoding="utf-8")
+        .replace("resolveDiffusionSteps", "removedStepCount")
+        .replace("。", ".")
+        .replace("！", "!")
+        .replace("？", "?")
+        .replace("、", ","),
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_adr0014_parity(root)
+    assert any("AndroidCameraController.kt" in err and "PERFORMANCE" in err for err in errors), (
+        errors
+    )
+    assert any("AndroidCameraController.kt" in err and "COMPATIBLE" in err for err in errors), (
+        errors
+    )
+    assert any(
+        "AndroidCameraController.kt" in err and "capturePreviewSnapshotBitmap" in err
+        for err in errors
+    ), errors
+    assert any("AskScreen.kt" in err and "capturePreviewSnapshotBitmap" in err for err in errors), (
+        errors
+    )
+    assert any("AndroidOnnxSpeechRuntime.kt" in err and "ALL_OPT" in err for err in errors), errors
+    assert any("AndroidOnnxSpeechRuntime.kt" in err and "XNNPACK" in err for err in errors), errors
+    assert any("playStaticTrack()" in err and "STATE_UNINITIALIZED" in err for err in errors), (
+        errors
+    )
+    assert any(
+        "AndroidOnnxSpeechRuntime.kt" in err and "TtsPcmLruCache" in err for err in errors
+    ), errors
+    assert any("AndroidOnnxSpeechRuntime.kt" in err and "AtomicLong" in err for err in errors), (
+        errors
+    )
+    assert any(
+        "Supertonic3OnnxTtsPipeline.kt" in err and "resolveDiffusionSteps" in err for err in errors
+    ), errors
+    assert any("Supertonic3OnnxTtsPipeline.kt" in err and "。" in err for err in errors), errors
+    assert any("Supertonic3OnnxTtsPipeline.kt" in err and "、" in err for err in errors), errors
+
+
+def test_adr0014_rejects_zh_exposure_in_android_and_ios_language_pickers(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    root = _clone_adr0014_tree(tmp_path)
+
+    onboarding_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/OnboardingFlowScreen.kt"
+    )
+    onboarding_kt.write_text(
+        onboarding_kt.read_text(encoding="utf-8").replace(
+            "WordwayDisplayLabels.supportedV1TargetLanguages",
+            "TargetLanguage.entries",
+        ),
+        encoding="utf-8",
+    )
+
+    settings_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt"
+    )
+    settings_kt.write_text(
+        settings_kt.read_text(encoding="utf-8").replace(
+            "WordwayDisplayLabels.supportedV1TargetLanguages",
+            "TargetLanguage.entries",
+        ),
+        encoding="utf-8",
+    )
+
+    guided_swift = root / "mobile/iosApp/WordwayApp/IosGuidedUxState.swift"
+    guided_swift.write_text(
+        guided_swift.read_text(encoding="utf-8")
+        .replace("[.en, .ja, .ko, .fr]", "[.en, .ja, .ko, .zh, .fr]")
+        .replace("enum IosProficiencyScale", "enum RemovedScale")
+        .replace("defaultPointCount: Int = 144", "defaultPointCount: Int = 180"),
+        encoding="utf-8",
+    )
+
+    onboarding_swift = root / "mobile/iosApp/WordwayApp/WordwayOnboardingView.swift"
+    onboarding_swift.write_text(
+        onboarding_swift.read_text(encoding="utf-8").replace(
+            "IosOnboardingLanguage.supportedV1Languages",
+            "IosOnboardingLanguage.allCases",
+        ),
+        encoding="utf-8",
+    )
+
+    tabs_swift = root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
+    tabs_swift.write_text(
+        tabs_swift.read_text(encoding="utf-8").replace(
+            "WordwayDisplayLabels.shared.supportedV1TargetLanguages",
+            "[.en, .ja, .ko, .zh, .fr]",
+        ),
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_adr0014_parity(root)
+    assert any(
+        "OnboardingFlowScreen.kt" in err and "supportedV1TargetLanguages" in err for err in errors
+    ), errors
+    assert any("OnboardingFlowScreen.kt" in err and "ZH" in err for err in errors), errors
+    assert any(
+        "PacksAndSettingsScreen.kt" in err and "supportedV1TargetLanguages" in err for err in errors
+    ), errors
+    assert any("PacksAndSettingsScreen.kt" in err and "ZH" in err for err in errors), errors
+    assert any("IosGuidedUxState.swift" in err and ".zh" in err for err in errors), errors
+    assert any(
+        "IosGuidedUxState.swift" in err and "IosProficiencyScale" in err for err in errors
+    ), errors
+    assert any("IosGuidedUxState.swift" in err and "144" in err for err in errors), errors
+    assert any(
+        "WordwayOnboardingView.swift" in err and "supportedV1Languages" in err for err in errors
+    ), errors
+    assert any("WordwayOnboardingView.swift" in err and "allCases" in err for err in errors), errors
+    assert any(
+        "WordwayTabsView.swift" in err and "supportedV1TargetLanguages" in err for err in errors
+    ), errors
+    assert any("WordwayTabsView.swift" in err and ".zh" in err for err in errors), errors

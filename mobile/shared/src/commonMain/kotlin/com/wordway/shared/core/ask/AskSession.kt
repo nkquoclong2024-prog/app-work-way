@@ -75,9 +75,17 @@ class AskSession internal constructor(
     private var activeStickerJob: Job? = null
     private var activeTtsControlJob: Job? = null
 
+    private data class PendingCutoutRequest(
+        val photoEpoch: Long,
+        val rawPhotoUri: String,
+        val tapNormalizedX: Float,
+        val tapNormalizedY: Float,
+    )
+
     private val savedCardIdsByTermInPhotoEpoch = linkedMapOf<String, String>()
     private var pinnedManualCropInPhotoEpoch: Boolean = false
     private var resolvedStickerUriInPhotoEpoch: String? = null
+    private var pendingCutoutInPhotoEpoch: PendingCutoutRequest? = null
 
     private val _state =
         MutableStateFlow(
@@ -109,8 +117,10 @@ class AskSession internal constructor(
     }
 
     /**
-     * Attaches a freshly captured or gallery-picked photo and launches asynchronous on-device
-     * [ObjectSticker] segmentation bound to the new `photoEpoch`.
+     * Attaches a freshly captured or gallery-picked photo bound to a new `photoEpoch`.
+     * Per `ADR-0014`, on-device [ObjectSticker] segmentation is deferred out of `AskPhase.Thinking`
+     * and runs automatically once the Ask transitions to `AskPhase.Answered` (or on demand via
+     * [triggerPendingStickerCutout] when no Ask is actively thinking).
      */
     fun attachCapturedPhoto(
         rawPhotoUri: String,
@@ -127,7 +137,7 @@ class AskSession internal constructor(
                 !normalizedRaw.startsWith("demo://", ignoreCase = true) &&
                 objectCutoutPort !is NoOpObjectCutoutPort
 
-        val (capturedPhotoEpoch, prevStickerJob) =
+        val prevStickerJob =
             lock.withLock {
                 photoEpoch += 1L
                 val nextEpoch = photoEpoch
@@ -136,31 +146,63 @@ class AskSession internal constructor(
                 savedCardIdsByTermInPhotoEpoch.clear()
                 pinnedManualCropInPhotoEpoch = false
                 resolvedStickerUriInPhotoEpoch = null
+                pendingCutoutInPhotoEpoch =
+                    if (shouldRunCutout) {
+                        PendingCutoutRequest(
+                            photoEpoch = nextEpoch,
+                            rawPhotoUri = normalizedRaw,
+                            tapNormalizedX = tapNormalizedX,
+                            tapNormalizedY = tapNormalizedY,
+                        )
+                    } else {
+                        null
+                    }
                 _state.value =
                     _state.value.copy(
                         rawPhotoUri = normalizedRaw,
                         croppedPhotoUri = normalizedCropped,
                         stickerPhotoUri = null,
-                        isStickerInFlight = shouldRunCutout,
+                        isStickerInFlight = false,
                         isManualCropPinned = false,
                         savedCardIdsByTerm = emptyMap(),
                     )
-                nextEpoch to oldJob
+                oldJob
             }
 
         prevStickerJob?.cancel()
+    }
 
-        if (!shouldRunCutout) return
+    /**
+     * Launches any deferred [ObjectSticker] cutout for the active photo epoch when no Ask is in
+     * `AskPhase.Thinking` (used automatically after `AskPhase.Answered` and available on demand
+     * for Photo Crop / Card Detail flows).
+     */
+    fun triggerPendingStickerCutout() {
+        val pending =
+            lock.withLock {
+                val request = pendingCutoutInPhotoEpoch ?: return@withLock null
+                if (_state.value.phase is AskPhase.Thinking ||
+                    request.photoEpoch != photoEpoch ||
+                    pinnedManualCropInPhotoEpoch ||
+                    resolvedStickerUriInPhotoEpoch != null ||
+                    activeStickerJob?.isActive == true
+                ) {
+                    return@withLock null
+                }
+                _state.value = _state.value.copy(isStickerInFlight = true)
+                request
+            } ?: return
 
+        val capturedPhotoEpoch = pending.photoEpoch
         val stickerJob =
             scope.launch(start = CoroutineStart.LAZY) {
                 val batterySaver = currentLearner().batterySaver
                 val cutoutResult =
                     try {
                         objectCutoutPort.segmentToSticker(
-                            sourcePhotoUri = normalizedRaw,
-                            tapNormalizedX = tapNormalizedX,
-                            tapNormalizedY = tapNormalizedY,
+                            sourcePhotoUri = pending.rawPhotoUri,
+                            tapNormalizedX = pending.tapNormalizedX,
+                            tapNormalizedY = pending.tapNormalizedY,
                             batterySaver = batterySaver,
                         )
                     } catch (cancelled: CancellationException) {
@@ -174,6 +216,7 @@ class AskSession internal constructor(
                         if (photoEpoch != capturedPhotoEpoch) {
                             return@withLock null
                         }
+                        pendingCutoutInPhotoEpoch = null
                         if (pinnedManualCropInPhotoEpoch) {
                             _state.value = _state.value.copy(isStickerInFlight = false)
                             return@withLock null
@@ -220,14 +263,28 @@ class AskSession internal constructor(
 
         val accepted =
             lock.withLock {
-                if (photoEpoch == capturedPhotoEpoch) {
+                if (photoEpoch == capturedPhotoEpoch &&
+                    _state.value.phase !is AskPhase.Thinking &&
+                    !pinnedManualCropInPhotoEpoch &&
+                    activeStickerJob == null
+                ) {
                     activeStickerJob = stickerJob
                     true
                 } else {
+                    if (photoEpoch == capturedPhotoEpoch) {
+                        _state.value = _state.value.copy(isStickerInFlight = false)
+                    }
                     false
                 }
             }
         if (accepted) {
+            stickerJob.invokeOnCompletion {
+                lock.withLock {
+                    if (activeStickerJob === stickerJob) {
+                        activeStickerJob = null
+                    }
+                }
+            }
             stickerJob.start()
         } else {
             stickerJob.cancel()
@@ -248,6 +305,7 @@ class AskSession internal constructor(
                 activeStickerJob = null
                 pinnedManualCropInPhotoEpoch = true
                 resolvedStickerUriInPhotoEpoch = null
+                pendingCutoutInPhotoEpoch = null
 
                 val current = _state.value
                 val selectedCandidate = current.candidates.getOrNull(current.selectedCandidateIndex)
@@ -298,6 +356,7 @@ class AskSession internal constructor(
                 activeStickerJob = null
                 pinnedManualCropInPhotoEpoch = false
                 resolvedStickerUriInPhotoEpoch = normalized
+                pendingCutoutInPhotoEpoch = null
 
                 val current = _state.value
                 val selectedCandidate = current.candidates.getOrNull(current.selectedCandidateIndex)
@@ -350,6 +409,7 @@ class AskSession internal constructor(
                 savedCardIdsByTermInPhotoEpoch.clear()
                 pinnedManualCropInPhotoEpoch = false
                 resolvedStickerUriInPhotoEpoch = null
+                pendingCutoutInPhotoEpoch = null
                 _state.value =
                     _state.value.copy(
                         rawPhotoUri = null,
@@ -476,8 +536,10 @@ class AskSession internal constructor(
                 val nextTurnEpoch = turnEpoch
                 val oldAskJob = activeAskJob
                 val oldAskId = activeAskId
+                val inFlightStickerJob = activeStickerJob
                 activeAskJob = null
                 activeAskId = null
+                activeStickerJob = null
                 activeAskProcessingMode = processingMode
 
                 if (!keepPreviousPhotoForFollowUp) {
@@ -514,6 +576,7 @@ class AskSession internal constructor(
                                 detectedObject = null,
                                 streamedSegments = emptyList(),
                             ),
+                        isStickerInFlight = false,
                         selectedCandidateIndex = 0,
                         savedCardIdsByTerm =
                             if (keepPreviousPhotoForFollowUp) current.savedCardIdsByTerm else emptyMap(),
@@ -527,6 +590,7 @@ class AskSession internal constructor(
                     photoEpoch = capturedPhotoEpoch,
                     previousAskJob = oldAskJob,
                     previousAskId = oldAskId,
+                    pausedStickerJob = inFlightStickerJob,
                     finalQuestion = finalQuestion,
                     audioUri = cleanedAudio,
                     displayQuestion = displayQuestion,
@@ -537,6 +601,7 @@ class AskSession internal constructor(
             }
 
         turnPrep.previousAskJob?.cancel()
+        turnPrep.pausedStickerJob?.cancel()
         cancelTtsControlJob()
         ttsOrchestrator?.stop()
         ttsOrchestrator?.clearWarnings()
@@ -582,7 +647,7 @@ class AskSession internal constructor(
                         )
 
                     val streamEvents =
-                        if (ttsOrchestrator != null) {
+                        if (ttsOrchestrator != null && turnPrep.processingMode == ProcessingMode.CLOUD) {
                             ttsOrchestrator.streamAndSpeakAsync(
                                 events = rawEvents,
                                 playbackScope = scope,
@@ -661,51 +726,27 @@ class AskSession internal constructor(
                                             lang = event.lang,
                                             text = (existing?.text ?: "") + event.delta,
                                         )
-                                    val sorted = liveSegmentsBySeq.values.sortedBy { it.seq }
-                                    lock.withLock {
-                                        if (turnEpoch != turnPrep.turnEpoch) return@withLock
-                                        activeAskId = event.askId
-                                        _state.value =
-                                            _state.value.copy(
-                                                phase =
-                                                    updateStreamingPhase(
-                                                        currentPhase = _state.value.phase,
-                                                        askId = event.askId,
-                                                        askedQuestion = turnPrep.displayQuestion,
-                                                        stage = currentThinkingStage,
-                                                        detectedObject = detectedPreview,
-                                                        segments = sorted,
-                                                        response = latestResponse,
-                                                        candidates = latestCandidates,
-                                                        isStillStreaming = true,
-                                                    ),
-                                            )
-                                    }
+                                    applyStreamProgressLocked(
+                                        expectedEpoch = turnPrep.turnEpoch,
+                                        askId = event.askId,
+                                        detectedPreview = detectedPreview,
+                                        liveSegmentsBySeq = liveSegmentsBySeq,
+                                        latestResponse = latestResponse,
+                                        latestCandidates = latestCandidates,
+                                    )
                                 }
 
                                 is AskStreamEvent.Segment -> {
                                     currentThinkingStage = ThinkingStage.BUILDING_CARDS
                                     liveSegmentsBySeq[event.segment.seq] = event.segment
-                                    val sorted = liveSegmentsBySeq.values.sortedBy { it.seq }
-                                    lock.withLock {
-                                        if (turnEpoch != turnPrep.turnEpoch) return@withLock
-                                        activeAskId = event.askId
-                                        _state.value =
-                                            _state.value.copy(
-                                                phase =
-                                                    updateStreamingPhase(
-                                                        currentPhase = _state.value.phase,
-                                                        askId = event.askId,
-                                                        askedQuestion = turnPrep.displayQuestion,
-                                                        stage = currentThinkingStage,
-                                                        detectedObject = detectedPreview,
-                                                        segments = sorted,
-                                                        response = latestResponse,
-                                                        candidates = latestCandidates,
-                                                        isStillStreaming = true,
-                                                    ),
-                                            )
-                                    }
+                                    applyStreamProgressLocked(
+                                        expectedEpoch = turnPrep.turnEpoch,
+                                        askId = event.askId,
+                                        detectedPreview = detectedPreview,
+                                        liveSegmentsBySeq = liveSegmentsBySeq,
+                                        latestResponse = latestResponse,
+                                        latestCandidates = latestCandidates,
+                                    )
                                 }
 
                                 is AskStreamEvent.ResponseCompleted -> {
@@ -714,26 +755,14 @@ class AskSession internal constructor(
                                     if (liveSegmentsBySeq.isEmpty()) {
                                         event.response.segments.forEach { seg -> liveSegmentsBySeq[seg.seq] = seg }
                                     }
-                                    val sorted = liveSegmentsBySeq.values.sortedBy { it.seq }
-                                    lock.withLock {
-                                        if (turnEpoch != turnPrep.turnEpoch) return@withLock
-                                        activeAskId = event.askId
-                                        _state.value =
-                                            _state.value.copy(
-                                                phase =
-                                                    updateStreamingPhase(
-                                                        currentPhase = _state.value.phase,
-                                                        askId = event.askId,
-                                                        askedQuestion = turnPrep.displayQuestion,
-                                                        stage = currentThinkingStage,
-                                                        detectedObject = detectedPreview,
-                                                        segments = sorted,
-                                                        response = latestResponse,
-                                                        candidates = latestCandidates,
-                                                        isStillStreaming = true,
-                                                    ),
-                                            )
-                                    }
+                                    applyStreamProgressLocked(
+                                        expectedEpoch = turnPrep.turnEpoch,
+                                        askId = event.askId,
+                                        detectedPreview = detectedPreview,
+                                        liveSegmentsBySeq = liveSegmentsBySeq,
+                                        latestResponse = latestResponse,
+                                        latestCandidates = latestCandidates,
+                                    )
                                 }
 
                                 is AskStreamEvent.CardCandidatesReady -> {
@@ -861,6 +890,19 @@ class AskSession internal constructor(
                                     }
                                     if (autoSavedCard != null) {
                                         onCardsMutated()
+                                    }
+                                    if (lock.withLock { turnEpoch == turnPrep.turnEpoch }) {
+                                        // Serialized ML (ADR-0014): run MagicTouch cutout & offline
+                                        // auto-play TTS only AFTER core inference has finished.
+                                        triggerPendingStickerCutout()
+                                        if (turnPrep.processingMode == ProcessingMode.OFFLINE &&
+                                            ttsOrchestrator != null &&
+                                            ttsOrchestrator.preferences.value.autoPlay
+                                        ) {
+                                            launchTtsControlJob {
+                                                ttsOrchestrator.replayResponse(response = finalResp, slow = false)
+                                            }
+                                        }
                                     }
                                 }
 
@@ -996,6 +1038,7 @@ class AskSession internal constructor(
                 savedCardIdsByTermInPhotoEpoch.clear()
                 pinnedManualCropInPhotoEpoch = false
                 resolvedStickerUriInPhotoEpoch = null
+                pendingCutoutInPhotoEpoch = null
                 _state.value =
                     _state.value.copy(
                         phase = AskPhase.Viewfinder,
@@ -1321,7 +1364,6 @@ class AskSession internal constructor(
         val response = lock.withLock { _state.value.completedResponse } ?: return
         val orchestrator = ttsOrchestrator ?: return
         launchTtsControlJob {
-            orchestrator.stop()
             orchestrator.replayResponse(response = response, slow = slow)
         }
     }
@@ -1332,9 +1374,15 @@ class AskSession internal constructor(
         slow: Boolean = false,
     ) {
         val orchestrator = ttsOrchestrator ?: return
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        val key = TtsOrchestrator.utteranceKey(text = cleaned, language = language, slow = slow)
+        val currentTts = orchestrator.state.value
+        if ((currentTts.isSpeaking || currentTts.isSynthesizing) && currentTts.activeUtteranceKey == key) {
+            return
+        }
         launchTtsControlJob {
-            orchestrator.stop()
-            orchestrator.speakText(text = text, language = language, slow = slow)
+            orchestrator.speakText(text = cleaned, language = language, slow = slow)
         }
     }
 
@@ -1344,7 +1392,6 @@ class AskSession internal constructor(
     ) {
         val orchestrator = ttsOrchestrator ?: return
         launchTtsControlJob {
-            orchestrator.stop()
             orchestrator.speakWordByWord(text = text, language = language)
         }
     }
@@ -1386,6 +1433,7 @@ class AskSession internal constructor(
                 savedCardIdsByTermInPhotoEpoch.clear()
                 pinnedManualCropInPhotoEpoch = false
                 resolvedStickerUriInPhotoEpoch = null
+                pendingCutoutInPhotoEpoch = null
                 _state.value =
                     _state.value.copy(
                         phase = AskPhase.Viewfinder,
@@ -1480,6 +1528,7 @@ class AskSession internal constructor(
                 activeAskProcessingMode = null
                 activeStickerJob = null
                 activeTtsControlJob = null
+                pendingCutoutInPhotoEpoch = null
                 jobs
             }
         askJob?.cancel()
@@ -1579,6 +1628,51 @@ class AskSession internal constructor(
         return "Vật trong ảnh này $targetLanguageName gọi là gì?"
     }
 
+    private fun applyStreamProgressLocked(
+        expectedEpoch: Long,
+        askId: String,
+        detectedPreview: DetectedObjectPreview?,
+        liveSegmentsBySeq: Map<Int, ResponseSegment>,
+        latestResponse: Response?,
+        latestCandidates: List<CardCandidate>,
+    ) {
+        lock.withLock {
+            if (turnEpoch != expectedEpoch) return@withLock
+            activeAskId = askId
+            when (val currentPhase = _state.value.phase) {
+                is AskPhase.Thinking -> {
+                    if (currentPhase.stage != ThinkingStage.BUILDING_CARDS ||
+                        currentPhase.askId != askId
+                    ) {
+                        _state.value =
+                            _state.value.copy(
+                                phase =
+                                    currentPhase.copy(
+                                        askId = askId,
+                                        stage = ThinkingStage.BUILDING_CARDS,
+                                    ),
+                            )
+                    }
+                }
+                is AskPhase.Answered -> {
+                    _state.value =
+                        _state.value.copy(
+                            phase =
+                                currentPhase.copy(
+                                    askId = askId,
+                                    detectedObject = detectedPreview,
+                                    segments = liveSegmentsBySeq.values.sortedBy { it.seq },
+                                    response = latestResponse,
+                                    candidates = latestCandidates,
+                                    isStillStreaming = true,
+                                ),
+                        )
+                }
+                else -> Unit
+            }
+        }
+    }
+
     private fun updateStreamingPhase(
         currentPhase: AskPhase,
         askId: String?,
@@ -1606,7 +1700,7 @@ class AskSession internal constructor(
                 askedQuestion = askedQuestion,
                 stage = stage,
                 detectedObject = detectedObject,
-                streamedSegments = segments,
+                streamedSegments = emptyList(),
             )
         }
 
@@ -1615,6 +1709,7 @@ class AskSession internal constructor(
         val photoEpoch: Long,
         val previousAskJob: Job?,
         val previousAskId: String?,
+        val pausedStickerJob: Job?,
         val finalQuestion: String?,
         val audioUri: String?,
         val displayQuestion: String?,

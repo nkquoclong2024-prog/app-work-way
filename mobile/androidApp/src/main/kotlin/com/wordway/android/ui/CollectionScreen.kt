@@ -73,11 +73,13 @@ import com.wordway.android.platform.AndroidBitmapLoader
 import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
 import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.WordwayAndroidHaptics
+import com.wordway.shared.contracts.Difficulty
 import com.wordway.shared.contracts.Mastery
 import com.wordway.shared.core.CardDeleteOutcome
 import com.wordway.shared.core.CardMutationOutcome
 import com.wordway.shared.core.CardSaveOutcome
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.Track
 import com.wordway.shared.core.TripMutationOutcome
 import com.wordway.shared.core.WordwayCore
@@ -140,6 +142,8 @@ fun CollectionScreen(
     val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
+    val ttsState by ttsOrchestrator.state.collectAsState()
+    val activeTargetLang = learnerState.activeTrack?.targetLanguage ?: TargetLanguage.EN
     val hapticsEnabled = learnerState.learner.hapticsEnabled
     var searchQuery by remember { mutableStateOf("") }
     var selectedMastery by remember { mutableStateOf<Mastery?>(null) }
@@ -385,8 +389,16 @@ fun CollectionScreen(
                     }
                 } else {
                     items(cards, key = { it.id }) { card ->
+                        val isCardSpeaking =
+                            isTtsUtteranceActive(
+                                ttsState = ttsState,
+                                text = card.term,
+                                language = activeTargetLang.languageCode,
+                                slow = false,
+                            )
                         VocabularyCardRow(
                             card = card,
+                            isSpeaking = isCardSpeaking,
                             onOpenDetail = { detailCardId = card.id },
                             onSpeak = {
                                 launchSpeakTerm(
@@ -419,6 +431,7 @@ fun CollectionScreen(
         var term by remember { mutableStateOf("") }
         var sense by remember { mutableStateOf("") }
         var topic by remember { mutableStateOf("Đời sống") }
+        var selectedDifficulty by remember { mutableStateOf<Difficulty?>(null) }
         val suggestedTopics = remember { listOf("Đời sống", "Ẩm thực", "Du lịch", "Công việc") }
         WordwayBottomSheet(
             title = "Tạo thẻ mới",
@@ -451,6 +464,7 @@ fun CollectionScreen(
                                             term = cleanTerm,
                                             sense = sense.trim(),
                                             topicName = topic.trim().ifBlank { null },
+                                            difficulty = selectedDifficulty,
                                         ),
                                     )
                             ) {
@@ -514,6 +528,26 @@ fun CollectionScreen(
                         text = preset,
                         selected = topic.equals(preset, ignoreCase = true),
                         onClick = { topic = preset },
+                    )
+                }
+            }
+            WordwayText(
+                text = "Độ khó (${WordwayDisplayLabels.levelScaleName(activeTargetLang)}) · tùy chọn",
+                style = WordwayDesign.typography.labelChip,
+                color = WordwayColors.InkSecondary,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Difficulty.entries.forEach { diff ->
+                    val label = WordwayDisplayLabels.difficultyCode(activeTargetLang, diff)
+                    WordwayTonalChip(
+                        text = label,
+                        selected = selectedDifficulty == diff,
+                        onClick = {
+                            selectedDifficulty = if (selectedDifficulty == diff) null else diff
+                        },
                     )
                 }
             }
@@ -695,6 +729,7 @@ private fun DueReviewNudgeBanner(
 @Composable
 private fun VocabularyCardRow(
     card: Card,
+    isSpeaking: Boolean,
     onOpenDetail: () -> Unit,
     onSpeak: () -> Unit,
 ) {
@@ -812,11 +847,12 @@ private fun VocabularyCardRow(
                 glyph = WordwayIconGlyph.SPEAKER,
                 size = 44.dp,
                 cornerRadius = 14.dp,
-                faceColor = WordwayColors.SurfaceTonal,
-                borderColor = WordwayColors.BorderTonal,
-                lipColor = WordwayColors.BorderCrisp,
+                faceColor = if (isSpeaking) WordwayColors.SurfaceWarmActive else WordwayColors.SurfaceTonal,
+                borderColor = if (isSpeaking) WordwayColors.ActionOrangePrimary else WordwayColors.BorderTonal,
+                lipColor = if (isSpeaking) WordwayColors.ActionOrangeLip else WordwayColors.BorderCrisp,
                 tint = WordwayColors.ActionOrangeInk,
                 contentDescription = "Nghe phát âm",
+                isPulsing = isSpeaking,
                 onClick = onSpeak,
             )
         }
@@ -827,8 +863,11 @@ private fun VocabularyCardRow(
 @Composable
 private fun CardDetailSheet(
     card: Card,
+    targetLanguage: TargetLanguage,
     tripName: String?,
     canShareToFriends: Boolean,
+    isSpeakingNormal: Boolean,
+    isSpeakingSlow: Boolean,
     onSpeakNormal: () -> Unit,
     onSpeakSlow: () -> Unit,
     onEditPhoto: () -> Unit,
@@ -1022,7 +1061,7 @@ private fun CardDetailSheet(
                     )
                     card.difficulty?.let { diff ->
                         WordwayPillTag(
-                            text = diff.name,
+                            text = WordwayDisplayLabels.difficultyCode(targetLanguage, diff),
                             background = WordwayColors.AccentBlueSoft,
                             contentColor = WordwayColors.AccentBlueInk,
                             borderColor = null,
@@ -1046,21 +1085,34 @@ private fun CardDetailSheet(
                             Modifier
                                 .heightIn(min = 44.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(WordwayColors.SurfaceTonal)
-                                .border(1.5.dp, WordwayColors.BorderTonal, RoundedCornerShape(999.dp))
-                                .semantics { contentDescription = "Nghe phát âm ${card.term}" }
+                                .background(
+                                    if (isSpeakingNormal) {
+                                        WordwayColors.SurfaceWarmActive
+                                    } else {
+                                        WordwayColors.SurfaceTonal
+                                    },
+                                ).border(
+                                    width = if (isSpeakingNormal) 2.dp else 1.5.dp,
+                                    color =
+                                        if (isSpeakingNormal) {
+                                            WordwayColors.ActionOrangePrimary
+                                        } else {
+                                            WordwayColors.BorderTonal
+                                        },
+                                    shape = RoundedCornerShape(999.dp),
+                                ).semantics { contentDescription = "Nghe phát âm ${card.term}" }
                                 .clickable(onClick = onSpeakNormal)
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        WordwayIcon(
-                            glyph = WordwayIconGlyph.SPEAKER,
+                        WordwaySpeakerGlyph(
+                            isActive = isSpeakingNormal,
                             tint = WordwayColors.ActionOrangeInk,
-                            modifier = Modifier.size(17.dp),
+                            iconSize = 17.dp,
                         )
                         WordwayText(
-                            text = "Nghe",
+                            text = if (isSpeakingNormal) "Đang phát..." else "Nghe",
                             style = WordwayDesign.typography.labelChip,
                             fontWeight = FontWeight.Bold,
                             color = WordwayColors.ActionOrangeInk,
@@ -1068,6 +1120,7 @@ private fun CardDetailSheet(
                     }
                     WordwayTurtleSlowButton(
                         compact = true,
+                        isActive = isSpeakingSlow,
                         onClick = onSpeakSlow,
                     )
                 }
@@ -1332,6 +1385,8 @@ internal fun CardDetailHost(
     val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
+    val ttsState by ttsOrchestrator.state.collectAsState()
+    val activeTargetLang = learnerState.activeTrack?.targetLanguage ?: TargetLanguage.EN
     val hapticsEnabled = learnerState.learner.hapticsEnabled
     val batterySaver = learnerState.learner.batterySaver
 
@@ -1451,8 +1506,23 @@ internal fun CardDetailHost(
         val tripName = card.tripId?.let { tid -> trackTrips.firstOrNull { it.id == tid }?.name }
         CardDetailSheet(
             card = card,
+            targetLanguage = activeTargetLang,
             tripName = tripName,
             canShareToFriends = card.isEligibleForDirectMoment && onShareCardToFriends != null,
+            isSpeakingNormal =
+                isTtsUtteranceActive(
+                    ttsState = ttsState,
+                    text = card.term,
+                    language = activeTargetLang.languageCode,
+                    slow = false,
+                ),
+            isSpeakingSlow =
+                isTtsUtteranceActive(
+                    ttsState = ttsState,
+                    text = card.term,
+                    language = activeTargetLang.languageCode,
+                    slow = true,
+                ),
             onSpeakNormal = {
                 launchSpeakTerm(
                     scope = scope,

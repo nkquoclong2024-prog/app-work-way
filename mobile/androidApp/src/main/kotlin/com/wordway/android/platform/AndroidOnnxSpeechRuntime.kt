@@ -3,6 +3,7 @@ package com.wordway.android.platform
 import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtProvider
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.media.AudioAttributes
@@ -20,6 +21,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -28,14 +32,19 @@ import java.nio.FloatBuffer
 import java.nio.IntBuffer
 import java.nio.LongBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 private const val ONNX_SPEECH_LOG_TAG = "WordwayOnnxSpeech"
 private const val WAV_HEADER_SIZE_BYTES = 44
 private const val DEFAULT_MAX_LISTEN_DURATION_MS = 8_000L
-private const val MAX_ORT_INTRA_OP_THREADS = 4
+private const val DEFAULT_ORT_BIG_CORE_THREADS = 2
 private const val AUDIO_PLAYBACK_DRAIN_POLL_MS = 15L
 private const val AUDIO_PLAYBACK_DRAIN_GRACE_MS = 500L
+private const val STATIC_AUDIO_MAX_SECONDS = 6
+private const val ORT_OPT_CACHE_DIR_NAME = "ort_opt"
+private const val DEFAULT_PCM_LRU_MAX_ENTRIES = 28
+private const val DEFAULT_PCM_LRU_MAX_BYTES = 16L * 1024L * 1024L
 
 internal fun logOnnxSpeechWarning(
     message: String,
@@ -112,6 +121,17 @@ interface PcmAudioPlayer {
         samples: FloatArray,
         sampleRateHz: Int,
     ): Boolean
+
+    fun playPcm16(
+        pcm16: ShortArray,
+        sampleRateHz: Int,
+    ): Boolean {
+        val floats =
+            FloatArray(pcm16.size) { index ->
+                (pcm16[index].toFloat() / Short.MAX_VALUE.toFloat()).coerceIn(-1f, 1f)
+            }
+        return play(samples = floats, sampleRateHz = sampleRateHz)
+    }
 
     fun stop()
 }
@@ -226,7 +246,8 @@ class OrtOnnxSessionEngine(
         Runtime
             .getRuntime()
             .availableProcessors()
-            .coerceIn(1, MAX_ORT_INTRA_OP_THREADS),
+            .coerceIn(1, DEFAULT_ORT_BIG_CORE_THREADS),
+    private val cacheDirProvider: () -> File? = { null },
 ) : OnnxSessionEngine {
     private val envLock = Any()
 
@@ -240,20 +261,150 @@ class OrtOnnxSessionEngine(
 
     override fun createSession(modelFile: File): OnnxSessionHandle {
         val env = requireEnvironment()
-        val options = OrtSession.SessionOptions()
+        val optimizedCacheFile = resolveOptimizedModelCacheFile(modelFile)
         val session =
-            try {
-                options.setIntraOpNumThreads(intraOpThreads)
-                options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-                env.createSession(modelFile.absolutePath, options)
-            } finally {
-                runCatching { options.close() }
+            if (optimizedCacheFile != null && optimizedCacheFile.isFile && optimizedCacheFile.length() > 0L) {
+                runCatching {
+                    createConfiguredSession(
+                        env = env,
+                        sourcePath = optimizedCacheFile.absolutePath,
+                        optLevel = OrtSession.SessionOptions.OptLevel.BASIC_OPT,
+                        optimizedOutputPath = null,
+                    )
+                }.getOrElse {
+                    runCatching { optimizedCacheFile.delete() }
+                    createOptimizedSession(
+                        env = env,
+                        modelFile = modelFile,
+                        optimizedCacheFile = optimizedCacheFile,
+                    )
+                }
+            } else {
+                createOptimizedSession(
+                    env = env,
+                    modelFile = modelFile,
+                    optimizedCacheFile = optimizedCacheFile,
+                )
             }
         return OrtSessionHandle(
             environment = env,
             session = session,
             modelPath = modelFile.absolutePath,
         )
+    }
+
+    private fun createOptimizedSession(
+        env: OrtEnvironment,
+        modelFile: File,
+        optimizedCacheFile: File?,
+    ): OrtSession {
+        val targetCachePath = optimizedCacheFile?.absolutePath
+        if (targetCachePath != null) {
+            val cachedAttempt =
+                runCatching {
+                    createConfiguredSession(
+                        env = env,
+                        sourcePath = modelFile.absolutePath,
+                        optLevel = OrtSession.SessionOptions.OptLevel.ALL_OPT,
+                        optimizedOutputPath = targetCachePath,
+                    )
+                }
+            cachedAttempt.getOrNull()?.let { return it }
+            runCatching { optimizedCacheFile.delete() }
+        }
+        return createConfiguredSession(
+            env = env,
+            sourcePath = modelFile.absolutePath,
+            optLevel = OrtSession.SessionOptions.OptLevel.ALL_OPT,
+            optimizedOutputPath = null,
+        )
+    }
+
+    private fun createConfiguredSession(
+        env: OrtEnvironment,
+        sourcePath: String,
+        optLevel: OrtSession.SessionOptions.OptLevel,
+        optimizedOutputPath: String?,
+    ): OrtSession {
+        val xnnpackAvailable =
+            runCatching {
+                OrtProvider.XNNPACK in OrtEnvironment.getAvailableProviders()
+            }.getOrDefault(false)
+        if (xnnpackAvailable) {
+            val xnnAttempt =
+                runCatching {
+                    buildAndCreateSession(
+                        env = env,
+                        sourcePath = sourcePath,
+                        optLevel = optLevel,
+                        optimizedOutputPath = optimizedOutputPath,
+                        useXnnpack = true,
+                    )
+                }
+            xnnAttempt.getOrNull()?.let { return it }
+            val xnnErr = xnnAttempt.exceptionOrNull()
+            logOnnxSpeechWarning(
+                "ORT XNNPACK không khả dụng cho ${File(sourcePath).name}, chuyển sang CPU EP: ${xnnErr?.message}",
+            )
+        }
+        return buildAndCreateSession(
+            env = env,
+            sourcePath = sourcePath,
+            optLevel = optLevel,
+            optimizedOutputPath = optimizedOutputPath,
+            useXnnpack = false,
+        )
+    }
+
+    private fun buildAndCreateSession(
+        env: OrtEnvironment,
+        sourcePath: String,
+        optLevel: OrtSession.SessionOptions.OptLevel,
+        optimizedOutputPath: String?,
+        useXnnpack: Boolean,
+    ): OrtSession {
+        val options = OrtSession.SessionOptions()
+        return try {
+            options.setOptimizationLevel(optLevel)
+            options.setInterOpNumThreads(1)
+            applySequentialExecution(options)
+            runCatching { options.addConfigEntry("session.intra_op.allow_spinning", "0") }
+            if (optimizedOutputPath != null) {
+                options.setOptimizedModelFilePath(optimizedOutputPath)
+            }
+            if (useXnnpack) {
+                options.addXnnpack(mapOf("intra_op_num_threads" to intraOpThreads.toString()))
+                options.setIntraOpNumThreads(1)
+            } else {
+                options.setIntraOpNumThreads(intraOpThreads)
+            }
+            env.createSession(sourcePath, options)
+        } finally {
+            runCatching { options.close() }
+        }
+    }
+
+    private fun applySequentialExecution(options: OrtSession.SessionOptions) {
+        runCatching {
+            val method =
+                OrtSession.SessionOptions::class.java.methods.firstOrNull {
+                    it.name == "setExecutionMode" && it.parameterCount == 1
+                } ?: return@runCatching
+            val sequential =
+                method.parameterTypes.firstOrNull()?.enumConstants?.firstOrNull {
+                    (it as? Enum<*>)?.name == "SEQUENTIAL"
+                } ?: return@runCatching
+            method.invoke(options, sequential)
+        }
+    }
+
+    private fun resolveOptimizedModelCacheFile(modelFile: File): File? {
+        val cacheRoot = runCatching { cacheDirProvider() }.getOrNull() ?: return null
+        val optDir = File(cacheRoot, ORT_OPT_CACHE_DIR_NAME)
+        val dirReady = runCatching { (optDir.isDirectory || optDir.mkdirs()) && optDir.canWrite() }.getOrDefault(false)
+        if (!dirReady) return null
+        val safeBase = modelFile.nameWithoutExtension.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return File(optDir, "${safeBase}_${modelFile.length()}_${modelFile.lastModified()}.opt.onnx")
     }
 
     override fun close() {
@@ -549,7 +700,7 @@ internal fun awaitAudioTrackPlaybackDrain(
  */
 class AndroidAudioTrackPlayer : PcmAudioPlayer {
     private val lock = Any()
-    private val stopped = AtomicBoolean(false)
+    private val playbackGen = AtomicLong(0L)
     private var activeTrack: AudioTrack? = null
 
     override fun play(
@@ -561,15 +712,11 @@ class AndroidAudioTrackPlayer : PcmAudioPlayer {
         ) {
             return false
         }
-        val pcm16 =
-            ShortArray(samples.size) { index ->
-                val clamped = samples[index].coerceIn(-1f, 1f)
-                (clamped * Short.MAX_VALUE.toFloat()).roundToInt().toShort()
-            }
+        val pcm16 = floatToPcm16(samples)
         return playPcm16(pcm16 = pcm16, sampleRateHz = sampleRateHz)
     }
 
-    internal fun playPcm16(
+    override fun playPcm16(
         pcm16: ShortArray,
         sampleRateHz: Int,
     ): Boolean {
@@ -578,15 +725,9 @@ class AndroidAudioTrackPlayer : PcmAudioPlayer {
         ) {
             return false
         }
-        stopped.set(false)
-        val minBufBytes =
-            AudioTrack.getMinBufferSize(
-                sampleRateHz,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            )
-        if (minBufBytes <= 0) return false
-        val bufferBytes = maxOf(minBufBytes, pcm16.size * 2).coerceAtMost(256 * 1024)
+        val myGen = playbackGen.incrementAndGet()
+        stopActiveTrackOnly()
+
         val attributes =
             AudioAttributes
                 .Builder()
@@ -601,6 +742,104 @@ class AndroidAudioTrackPlayer : PcmAudioPlayer {
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .build()
 
+        val useStatic = pcm16.size <= sampleRateHz * STATIC_AUDIO_MAX_SECONDS
+        if (useStatic) {
+            val staticResult =
+                playStaticTrack(
+                    pcm16 = pcm16,
+                    sampleRateHz = sampleRateHz,
+                    attributes = attributes,
+                    format = format,
+                    generation = myGen,
+                )
+            if (staticResult != null) {
+                return staticResult
+            }
+        }
+        return playStreamTrack(
+            pcm16 = pcm16,
+            sampleRateHz = sampleRateHz,
+            attributes = attributes,
+            format = format,
+            generation = myGen,
+        )
+    }
+
+    private fun playStaticTrack(
+        pcm16: ShortArray,
+        sampleRateHz: Int,
+        attributes: AudioAttributes,
+        format: AudioFormat,
+        generation: Long,
+    ): Boolean? {
+        val pcmBytes = pcm16.size * 2
+        val track =
+            runCatching {
+                AudioTrack
+                    .Builder()
+                    .setAudioAttributes(attributes)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(pcmBytes)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+            }.getOrNull() ?: return null
+
+        if (track.state == AudioTrack.STATE_UNINITIALIZED) {
+            runCatching { track.release() }
+            return null
+        }
+
+        synchronized(lock) {
+            if (playbackGen.get() != generation) {
+                runCatching { track.release() }
+                return false
+            }
+            activeTrack = track
+        }
+        return try {
+            val written = track.write(pcm16, 0, pcm16.size)
+            if (written <= 0 || track.state != AudioTrack.STATE_INITIALIZED || playbackGen.get() != generation) {
+                return false
+            }
+            track.play()
+            awaitAudioTrackPlaybackDrain(
+                totalFrames = written,
+                sampleRateHz = sampleRateHz,
+                isStopped = { playbackGen.get() != generation },
+                readPlaybackHeadFrames = { runCatching { track.playbackHeadPosition }.getOrDefault(written) },
+            )
+            if (playbackGen.get() == generation) {
+                runCatching { track.stop() }
+            }
+            written > 0
+        } catch (err: Throwable) {
+            logOnnxSpeechWarning("AudioTrack MODE_STATIC phát PCM ${sampleRateHz}Hz gặp lỗi: ${err.message}", err)
+            false
+        } finally {
+            synchronized(lock) {
+                if (activeTrack === track) {
+                    activeTrack = null
+                }
+            }
+            runCatching { track.release() }
+        }
+    }
+
+    private fun playStreamTrack(
+        pcm16: ShortArray,
+        sampleRateHz: Int,
+        attributes: AudioAttributes,
+        format: AudioFormat,
+        generation: Long,
+    ): Boolean {
+        val minBufBytes =
+            AudioTrack.getMinBufferSize(
+                sampleRateHz,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+        if (minBufBytes <= 0) return false
+        val bufferBytes = maxOf(minBufBytes * 2, 65_536).coerceAtMost(256 * 1024)
         val track =
             runCatching {
                 AudioTrack
@@ -618,27 +857,31 @@ class AndroidAudioTrackPlayer : PcmAudioPlayer {
         }
 
         synchronized(lock) {
+            if (playbackGen.get() != generation) {
+                runCatching { track.release() }
+                return false
+            }
             activeTrack = track
         }
         return try {
             track.play()
             var offset = 0
-            val chunkShorts = 2048
-            while (offset < pcm16.size && !stopped.get()) {
+            val chunkShorts = 4096
+            while (offset < pcm16.size && playbackGen.get() == generation) {
                 val count = minOf(chunkShorts, pcm16.size - offset)
                 val written = track.write(pcm16, offset, count)
                 if (written <= 0) break
                 offset += written
             }
-            if (!stopped.get() && offset > 0) {
+            if (playbackGen.get() == generation && offset > 0) {
                 awaitAudioTrackPlaybackDrain(
                     totalFrames = offset,
                     sampleRateHz = sampleRateHz,
-                    isStopped = { stopped.get() },
+                    isStopped = { playbackGen.get() != generation },
                     readPlaybackHeadFrames = { runCatching { track.playbackHeadPosition }.getOrDefault(offset) },
                 )
             }
-            if (!stopped.get()) {
+            if (playbackGen.get() == generation) {
                 runCatching { track.stop() }
             }
             offset > 0
@@ -656,7 +899,11 @@ class AndroidAudioTrackPlayer : PcmAudioPlayer {
     }
 
     override fun stop() {
-        stopped.set(true)
+        playbackGen.incrementAndGet()
+        stopActiveTrackOnly()
+    }
+
+    private fun stopActiveTrackOnly() {
         val track = synchronized(lock) { activeTrack }
         if (track != null) {
             runCatching { track.pause() }
@@ -664,6 +911,70 @@ class AndroidAudioTrackPlayer : PcmAudioPlayer {
             runCatching { track.stop() }
         }
     }
+}
+
+internal fun floatToPcm16(samples: FloatArray): ShortArray =
+    ShortArray(samples.size) { index ->
+        val clamped = samples[index].coerceIn(-1f, 1f)
+        (clamped * Short.MAX_VALUE.toFloat()).roundToInt().toShort()
+    }
+
+internal data class TtsCacheKey(
+    val packId: String,
+    val languageIso: String,
+    val voiceId: String,
+    val rateBucket: Int,
+    val normalizedText: String,
+)
+
+internal class CachedPcmAudio(
+    val samples: ShortArray,
+    val sampleRateHz: Int,
+) {
+    val byteSize: Long
+        get() = samples.size.toLong() * 2L
+}
+
+internal class TtsPcmLruCache(
+    private val maxEntries: Int = DEFAULT_PCM_LRU_MAX_ENTRIES,
+    private val maxTotalBytes: Long = DEFAULT_PCM_LRU_MAX_BYTES,
+) {
+    private val lock = Any()
+    private val entries = LinkedHashMap<TtsCacheKey, CachedPcmAudio>(maxEntries + 1, 0.75f, true)
+    private var totalBytes: Long = 0L
+
+    fun get(key: TtsCacheKey): CachedPcmAudio? = synchronized(lock) { entries[key] }
+
+    fun put(
+        key: TtsCacheKey,
+        audio: CachedPcmAudio,
+    ) {
+        if (audio.samples.isEmpty() || audio.byteSize > maxTotalBytes) return
+        synchronized(lock) {
+            entries.remove(key)?.let { previous ->
+                totalBytes = (totalBytes - previous.byteSize).coerceAtLeast(0L)
+            }
+            entries[key] = audio
+            totalBytes += audio.byteSize
+            val iterator = entries.entries.iterator()
+            while ((entries.size > maxEntries || totalBytes > maxTotalBytes) && iterator.hasNext()) {
+                val eldest = iterator.next()
+                totalBytes = (totalBytes - eldest.value.byteSize).coerceAtLeast(0L)
+                iterator.remove()
+            }
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            entries.clear()
+            totalBytes = 0L
+        }
+    }
+
+    internal fun entryCount(): Int = synchronized(lock) { entries.size }
+
+    internal fun totalBytesUsed(): Long = synchronized(lock) { totalBytes }
 }
 
 /**
@@ -739,19 +1050,145 @@ class AndroidOnnxTtsRunner(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val shouldEvictAfterTurn: () -> Boolean = { false },
 ) : NeuralTtsRunner {
+    private data class ValidatedPackCacheEntry(
+        val packId: String,
+        val directoryPath: String,
+        val manifestLastModified: Long,
+        val manifestLength: Long,
+        val resolved: ResolvedOnnxModelFiles,
+        val hasRequiredAssets: Boolean,
+    )
+
     private val sessionCache = OnnxSessionCache(sessionEngine)
     private val supertonicPipeline = Supertonic3OnnxTtsPipeline(sessionCache = sessionCache)
-    private val stopRequested = AtomicBoolean(false)
+    private val activeGeneration = AtomicLong(0L)
+    private val synthesisMutex = Mutex()
+    private val playbackMutex = Mutex()
+    private val pcmCache = TtsPcmLruCache()
+    private val manifestLock = Any()
+    private var cachedPackValidation: ValidatedPackCacheEntry? = null
+
+    internal fun cachedPcmCount(): Int = pcmCache.entryCount()
+
+    private fun resolveValidatedPack(
+        pack: ResolvedSpeechPack,
+        packDir: File,
+    ): ValidatedPackCacheEntry? {
+        val manifestFile = File(packDir, OnnxSpeechPackManifest.MANIFEST_FILE_NAME)
+        val lastMod = runCatching { manifestFile.lastModified() }.getOrDefault(0L)
+        val length = runCatching { manifestFile.length() }.getOrDefault(0L)
+        synchronized(manifestLock) {
+            val cached = cachedPackValidation
+            if (cached != null &&
+                cached.packId == pack.packId &&
+                cached.directoryPath == pack.directoryPath &&
+                cached.manifestLastModified == lastMod &&
+                cached.manifestLength == length &&
+                length > 0L
+            ) {
+                return cached
+            }
+        }
+        val resolved =
+            OnnxSpeechManifestLoader.loadAndValidate(
+                packDirectory = packDir,
+                expectedPackId = pack.packId,
+            ) ?: return null
+        val hasAssets = Supertonic3OnnxTtsPipeline.hasRequiredAssets(packDir)
+        val entry =
+            ValidatedPackCacheEntry(
+                packId = pack.packId,
+                directoryPath = pack.directoryPath,
+                manifestLastModified = lastMod,
+                manifestLength = length,
+                resolved = resolved,
+                hasRequiredAssets = hasAssets,
+            )
+        synchronized(manifestLock) {
+            cachedPackValidation = entry
+        }
+        return entry
+    }
+
+    private fun clearManifestCache() {
+        synchronized(manifestLock) {
+            cachedPackValidation = null
+        }
+    }
+
+    private fun buildCacheKey(
+        packId: String,
+        language: LanguageCode,
+        voiceId: String?,
+        speechRate: Float,
+        cleanedText: String,
+    ): TtsCacheKey =
+        TtsCacheKey(
+            packId = packId,
+            languageIso = language.isoCode,
+            voiceId = voiceId?.trim()?.uppercase().orEmpty(),
+            rateBucket = (speechRate.coerceIn(0.5f, 2.0f) * 100f).roundToInt(),
+            normalizedText = cleanedText,
+        )
 
     fun supportsPack(pack: ResolvedSpeechPack): Boolean {
         val dir = File(pack.directoryPath)
-        val manifestValid =
-            OnnxSpeechManifestLoader.loadAndValidate(
-                packDirectory = dir,
-                expectedPackId = pack.packId,
-            ) != null
-        if (!manifestValid) return false
-        return Supertonic3OnnxTtsPipeline.hasRequiredAssets(dir)
+        val validated = resolveValidatedPack(pack, dir) ?: return false
+        return validated.hasRequiredAssets
+    }
+
+    /**
+     * Best-effort silent background pre-warm populating the in-memory PCM LRU cache without
+     * playing audio or interrupting active speech; aborts immediately if the learner taps anything.
+     */
+    suspend fun prewarm(
+        pack: ResolvedSpeechPack,
+        text: String,
+        language: LanguageCode,
+        speechRate: Float,
+        voiceId: String?,
+    ) {
+        val cleanedText = text.trim()
+        if (cleanedText.isEmpty() || language == LanguageCode.ZH) return
+        val startGen = activeGeneration.get()
+        val cacheKey = buildCacheKey(pack.packId, language, voiceId, speechRate, cleanedText)
+        if (pcmCache.get(cacheKey) != null) return
+
+        val packDir = File(pack.directoryPath)
+        val validated = resolveValidatedPack(pack, packDir) ?: return
+        if (!validated.hasRequiredAssets) return
+
+        withContext(ioDispatcher) {
+            if (activeGeneration.get() != startGen || !isActive) return@withContext
+            try {
+                synthesisMutex.withLock {
+                    if (activeGeneration.get() != startGen || !isActive) return@withLock
+                    if (pcmCache.get(cacheKey) != null) return@withLock
+                    val (waveform, sampleRateHz) =
+                        supertonicPipeline.synthesize(
+                            packDirectory = packDir,
+                            text = cleanedText,
+                            language = language,
+                            speechRate = speechRate,
+                            voiceId = voiceId,
+                            isCancelled = { activeGeneration.get() != startGen || !isActive },
+                        )
+                    if (activeGeneration.get() == startGen && isActive && waveform.isNotEmpty()) {
+                        pcmCache.put(
+                            cacheKey,
+                            CachedPcmAudio(samples = floatToPcm16(waveform), sampleRateHz = sampleRateHz),
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                logOnnxSpeechWarning(
+                    "ONNX TTS prewarm bỏ qua (${pack.packId}, ${language.isoCode}): ${err.message}",
+                    err,
+                )
+            }
+        }
     }
 
     override suspend fun speak(
@@ -763,49 +1200,86 @@ class AndroidOnnxTtsRunner(
     ) {
         val cleanedText = text.trim()
         if (cleanedText.isEmpty()) return
-        val packDir = File(pack.directoryPath)
-        val resolved =
-            OnnxSpeechManifestLoader.loadAndValidate(
-                packDirectory = packDir,
-                expectedPackId = pack.packId,
-            ) ?: throw OnnxSpeechFallbackException(
-                "Manifest hoặc tệp ONNX của gói '${pack.packId}' không hợp lệ.",
-            )
+        val myGen = activeGeneration.incrementAndGet()
+        audioPlayer.stop()
 
-        stopRequested.set(false)
+        val packDir = File(pack.directoryPath)
+        val validated =
+            resolveValidatedPack(pack, packDir)
+                ?: throw OnnxSpeechFallbackException(
+                    "Manifest hoặc tệp ONNX của gói '${pack.packId}' không hợp lệ.",
+                )
+        val cacheKey = buildCacheKey(pack.packId, language, voiceId, speechRate, cleanedText)
+
         withContext(ioDispatcher) {
             try {
-                if (!Supertonic3OnnxTtsPipeline.hasRequiredAssets(packDir)) {
-                    throw OnnxSpeechFallbackException(
-                        "Gói '${pack.packId}' thiếu đủ 4 mô hình/cấu hình Supertonic 3 (tts.json, unicode_indexer.json, voice_styles).",
-                    )
-                }
-                val (waveform, sampleRateHz) =
-                    supertonicPipeline.synthesize(
-                        packDirectory = packDir,
-                        text = cleanedText,
-                        language = language,
-                        speechRate = speechRate,
-                        voiceId = voiceId,
-                        isCancelled = { stopRequested.get() },
-                    )
-                if (stopRequested.get()) {
+                if (activeGeneration.get() != myGen || !isActive) {
                     return@withContext
                 }
-                if (waveform.isEmpty()) {
-                    throw OnnxSpeechFallbackException(
-                        "Supertonic 3 không tạo ra mẫu âm thanh cho gói '${resolved.manifest.packId}'.",
-                    )
+                val cachedAudio = pcmCache.get(cacheKey)
+                val readyAudio =
+                    if (cachedAudio != null) {
+                        cachedAudio
+                    } else {
+                        if (!validated.hasRequiredAssets) {
+                            throw OnnxSpeechFallbackException(
+                                "Gói '${pack.packId}' thiếu đủ 4 mô hình/cấu hình Supertonic 3 (tts.json, unicode_indexer.json, voice_styles).",
+                            )
+                        }
+                        synthesisMutex.withLock {
+                            if (activeGeneration.get() != myGen || !isActive) {
+                                return@withLock null
+                            }
+                            pcmCache.get(cacheKey)?.let { return@withLock it }
+                            val (waveform, sampleRateHz) =
+                                supertonicPipeline.synthesize(
+                                    packDirectory = packDir,
+                                    text = cleanedText,
+                                    language = language,
+                                    speechRate = speechRate,
+                                    voiceId = voiceId,
+                                    isCancelled = { activeGeneration.get() != myGen || !isActive },
+                                )
+                            if (activeGeneration.get() != myGen || !isActive) {
+                                return@withLock null
+                            }
+                            if (waveform.isEmpty()) {
+                                throw OnnxSpeechFallbackException(
+                                    "Supertonic 3 không tạo ra mẫu âm thanh cho gói '${validated.resolved.manifest.packId}'.",
+                                )
+                            }
+                            val encoded =
+                                CachedPcmAudio(
+                                    samples = floatToPcm16(waveform),
+                                    sampleRateHz = sampleRateHz,
+                                )
+                            pcmCache.put(cacheKey, encoded)
+                            encoded
+                        }
+                    }
+
+                if (readyAudio == null || activeGeneration.get() != myGen || !isActive) {
+                    return@withContext
                 }
-                val played = audioPlayer.play(samples = waveform, sampleRateHz = sampleRateHz)
-                if (!played && !stopRequested.get()) {
+                val played =
+                    playbackMutex.withLock {
+                        if (activeGeneration.get() != myGen || !isActive) {
+                            return@withLock null
+                        }
+                        audioPlayer.playPcm16(
+                            pcm16 = readyAudio.samples,
+                            sampleRateHz = readyAudio.sampleRateHz,
+                        )
+                    } ?: return@withContext
+                if (!played && activeGeneration.get() == myGen) {
                     throw OnnxSpeechFallbackException(
-                        "AudioTrack không thể phát âm thanh ${sampleRateHz}Hz từ gói '${pack.packId}'.",
+                        "AudioTrack không thể phát âm thanh ${readyAudio.sampleRateHz}Hz từ gói '${pack.packId}'.",
                     )
                 }
             } catch (cancelled: CancellationException) {
-                stopRequested.set(true)
-                audioPlayer.stop()
+                if (activeGeneration.compareAndSet(myGen, myGen + 1L)) {
+                    audioPlayer.stop()
+                }
                 throw cancelled
             } catch (fallback: OnnxSpeechFallbackException) {
                 logOnnxSpeechWarning("ONNX TTS fallback (${pack.packId}): ${fallback.message}", fallback)
@@ -814,6 +1288,7 @@ class AndroidOnnxTtsRunner(
                 val detail =
                     "ONNX TTS lỗi (${pack.packId}): ${err.javaClass.simpleName}: ${err.message ?: "không rõ nguyên nhân"}"
                 logOnnxSpeechWarning(detail, err)
+                clearManifestCache()
                 sessionCache.evictAll()
                 supertonicPipeline.clearAssetCache()
                 throw OnnxSpeechFallbackException(detail, err)
@@ -826,15 +1301,16 @@ class AndroidOnnxTtsRunner(
     }
 
     override fun stop() {
-        stopRequested.set(true)
+        activeGeneration.incrementAndGet()
         audioPlayer.stop()
     }
 
     override fun evictSessions() {
-        stopRequested.set(true)
+        activeGeneration.incrementAndGet()
         audioPlayer.stop()
         sessionCache.evictAll()
-        supertonicPipeline.clearAssetCache()
+        pcmCache.clear()
+        clearManifestCache()
     }
 }
 

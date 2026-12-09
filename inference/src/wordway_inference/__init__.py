@@ -11,6 +11,8 @@ from wordway_inference.backends import (
     WorkerDomainError,
     WorkerStartupError,
     build_backend_from_env,
+    format_native_level,
+    normalize_difficulty_token,
 )
 from wordway_inference.contracts import (
     Band,
@@ -140,6 +142,8 @@ __all__ = [
     "create_inference_app",
     "create_worker_from_env",
     "evaluate_worker_readiness",
+    "format_native_level",
     "locate_contracts_root",
+    "normalize_difficulty_token",
     "synthesize_pcm_wav_buffer",
 ]
