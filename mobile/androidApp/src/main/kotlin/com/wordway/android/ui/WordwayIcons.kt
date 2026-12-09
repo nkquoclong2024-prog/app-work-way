@@ -46,6 +46,7 @@ enum class WordwayIconGlyph {
     KEYBOARD,
     HEART,
     SEARCH,
+    GLOBE,
 }
 
 @Composable
@@ -447,6 +448,32 @@ fun WordwayIcon(
                     start = Offset(w * 0.64f, h * 0.64f),
                     end = Offset(w * 0.85f, h * 0.85f),
                     strokeWidth = sw,
+                    cap = StrokeCap.Round,
+                )
+            }
+            WordwayIconGlyph.GLOBE -> {
+                val globeSw = minOf(sw, minOf(w, h) * 0.115f)
+                val globeStroke = Stroke(width = globeSw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val radius = minOf(w, h) * 0.39f
+                val cx = w * 0.5f
+                val cy = h * 0.5f
+                drawCircle(
+                    color = tint,
+                    radius = radius,
+                    center = Offset(cx, cy),
+                    style = globeStroke,
+                )
+                drawOval(
+                    color = tint,
+                    topLeft = Offset(cx - radius * 0.48f, cy - radius),
+                    size = Size(radius * 0.96f, radius * 2f),
+                    style = globeStroke,
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(cx - radius, cy),
+                    end = Offset(cx + radius, cy),
+                    strokeWidth = globeSw,
                     cap = StrokeCap.Round,
                 )
             }
