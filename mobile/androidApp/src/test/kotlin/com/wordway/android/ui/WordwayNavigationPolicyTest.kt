@@ -142,6 +142,24 @@ class WordwayNavigationPolicyTest {
         assertFalse(CardPhotoEditPolicy.canEditExistingCoverPhoto("demo://coffee"))
         assertFalse(CardPhotoEditPolicy.canEditExistingCoverPhoto("https://cdn.wordway.app/card.jpg"))
         assertFalse(CardPhotoEditPolicy.canEditExistingCoverPhoto("http://example.com/card.jpg"))
+
+        // When cover is already a transparent sticker PNG, prefer a non-sticker source photo if retained
+        val stickerUri = "file:///data/user/0/files/photos/sticker-obj-1.png"
+        val originalUri = "file:///data/user/0/files/photos/photo-1.webp"
+        assertEquals(
+            originalUri,
+            CardPhotoEditPolicy.resolveEditableSourcePhotoUri(
+                coverPhotoUri = stickerUri,
+                allPhotoUris = listOf(stickerUri, originalUri),
+            ),
+        )
+        assertEquals(
+            stickerUri,
+            CardPhotoEditPolicy.resolveEditableSourcePhotoUri(
+                coverPhotoUri = stickerUri,
+                allPhotoUris = listOf(stickerUri),
+            ),
+        )
     }
 
     @Test

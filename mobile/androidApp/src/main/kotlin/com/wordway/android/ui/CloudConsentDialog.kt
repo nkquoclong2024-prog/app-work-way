@@ -72,9 +72,7 @@ fun WordwayCloudConsentDialog(
         headerTint = WordwayColors.HeroPeachBg,
     ) {
         WordwayText(
-            text =
-                "Ảnh đã nén và câu hỏi được gửi tạm tới máy chủ Wordway để trả lời nhanh hơn, " +
-                    "không lưu lại lịch sử ảnh của bạn.",
+            text = "Gửi tạm ảnh & câu hỏi lên máy chủ để trả lời nhanh hơn.",
             style = WordwayDesign.typography.bodyMedium,
             color = WordwayColors.InkSecondary,
         )
@@ -95,7 +93,7 @@ fun WordwayCloudConsentDialog(
                 modifier = Modifier.size(16.dp),
             )
             WordwayText(
-                text = "Ảnh xóa ngay sau khi xử lý. Có thể tắt bất kỳ lúc nào.",
+                text = "Xóa ảnh ngay sau khi xử lý · Tắt bất cứ lúc nào.",
                 style = WordwayDesign.typography.labelChip,
                 color = WordwayColors.PamGoodInk,
             )

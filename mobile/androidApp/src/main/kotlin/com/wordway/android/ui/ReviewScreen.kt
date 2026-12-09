@@ -175,7 +175,7 @@ fun ReviewScreen(
                 val uri = recorded.audioUri
                 if (uri.isNullOrBlank()) {
                     pronunciationBandFeedback = null
-                    pronunciationNotice = "Chưa thu được âm thanh từ micro. Hãy nói rõ gần micro và thử lại."
+                    pronunciationNotice = "Chưa nghe rõ. Hãy nói gần micro hơn."
                 } else {
                     evaluateRecordedPronunciation(
                         cardId = cardId,
@@ -206,7 +206,7 @@ fun ReviewScreen(
                         val uri = recorded.audioUri
                         if (uri.isNullOrBlank()) {
                             pronunciationBandFeedback = null
-                            pronunciationNotice = "Chưa thu được âm thanh từ micro. Hãy thử ghi âm lại."
+                            pronunciationNotice = "Chưa nghe rõ. Hãy nói gần micro hơn."
                         } else {
                             evaluateRecordedPronunciation(
                                 cardId = cardId,
@@ -290,15 +290,12 @@ fun ReviewScreen(
 
     var celebrationNonce by remember { mutableIntStateOf(0) }
 
-    fun speakCurrentTerm(
-        term: String,
-        slow: Boolean,
-    ) {
+    fun speakCurrentTerm(term: String) {
         val lang =
             learnerState.activeTrack?.targetLanguage?.isoCode?.let {
                 LanguageCode.fromIsoCode(it)
             } ?: LanguageCode.EN
-        scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
+        scope.launch { ttsOrchestrator.speakText(term, lang) }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
@@ -361,8 +358,7 @@ fun ReviewScreen(
                                     textAlign = TextAlign.Center,
                                 )
                                 WordwayText(
-                                    text =
-                                        "Chụp đồ vật bằng Camera hoặc tạo thẻ mới để bắt đầu lịch ôn tập giãn cách.",
+                                    text = "Chụp đồ vật hoặc tạo thẻ để bắt đầu ôn tập.",
                                     style = WordwayDesign.typography.bodyMedium,
                                     color = WordwayColors.InkSecondary,
                                     textAlign = TextAlign.Center,
@@ -420,7 +416,7 @@ fun ReviewScreen(
                                         if (reviewedInSession > 0) {
                                             "Bạn vừa hoàn thành $reviewedInSession thẻ. Hẹn gặp lại ở lượt ôn tiếp theo."
                                         } else {
-                                            "Hiện chưa có thẻ nào đến hạn. Chụp thêm từ mới hoặc chơi trò chơi ôn từ nhé."
+                                            "Chưa có thẻ đến hạn. Chụp thêm từ hoặc chơi trò chơi nhé!"
                                         },
                                     style = WordwayDesign.typography.bodyMedium,
                                     color = WordwayColors.InkSecondary,
@@ -563,57 +559,39 @@ fun ReviewScreen(
                                     style = WordwayDesign.typography.displayMetric,
                                     textAlign = TextAlign.Center,
                                 )
-                                val isNormalSpeaking =
+                                val isSpeaking =
                                     isTtsUtteranceActive(
                                         ttsState = ttsState,
                                         text = currentCard.term,
                                         language = activeLangCode,
-                                        slow = false,
                                     )
-                                val isSlowSpeaking =
-                                    isTtsUtteranceActive(
-                                        ttsState = ttsState,
-                                        text = currentCard.term,
-                                        language = activeLangCode,
-                                        slow = true,
-                                    )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    WordwayIconButton(
-                                        glyph = WordwayIconGlyph.SPEAKER,
-                                        size = 46.dp,
-                                        cornerRadius = 15.dp,
-                                        faceColor =
-                                            if (isNormalSpeaking) {
-                                                WordwayColors.SurfaceWarmActive
-                                            } else {
-                                                WordwayColors.SurfaceTonal
-                                            },
-                                        borderColor =
-                                            if (isNormalSpeaking) {
-                                                WordwayColors.ActionOrangePrimary
-                                            } else {
-                                                WordwayColors.BorderTonal
-                                            },
-                                        lipColor =
-                                            if (isNormalSpeaking) {
-                                                WordwayColors.ActionOrangeLip
-                                            } else {
-                                                WordwayColors.BorderCrisp
-                                            },
-                                        tint = WordwayColors.ActionOrangeInk,
-                                        contentDescription = "Nghe mẫu",
-                                        isPulsing = isNormalSpeaking,
-                                        onClick = { speakCurrentTerm(currentCard.term, slow = false) },
-                                    )
-                                    WordwayTurtleSlowButton(
-                                        compact = true,
-                                        isActive = isSlowSpeaking,
-                                        onClick = { speakCurrentTerm(currentCard.term, slow = true) },
-                                    )
-                                }
+                                WordwayIconButton(
+                                    glyph = WordwayIconGlyph.SPEAKER,
+                                    size = 46.dp,
+                                    cornerRadius = 15.dp,
+                                    faceColor =
+                                        if (isSpeaking) {
+                                            WordwayColors.SurfaceWarmActive
+                                        } else {
+                                            WordwayColors.SurfaceTonal
+                                        },
+                                    borderColor =
+                                        if (isSpeaking) {
+                                            WordwayColors.ActionOrangePrimary
+                                        } else {
+                                            WordwayColors.BorderTonal
+                                        },
+                                    lipColor =
+                                        if (isSpeaking) {
+                                            WordwayColors.ActionOrangeLip
+                                        } else {
+                                            WordwayColors.BorderCrisp
+                                        },
+                                    tint = WordwayColors.ActionOrangeInk,
+                                    contentDescription = "Nghe mẫu",
+                                    isPulsing = isSpeaking,
+                                    onClick = { speakCurrentTerm(currentCard.term) },
+                                )
                             }
                             WordwayText(
                                 text = "Chạm vào thẻ để xem đáp án",
@@ -646,57 +624,39 @@ fun ReviewScreen(
                                         }
                                     }
                                 }
-                                val isHeaderNormalSpeaking =
+                                val isHeaderSpeaking =
                                     isTtsUtteranceActive(
                                         ttsState = ttsState,
                                         text = currentCard.term,
                                         language = activeLangCode,
-                                        slow = false,
                                     )
-                                val isHeaderSlowSpeaking =
-                                    isTtsUtteranceActive(
-                                        ttsState = ttsState,
-                                        text = currentCard.term,
-                                        language = activeLangCode,
-                                        slow = true,
-                                    )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    WordwayIconButton(
-                                        glyph = WordwayIconGlyph.SPEAKER,
-                                        size = 44.dp,
-                                        cornerRadius = 14.dp,
-                                        faceColor =
-                                            if (isHeaderNormalSpeaking) {
-                                                WordwayColors.SurfaceWarmActive
-                                            } else {
-                                                WordwayColors.SurfaceTonal
-                                            },
-                                        borderColor =
-                                            if (isHeaderNormalSpeaking) {
-                                                WordwayColors.ActionOrangePrimary
-                                            } else {
-                                                WordwayColors.BorderTonal
-                                            },
-                                        lipColor =
-                                            if (isHeaderNormalSpeaking) {
-                                                WordwayColors.ActionOrangeLip
-                                            } else {
-                                                WordwayColors.BorderCrisp
-                                            },
-                                        tint = WordwayColors.ActionOrangeInk,
-                                        contentDescription = "Nghe mẫu",
-                                        isPulsing = isHeaderNormalSpeaking,
-                                        onClick = { speakCurrentTerm(currentCard.term, slow = false) },
-                                    )
-                                    WordwayTurtleSlowButton(
-                                        compact = true,
-                                        isActive = isHeaderSlowSpeaking,
-                                        onClick = { speakCurrentTerm(currentCard.term, slow = true) },
-                                    )
-                                }
+                                WordwayIconButton(
+                                    glyph = WordwayIconGlyph.SPEAKER,
+                                    size = 44.dp,
+                                    cornerRadius = 14.dp,
+                                    faceColor =
+                                        if (isHeaderSpeaking) {
+                                            WordwayColors.SurfaceWarmActive
+                                        } else {
+                                            WordwayColors.SurfaceTonal
+                                        },
+                                    borderColor =
+                                        if (isHeaderSpeaking) {
+                                            WordwayColors.ActionOrangePrimary
+                                        } else {
+                                            WordwayColors.BorderTonal
+                                        },
+                                    lipColor =
+                                        if (isHeaderSpeaking) {
+                                            WordwayColors.ActionOrangeLip
+                                        } else {
+                                            WordwayColors.BorderCrisp
+                                        },
+                                    tint = WordwayColors.ActionOrangeInk,
+                                    contentDescription = "Nghe mẫu",
+                                    isPulsing = isHeaderSpeaking,
+                                    onClick = { speakCurrentTerm(currentCard.term) },
+                                )
                             }
 
                             if (!revealed) {
@@ -879,7 +839,7 @@ fun ReviewScreen(
                                 }
                             } else if (pronunciationCapability == PronunciationCapability.LISTEN_AND_REPEAT_ONLY) {
                                 WordwayText(
-                                    text = "Chấm phát âm hiện hỗ trợ Tiếng Anh. Bạn hãy nghe mẫu và đọc theo nhé.",
+                                    text = "Nghe mẫu và đọc theo (chấm âm chỉ hỗ trợ Tiếng Anh).",
                                     style = WordwayDesign.typography.bodySmall,
                                     color = WordwayColors.InkSecondary,
                                 )

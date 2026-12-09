@@ -60,6 +60,11 @@ object AskInputFlowPolicy {
         presentation: AskOverlayPresentation,
         isListening: Boolean,
     ): Boolean = presentation != AskOverlayPresentation.NONE || isListening
+
+    fun shouldPauseLiveCameraPreview(
+        presentation: AskOverlayPresentation,
+        isCapturingPhoto: Boolean,
+    ): Boolean = !isCapturingPhoto && presentation != AskOverlayPresentation.NONE
 }
 
 /**

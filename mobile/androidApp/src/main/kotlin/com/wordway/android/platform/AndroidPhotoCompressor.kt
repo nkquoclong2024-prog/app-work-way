@@ -36,7 +36,20 @@ data class SquarePixelCropRect(
     val size: Int,
 )
 
+data class CropPanCenter(
+    val centerX: Float,
+    val centerY: Float,
+)
+
+data class CropTranslationPx(
+    val x: Float,
+    val y: Float,
+)
+
 object ObjectCropGeometry {
+    const val ZOOM_PRECROP_THRESHOLD = 1.15f
+    const val DEFAULT_CONTEXT_MARGIN = 0.25f
+
     fun computeSquareCrop(
         width: Int,
         height: Int,
@@ -51,6 +64,90 @@ object ObjectCropGeometry {
         val left = (cx - cropSize / 2).coerceIn(0, width - cropSize)
         val top = (cy - cropSize / 2).coerceIn(0, height - cropSize)
         return SquarePixelCropRect(left = left, top = top, size = cropSize)
+    }
+
+    /**
+     * Maps a screen-space pan delta over a square `ContentScale.Crop` viewport into exact
+     * normalized `(centerX, centerY)` coordinates for any portrait or landscape aspect ratio.
+     */
+    fun computeNormalizedCropCenter(
+        currentCenterX: Float,
+        currentCenterY: Float,
+        panDeltaX: Float,
+        panDeltaY: Float,
+        viewportSidePx: Float,
+        imageWidth: Int,
+        imageHeight: Int,
+        zoom: Float,
+    ): CropPanCenter {
+        val safeSide = viewportSidePx.coerceAtLeast(1f)
+        val safeW = imageWidth.coerceAtLeast(1).toFloat()
+        val safeH = imageHeight.coerceAtLeast(1).toFloat()
+        val shortEdge = min(safeW, safeH)
+        val clampedZoom = zoom.coerceIn(NormalizedCropRect.MIN_ZOOM, NormalizedCropRect.MAX_ZOOM)
+        val baseScale = safeSide / shortEdge
+        val renderedW = safeW * baseScale
+        val renderedH = safeH * baseScale
+
+        val rawX = currentCenterX - (panDeltaX / (renderedW * clampedZoom))
+        val rawY = currentCenterY - (panDeltaY / (renderedH * clampedZoom))
+
+        val halfNormW = (shortEdge / (2f * clampedZoom)) / safeW
+        val halfNormH = (shortEdge / (2f * clampedZoom)) / safeH
+        val minCx = halfNormW.coerceIn(0.05f, 0.5f)
+        val maxCx = (1f - halfNormW).coerceIn(0.5f, 0.95f)
+        val minCy = halfNormH.coerceIn(0.05f, 0.5f)
+        val maxCy = (1f - halfNormH).coerceIn(0.5f, 0.95f)
+
+        return CropPanCenter(
+            centerX = rawX.coerceIn(minCx, maxCx),
+            centerY = rawY.coerceIn(minCy, maxCy),
+        )
+    }
+
+    fun computePreviewTranslationPx(
+        centerX: Float,
+        centerY: Float,
+        viewportSidePx: Float,
+        imageWidth: Int,
+        imageHeight: Int,
+        zoom: Float,
+    ): CropTranslationPx {
+        val safeSide = viewportSidePx.coerceAtLeast(1f)
+        val safeW = imageWidth.coerceAtLeast(1).toFloat()
+        val safeH = imageHeight.coerceAtLeast(1).toFloat()
+        val baseScale = safeSide / min(safeW, safeH)
+        val clampedZoom = zoom.coerceIn(NormalizedCropRect.MIN_ZOOM, NormalizedCropRect.MAX_ZOOM)
+        val renderedW = safeW * baseScale
+        val renderedH = safeH * baseScale
+        return CropTranslationPx(
+            x = (0.5f - centerX) * renderedW * clampedZoom,
+            y = (0.5f - centerY) * renderedH * clampedZoom,
+        )
+    }
+
+    /**
+     * Computes an expanded square pre-crop around the zoomed spotlight (`+25%` context margin)
+     * whenever `rect.zoom > 1.15f` so subject segmentation focuses cleanly on the framed object.
+     */
+    fun computeZoomedPreCropRect(
+        width: Int,
+        height: Int,
+        rect: NormalizedCropRect,
+        contextMargin: Float = DEFAULT_CONTEXT_MARGIN,
+    ): SquarePixelCropRect? {
+        if (width <= 0 || height <= 0 || rect.zoom <= ZOOM_PRECROP_THRESHOLD) return null
+        val spotlight = computeSquareCrop(width = width, height = height, rect = rect)
+        val shortEdge = min(width, height)
+        val expandedSize =
+            (spotlight.size * (1f + contextMargin.coerceAtLeast(0f)))
+                .roundToInt()
+                .coerceIn(spotlight.size, shortEdge)
+        val cx = (rect.centerX.coerceIn(0f, 1f) * width).roundToInt()
+        val cy = (rect.centerY.coerceIn(0f, 1f) * height).roundToInt()
+        val left = (cx - expandedSize / 2).coerceIn(0, width - expandedSize)
+        val top = (cy - expandedSize / 2).coerceIn(0, height - expandedSize)
+        return SquarePixelCropRect(left = left, top = top, size = expandedSize)
     }
 }
 
@@ -171,6 +268,50 @@ class AndroidPhotoCompressor(
         }
     }
 
+    /**
+     * Pre-crops a zoomed photo into a temporary cache JPEG around the spotlight (`+25%` context)
+     * for focused sticker segmentation; caller deletes the returned file once segmentation finishes.
+     */
+    fun prepareZoomedStickerSource(
+        sourceUriString: String,
+        rect: NormalizedCropRect,
+        batterySaver: Boolean = false,
+    ): File? {
+        if (rect.zoom <= ObjectCropGeometry.ZOOM_PRECROP_THRESHOLD) return null
+        val trimmed = sourceUriString.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("demo://", ignoreCase = true)) return null
+        val maxEdge = if (batterySaver) BATTERY_SAVER_LONG_EDGE_PX else DEFAULT_MAX_LONG_EDGE_PX
+        val upright =
+            AndroidBitmapLoader.decodeDownsampledUpright(
+                context = context,
+                sourceUriString = trimmed,
+                maxLongEdgePx = maxEdge,
+            ) ?: return null
+        val preCrop =
+            ObjectCropGeometry.computeZoomedPreCropRect(
+                width = upright.width,
+                height = upright.height,
+                rect = rect,
+            ) ?: run {
+                upright.recycle()
+                return null
+            }
+        val cropped = Bitmap.createBitmap(upright, preCrop.left, preCrop.top, preCrop.size, preCrop.size)
+        if (cropped !== upright) {
+            upright.recycle()
+        }
+        val cacheDir = File(context.cacheDir, STICKER_PRECROP_CACHE_DIR).apply { mkdirs() }
+        val tempFile = File(cacheDir, "precrop-${UUID.randomUUID()}.jpg")
+        return try {
+            FileOutputStream(tempFile).use { out ->
+                cropped.compress(Bitmap.CompressFormat.JPEG, OBJECT_CROP_JPEG_QUALITY, out)
+            }
+            tempFile
+        } finally {
+            cropped.recycle()
+        }
+    }
+
     fun pruneOrphanedPhotos(
         retainedUris: Set<String>,
         maxFiles: Int = MAX_ORPHAN_PHOTOS_RETAINED,
@@ -212,6 +353,7 @@ class AndroidPhotoCompressor(
 
     companion object {
         private const val PHOTOS_DIR_NAME = "photos"
+        private const val STICKER_PRECROP_CACHE_DIR = "sticker_precrop"
         private const val MAX_ORPHAN_PHOTOS_RETAINED = 40
         const val DEFAULT_MAX_LONG_EDGE_PX = 1080
         const val BATTERY_SAVER_LONG_EDGE_PX = 720

@@ -51,7 +51,6 @@ import kotlinx.coroutines.launch
 @Composable
 fun ArcadeBlitzHeroCard(
     bestScore: Int,
-    savedCardCount: Int,
     onStartArcade: () -> Unit,
 ) {
     WordwayCard(
@@ -105,12 +104,7 @@ fun ArcadeBlitzHeroCard(
                     style = WordwayDesign.typography.headlineSmall,
                 )
                 WordwayText(
-                    text =
-                        if (savedCardCount > 0) {
-                            "Nhìn ảnh vật thể quanh bạn và chọn đúng từ trước khi hết 60 giây."
-                        } else {
-                            "Chơi ngay với bộ từ khởi động trong 60 giây."
-                        },
+                    text = "Chọn nhanh từ đúng trong 60 giây.",
                     style = WordwayDesign.typography.bodySmall,
                     color = WordwayColors.InkSecondary,
                 )

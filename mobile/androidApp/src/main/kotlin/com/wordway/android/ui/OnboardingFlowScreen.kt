@@ -537,7 +537,7 @@ private fun OnboardingWelcomeStep() {
         )
         Spacer(Modifier.height(6.dp))
         PointedSpeechBubble(
-            text = "Xin chào! Mình là Bé Cam. Hãy cùng học ngoại ngữ thật tự nhiên từ những đồ vật quanh bạn nhé!",
+            text = "Chào bạn! Mình là Bé Cam. Học ngoại ngữ ngay từ đồ vật quanh bạn nhé!",
             tailPosition = SpeechBubbleTailPosition.BOTTOM,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -775,7 +775,7 @@ private fun OnboardingAccountChoiceStep(
     OnboardingChoiceActionCard(
         badgeText = "Khuyên dùng · Riêng tư",
         title = "Chạy ngoại tuyến ngay",
-        subtitle = "Học hoàn toàn trên thiết bị, không cần tài khoản. Dữ liệu chỉ lưu cục bộ.",
+        subtitle = "Học ngay trên máy, không cần tài khoản.",
         icon = WordwayIconGlyph.CAMERA,
         palette =
             OnboardingChoicePalette(
@@ -793,7 +793,7 @@ private fun OnboardingAccountChoiceStep(
     OnboardingChoiceActionCard(
         badgeText = "Tùy chọn · Vòng bạn bè",
         title = "Đăng nhập hoặc tạo Moments",
-        subtitle = "Chia sẻ thẻ từ vựng với vòng tròn bạn bè.",
+        subtitle = "Chia sẻ thẻ từ vựng với nhóm bạn thân.",
         icon = WordwayIconGlyph.HEART,
         palette =
             OnboardingChoicePalette(
@@ -805,14 +805,6 @@ private fun OnboardingAccountChoiceStep(
                 iconBg = WordwayColors.ActionOrangePrimary,
             ),
         onClick = onChooseMomentsAuth,
-    )
-
-    WordwayText(
-        text = "Bạn luôn có thể đăng nhập hoặc tạo Moments sau trong tab Moments bất cứ lúc nào.",
-        style = WordwayDesign.typography.bodySmall,
-        color = WordwayColors.InkSecondary,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
     )
 }
 
@@ -1008,7 +1000,7 @@ private fun OnboardingPermissionsStep(
                     style = WordwayDesign.typography.titleSmall,
                 )
                 WordwayText(
-                    text = "Chụp đồ vật, bảng hiệu quanh bạn để tách nhãn dán và tạo thẻ từ vựng ngay trên máy.",
+                    text = "Chụp đồ vật quanh bạn ngay trên máy.",
                     style = WordwayDesign.typography.bodySmall,
                     color = WordwayColors.InkSecondary,
                 )
@@ -1059,9 +1051,7 @@ private fun OnboardingPermissionsStep(
                     style = WordwayDesign.typography.titleSmall,
                 )
                 WordwayText(
-                    text =
-                        "Nói câu hỏi tiếng Việt tự nhiên và đọc thử từ vựng " +
-                            "mà không gửi âm thanh ra ngoài khi học ngoại tuyến.",
+                    text = "Hỏi bằng giọng nói và luyện phát âm.",
                     style = WordwayDesign.typography.bodySmall,
                     color = WordwayColors.InkSecondary,
                 )
@@ -1164,21 +1154,8 @@ private fun OnboardingAiSetupStep(
             )
         }
 
-        val assessment = learnerState.deviceAssessment
-        val deviceSummary =
-            if (assessment != null) {
-                val accelText =
-                    if (assessment.capabilities.hasNpuOrNeuralEngine) {
-                        "hỗ trợ tăng tốc phần cứng"
-                    } else {
-                        "xử lý ổn định trên CPU"
-                    }
-                "Thiết bị của bạn phù hợp gói ngoại tuyến ($accelText). Mọi ảnh và câu hỏi luôn ở lại trên máy."
-            } else {
-                "Tải gói AI chạy nền qua Wi-Fi để chỉ camera hỏi từ mọi lúc không cần mạng."
-            }
         WordwayText(
-            text = deviceSummary,
+            text = "Tải chạy nền qua Wi-Fi — bạn có thể vào học ngay.",
             style = WordwayDesign.typography.bodySmall,
             color = WordwayColors.InkSecondary,
         )
@@ -1310,7 +1287,7 @@ private fun OnboardingAiSetupStep(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 WordwayText(
-                    text = "Giọng nói ngoại tuyến (TTS & ASR)",
+                    text = "Giọng nói ngoại tuyến",
                     style = WordwayDesign.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
@@ -1322,9 +1299,7 @@ private fun OnboardingAiSetupStep(
                 )
             }
             WordwayText(
-                text =
-                    "Tải thêm giọng đọc Supertonic 3 và nhận dạng giọng nói ngay trên máy " +
-                        "để luyện nói tự nhiên không cần mạng.",
+                text = "Nghe và luyện nói không cần mạng.",
                 style = WordwayDesign.typography.bodySmall,
                 color = WordwayColors.InkSecondary,
             )
@@ -1347,7 +1322,7 @@ private fun OnboardingAiSetupStep(
             if (optionalAsrItem != null) {
                 WordwayDivider()
                 WordwayText(
-                    text = "Tùy chọn: Nhận dạng giọng nói đa ngôn ngữ (Whisper) cho trò chơi nói từ",
+                    text = "Tùy chọn · Luyện nói đa ngôn ngữ",
                     style = WordwayDesign.typography.labelChip,
                     color = WordwayColors.InkSecondary,
                 )
@@ -1368,14 +1343,6 @@ private fun OnboardingAiSetupStep(
             }
         }
     }
-
-    WordwayText(
-        text = "Bạn luôn có thể bấm “Bắt đầu học ngay” để khám phá bộ thẻ và trò chơi trong khi gói AI tải ở nền.",
-        style = WordwayDesign.typography.bodySmall,
-        color = WordwayColors.InkSecondary,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth(),
-    )
 }
 
 @Composable
@@ -1387,7 +1354,7 @@ private fun OnboardingSpeechPackRow(
     val desc = item.descriptor
     val sizeLabel = WordwayDisplayLabels.formatBytesVi(desc.sizeBytes)
     val title = WordwayDisplayLabels.offlinePackFriendlyTitleVi(desc.id)
-    val roleLabel = if (desc.packRole == ModelPackRole.SPEECH_ASR) "ASR" else "TTS"
+    val roleLabel = if (desc.packRole == ModelPackRole.SPEECH_ASR) "Nghe giọng" else "Giọng đọc"
     val roleIcon = if (desc.packRole == ModelPackRole.SPEECH_ASR) WordwayIconGlyph.MIC else WordwayIconGlyph.SPEAKER
     val stage = item.stage
 

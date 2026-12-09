@@ -128,7 +128,7 @@ fun HomeScreen(
                                 learnerState.activeTrack?.let {
                                     "${WordwayDisplayLabels.targetLanguageNameVi(
                                         it.targetLanguage,
-                                    )} · Trình độ ${WordwayDisplayLabels.levelCode(it.targetLanguage, it.level)}"
+                                    )} · ${WordwayDisplayLabels.levelCode(it.targetLanguage, it.level)}"
                                 } ?: "Chưa chọn ngôn ngữ học"
                             WordwayText(
                                 text = trackLabel,
@@ -528,9 +528,7 @@ fun HomeScreen(
                                 style = WordwayDesign.typography.titleMedium,
                             )
                             WordwayText(
-                                text =
-                                    "Bé Cam sẽ nhận diện đồ vật, giải thích song ngữ " +
-                                        "và lưu thành thẻ từ vựng kèm ảnh thật.",
+                                text = "Chụp đồ vật quanh bạn để tạo thẻ từ vựng kèm ảnh.",
                                 style = WordwayDesign.typography.bodySmall,
                                 color = WordwayColors.InkSecondary,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,

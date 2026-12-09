@@ -54,7 +54,6 @@ import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.WordwayUiTextFormatters
 import com.wordway.shared.core.packs.BenchmarkTriggerOutcome
 import com.wordway.shared.core.packs.BenchmarkUiState
-import com.wordway.shared.core.packs.ModelPackArchiveFormat
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackItemUi
 import com.wordway.shared.core.packs.ModelPackRole
@@ -68,7 +67,6 @@ import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.TtsOrchestrator
 import kotlinx.coroutines.launch
 import java.util.Locale
-import kotlin.math.abs
 
 internal fun ttsEngineDisplayLabelVi(engineId: String?): String? =
     when (engineId) {
@@ -389,43 +387,9 @@ fun PacksAndSettingsScreen(
                         label = "Tự động phát âm",
                         checked = learner.ttsAutoPlay && ttsPrefs.autoPlay,
                         onCheckedChange = { enabled ->
-                            core.learner.setTtsPreferences(
-                                speechRate = learner.ttsSpeechRate,
-                                autoPlay = enabled,
-                            )
+                            core.learner.setTtsAutoPlay(enabled)
                         },
                     )
-                    WordwayDivider()
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        WordwayText(
-                            text = "Tốc độ đọc TTS",
-                            style = WordwayDesign.typography.titleSmall,
-                        )
-                        val speedChoices =
-                            listOf(
-                                0.75f to "0.75×",
-                                1.0f to "1.0×",
-                                1.25f to "1.25×",
-                            )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            speedChoices.forEach { (rate, label) ->
-                                WordwayTonalChip(
-                                    text = label,
-                                    selected = abs(learner.ttsSpeechRate - rate) < 0.06f,
-                                    onClick = {
-                                        playTapFeedback()
-                                        core.learner.setTtsPreferences(
-                                            speechRate = rate,
-                                            autoPlay = learner.ttsAutoPlay,
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
                     WordwayDivider()
                     ToggleRow(
                         label = "Rảnh tay",
@@ -483,15 +447,13 @@ fun PacksAndSettingsScreen(
                     }
                     if (!isCloudConfigured) {
                         WordwayText(
-                            text =
-                                "Bản phát hành ngoại tuyến ưu tiên quyền riêng tư: " +
-                                    "mọi ảnh và giọng nói được xử lý trực tiếp trên máy.",
+                            text = "Mọi ảnh và giọng nói xử lý trực tiếp trên máy.",
                             style = WordwayDesign.typography.bodySmall,
                             color = WordwayColors.InkSecondary,
                         )
                     } else if (learnerState.isCloudConsentActive) {
                         WordwayGhostButton(
-                            text = "Tắt AI đám mây & chỉ dùng ngoại tuyến",
+                            text = "Tắt AI đám mây",
                             isDanger = true,
                             onClick = { scope.launch { core.learner.withdrawCloudConsent() } },
                         )
@@ -537,13 +499,11 @@ fun PacksAndSettingsScreen(
                         WordwayDivider()
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             WordwayText(
-                                text = "Gói giọng nói ngoại tuyến (ONNX)",
+                                text = "Giọng nói ngoại tuyến",
                                 style = WordwayDesign.typography.titleSmall,
                             )
                             WordwayText(
-                                text =
-                                    "Tùy chọn tải giọng đọc và nhận dạng giọng nói ngay trên máy. " +
-                                        "Khi chưa tải hoặc bộ nhớ thấp, ứng dụng tự động dùng giọng đọc và nhận dạng hệ thống.",
+                                text = "Tùy chọn. Khi chưa tải, máy tự dùng giọng hệ thống.",
                                 style = WordwayDesign.typography.bodySmall,
                                 color = WordwayColors.InkSecondary,
                             )
@@ -578,7 +538,6 @@ fun PacksAndSettingsScreen(
                                                         ttsOrchestrator.speakText(
                                                             text = sampleText,
                                                             language = sampleLang,
-                                                            slow = false,
                                                         )
                                                     } finally {
                                                         isTestingTts = false
@@ -623,7 +582,7 @@ fun PacksAndSettingsScreen(
                                     style = WordwayDesign.typography.titleSmall,
                                 )
                                 WordwayText(
-                                    text = "Chia sẻ thẻ từ vựng với vòng tròn bạn bè (tùy chọn).",
+                                    text = "Chia sẻ thẻ với nhóm bạn thân",
                                     style = WordwayDesign.typography.bodySmall,
                                     color = WordwayColors.InkSecondary,
                                 )
@@ -677,9 +636,7 @@ fun PacksAndSettingsScreen(
                         )
                     }
                     WordwayText(
-                        text =
-                            "Phản hồi AI và chấm phát âm là công cụ hỗ trợ học tập, " +
-                                "không thay thế chứng chỉ ngoại ngữ chính thức.",
+                        text = "AI hỗ trợ học tập, không thay thế chứng chỉ chính thức.",
                         style = WordwayDesign.typography.bodySmall,
                         color = WordwayColors.InkSecondary,
                     )
@@ -724,7 +681,7 @@ fun PacksAndSettingsScreen(
                                 style = WordwayDesign.typography.titleSmall,
                             )
                             WordwayText(
-                                text = "Thông số RAM, độ trễ và đo tốc độ xử lý AI trên máy",
+                                text = "RAM, độ trễ & đo tốc độ AI",
                                 style = WordwayDesign.typography.bodySmall,
                                 color = WordwayColors.InkSecondary,
                             )
@@ -903,15 +860,6 @@ private fun OfflineModelPackRowCard(
 ) {
     val desc = item.descriptor
     val sizeLabel = WordwayDisplayLabels.formatBytesVi(desc.sizeBytes)
-    val extractedSizeLabel = desc.extractedSizeBytes?.let(WordwayDisplayLabels::formatBytesVi)
-    val speechSizeSummary =
-        when {
-            desc.archiveFormat == ModelPackArchiveFormat.MULTI_FILE_MANIFEST && desc.remoteFiles.isNotEmpty() ->
-                "$sizeLabel · ${desc.remoteFiles.size} tệp"
-            desc.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE && extractedSizeLabel != null ->
-                "Tải $sizeLabel · Giải nén ~$extractedSizeLabel"
-            else -> sizeLabel
-        }
     val stage = item.stage
     val isSpeechPack = ModelPackCatalog.isSpeechPack(desc)
     val friendlyTitle = WordwayDisplayLabels.offlinePackFriendlyTitleVi(desc.id)
@@ -939,27 +887,14 @@ private fun OfflineModelPackRowCard(
                 borderColor = null,
             )
         } else if (isSpeechPack) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val isAsr = desc.packRole == ModelPackRole.SPEECH_ASR
-                WordwayPillTag(
-                    text = if (isAsr) "Nhận dạng ASR" else "Giọng đọc TTS",
-                    icon = if (isAsr) WordwayIconGlyph.MIC else WordwayIconGlyph.SPEAKER,
-                    background = WordwayColors.HeroMintBg,
-                    contentColor = WordwayColors.PamGoodInk,
-                    borderColor = null,
-                )
-                if (desc.licenseSpdx.isNotBlank()) {
-                    WordwayPillTag(
-                        text = desc.licenseSpdx,
-                        background = WordwayColors.SurfaceTonal,
-                        contentColor = WordwayColors.ActionOrangeInk,
-                        borderColor = null,
-                    )
-                }
-            }
+            val isAsr = desc.packRole == ModelPackRole.SPEECH_ASR
+            WordwayPillTag(
+                text = if (isAsr) "Nghe giọng" else "Giọng đọc",
+                icon = if (isAsr) WordwayIconGlyph.MIC else WordwayIconGlyph.SPEAKER,
+                background = WordwayColors.HeroMintBg,
+                contentColor = WordwayColors.PamGoodInk,
+                borderColor = null,
+            )
         }
 
         Row(
@@ -972,24 +907,11 @@ private fun OfflineModelPackRowCard(
                     text = friendlyTitle,
                     style = WordwayDesign.typography.titleSmall,
                 )
-                if (isSpeechPack) {
-                    WordwayText(
-                        text = speechSizeSummary,
-                        style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
-                        color = WordwayColors.InkSecondary,
-                    )
-                    WordwayText(
-                        text = friendlySubtitle,
-                        style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
-                        color = WordwayColors.InkSecondary,
-                    )
-                } else {
-                    WordwayText(
-                        text = "$sizeLabel · $friendlySubtitle",
-                        style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
-                        color = WordwayColors.InkSecondary,
-                    )
-                }
+                WordwayText(
+                    text = "$sizeLabel · $friendlySubtitle",
+                    style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
+                    color = WordwayColors.InkSecondary,
+                )
             }
             val statusVi =
                 when (stage) {
