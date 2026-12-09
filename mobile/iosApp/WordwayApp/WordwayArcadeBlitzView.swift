@@ -4,7 +4,6 @@ import WordwayShared
 /// Pinned hero card at the top of the Play tab launching the 60-second Arcade Blitz minigame.
 struct ArcadeBlitzHeroCard: View {
     let bestScore: Int
-    let savedCardCount: Int
     var onStartArcade: () -> Void
 
     var body: some View {

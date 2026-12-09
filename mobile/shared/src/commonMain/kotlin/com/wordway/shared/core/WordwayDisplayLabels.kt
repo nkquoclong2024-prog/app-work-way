@@ -3,6 +3,7 @@ package com.wordway.shared.core
 import com.wordway.shared.contracts.Difficulty
 import com.wordway.shared.contracts.PartOfSpeech
 import com.wordway.shared.core.ask.ThinkingStage
+import com.wordway.shared.core.minigame.MinigameKind
 import com.wordway.shared.core.moments.DirectMomentTtl
 import com.wordway.shared.core.packs.DeviceLimitation
 import com.wordway.shared.core.packs.ModelPackCatalog
@@ -106,6 +107,18 @@ object WordwayDisplayLabels {
             Persona.BUDDY -> "Bạn đồng hành"
             Persona.COACH -> "Gia sư"
             Persona.TRAVELER -> "Du lịch"
+        }
+
+    fun minigameSubtitleVi(kind: MinigameKind): String =
+        when (kind) {
+            MinigameKind.ARCADE_BLITZ -> "Chọn nhanh từ đúng trong 60 giây."
+            MinigameKind.MATCH_PHOTO_TERM -> "Ghép từ đúng với ảnh đã chụp."
+            MinigameKind.LISTEN_AND_PICK -> "Nghe phát âm và chọn đúng ảnh."
+            MinigameKind.SAY_THE_WORD -> "Nhìn ảnh và đọc to từ vựng."
+            MinigameKind.MEMORY_FLIP -> "Lật cặp ảnh và từ trùng nhau."
+            MinigameKind.LETTER_SCRAMBLE -> "Xếp chữ cái thành từ đúng."
+            MinigameKind.FILL_IN_THE_BLANK -> "Điền từ còn thiếu vào câu ví dụ."
+            MinigameKind.OBJECT_HUNT -> "Hướng camera tìm đúng đồ vật."
         }
 
     fun thinkingStageLabelVi(

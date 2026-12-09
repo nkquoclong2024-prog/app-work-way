@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Looper
+import android.util.Log
 import android.view.ViewGroup
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -89,6 +90,9 @@ class AndroidCameraController(
     private var boundPreviewUseCase: Preview? = null
 
     @Volatile
+    private var boundStatusCallback: ((CameraAvailabilityState) -> Unit)? = null
+
+    @Volatile
     private var previewPaused: Boolean = false
 
     private fun runOnMainThread(block: () -> Unit) {
@@ -151,6 +155,7 @@ class AndroidCameraController(
         applyCompatiblePreview(previewView)
         boundPreviewView = previewView
         boundLifecycleOwner = lifecycleOwner
+        boundStatusCallback = onStatusChanged
         if (!hasCameraHardware()) {
             onStatusChanged(CameraAvailabilityState.UNAVAILABLE)
             return
@@ -249,6 +254,11 @@ class AndroidCameraController(
                     selector = selector,
                     previewView = previewView,
                 )
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to rebind CameraX preview on resume: ${err.message}", err)
+                boundPreviewUseCase = null
+                imageCapture = null
+                boundStatusCallback?.invoke(CameraAvailabilityState.UNAVAILABLE)
             }
         }
     }
@@ -352,6 +362,7 @@ class AndroidCameraController(
         boundLifecycleOwner = null
         boundCameraSelector = null
         boundPreviewUseCase = null
+        boundStatusCallback = null
         runCatching { cameraProvider?.unbindAll() }
         imageCapture = null
     }
@@ -362,6 +373,7 @@ class AndroidCameraController(
     }
 
     companion object {
+        private const val TAG = "WordwayCamera"
         private const val CAMERA_CAPTURE_CACHE_DIR = "camera_captures"
         private const val CAMERA_CAPTURE_PREFIX = "capture-"
         private const val MAX_CAMERA_CAPTURE_FILES = 8

@@ -1921,10 +1921,25 @@ private struct WordwayCardDetailOverlay: View {
         }
     }
 
+    private func resolveEditableSourcePhotoUri(for card: Card) -> String? {
+        let cover = card.coverPhoto?.uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cover, isEditableLocalPhotoUri(cover), !IosMagicTouchStickerProcessor.isStickerPhotoUri(cover) {
+            return cover
+        }
+        if let nonSticker = card.photos
+            .map({ $0.uri.trimmingCharacters(in: .whitespacesAndNewlines) })
+            .first(where: { isEditableLocalPhotoUri($0) && !IosMagicTouchStickerProcessor.isStickerPhotoUri($0) }) {
+            return nonSticker
+        }
+        if let cover, isEditableLocalPhotoUri(cover) {
+            return cover
+        }
+        return nil
+    }
+
     @ViewBuilder
     private func cardPhotoSourceSheet(_ card: Card) -> some View {
-        let existingCoverUri = card.coverPhoto?.uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        let canEditCurrent = isEditableLocalPhotoUri(existingCoverUri)
+        let editablePhotoUri = resolveEditableSourcePhotoUri(for: card)
         #if canImport(UIKit)
         let isCameraAvailable = UIImagePickerController.isSourceTypeAvailable(.camera)
         #else
@@ -1938,7 +1953,7 @@ private struct WordwayCardDetailOverlay: View {
             headerTint: WordwayColors.heroPeachBg,
             onDismiss: { photoEditCardId = nil }
         ) {
-            if canEditCurrent, let currentUri = existingCoverUri {
+            if let currentUri = editablePhotoUri {
                 Button {
                     WordwayHaptics.selection(enabled: store.learnerState.learner.hapticsEnabled)
                     photoEditCardId = nil
@@ -2885,17 +2900,7 @@ struct ProgressPlayTabView: View {
     }
 
     private func gameSubtitle(_ kind: MinigameKind) -> String {
-        switch kind {
-        case .arcadeBlitz: return "Chọn nhanh từ đúng trong 60 giây."
-        case .matchPhotoTerm: return "Ghép từ đúng với ảnh đã chụp."
-        case .listenAndPick: return "Nghe phát âm và chọn đúng ảnh."
-        case .sayTheWord: return "Nhìn ảnh và đọc to từ vựng."
-        case .memoryFlip: return "Lật cặp ảnh và từ trùng nhau."
-        case .letterScramble: return "Xếp chữ cái thành từ đúng."
-        case .fillInTheBlank: return "Điền từ còn thiếu vào câu ví dụ."
-        case .objectHunt: return "Hướng camera tìm đúng đồ vật."
-        default: return ""
-        }
+        WordwayDisplayLabels.shared.minigameSubtitleVi(kind: kind)
     }
 
     private func gamePose(_ kind: MinigameKind) -> WordwayMascotPose {
@@ -3392,8 +3397,7 @@ struct ProgressPlayTabView: View {
                         }
                     } else {
                         ArcadeBlitzHeroCard(
-                            bestScore: Int(store.learnerState.activeTrack?.arcadeBestScore ?? 0),
-                            savedCardCount: Int(store.cardsState.savedCardCount)
+                            bestScore: Int(store.learnerState.activeTrack?.arcadeBestScore ?? 0)
                         ) {
                             launchGame(kind: .arcadeBlitz, useDemo: false)
                         }

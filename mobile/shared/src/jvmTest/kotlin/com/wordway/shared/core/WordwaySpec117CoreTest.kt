@@ -456,6 +456,21 @@ class WordwaySpec117CoreTest {
                     locked.lockMessageVi,
                 )
                 assertFalse(locked.lockMessageVi.orEmpty().contains("Whisper", ignoreCase = true))
+
+                // Shared concise minigame subtitles cover every MinigameKind cleanly
+                for (kind in MinigameKind.entries) {
+                    val sub = WordwayDisplayLabels.minigameSubtitleVi(kind)
+                    assertTrue(sub.isNotBlank(), "Missing minigame subtitle for $kind")
+                    assertTrue(sub.length <= 45, "Minigame subtitle for $kind too verbose: $sub")
+                }
+
+                // Manual sticker status notice omits internal MagicTouch jargon
+                core.ask.applyManualSticker("file:///photos/sticker-obj-117.png")
+                val stickerNotice =
+                    core.ask.state.value.statusNoticeVi
+                        .orEmpty()
+                assertTrue(stickerNotice.contains("nhãn dán"), "Expected Vietnamese sticker notice, got $stickerNotice")
+                assertFalse(stickerNotice.contains("MagicTouch", ignoreCase = true))
             }
         }
     }

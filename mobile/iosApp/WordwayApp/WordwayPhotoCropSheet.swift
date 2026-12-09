@@ -352,7 +352,7 @@ struct WordwayPhotoCropSheet: View {
 
             #if canImport(UIKit)
             if currentZoom > 1.15, let sourceUrl = resolveLocalFileUrl(from: source) {
-                let preCroppedUrl = await Task.detached(priority: .userInitiated) {
+                let spotlight = await Task.detached(priority: .userInitiated) {
                     IosPhotoCompressor.cropSpotlightForSticker(
                         sourceUrl: sourceUrl,
                         centerX: focus.x,
@@ -361,11 +361,11 @@ struct WordwayPhotoCropSheet: View {
                         contextMargin: 0.25
                     )
                 }.value
-                if let preCroppedUrl {
-                    tempSpotlightUrl = preCroppedUrl
-                    targetUri = preCroppedUrl.absoluteString
-                    tapX = 0.5
-                    tapY = 0.5
+                if let spotlight {
+                    tempSpotlightUrl = spotlight.url
+                    targetUri = spotlight.url.absoluteString
+                    tapX = spotlight.tapNormalizedX
+                    tapY = spotlight.tapNormalizedY
                 }
             }
             #endif

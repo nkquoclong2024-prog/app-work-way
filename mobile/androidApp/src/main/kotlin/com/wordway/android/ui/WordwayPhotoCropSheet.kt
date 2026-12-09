@@ -42,10 +42,14 @@ import androidx.compose.ui.unit.dp
 import com.wordway.android.platform.AndroidBitmapLoader
 import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
 import com.wordway.android.platform.AndroidPhotoCompressor
+import com.wordway.android.platform.CropViewport
 import com.wordway.android.platform.MagicTouchStickerCompositor
 import com.wordway.android.platform.NormalizedCropRect
 import com.wordway.android.platform.ObjectCropGeometry
+import com.wordway.android.platform.StickerCutoutResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -117,7 +121,7 @@ fun WordwayPhotoCropSheet(
                                 cropError = null
                                 val result =
                                     try {
-                                        val preCroppedFile =
+                                        var preCropped =
                                             if (targetRect.zoom > ObjectCropGeometry.ZOOM_PRECROP_THRESHOLD) {
                                                 withContext(Dispatchers.IO) {
                                                     photoCompressor.prepareZoomedStickerSource(
@@ -130,26 +134,34 @@ fun WordwayPhotoCropSheet(
                                                 null
                                             }
                                         try {
-                                            if (preCroppedFile != null) {
+                                            val source = preCropped
+                                            if (source != null) {
                                                 stickerProcessor.segmentToSticker(
-                                                    sourceUriString = preCroppedFile.toURI().toString(),
-                                                    tapNormalizedX = 0.5f,
-                                                    tapNormalizedY = 0.5f,
+                                                    sourceUriString = source.file.toURI().toString(),
+                                                    tapNormalizedX = source.tapNormalizedX,
+                                                    tapNormalizedY = source.tapNormalizedY,
                                                     batterySaver = batterySaver,
                                                 )
                                             } else {
                                                 stickerProcessor.segmentToSticker(
                                                     sourceUriString = sourcePhotoUri,
-                                                    tapNormalizedX = centerX,
-                                                    tapNormalizedY = centerY,
+                                                    tapNormalizedX = targetRect.centerX,
+                                                    tapNormalizedY = targetRect.centerY,
                                                     batterySaver = batterySaver,
                                                 )
                                             }
                                         } finally {
-                                            preCroppedFile?.let { file ->
-                                                withContext(Dispatchers.IO) { runCatching { file.delete() } }
+                                            preCropped?.file?.let { file ->
+                                                preCropped = null
+                                                withContext(NonCancellable + Dispatchers.IO) {
+                                                    runCatching { file.delete() }
+                                                }
                                             }
                                         }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Throwable) {
+                                        StickerCutoutResult(stickerUri = null, usedMagicTouch = false)
                                     } finally {
                                         isSaving = false
                                     }
@@ -200,6 +212,10 @@ fun WordwayPhotoCropSheet(
                                                 batterySaver = batterySaver,
                                             )
                                         }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Throwable) {
+                                        null
                                     } finally {
                                         isSaving = false
                                     }
@@ -249,10 +265,13 @@ fun WordwayPhotoCropSheet(
                                         currentCenterY = centerY,
                                         panDeltaX = pan.x,
                                         panDeltaY = pan.y,
-                                        viewportSidePx = side,
-                                        imageWidth = imgW,
-                                        imageHeight = imgH,
-                                        zoom = nextZoom,
+                                        viewport =
+                                            CropViewport(
+                                                viewportSidePx = side,
+                                                imageWidth = imgW,
+                                                imageHeight = imgH,
+                                                zoom = nextZoom,
+                                            ),
                                     )
                                 centerX = nextCenter.centerX
                                 centerY = nextCenter.centerY
@@ -267,10 +286,13 @@ fun WordwayPhotoCropSheet(
                         ObjectCropGeometry.computePreviewTranslationPx(
                             centerX = centerX,
                             centerY = centerY,
-                            viewportSidePx = sidePx,
-                            imageWidth = bmp.width,
-                            imageHeight = bmp.height,
-                            zoom = zoom,
+                            viewport =
+                                CropViewport(
+                                    viewportSidePx = sidePx,
+                                    imageWidth = bmp.width,
+                                    imageHeight = bmp.height,
+                                    zoom = zoom,
+                                ),
                         )
                     Image(
                         bitmap = bmp,
@@ -346,10 +368,13 @@ fun WordwayPhotoCropSheet(
                                         currentCenterY = centerY,
                                         panDeltaX = 0f,
                                         panDeltaY = 0f,
-                                        viewportSidePx = viewportSize.width.coerceAtLeast(1).toFloat(),
-                                        imageWidth = bmp.width,
-                                        imageHeight = bmp.height,
-                                        zoom = preset,
+                                        viewport =
+                                            CropViewport(
+                                                viewportSidePx = viewportSize.width.coerceAtLeast(1).toFloat(),
+                                                imageWidth = bmp.width,
+                                                imageHeight = bmp.height,
+                                                zoom = preset,
+                                            ),
                                     )
                                 centerX = clamped.centerX
                                 centerY = clamped.centerY

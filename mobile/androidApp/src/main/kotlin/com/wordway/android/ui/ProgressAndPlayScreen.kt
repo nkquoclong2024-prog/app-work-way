@@ -512,7 +512,7 @@ fun ProgressAndPlayScreen(
                                     style = WordwayDesign.typography.titleMedium,
                                 )
                                 WordwayText(
-                                    text = minigameSubtitleVi(entry.kind),
+                                    text = WordwayDisplayLabels.minigameSubtitleVi(entry.kind),
                                     style = WordwayDesign.typography.bodySmall,
                                     color = WordwayColors.InkSecondary,
                                 )
@@ -1851,18 +1851,6 @@ private fun cleanMinigameTitle(kind: MinigameKind): String =
         MinigameKind.LETTER_SCRAMBLE -> "Xếp chữ"
         MinigameKind.FILL_IN_THE_BLANK -> "Điền vào chỗ trống"
         MinigameKind.OBJECT_HUNT -> "Săn đồ vật quanh bạn"
-    }
-
-private fun minigameSubtitleVi(kind: MinigameKind): String =
-    when (kind) {
-        MinigameKind.ARCADE_BLITZ -> "60 giây · 3 tim · Chọn nhanh từ đúng với ảnh vật thể."
-        MinigameKind.MATCH_PHOTO_TERM -> "Ghép từ đúng với ảnh bạn đã chụp."
-        MinigameKind.LISTEN_AND_PICK -> "Nghe phát âm và chọn đúng ảnh."
-        MinigameKind.SAY_THE_WORD -> "Nhìn ảnh và đọc to từ để luyện phát âm."
-        MinigameKind.MEMORY_FLIP -> "Lật cặp ảnh và từ vựng trùng nhau."
-        MinigameKind.LETTER_SCRAMBLE -> "Sắp xếp lại chữ cái thành từ hoàn chỉnh."
-        MinigameKind.FILL_IN_THE_BLANK -> "Điền từ còn thiếu trong câu ví dụ."
-        MinigameKind.OBJECT_HUNT -> "Hướng camera tìm đúng vật thật ngoài đời."
     }
 
 @Composable

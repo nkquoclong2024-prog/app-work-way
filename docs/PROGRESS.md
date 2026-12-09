@@ -4,11 +4,11 @@ Current repository delivery status, recent milestones, open blockers, and next a
 
 ## Current State
 
-- **Active branch**: `spec/117-gpu-restore-mlkit-stickers-single-tts-concise-ux` (Spec `#117`, `ADR-0015` — GPU Inference Restoration, ML Kit Subject Stickers, Single-Rate `1.0×` TTS, Balanced Card Detail & Concise Consumer UX — complete through Wave 3 atop `main` (`ee927bb`); ready for full `./scripts/check.sh`, two-axis `/code-review`, and explicit Stage 6 merge approval).
+- **Active branch**: `spec/117-gpu-restore-mlkit-stickers-single-tts-concise-ux` (Spec `#117`, `ADR-0015` — GPU Inference Restoration, ML Kit Subject Stickers, Single-Rate `1.0×` TTS, Balanced Card Detail & Concise Consumer UX — complete through Waves 1–3 and two-axis `/code-review` hardening atop `main` (`ee927bb`); awaiting explicit Stage 6 merge approval).
 - **Completed prerequisite milestones on `main`**: Spec A (`#109`), Spec B (`#110`), Spec `#112` (`f214171`), Spec `#113` (`b3f023e`), Spec `#114` (`ee763bf`, `ADR-0013`), Spec `#115` (`ef8e8b3`), and Spec `#116` (`ee927bb`, `ADR-0014` — Smooth Inference, Fast Single-Flight TTS & Native Proficiency Scales merged on `main`).
 - **Latest automated & real-device verification**:
   - Spec `#116` (`ee927bb` on `main`): Full `./scripts/check.sh`, `./scripts/verify-ios-swift.sh`, `:shared:linkDebugFrameworkIosSimulatorArm64` + Xcode iOS 17 Simulator SDK `swiftc -typecheck` across all 22 Swift files, and live physical-device ADB testing on Vivo `V2116` (Helio G96 / Mali-G57 MC2 / 8 GB RAM) which surfaced the 5 concrete items resolved in Spec `#117`.
-  - Spec `#117` (`spec/117-gpu-restore-mlkit-stickers-single-tts-concise-ux`): Waves 1–3 landed (`04db873`, `0afc2f9`, `87e1c14`, `830f5c2`, plus Wave 3 release gates, third-party license parity & docs) with `verify_adr0015_parity`, Python `ruff`/`mypy`/`pytest`, and `./scripts/verify-ios-swift.sh` green.
+  - Spec `#117` (`spec/117-gpu-restore-mlkit-stickers-single-tts-concise-ux`): Waves 1–3 + two-axis `/code-review` hardening (ML Kit IO-dispatcher/cancellation/close locking, `NonCancellable` & bounded pre-crop cleanup, edge-clamped zoomed tap remapping across Android & iOS, CameraX `resumePreview` failure surfacing, iOS Card Detail non-sticker photo fallback, `>= 44pt` Ask Result speak buttons, catalogued ML Kit dependency, shared KMP `minigameSubtitleVi`, and zero remaining `ONNX Supertonic 3` / `sticker MagicTouch` consumer jargon) verified green across `./scripts/check.sh`, `./scripts/verify-ios-swift.sh`, and Xcode iOS 17 Simulator SDK `swiftc -typecheck`.
 
 ## Design References
 

@@ -71,8 +71,8 @@ import java.util.Locale
 internal fun ttsEngineDisplayLabelVi(engineId: String?): String? =
     when (engineId) {
         null -> null
-        ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID -> "ONNX Supertonic 3"
-        CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS -> "Hệ thống"
+        ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID -> "Giọng ngoại tuyến"
+        CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS -> "Giọng hệ thống"
         else -> WordwayDisplayLabels.offlinePackFriendlyTitleVi(engineId)
     }
 
@@ -738,7 +738,7 @@ fun PacksAndSettingsScreen(
                                 }
                             } ?: "Chưa chạy"
                         WordwayText(
-                            text = "TTS gần nhất: $ttsEngineLabel · ASR gần nhất: $asrEngineLabel",
+                            text = "Giọng đọc gần nhất: $ttsEngineLabel · Nhận giọng gần nhất: $asrEngineLabel",
                             style = WordwayDesign.typography.bodySmall,
                             color = WordwayColors.InkSecondary,
                         )
@@ -1147,23 +1147,32 @@ private fun OfflineModelPackRowCard(
             }
         }
         if (stage is PackStage.Installed && desc.packRole == ModelPackRole.SPEECH_TTS) {
-            if (ttsEngineStatusLabel != null) {
+            val activeOffline = ttsEngineIsOnnx && ttsFallbackReason.isNullOrBlank()
+            val showSystemFallback =
+                !ttsFallbackReason.isNullOrBlank() ||
+                    (!activeOffline && ttsEngineStatusLabel != null)
+            if (activeOffline || showSystemFallback) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     WordwayPillTag(
-                        text = "Động cơ vừa phát: $ttsEngineStatusLabel",
-                        icon = if (ttsEngineIsOnnx) WordwayIconGlyph.SPARKLE else WordwayIconGlyph.SPEAKER,
+                        text =
+                            if (activeOffline) {
+                                "Đang dùng giọng ngoại tuyến"
+                            } else {
+                                "Đang dùng giọng hệ thống"
+                            },
+                        icon = if (activeOffline) WordwayIconGlyph.SPARKLE else WordwayIconGlyph.SPEAKER,
                         background =
-                            if (ttsEngineIsOnnx) {
+                            if (activeOffline) {
                                 WordwayColors.ActionGreenSoft
                             } else {
                                 WordwayColors.SurfaceTonal
                             },
                         contentColor =
-                            if (ttsEngineIsOnnx) {
+                            if (activeOffline) {
                                 WordwayColors.PamGoodInk
                             } else {
                                 WordwayColors.ActionOrangeInk
@@ -1171,12 +1180,6 @@ private fun OfflineModelPackRowCard(
                         borderColor = null,
                     )
                 }
-            }
-            if (!ttsFallbackReason.isNullOrBlank()) {
-                PackNoticeBox(
-                    text = "Dự phòng sang giọng hệ thống: $ttsFallbackReason",
-                    isError = true,
-                )
             }
         }
     }

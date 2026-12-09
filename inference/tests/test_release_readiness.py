@@ -2610,12 +2610,14 @@ def _clone_adr0015_tree(tmp_path: Path) -> Path:
         "LiteRtBilingualPromptCodec.kt",
         "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
         "AndroidMagicTouchStickerProcessor.kt",
+        "mobile/gradle/libs.versions.toml",
         "mobile/androidApp/build.gradle.kts",
         "mobile/androidApp/src/main/AndroidManifest.xml",
         "THIRD_PARTY_NOTICE.txt",
         "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt",
         "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt",
         "docs/release/third-party-licenses.md",
+        "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/ask/AskSession.kt",
         "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt",
         "mobile/iosApp/WordwayApp/WordwayTabsView.swift",
         "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/7.sqm",
@@ -2638,12 +2640,14 @@ def test_adr0015_missing_fails(tmp_path: Path) -> None:
         "GoogleAiEdgeLiteRtAdapter.kt",
         "LiteRtBilingualPromptCodec.kt",
         "AndroidMagicTouchStickerProcessor.kt",
+        "libs.versions.toml",
         "build.gradle.kts",
         "AndroidManifest.xml",
         "THIRD_PARTY_NOTICE.txt",
         "third-party-licenses.md",
         "mobile/androidApp/src/main",
         "mobile/iosApp/WordwayApp",
+        "AskSession.kt",
         "PacksAndSettingsScreen.kt",
         "WordwayTabsView.swift",
         "7.sqm",
@@ -2725,10 +2729,17 @@ def test_adr0015_mlkit_stickers(tmp_path: Path) -> None:
     )
     proc_kt.write_text(proc_text, encoding="utf-8")
 
+    catalog_toml = root / "mobile/gradle/libs.versions.toml"
+    catalog_toml.write_text(
+        catalog_toml.read_text(encoding="utf-8").replace(
+            "play-services-mlkit-subject-segmentation", "removed-seg-dep"
+        ),
+        encoding="utf-8",
+    )
     gradle_kt = root / "mobile/androidApp/build.gradle.kts"
     gradle_kt.write_text(
         gradle_kt.read_text(encoding="utf-8").replace(
-            "play-services-mlkit-subject-segmentation", "removed-seg-dep"
+            "libs.mlkit.subject.segmentation", "libs.removed.seg.dep"
         ),
         encoding="utf-8",
     )
@@ -2763,8 +2774,11 @@ def test_adr0015_mlkit_stickers(tmp_path: Path) -> None:
     assert any("resolveForegroundConfidenceMask" in err for err in errors), errors
     assert any("initFailed" in err for err in errors), errors
     assert any(
-        "build.gradle.kts" in err and "play-services-mlkit-subject-segmentation" in err
+        "libs.versions.toml" in err and "play-services-mlkit-subject-segmentation" in err
         for err in errors
+    ), errors
+    assert any(
+        "build.gradle.kts" in err and "libs.mlkit.subject.segmentation" in err for err in errors
     ), errors
     assert any("AndroidManifest.xml" in err and "subject_segmentation" in err for err in errors), (
         errors
@@ -2804,7 +2818,15 @@ def test_adr0015_tts_and_copy(tmp_path: Path) -> None:
         + "private fun WordwayTurtleSlowButton() = Unit\n"
         + "private fun WordwayTurtleGlyph() = Unit\n"
         + 'private const val LEGACY_ONNX = "Gói giọng nói ngoại tuyến (ONNX)"\n'
-        + 'private const val LEGACY_ASR = "Giọng nói ngoại tuyến (TTS & ASR)"\n',
+        + 'private const val LEGACY_ASR = "Giọng nói ngoại tuyến (TTS & ASR)"\n'
+        + 'private const val LEGACY_ENGINE = "ONNX Supertonic 3"\n',
+        encoding="utf-8",
+    )
+
+    ask_kt = root / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/ask/AskSession.kt"
+    ask_kt.write_text(
+        ask_kt.read_text(encoding="utf-8")
+        + '\nprivate const val LEGACY_STICKER = "sticker MagicTouch"\n',
         encoding="utf-8",
     )
 
@@ -2840,6 +2862,10 @@ def test_adr0015_tts_and_copy(tmp_path: Path) -> None:
             token,
             errors,
         )
+    assert any(
+        "PacksAndSettingsScreen.kt" in err and "ONNX Supertonic 3" in err for err in errors
+    ), errors
+    assert any("AskSession.kt" in err and "sticker MagicTouch" in err for err in errors), errors
     assert any("WordwayTabsView.swift" in err and "Tiến độ ôn tập FSRS" in err for err in errors), (
         errors
     )

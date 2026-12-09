@@ -84,6 +84,27 @@ object MagicTouchStickerCompositor {
         return normalized.contains("sticker-obj-") && normalized.endsWith(".png")
     }
 
+    private fun sampleTapMeanConfidence(
+        mask: FloatArray,
+        width: Int,
+        height: Int,
+        centerX: Int,
+        centerY: Int,
+    ): Float {
+        if (width <= 0 || height <= 0 || mask.size < width * height) return 0f
+        var sum = 0f
+        var count = 0
+        for (dy in -1..1) {
+            val py = (centerY + dy).coerceIn(0, height - 1)
+            for (dx in -1..1) {
+                val px = (centerX + dx).coerceIn(0, width - 1)
+                sum += mask[py * width + px]
+                count++
+            }
+        }
+        return if (count > 0) sum / count else 0f
+    }
+
     internal fun computeMaskDiagnostics(
         rawMask: FloatArray,
         width: Int,
@@ -96,17 +117,7 @@ object MagicTouchStickerCompositor {
         }
         val tx = (tapNormalizedX.coerceIn(0f, 1f) * (width - 1)).roundToInt()
         val ty = (tapNormalizedY.coerceIn(0f, 1f) * (height - 1)).roundToInt()
-        var tapSum = 0f
-        var tapCount = 0
-        for (dy in -1..1) {
-            val py = (ty + dy).coerceIn(0, height - 1)
-            for (dx in -1..1) {
-                val px = (tx + dx).coerceIn(0, width - 1)
-                tapSum += rawMask[py * width + px]
-                tapCount++
-            }
-        }
-        val tapConf = if (tapCount > 0) tapSum / tapCount else rawMask[ty * width + tx]
+        val tapConf = sampleTapMeanConfidence(rawMask, width, height, tx, ty)
 
         val borderIndices =
             intArrayOf(
@@ -197,17 +208,14 @@ object MagicTouchStickerCompositor {
 
             val localX = tapX - subject.startX
             val localY = tapY - subject.startY
-            var sum = 0f
-            var count = 0
-            for (dy in -1..1) {
-                val py = (localY + dy).coerceIn(0, subject.height - 1)
-                for (dx in -1..1) {
-                    val px = (localX + dx).coerceIn(0, subject.width - 1)
-                    sum += subject.confidenceMask[py * subject.width + px]
-                    count++
-                }
-            }
-            val tapConf = if (count > 0) sum / count else 0f
+            val tapConf =
+                sampleTapMeanConfidence(
+                    mask = subject.confidenceMask,
+                    width = subject.width,
+                    height = subject.height,
+                    centerX = localX,
+                    centerY = localY,
+                )
             val area = subject.width * subject.height
             val beatsCurrent =
                 tapConf > bestTapConf + 0.05f ||
@@ -723,7 +731,7 @@ class AndroidMagicTouchStickerProcessor(
             }
         }
 
-    private fun segmentWithMlKit(
+    private suspend fun segmentWithMlKit(
         workingBitmap: Bitmap,
         srcPixels: IntArray,
         tapNormalizedX: Float,
@@ -734,7 +742,19 @@ class AndroidMagicTouchStickerProcessor(
         val inputImage = InputImage.fromBitmap(workingBitmap, 0)
         val result =
             try {
-                Tasks.await(activeMlKit.process(inputImage), ML_KIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                withContext(Dispatchers.IO) {
+                    val task =
+                        synchronized(mlKitLock) {
+                            if (mlKitSegmenter !== activeMlKit) return@synchronized null
+                            activeMlKit.process(inputImage)
+                        } ?: return@withContext null
+                    Tasks.await(task, ML_KIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                } ?: return null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CancellationException("ML Kit SubjectSegmentation interrupted", interrupted)
             } catch (err: Throwable) {
                 Log.w(
                     TAG,
@@ -861,8 +881,11 @@ class AndroidMagicTouchStickerProcessor(
     ): ComposedStickerBuffer? {
         val result =
             synchronized(segmenterLock) {
+                if (segmenter !== activeSegmenter) return null
                 try {
                     activeSegmenter.segment(BitmapImageBuilder(workingBitmap).build(), roi)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (err: Throwable) {
                     Log.w(
                         TAG,

@@ -452,6 +452,34 @@ enum IosPhotoCompressor {
         )
     }
 
+    struct SpotlightStickerSource {
+        let url: URL
+        let tapNormalizedX: CGFloat
+        let tapNormalizedY: CGFloat
+    }
+
+    private static func renderCroppedImage(
+        image: UIImage,
+        originX: CGFloat,
+        originY: CGFloat,
+        scale: CGFloat,
+        outputSize: CGSize
+    ) -> UIImage {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: outputSize, format: format)
+        return renderer.image { _ in
+            image.draw(
+                in: CGRect(
+                    x: -originX * scale,
+                    y: -originY * scale,
+                    width: image.size.width * scale,
+                    height: image.size.height * scale
+                )
+            )
+        }
+    }
+
     /// Crops a clean 1:1 EXIF-stripped object photo centered around `(centerX, centerY, zoom)`.
     static func cropSquareObjectPhoto(
         sourceUrl: URL,
@@ -470,19 +498,13 @@ enum IosPhotoCompressor {
         let originY = max(0, min(image.size.height - cropSide, cy - cropSide / 2.0))
         let outputSide = min(batterySaver ? batterySaverLongEdgePx : 960, cropSide)
         let scale = outputSide / cropSide
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1.0
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: outputSide, height: outputSide), format: format)
-        let cropped = renderer.image { _ in
-            image.draw(
-                in: CGRect(
-                    x: -originX * scale,
-                    y: -originY * scale,
-                    width: image.size.width * scale,
-                    height: image.size.height * scale
-                )
-            )
-        }
+        let cropped = renderCroppedImage(
+            image: image,
+            originX: originX,
+            originY: originY,
+            scale: scale,
+            outputSize: CGSize(width: outputSide, height: outputSide)
+        )
         guard let data = cropped.jpegData(compressionQuality: 0.88) else { return nil }
         do {
             let dir = try IosMediaStorage.photosDirectory()
@@ -509,7 +531,7 @@ enum IosPhotoCompressor {
         centerY: CGFloat,
         zoom: CGFloat,
         contextMargin: CGFloat = 0.25
-    ) -> URL? {
+    ) -> SpotlightStickerSource? {
         guard let image = UIImage(contentsOfFile: sourceUrl.path) else { return nil }
         let clampedZoom = max(1.0, min(4.0, zoom))
         let imgW = max(1, image.size.width)
@@ -529,25 +551,25 @@ enum IosPhotoCompressor {
         let scale = longCropEdge > maxOutEdge ? (maxOutEdge / longCropEdge) : 1.0
         let outW = max(1, (cropW * scale).rounded())
         let outH = max(1, (cropH * scale).rounded())
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1.0
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: outW, height: outH), format: format)
-        let cropped = renderer.image { _ in
-            image.draw(
-                in: CGRect(
-                    x: -originX * scale,
-                    y: -originY * scale,
-                    width: imgW * scale,
-                    height: imgH * scale
-                )
-            )
-        }
+        let cropped = renderCroppedImage(
+            image: image,
+            originX: originX,
+            originY: originY,
+            scale: scale,
+            outputSize: CGSize(width: outW, height: outH)
+        )
         guard let data = cropped.jpegData(compressionQuality: 0.92) else { return nil }
         let tempUrl = FileManager.default.temporaryDirectory
             .appendingPathComponent("wordway-spotlight-\(UUID().uuidString).jpg")
         do {
             try data.write(to: tempUrl, options: .atomic)
-            return tempUrl
+            let mappedTapX = max(0.05, min(0.95, (cx - originX) / max(1, cropW)))
+            let mappedTapY = max(0.05, min(0.95, (cy - originY) / max(1, cropH)))
+            return SpotlightStickerSource(
+                url: tempUrl,
+                tapNormalizedX: mappedTapX,
+                tapNormalizedY: mappedTapY
+            )
         } catch {
             NSLog("[WordwaySticker] Failed writing spotlight pre-crop temp JPEG: %@", error.localizedDescription)
             return nil

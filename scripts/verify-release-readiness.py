@@ -3249,6 +3249,7 @@ def verify_adr0014_parity(repo_root: Path = REPO_ROOT) -> list[str]:
 # ---------------------------------------------------------------------------
 
 MLKIT_SEG_DEP = "play-services-mlkit-subject-segmentation"
+MLKIT_SEG_CATALOG_ALIAS = "libs.mlkit.subject.segmentation"
 FORBIDDEN_GPU_TOKENS: tuple[str, ...] = ("runAtLowerThreadPriority", "libOpenCL.so")
 FORBIDDEN_GPU_SOC_MARKERS: tuple[str, ...] = ("mt67", "mt68", "mali-g57")
 REQUIRED_EMULATOR_MARKERS: tuple[str, ...] = ('"ranchu"', '"goldfish"', '"cutf"')
@@ -3262,6 +3263,8 @@ FORBIDDEN_JARGON_COPY: tuple[str, ...] = (
     "Tiến độ ôn tập FSRS",
     "Gói giọng nói ngoại tuyến (ONNX)",
     "Giọng nói ngoại tuyến (TTS & ASR)",
+    "ONNX Supertonic 3",
+    "sticker MagicTouch",
 )
 
 
@@ -3406,11 +3409,21 @@ def _check_adr15_mlkit_stickers(repo_root: Path, errors: list[str]) -> None:
                 "(ADR-0015)"
             )
 
+    catalog_path = repo_root / "mobile/gradle/libs.versions.toml"
+    if not catalog_path.is_file():
+        errors.append("Missing mobile/gradle/libs.versions.toml (ADR-0015)")
+    elif MLKIT_SEG_DEP not in catalog_path.read_text(encoding="utf-8"):
+        errors.append(f"mobile/gradle/libs.versions.toml missing {MLKIT_SEG_DEP} (ADR-0015)")
+
     gradle_path = repo_root / "mobile/androidApp/build.gradle.kts"
     if not gradle_path.is_file():
         errors.append("Missing mobile/androidApp/build.gradle.kts (ADR-0015)")
-    elif MLKIT_SEG_DEP not in gradle_path.read_text(encoding="utf-8"):
-        errors.append(f"mobile/androidApp/build.gradle.kts missing {MLKIT_SEG_DEP} (ADR-0015)")
+    else:
+        gradle_text = gradle_path.read_text(encoding="utf-8")
+        if MLKIT_SEG_CATALOG_ALIAS not in gradle_text:
+            errors.append(
+                f"mobile/androidApp/build.gradle.kts missing {MLKIT_SEG_CATALOG_ALIAS} (ADR-0015)"
+            )
 
     manifest_path = repo_root / "mobile/androidApp/src/main/AndroidManifest.xml"
     if not manifest_path.is_file():
@@ -3469,6 +3482,20 @@ def _check_adr15_tts_and_copy(repo_root: Path, errors: list[str]) -> None:
                         f"{rel_path} must not contain removed verbose/jargon copy: "
                         f"{jargon} (ADR-0015)"
                     )
+
+    ask_session_kt = (
+        repo_root / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/ask/AskSession.kt"
+    )
+    if not ask_session_kt.is_file():
+        errors.append(f"Missing {ask_session_kt.relative_to(repo_root).as_posix()} (ADR-0015)")
+    else:
+        ask_text = ask_session_kt.read_text(encoding="utf-8")
+        for jargon in FORBIDDEN_JARGON_COPY:
+            if jargon in ask_text:
+                errors.append(
+                    f"AskSession.kt must not contain removed verbose/jargon copy: "
+                    f"{jargon} (ADR-0015)"
+                )
 
     settings_kt = (
         repo_root

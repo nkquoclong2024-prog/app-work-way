@@ -363,9 +363,9 @@ class AskSession internal constructor(
                 val targetCardId = selectedCandidate?.let { savedCardIdsByTermInPhotoEpoch[it.term] }
                 val notice =
                     if (targetCardId != null) {
-                        "Đã tách sticker MagicTouch mới cho thẻ '${selectedCandidate.term}'."
+                        "Đã tách nhãn dán mới cho thẻ '${selectedCandidate.term}'."
                     } else {
-                        "Đã tách vật thể thành sticker MagicTouch."
+                        "Đã tách vật thể thành nhãn dán."
                     }
                 _state.value =
                     current.copy(

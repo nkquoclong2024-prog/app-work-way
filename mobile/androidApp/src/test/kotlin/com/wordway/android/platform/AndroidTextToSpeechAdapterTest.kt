@@ -78,7 +78,7 @@ class AndroidTextToSpeechAdapterTest {
         }
 
     @Test
-    fun `missing OS TTS locale guard rejects unavailable locales with Vietnamese Supertonic 3 guidance`() {
+    fun `missing OS TTS locale guard rejects unavailable locales with concise Vietnamese guidance`() {
         assertTrue(AndroidTextToSpeechAdapter.isLocaleReady(TextToSpeech.LANG_AVAILABLE))
         assertTrue(AndroidTextToSpeechAdapter.isLocaleReady(TextToSpeech.LANG_COUNTRY_AVAILABLE))
         assertFalse(AndroidTextToSpeechAdapter.isLocaleReady(TextToSpeech.LANG_MISSING_DATA))
@@ -87,8 +87,9 @@ class AndroidTextToSpeechAdapterTest {
         val jaNotice = AndroidTextToSpeechAdapter.missingLocaleMessageVi(LanguageCode.JA)
         val koNotice = AndroidTextToSpeechAdapter.missingLocaleMessageVi(LanguageCode.KO)
         val frNotice = AndroidTextToSpeechAdapter.missingLocaleMessageVi(LanguageCode.FR)
-        assertTrue(jaNotice.contains("Tiếng Nhật") && jaNotice.contains("Supertonic 3"))
-        assertTrue(koNotice.contains("Tiếng Hàn") && koNotice.contains("Supertonic 3"))
-        assertTrue(frNotice.contains("Tiếng Pháp") && frNotice.contains("Supertonic 3"))
+        assertTrue(jaNotice.contains("Tiếng Nhật") && jaNotice.contains("Giọng đọc ngoại tuyến"))
+        assertTrue(koNotice.contains("Tiếng Hàn") && koNotice.contains("Giọng đọc ngoại tuyến"))
+        assertTrue(frNotice.contains("Tiếng Pháp") && frNotice.contains("Giọng đọc ngoại tuyến"))
+        assertFalse(jaNotice.contains("Supertonic", ignoreCase = true))
     }
 }

@@ -1520,7 +1520,7 @@ struct AskTabView: View {
                                 .foregroundColor(WordwayColors.inkPrimary)
                         }
                         .padding(.horizontal, 14)
-                        .frame(minHeight: 40)
+                        .frame(minHeight: 44)
                         .background(WordwayColors.brandTangerine)
                         .clipShape(Capsule())
                         .overlay(
@@ -1612,7 +1612,7 @@ struct AskTabView: View {
                                 .foregroundColor(WordwayColors.inkPrimary)
                         }
                         .padding(.horizontal, 14)
-                        .frame(minHeight: 38)
+                        .frame(minHeight: 44)
                         .background(WordwayColors.brandTangerine)
                         .clipShape(Capsule())
                         .overlay(
