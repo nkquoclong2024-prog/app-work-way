@@ -31,6 +31,8 @@ import com.wordway.shared.core.packs.PartFileWriter
 import com.wordway.shared.core.packs.SingleHopOutcome
 import com.wordway.shared.core.packs.SingleHopRequest
 import com.wordway.shared.core.packs.TransferCancellationToken
+import com.wordway.shared.core.packs.downloadPercent
+import com.wordway.shared.core.packs.downloadProgressFraction
 import com.wordway.shared.core.speech.OnnxSpeechPackManifest
 import com.wordway.shared.db.Model_packs
 import com.wordway.shared.db.WordwayDatabase
@@ -50,7 +52,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 
 /**
@@ -84,6 +85,7 @@ class ModelPacksModule internal constructor(
         val speedBytesPerSec: Long = 0L,
         val etaSeconds: Long? = null,
         val isVerifying: Boolean = false,
+        val statusDetailVi: String? = null,
         val errorMessageVi: String? = null,
     )
 
@@ -1197,7 +1199,8 @@ class ModelPacksModule internal constructor(
             )
 
             var completedBytes = 0L
-            for (remoteFile in descriptor.remoteFiles) {
+            val totalFiles = descriptor.remoteFiles.size
+            for ((index, remoteFile) in descriptor.remoteFiles.withIndex()) {
                 if (shouldAbortMultiFileTransfer(descriptor, transferToken, cancellation)) return
 
                 val safePath =
@@ -1227,6 +1230,18 @@ class ModelPacksModule internal constructor(
                 var startOffset = 0L
                 var alreadyVerified = false
                 if (existingSize == remoteFile.sizeBytes && remoteFile.sizeBytes > 0L) {
+                    val checkDisplayedBytes =
+                        maxOf(completedBytes, reportedFloorBytes).coerceAtMost(descriptor.sizeBytes)
+                    setTelemetryIfCurrent(
+                        packId = packId,
+                        transferToken = transferToken,
+                        telemetry =
+                            LiveTransferTelemetry(
+                                downloadedBytes = checkDisplayedBytes,
+                                totalBytes = descriptor.sizeBytes,
+                                statusDetailVi = "Đang kiểm tra tệp đã tải (${index + 1}/$totalFiles)...",
+                            ),
+                    )
                     val stagedSha =
                         storagePort.computeStagedFileSha256Hex(
                             descriptor = descriptor,
@@ -1250,6 +1265,17 @@ class ModelPacksModule internal constructor(
                 }
 
                 if (!alreadyVerified) {
+                    val streamStartBytes =
+                        maxOf(completedBytes + startOffset, reportedFloorBytes).coerceAtMost(descriptor.sizeBytes)
+                    setTelemetryIfCurrent(
+                        packId = packId,
+                        transferToken = transferToken,
+                        telemetry =
+                            LiveTransferTelemetry(
+                                downloadedBytes = streamStartBytes,
+                                totalBytes = descriptor.sizeBytes,
+                            ),
+                    )
                     var currentFileOffset = startOffset
                     var fileDownloaded = startOffset
                     var completedStream = false
@@ -1350,6 +1376,19 @@ class ModelPacksModule internal constructor(
                         return
                     }
 
+                    val verifyDisplayedBytes =
+                        maxOf(completedBytes + fileDownloaded, reportedFloorBytes).coerceAtMost(descriptor.sizeBytes)
+                    setTelemetryIfCurrent(
+                        packId = packId,
+                        transferToken = transferToken,
+                        telemetry =
+                            LiveTransferTelemetry(
+                                downloadedBytes = verifyDisplayedBytes,
+                                totalBytes = descriptor.sizeBytes,
+                                statusDetailVi = "Đang xác minh tệp (${index + 1}/$totalFiles)...",
+                            ),
+                    )
+
                     val actualFileSha =
                         storagePort.computeStagedFileSha256Hex(
                             descriptor = descriptor,
@@ -1416,6 +1455,7 @@ class ModelPacksModule internal constructor(
                         downloadedBytes = descriptor.sizeBytes,
                         totalBytes = descriptor.sizeBytes,
                         isVerifying = true,
+                        statusDetailVi = "Đang hoàn tất cài đặt gói...",
                     ),
             )
 
@@ -2184,13 +2224,8 @@ class ModelPacksModule internal constructor(
                 telemetry != null && telemetry.downloadedBytes > 0L -> telemetry.downloadedBytes
                 else -> entry.downloadedBytes
             }
-        val progress =
-            if (totalBytes > 0L) {
-                (downloadedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
-            } else {
-                entry.progressFraction
-            }
-        val percent = (progress * 100f).roundToInt().coerceIn(0, 100)
+        val progress = downloadProgressFraction(downloadedBytes, totalBytes)
+        val percent = downloadPercent(downloadedBytes, totalBytes)
         val needsCustomMirror =
             desc.requiresCustomMirror &&
                 desc.resolveDownloadUrl(mirrorBaseUrl) == null &&
@@ -2199,6 +2234,7 @@ class ModelPacksModule internal constructor(
             entry.lastErrorReason?.takeIf { it.isNotBlank() }
                 ?: telemetry?.errorMessageVi?.takeIf { it.isNotBlank() }
                 ?: if (needsCustomMirror) desc.customMirrorNoticeVi else null
+        val liveStatusDetailVi = telemetry?.statusDetailVi?.takeIf { it.isNotBlank() }
 
         val stage =
             when {
@@ -2211,13 +2247,17 @@ class ModelPacksModule internal constructor(
                                 ?: "Gói model này cần máy chủ mirror nội bộ để tải về.",
                     )
                 entry.status == ModelPackStatus.DOWNLOADING && telemetry?.isVerifying == true ->
-                    PackStage.Verifying(totalBytes = totalBytes)
+                    PackStage.Verifying(
+                        totalBytes = totalBytes,
+                        statusDetailVi = liveStatusDetailVi,
+                    )
                 entry.status == ModelPackStatus.DOWNLOADING ->
                     PackStage.Downloading(
                         downloadedBytes = downloadedBytes,
                         totalBytes = totalBytes,
                         speedBytesPerSec = telemetry?.speedBytesPerSec ?: 0L,
                         etaSeconds = telemetry?.etaSeconds,
+                        statusDetailVi = liveStatusDetailVi,
                     )
                 entry.status == ModelPackStatus.PAUSED ->
                     PackStage.Paused(downloadedBytes = downloadedBytes, totalBytes = totalBytes)
@@ -2228,6 +2268,12 @@ class ModelPacksModule internal constructor(
                         messageVi = errorMessageVi ?: "Tải gói AI thất bại — nhấn thử lại.",
                     )
                 else -> PackStage.NotDownloaded
+            }
+        val statusDetailVi =
+            when (stage) {
+                is PackStage.Downloading -> stage.statusDetailVi
+                is PackStage.Verifying -> stage.statusDetailVi
+                else -> null
             }
 
         return ModelPackItemUi(
@@ -2242,6 +2288,7 @@ class ModelPacksModule internal constructor(
             etaSeconds = if (stage is PackStage.Downloading) stage.etaSeconds else null,
             errorMessageVi = errorMessageVi,
             isActiveCore = isActiveCore,
+            statusDetailVi = statusDetailVi,
         )
     }
 
