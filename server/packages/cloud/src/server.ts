@@ -605,7 +605,6 @@ async function parseAskPayload(contentType: string, raw: Buffer) {
       return null;
     }
     const questionText = form.get("question_text");
-    const scenarioId = form.get("scenario_id");
     const sessionContext = form.get("session_context");
     const batterySaver = String(form.get("battery_saver") ?? "false") === "true";
     const photoPart = form.get("photo");
@@ -623,7 +622,6 @@ async function parseAskPayload(contentType: string, raw: Buffer) {
       level: typeof level;
       batterySaver: boolean;
       questionText?: string;
-      scenarioId?: string;
       sessionContext?: string;
       photoBuffer?: Buffer;
       audioBuffer?: Buffer;
@@ -635,7 +633,6 @@ async function parseAskPayload(contentType: string, raw: Buffer) {
       batterySaver,
     };
     if (typeof questionText === "string" && questionText.trim()) result.questionText = questionText;
-    if (typeof scenarioId === "string" && scenarioId.trim()) result.scenarioId = scenarioId;
     if (typeof sessionContext === "string" && sessionContext.trim()) {
       result.sessionContext = sessionContext;
     }
@@ -665,7 +662,6 @@ async function parseAskPayload(contentType: string, raw: Buffer) {
       level: typeof level;
       batterySaver: boolean;
       questionText?: string;
-      scenarioId?: string;
       sessionContext?: string;
       photoBuffer?: Buffer;
       audioBuffer?: Buffer;
@@ -677,7 +673,6 @@ async function parseAskPayload(contentType: string, raw: Buffer) {
       batterySaver: Boolean(obj["battery_saver"]),
     };
     if (typeof obj["question_text"] === "string") result.questionText = obj["question_text"];
-    if (typeof obj["scenario_id"] === "string") result.scenarioId = obj["scenario_id"];
     if (typeof obj["session_context"] === "string") result.sessionContext = obj["session_context"];
     if (typeof obj["photo_b64"] === "string") {
       result.photoBuffer = Buffer.from(obj["photo_b64"], "base64");
