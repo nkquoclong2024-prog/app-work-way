@@ -55,6 +55,10 @@ enum IosOnboardingLanguage: String, CaseIterable, Identifiable, Equatable, Senda
     case zh
     case fr
 
+    /// Learner-facing v1.0 target languages verified end-to-end across on-device AI, TTS, and ASR
+    /// (`ADR-0014`), matching KMP `WordwayDisplayLabels.supportedV1TargetLanguages`.
+    static let supportedV1Languages: [IosOnboardingLanguage] = [.en, .ja, .ko, .fr]
+
     var id: String { rawValue }
 
     var badgeText: String { rawValue.uppercased() }
@@ -117,6 +121,85 @@ enum IosOnboardingLevel: String, CaseIterable, Identifiable, Equatable, Sendable
         case .b2: return "Phân biệt sắc thái từ và cách nói bản xứ"
         case .c1: return "Ngữ cảnh chuyên sâu và cụm từ tinh tế"
         }
+    }
+
+    func nativeCode(for language: IosOnboardingLanguage) -> String {
+        IosProficiencyScale.levelCode(for: language, level: self)
+    }
+
+    func titleVi(for language: IosOnboardingLanguage) -> String {
+        let code = IosProficiencyScale.levelCode(for: language, level: self)
+        let desc = IosProficiencyScale.levelDescriptionVi(for: language, level: self)
+        return "\(code) · \(desc)"
+    }
+}
+
+/// Pure Foundation projection of canonical `Level` (`A1`..`C1`) onto each target language's
+/// native proficiency scale (`CEFR`, `JLPT`, `TOPIK`, `HSK`), mirroring KMP `ProficiencyScale`
+/// 1:1 (`ADR-0014`) with zero WordwayShared dependency.
+enum IosProficiencyScale {
+    static func levelScaleName(for language: IosOnboardingLanguage) -> String {
+        switch language {
+        case .en, .fr: return "CEFR"
+        case .ja: return "JLPT"
+        case .ko: return "TOPIK"
+        case .zh: return "HSK"
+        }
+    }
+
+    static func levelCode(
+        for language: IosOnboardingLanguage,
+        level: IosOnboardingLevel
+    ) -> String {
+        switch language {
+        case .en, .fr:
+            return level.rawValue
+        case .ja:
+            switch level {
+            case .a1: return "N5"
+            case .a2: return "N4"
+            case .b1: return "N3"
+            case .b2: return "N2"
+            case .c1: return "N1"
+            }
+        case .ko:
+            switch level {
+            case .a1: return "TOPIK 1"
+            case .a2: return "TOPIK 2"
+            case .b1: return "TOPIK 3"
+            case .b2: return "TOPIK 4"
+            case .c1: return "TOPIK 5–6"
+            }
+        case .zh:
+            switch level {
+            case .a1: return "HSK 1"
+            case .a2: return "HSK 2"
+            case .b1: return "HSK 3"
+            case .b2: return "HSK 4"
+            case .c1: return "HSK 5"
+            }
+        }
+    }
+
+    static func levelDescriptionVi(
+        for language: IosOnboardingLanguage,
+        level: IosOnboardingLevel
+    ) -> String {
+        _ = language
+        switch level {
+        case .a1: return "Mới bắt đầu"
+        case .a2: return "Sơ cấp"
+        case .b1: return "Trung cấp"
+        case .b2: return "Trung cao cấp"
+        case .c1: return "Thành thạo"
+        }
+    }
+
+    static func trackBadge(
+        for language: IosOnboardingLanguage,
+        level: IosOnboardingLevel
+    ) -> String {
+        "\(language.badgeText) · \(levelCode(for: language, level: level))"
     }
 }
 
@@ -387,7 +470,7 @@ struct IosProjectedSphereDot: Equatable, Sendable {
 /// Pure Foundation 3D Fibonacci dotted-sphere particle generator and perspective projector for
 /// `WordwayThinkingSphereOverlay` (`ADR-0013`), matching Android's 3D dotted-sphere math.
 enum IosFibonacciSphereProjector {
-    static let defaultPointCount: Int = 180
+    static let defaultPointCount: Int = 144
     static let goldenAngleRadians: Double = Double.pi * (3.0 - sqrt(5.0))
     static let cameraDistance: Double = 3.2
 

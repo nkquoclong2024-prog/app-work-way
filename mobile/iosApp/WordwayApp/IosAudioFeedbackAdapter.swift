@@ -161,21 +161,33 @@ final class IosSoundEffectsBridgeAdapter: NSObject, IosSoundEffectsBridge {
 /// retains reactive waveform and partial-transcript bindings while KMP coordinates BGM ducking.
 final class IosSpeechRecognizerBridgeAdapter: NSObject, IosSpeechRecognizerBridge {
     private let adapter: IosSpeechRecognizerAdapter
+    private let isOnlineProvider: () -> Bool
+    private let requireOnDeviceOnlyProvider: () -> Bool
     private let lock = NSLock()
     private var activeCompletion: ((SpeechRecognitionResult) -> Void)?
 
-    init(adapter: IosSpeechRecognizerAdapter) {
+    init(
+        adapter: IosSpeechRecognizerAdapter,
+        isOnlineProvider: @escaping () -> Bool = { false },
+        requireOnDeviceOnlyProvider: @escaping () -> Bool = { true }
+    ) {
         self.adapter = adapter
+        self.isOnlineProvider = isOnlineProvider
+        self.requireOnDeviceOnlyProvider = requireOnDeviceOnlyProvider
         super.init()
     }
 
     func isAvailable(language: LanguageCode) -> Bool {
         #if canImport(Speech) && os(iOS) && !targetEnvironment(simulator)
         let tag = Self.bcp47Tag(for: language)
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: tag)) else {
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: tag)),
+              recognizer.isAvailable else {
             return false
         }
-        return recognizer.isAvailable
+        if requireOnDeviceOnlyProvider() {
+            return recognizer.supportsOnDeviceRecognition
+        }
+        return recognizer.supportsOnDeviceRecognition || isOnlineProvider()
         #else
         return false
         #endif

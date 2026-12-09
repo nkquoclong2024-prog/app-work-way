@@ -70,6 +70,7 @@ final class IosDeviceCapabilityProbe {
 final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     private let lock = NSLock()
+    private var activeGeneration: UInt64 = 0
     private var pendingCompletions: [ObjectIdentifier: () -> Void] = [:]
     var speechRate: Float = AVSpeechUtteranceDefaultSpeechRate
     var autoPlay: Bool = true
@@ -100,6 +101,21 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
             completion()
             return
         }
+
+        // Single-flight latest-wins: increment generation & drain stale completions before halting
+        // prior speech so superseded continuations resolve cleanly without leaking or queueing.
+        let myGeneration: UInt64
+        let staleCallbacks: [() -> Void]
+        lock.lock()
+        activeGeneration &+= 1
+        myGeneration = activeGeneration
+        staleCallbacks = Array(pendingCompletions.values)
+        pendingCompletions.removeAll()
+        lock.unlock()
+
+        synthesizer.stopSpeaking(at: .immediate)
+        staleCallbacks.forEach { $0() }
+
         let tag = bcp47Tag(for: language)
         let utterance = AVSpeechUtterance(string: trimmed)
         if let voiceId, !voiceId.isEmpty, let matched = AVSpeechSynthesisVoice(identifier: voiceId) {
@@ -110,14 +126,70 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
         let scaledRate = AVSpeechUtteranceDefaultSpeechRate * speechRate
         utterance.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, scaledRate))
         let key = ObjectIdentifier(utterance)
+
         lock.lock()
+        guard activeGeneration == myGeneration else {
+            lock.unlock()
+            completion()
+            return
+        }
         pendingCompletions[key] = completion
         lock.unlock()
+
         synthesizer.speak(utterance)
     }
 
     func speak(text: String, language: LanguageCode, slow: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let myGeneration: UInt64
+        let staleCallbacks: [() -> Void]
+        lock.lock()
+        activeGeneration &+= 1
+        myGeneration = activeGeneration
+        staleCallbacks = Array(pendingCompletions.values)
+        pendingCompletions.removeAll()
+        lock.unlock()
+
+        synthesizer.stopSpeaking(at: .immediate)
+        staleCallbacks.forEach { $0() }
+
+        lock.lock()
+        let stillCurrent = activeGeneration == myGeneration
+        lock.unlock()
+        guard stillCurrent else { return }
+
+        enqueueUtterance(trimmed, language: language, slow: slow)
+    }
+
+    func speakResponse(_ response: Response, slow: Bool = false) {
+        stop()
+        for segment in response.segments {
+            enqueueUtterance(segment.text, language: segment.lang, slow: slow)
+        }
+    }
+
+    func speakWordByWord(text: String, language: LanguageCode) {
+        stop()
+        for token in text.split(whereSeparator: { $0.isWhitespace }) {
+            enqueueUtterance(String(token), language: language, slow: true)
+        }
+    }
+
+    func stop() {
+        let callbacks: [() -> Void]
+        lock.lock()
+        activeGeneration &+= 1
+        callbacks = Array(pendingCompletions.values)
+        pendingCompletions.removeAll()
+        lock.unlock()
+        synthesizer.stopSpeaking(at: .immediate)
+        callbacks.forEach { $0() }
+    }
+
+    private func enqueueUtterance(_ rawText: String, language: LanguageCode, slow: Bool) {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         let tag = bcp47Tag(for: language)
@@ -133,29 +205,6 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
         utterance.voice = AVSpeechSynthesisVoice(language: tag)
         utterance.rate = slow ? (AVSpeechUtteranceDefaultSpeechRate * 0.75) : speechRate
         synthesizer.speak(utterance)
-    }
-
-    func speakResponse(_ response: Response, slow: Bool = false) {
-        stop()
-        for segment in response.segments {
-            speak(text: segment.text, language: segment.lang, slow: slow)
-        }
-    }
-
-    func speakWordByWord(text: String, language: LanguageCode) {
-        stop()
-        for token in text.split(whereSeparator: { $0.isWhitespace }) {
-            speak(text: String(token), language: language, slow: true)
-        }
-    }
-
-    func stop() {
-        synthesizer.stopSpeaking(at: .immediate)
-        lock.lock()
-        let callbacks = Array(pendingCompletions.values)
-        pendingCompletions.removeAll()
-        lock.unlock()
-        callbacks.forEach { $0() }
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
@@ -351,6 +400,7 @@ enum IosPhotoCompressor {
             let destination = dir.appendingPathComponent("photo-\(UUID().uuidString).jpg")
             try data.write(to: destination, options: .atomic)
             IosMediaStorage.excludeFromBackupBestEffort(destination)
+            IosAsyncImageCache.shared.store(image: resized, uriString: destination.absoluteString)
             IosMediaStorage.pruneDirectory(
                 dir,
                 maxFiles: IosMediaStorage.maxPhotoFiles,
@@ -409,6 +459,7 @@ enum IosPhotoCompressor {
             let destination = dir.appendingPathComponent("card-obj-\(UUID().uuidString).jpg")
             try data.write(to: destination, options: .atomic)
             IosMediaStorage.excludeFromBackupBestEffort(destination)
+            IosAsyncImageCache.shared.store(image: cropped, uriString: destination.absoluteString)
             IosMediaStorage.pruneDirectory(
                 dir,
                 maxFiles: IosMediaStorage.maxPhotoFiles,
@@ -2628,6 +2679,29 @@ final class IosSpeechRecognizerAdapter: NSObject {
             return false
         }
         return recognizer.isAvailable && recognizer.supportsOnDeviceRecognition
+        #else
+        return false
+        #endif
+    }
+
+    func isAvailable(language: LanguageCode, isOnline: Bool = false) -> Bool {
+        #if canImport(Speech) && os(iOS) && !targetEnvironment(simulator)
+        let tag: String = {
+            switch language {
+            case .vi: return "vi-VN"
+            case .en: return "en-US"
+            case .ja: return "ja-JP"
+            case .ko: return "ko-KR"
+            case .zh: return "zh-CN"
+            case .fr: return "fr-FR"
+            default: return "vi-VN"
+            }
+        }()
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: tag)),
+              recognizer.isAvailable else {
+            return false
+        }
+        return recognizer.supportsOnDeviceRecognition || isOnline
         #else
         return false
         #endif

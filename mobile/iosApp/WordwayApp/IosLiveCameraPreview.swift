@@ -253,14 +253,20 @@ extension IosCameraController: AVCapturePhotoCaptureDelegate {
                 self.resumePendingCapture(nil)
                 return
             }
-            let compressedUri = await Task.detached(priority: .userInitiated) { () -> String? in
-                guard let image = UIImage(data: data) else { return nil }
-                return IosPhotoCompressor.compressAndStripExif(
-                    image: image,
-                    batterySaver: batterySaver
-                )?.absoluteString
+            let captured: (uri: String, image: UIImage)? = await Task.detached(priority: .userInitiated) {
+                guard let image = UIImage(data: data),
+                      let savedUrl = IosPhotoCompressor.compressAndStripExif(
+                          image: image,
+                          batterySaver: batterySaver
+                      ) else {
+                    return nil
+                }
+                return (uri: savedUrl.absoluteString, image: image)
             }.value
-            self.resumePendingCapture(compressedUri)
+            if let captured, IosAsyncImageCache.shared.cachedImage(uriString: captured.uri) == nil {
+                IosAsyncImageCache.shared.store(image: captured.image, uriString: captured.uri)
+            }
+            self.resumePendingCapture(captured?.uri)
         }
     }
 }
