@@ -225,11 +225,10 @@ struct MomentsTabView: View {
                                     remainingCount: store.momentsState.discoverFeed.count,
                                     isSpeaking: store.isUtteranceActive(
                                         text: topItem.term,
-                                        language: topLang,
-                                        slow: false
+                                        language: topLang
                                     ),
                                     onSpeak: {
-                                        store.speakText(topItem.term, language: topLang, slow: false)
+                                        store.speakText(topItem.term, language: topLang)
                                     },
                                     onSave: { store.saveDiscoverMoment(momentId: topItem.momentId) },
                                     onNext: { store.markDiscoverSeen(momentId: topItem.momentId) },
@@ -296,7 +295,7 @@ struct MomentsTabView: View {
             if showDeleteAccountConfirm {
                 WordwayDialogOverlay(
                     title: "Xóa tài khoản Moments?",
-                    message: "Tài khoản, vòng bạn bè và các thẻ đã gửi qua Moments sẽ bị xóa. Bộ thẻ học ngoại tuyến của bạn vẫn giữ nguyên.",
+                    message: "Tài khoản và các thẻ đã gửi trên Moments sẽ bị xóa. Bộ thẻ trên máy vẫn giữ nguyên.",
                     confirmText: "Xóa tài khoản",
                     confirmTone: .burntOrange,
                     dismissText: "Giữ lại",
@@ -313,7 +312,7 @@ struct MomentsTabView: View {
                 let langName = WordwayDisplayLabels.shared.targetLanguageNameVi(language: missingReq.targetLanguage)
                 WordwayDialogOverlay(
                     title: "Thêm \(langName)?",
-                    message: "Thẻ này thuộc \(langName) mà bạn chưa bật học. Wordway sẽ tạo bộ thẻ riêng và lưu thẻ ngay.",
+                    message: "Tạo bộ thẻ \(langName) và lưu thẻ này ngay?",
                     confirmText: "Thêm & lưu",
                     confirmTone: .success,
                     dismissText: "Để sau",
@@ -391,11 +390,10 @@ struct MomentsTabView: View {
                         let momentLang = LanguageCode.companion.fromIsoCode(isoCode: moment.targetLanguage.isoCode)
                         let isMomentSpeaking = store.isUtteranceActive(
                             text: moment.term,
-                            language: momentLang,
-                            slow: false
+                            language: momentLang
                         )
                         Button {
-                            store.speakText(moment.term, language: momentLang, slow: false)
+                            store.speakText(moment.term, language: momentLang)
                         } label: {
                             WordwayIcon(glyph: .speaker, tint: WordwayColors.inkPrimary, size: 19)
                                 .frame(width: 44, height: 44)
@@ -447,7 +445,7 @@ struct MomentsTabView: View {
                     WordwaySecondaryButton(text: "Xem tất cả bạn bè", compact: true) { filterFriendId = nil }
                 } else if store.momentsState.circleFriends.isEmpty {
                     Text("Học từ cùng nhóm bạn thân").font(WordwayFonts.titleLarge)
-                    Text("Mời tối đa 20 người bạn để chia sẻ ảnh từ vựng ngay trên màn hình chính.")
+                    Text("Mời tối đa 20 bạn để chia sẻ ảnh từ vựng.")
                         .font(WordwayFonts.bodySmall)
                         .foregroundColor(WordwayColors.inkSecondary)
                         .multilineTextAlignment(.center)
@@ -457,7 +455,7 @@ struct MomentsTabView: View {
                 } else {
                     let firstName = store.momentsState.circleFriends.first?.displayName ?? "bạn thân"
                     Text("Chưa có Moment mới").font(WordwayFonts.titleLarge)
-                    Text("Hãy mở màn bằng cách gửi 1 thẻ từ vựng kèm ảnh chụp cho \(firstName) nhé!")
+                    Text("Gửi 1 thẻ từ vựng đầu tiên cho \(firstName) nhé!")
                         .font(WordwayFonts.bodySmall)
                         .foregroundColor(WordwayColors.inkSecondary)
                         .multilineTextAlignment(.center)
@@ -488,7 +486,7 @@ struct MomentsTabView: View {
             VStack(spacing: 12) {
                 WordwayMascotView(pose: .explore, height: 116, animated: false, showShadow: true, showSparkles: false)
                 Text("Khám phá từ vựng đời thực").font(WordwayFonts.titleLarge)
-                Text("Lướt xem thẻ ảnh từ cộng đồng Wordway, nghe phát âm và lưu về bộ thẻ. Bộ thẻ của bạn luôn riêng tư trên máy.")
+                Text("Xem thẻ từ cộng đồng và lưu về máy. Bộ thẻ của bạn luôn riêng tư.")
                     .font(WordwayFonts.bodySmall)
                     .foregroundColor(WordwayColors.inkSecondary)
                     .multilineTextAlignment(.center)
@@ -509,7 +507,7 @@ struct MomentsTabView: View {
 
         WordwayBottomSheetOverlay(
             title: "Gửi Moment",
-            subtitle: "Chia sẻ thẻ từ vựng kèm ảnh chụp thực tế",
+            subtitle: "Chia sẻ thẻ kèm ảnh chụp",
             badgeIcon: .share,
             headerTint: WordwayColors.heroPeachBg,
             onDismiss: { activeSheet = .none }
@@ -620,7 +618,7 @@ struct MomentsTabView: View {
                     }
                 }
             } else {
-                Text("Ảnh đăng lên Khám phá luôn tự động làm mờ khuôn mặt & biển số trước khi duyệt.")
+                Text("Tự động làm mờ khuôn mặt & biển số trước khi đăng.")
                     .font(WordwayFonts.bodySmall)
                     .foregroundColor(WordwayColors.inkSecondary)
             }
@@ -658,7 +656,7 @@ struct MomentsTabView: View {
     private func circleFriendsSheet(account: MomentsAccountState) -> some View {
         WordwayBottomSheetOverlay(
             title: "Vòng bạn bè (\(account.circleCount)/\(account.circleLimit))",
-            subtitle: "Kết nối bằng mã mời để chia sẻ ảnh từ vựng",
+            subtitle: "Kết nối bằng mã mời",
             badgeIcon: .plus,
             headerTint: WordwayColors.heroMintBg,
             onDismiss: { activeSheet = .none }
@@ -678,7 +676,7 @@ struct MomentsTabView: View {
                 .frame(width: 104)
             }
             if store.momentsState.circleFriends.isEmpty {
-                Text("Chia sẻ mã mời của bạn hoặc nhập mã của bạn bè để kết nối vòng tròn.")
+                Text("Gửi hoặc nhập mã mời để thêm bạn.")
                     .font(WordwayFonts.bodySmall)
                     .foregroundColor(WordwayColors.inkSecondary)
             } else {
@@ -714,7 +712,7 @@ struct MomentsTabView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Khám phá cộng đồng").font(WordwayFonts.titleSmall)
-                    Text("Tắt mặc định. Bộ thẻ cá nhân luôn ở trên máy.")
+                    Text("Bộ thẻ cá nhân luôn riêng tư trên máy.")
                         .font(WordwayFonts.labelNav)
                         .foregroundColor(WordwayColors.inkSecondary)
                 }
@@ -769,7 +767,7 @@ struct MomentsTabView: View {
                         await store.signOutMomentsAccount()
                     }
                 }
-                Text("Đăng xuất chỉ ngắt phiên Moments trên thiết bị này. Toàn bộ bộ thẻ từ vựng và chuỗi ngày học ngoại tuyến của bạn vẫn được giữ nguyên.")
+                Text("Bộ thẻ và chuỗi ngày trên máy vẫn giữ nguyên.")
                     .font(WordwayFonts.labelNav)
                     .foregroundColor(WordwayColors.inkSecondary)
             }
@@ -832,7 +830,7 @@ struct MomentsTabView: View {
                     .font(WordwayFonts.headlineLarge)
                     .foregroundColor(WordwayColors.inkPrimary)
                     .multilineTextAlignment(.center)
-                Text("Chia sẻ ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn). Bộ thẻ cá nhân luôn ở trên máy.")
+                Text("Chia sẻ thẻ từ vựng với nhóm bạn thân.")
                     .font(WordwayFonts.bodySmall)
                     .foregroundColor(WordwayColors.inkSecondary)
                     .multilineTextAlignment(.center)
