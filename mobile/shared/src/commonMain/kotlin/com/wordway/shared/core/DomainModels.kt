@@ -4,6 +4,7 @@ import com.wordway.shared.core.engine.EngineFailure
 import com.wordway.shared.core.moments.MomentsAccountState
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
+import com.wordway.shared.core.progress.XpProgress
 import com.wordway.shared.core.speech.TtsPreferences
 import kotlinx.serialization.Serializable
 
@@ -84,7 +85,11 @@ data class Learner(
     val ttsSpeechRate: Float = TtsPreferences.DEFAULT_SPEECH_RATE,
     val ttsAutoPlay: Boolean = true,
     val preferredTtsPackId: String? = null,
+    val totalXp: Int = 0,
 ) {
+    val xpProgress: XpProgress
+        get() = XpProgress.fromTotalXp(totalXp)
+
     val recommendedProcessingMode: ProcessingMode
         get() = recommendProcessingMode(deviceTier, offlineBenchmarkPassed)
 
@@ -278,8 +283,6 @@ sealed interface CoreError {
         val observedUtcMs: Long,
         val highWaterUtcMs: Long,
     ) : CoreError
-
-    data object MomentsAgeGateLocked : CoreError
 
     data object MomentsAccountRequired : CoreError
 

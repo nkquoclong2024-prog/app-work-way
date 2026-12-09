@@ -1,0 +1,6 @@
+ALTER TABLE learner_profile ADD COLUMN total_xp INTEGER NOT NULL DEFAULT 0 CHECK (total_xp >= 0);
+
+UPDATE learner_profile
+SET total_xp = COALESCE((SELECT COUNT(*) FROM cards) * 15, 0)
+             + COALESCE((SELECT COUNT(*) FROM recalls WHERE passed = 1) * 10, 0)
+WHERE total_xp = 0;

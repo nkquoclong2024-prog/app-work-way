@@ -6,6 +6,7 @@ import com.wordway.shared.core.Level
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
+import com.wordway.shared.core.ask.ThinkingStage
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.db.createInMemorySqlDriver
 import kotlinx.coroutines.CompletableDeferred
@@ -277,7 +278,12 @@ class LiteRtOnDeviceInferencePortTest {
                     ioDispatcher = dispatcher,
                 )
             val liveEvents = streamingPort.streamInference(sampleInput(askId = "ask-stream", photoUri = null)).toList()
-            val detected = assertIs<EngineAskEvent.ObjectDetected>(liveEvents.first())
+            assertEquals(
+                listOf(ThinkingStage.PREPARING_MEDIA, ThinkingStage.RUNNING_ON_DEVICE),
+                liveEvents.filterIsInstance<EngineAskEvent.StageChanged>().map { it.stage },
+            )
+            val detected =
+                assertIs<EngineAskEvent.ObjectDetected>(liveEvents.first { it is EngineAskEvent.ObjectDetected })
             assertEquals("kettle", detected.term)
             assertTrue(liveEvents.any { it is EngineAskEvent.TextDelta })
             val completed =
@@ -320,7 +326,12 @@ class LiteRtOnDeviceInferencePortTest {
                     ioDispatcher = dispatcher,
                 )
             val events = fallbackPort.streamInference(sampleInput(askId = "ask-oom", photoUri = null)).toList()
-            val fallbackEvent = assertIs<EngineAskEvent.RuntimeFallback>(events.first())
+            assertEquals(
+                listOf(ThinkingStage.PREPARING_MEDIA, ThinkingStage.RUNNING_ON_DEVICE),
+                events.filterIsInstance<EngineAskEvent.StageChanged>().map { it.stage },
+            )
+            val fallbackEvent =
+                assertIs<EngineAskEvent.RuntimeFallback>(events.first { it is EngineAskEvent.RuntimeFallback })
             assertEquals(LiteRtOnDeviceInferencePort.OOM_FALLBACK_NOTICE_VI, fallbackEvent.noticeVi)
             assertTrue(events.any { it is EngineAskEvent.ResponseCompleted })
 
@@ -380,7 +391,7 @@ class LiteRtOnDeviceInferencePortTest {
                 )
             val failedEvent =
                 assertIs<EngineAskEvent.Failed>(
-                    runtimeErrPort.streamInference(sampleInput(askId = "ask-err", photoUri = null)).toList().single(),
+                    runtimeErrPort.streamInference(sampleInput(askId = "ask-err", photoUri = null)).toList().last(),
                 )
             val invalidReq = assertIs<EngineFailure.InvalidRequest>(failedEvent.failure)
             assertEquals(LiteRtOnDeviceInferencePort.RUNTIME_UNAVAILABLE_FALLBACK_NOTICE_VI, invalidReq.message)

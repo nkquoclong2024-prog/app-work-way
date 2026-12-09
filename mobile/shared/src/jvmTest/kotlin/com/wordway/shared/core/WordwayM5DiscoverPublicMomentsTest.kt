@@ -80,21 +80,17 @@ class WordwayM5DiscoverPublicMomentsTest {
                             )
 
                             assertIs<MomentsAccountOutcome.Connected>(
-                                chiCore.moments.createAccount(
+                                chiCore.moments.signInWithProvider(
                                     provider = MomentAuthProvider.EMAIL_OTP,
                                     providerToken = "chi-m5",
                                     displayName = "Chi",
-                                    dateOfBirth = "2000-01-01",
-                                    ageAttested16Plus = true,
                                 ),
                             )
                             assertIs<MomentsAccountOutcome.Connected>(
-                                binhCore.moments.createAccount(
+                                binhCore.moments.signInWithProvider(
                                     provider = MomentAuthProvider.EMAIL_OTP,
                                     providerToken = "binh-m5",
                                     displayName = "Binh",
-                                    dateOfBirth = "2000-02-02",
-                                    ageAttested16Plus = true,
                                 ),
                             )
 
@@ -188,21 +184,17 @@ class WordwayM5DiscoverPublicMomentsTest {
                             )
 
                             assertIs<MomentsAccountOutcome.Connected>(
-                                chiCore.moments.createAccount(
+                                chiCore.moments.signInWithProvider(
                                     provider = MomentAuthProvider.APPLE,
                                     providerToken = "chi-gate",
                                     displayName = "Chi",
-                                    dateOfBirth = "1999-05-05",
-                                    ageAttested16Plus = true,
                                 ),
                             )
                             assertIs<MomentsAccountOutcome.Connected>(
-                                binhCore.moments.createAccount(
+                                binhCore.moments.signInWithProvider(
                                     provider = MomentAuthProvider.GOOGLE,
                                     providerToken = "binh-gate",
                                     displayName = "Binh",
-                                    dateOfBirth = "1999-06-06",
-                                    ageAttested16Plus = true,
                                 ),
                             )
                             assertIs<DiscoverToggleOutcome.Updated>(binhCore.moments.setDiscoverEnabled(true))
@@ -301,12 +293,10 @@ class WordwayM5DiscoverPublicMomentsTest {
                 WordwayCore(driver = binhDriver, clock = clock, momentsTransport = transport).use { binhCore ->
                     assertIs<TrackMutationOutcome.Succeeded>(binhCore.learner.createTrack(TargetLanguage.FR, Level.A1))
                     assertIs<MomentsAccountOutcome.Connected>(
-                        binhCore.moments.createAccount(
+                        binhCore.moments.signInWithProvider(
                             provider = MomentAuthProvider.EMAIL_OTP,
                             providerToken = "binh-fr-cold",
                             displayName = "Binh",
-                            dateOfBirth = "2001-03-03",
-                            ageAttested16Plus = true,
                         ),
                     )
                     assertIs<DiscoverToggleOutcome.Updated>(binhCore.moments.setDiscoverEnabled(true))
@@ -361,12 +351,10 @@ class WordwayM5DiscoverPublicMomentsTest {
                             chiCore.learner.createTrack(TargetLanguage.EN, Level.A2),
                         )
                         assertIs<MomentsAccountOutcome.Connected>(
-                            chiCore.moments.createAccount(
+                            chiCore.moments.signInWithProvider(
                                 provider = MomentAuthProvider.EMAIL_OTP,
                                 providerToken = "chi-upper-discover",
                                 displayName = "Chi",
-                                dateOfBirth = "2000-01-01",
-                                ageAttested16Plus = true,
                             ),
                         )
 
@@ -434,12 +422,10 @@ class WordwayM5DiscoverPublicMomentsTest {
                                 binhCore.learner.createTrack(TargetLanguage.EN, Level.A2),
                             )
                             assertIs<MomentsAccountOutcome.Connected>(
-                                binhCore.moments.createAccount(
+                                binhCore.moments.signInWithProvider(
                                     provider = MomentAuthProvider.EMAIL_OTP,
                                     providerToken = "binh-upper-discover",
                                     displayName = "Binh",
-                                    dateOfBirth = "2000-02-02",
-                                    ageAttested16Plus = true,
                                 ),
                             )
                             assertIs<DiscoverToggleOutcome.Updated>(binhCore.moments.setDiscoverEnabled(true))

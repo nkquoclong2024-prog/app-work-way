@@ -157,6 +157,7 @@ class WordwayCore(
         val cardManager =
             CardManager(
                 database = database,
+                learnerId = learnerId,
                 clock = clock,
                 idGenerator = idGenerator,
                 streakTracker = streakTracker,
@@ -164,6 +165,7 @@ class WordwayCore(
         val reviewScheduler =
             ReviewScheduler(
                 database = database,
+                learnerId = learnerId,
                 cardManager = cardManager,
                 streakTracker = streakTracker,
                 clock = clock,
@@ -267,7 +269,11 @@ class WordwayCore(
                             )
                     ) {
                         is CoreResult.Success -> {
-                            invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK)
+                            if (res.value is com.wordway.shared.core.cards.AutoSaveOutcome.AutoSaved) {
+                                invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK, DomainChange.XP)
+                            } else {
+                                invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK)
+                            }
                             res.value
                         }
                         is CoreResult.Failure -> null
@@ -352,6 +358,9 @@ class WordwayCore(
                 onTtsPreferencesChanged = { speechRate, autoPlay ->
                     ttsOrchestrator?.updatePreferences(speechRate = speechRate, autoPlay = autoPlay)
                 },
+                onDailyGoalMinutesChanged = {
+                    progressTracker.clearExplicitDailyGoalOverride()
+                },
             )
 
         modelPacksModuleRef =
@@ -390,7 +399,7 @@ class WordwayCore(
                 currentLearner = { learnerModuleRef.current() },
                 activeTrack = { learnerModuleRef.activeTrack() },
                 isOfflineCoreReadyProvider = { modelPacksModuleRef.isOfflineCoreReady() },
-                onCardsMutated = { invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK) },
+                onCardsMutated = { invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK, DomainChange.XP) },
                 onQueueOrSessionMutated = { invalidator.invalidate(DomainChange.QUEUED_ASKS) },
                 parentScope = sessionScope,
             )
@@ -503,6 +512,7 @@ class WordwayCore(
             tts_speech_rate = 1.0,
             tts_auto_play = 1L,
             preferred_tts_pack_id = null,
+            total_xp = 0L,
         )
         return Learner(
             id = newId,
@@ -527,6 +537,7 @@ class WordwayCore(
             ttsSpeechRate = 1.0f,
             ttsAutoPlay = true,
             preferredTtsPackId = null,
+            totalXp = 0,
         )
     }
 

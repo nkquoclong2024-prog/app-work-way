@@ -91,23 +91,6 @@ class MomentsModule internal constructor(
         }
     }
 
-    suspend fun validateSignUpEligibility(
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Boolean,
-    ): MomentsSignUpEligibilityOutcome {
-        val outcome =
-            momentsManager.validateSignUpEligibility(
-                displayName = displayName,
-                dateOfBirth = dateOfBirth,
-                ageAttested16Plus = ageAttested16Plus,
-            )
-        if (outcome is MomentsSignUpEligibilityOutcome.LockedUnder16) {
-            invalidator.invalidate(DomainChange.MOMENTS_ACCOUNT)
-        }
-        return outcome
-    }
-
     suspend fun requestEmailOtp(email: String): EmailOtpChallengeOutcome =
         when (val result = momentsManager.requestEmailOtp(email)) {
             is CoreResult.Success ->
@@ -134,46 +117,19 @@ class MomentsModule internal constructor(
             challengeId = challengeId,
         )
 
-    suspend fun createAccount(
+    suspend fun signInWithProvider(
         provider: MomentAuthProvider,
         providerToken: String,
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Boolean,
         providerNonce: String? = null,
+        displayName: String? = null,
     ): MomentsAccountOutcome =
         when (
             val result =
-                momentsManager.createMomentsAccount(
+                momentsManager.signInWithProvider(
                     provider = provider,
                     providerToken = providerToken,
+                    providerNonce = providerNonce,
                     displayName = displayName,
-                    dateOfBirth = dateOfBirth,
-                    ageAttested16Plus = ageAttested16Plus,
-                    providerNonce = providerNonce,
-                )
-        ) {
-            is CoreResult.Success -> {
-                invalidator.invalidate(DomainChange.MOMENTS_ACCOUNT)
-                MomentsAccountOutcome.Connected(result.value)
-            }
-            is CoreResult.Failure -> {
-                invalidator.invalidate(DomainChange.MOMENTS_ACCOUNT)
-                mapAccountOutcomeFailure(result.error)
-            }
-        }
-
-    suspend fun signInAccount(
-        provider: MomentAuthProvider,
-        providerToken: String,
-        providerNonce: String? = null,
-    ): MomentsAccountOutcome =
-        when (
-            val result =
-                momentsManager.signInMomentsAccount(
-                    provider = provider,
-                    providerToken = providerToken,
-                    providerNonce = providerNonce,
                 )
         ) {
             is CoreResult.Success -> {
@@ -187,7 +143,6 @@ class MomentsModule internal constructor(
         when (error) {
             CoreError.MomentsAccountNotFound -> MomentsAccountOutcome.AccountNotFound()
             CoreError.MomentsAccountAlreadyExists -> MomentsAccountOutcome.AccountAlreadyExists()
-            CoreError.MomentsAgeGateLocked -> MomentsAccountOutcome.AgeGateUnder16()
             is CoreError.MomentsRateLimited ->
                 MomentsAccountOutcome.RateLimited(retryAfterSeconds = error.retryAfterSeconds)
             is CoreError.MomentsUnauthorized -> MomentsAccountOutcome.Unauthorized()
@@ -371,6 +326,7 @@ class MomentsModule internal constructor(
                             DomainChange.MOMENTS_INBOX,
                             DomainChange.CARDS,
                             DomainChange.STREAK,
+                            DomainChange.XP,
                         )
                         SaveReceivedMomentOutcome.Saved(out.card, out.trackCreated)
                     }
@@ -506,6 +462,7 @@ class MomentsModule internal constructor(
                             DomainChange.MOMENTS_DISCOVER,
                             DomainChange.CARDS,
                             DomainChange.STREAK,
+                            DomainChange.XP,
                         )
                         SaveDiscoverActionOutcome.Saved(out.card)
                     }

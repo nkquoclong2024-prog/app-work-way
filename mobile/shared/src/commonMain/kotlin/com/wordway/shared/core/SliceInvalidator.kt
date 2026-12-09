@@ -8,6 +8,7 @@ internal enum class DomainChange {
     ACTIVE_TRACK,
     CONSENTS,
     STREAK,
+    XP,
     MODEL_PACKS_LIFECYCLE,
     MODEL_PACKS_PROGRESS,
     CARDS,
@@ -141,6 +142,7 @@ internal class SliceInvalidator {
                 DomainChange.ACTIVE_TRACK,
                 DomainChange.CONSENTS,
                 DomainChange.STREAK,
+                DomainChange.XP,
             )
 
         private val MODEL_PACK_TRIGGERS =
@@ -165,6 +167,7 @@ internal class SliceInvalidator {
                 DomainChange.TRACKS,
                 DomainChange.LEARNER_PROFILE,
                 DomainChange.MODEL_PACKS_LIFECYCLE,
+                DomainChange.XP,
             )
 
         private val MOMENTS_TRIGGERS =

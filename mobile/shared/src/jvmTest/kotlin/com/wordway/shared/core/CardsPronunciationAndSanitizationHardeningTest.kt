@@ -322,12 +322,10 @@ class CardsPronunciationAndSanitizationHardeningTest {
                 WordwayCore(driver = driver, clock = clock, momentsTransport = failingTransport).use { core ->
                     assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.APPLE,
                             providerToken = "tok-1",
                             displayName = "An",
-                            dateOfBirth = "2000-01-01",
-                            ageAttested16Plus = true,
                         ),
                     )
                     val saved =

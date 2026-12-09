@@ -18,6 +18,7 @@ import com.wordway.shared.core.moments.PendingMomentSend
 import com.wordway.shared.core.moments.SentMomentItem
 import com.wordway.shared.core.moments.WidgetMomentSnapshot
 import com.wordway.shared.core.packs.DeviceAssessment
+import com.wordway.shared.core.progress.XpProgress
 import com.wordway.shared.core.review.PronunciationAttemptOutcome
 import com.wordway.shared.core.review.RecallOutcome
 import com.wordway.shared.core.speech.PronunciationCapability
@@ -59,6 +60,9 @@ data class LearnerSlice(
 
     val clockRollbackDetected: Boolean
         get() = streak.clockRollbackDetected
+
+    val xpProgress: XpProgress
+        get() = learner.xpProgress
 }
 
 data class CardsSlice(
@@ -354,18 +358,6 @@ sealed interface EmailOtpChallengeOutcome {
     ) : EmailOtpChallengeOutcome
 }
 
-sealed interface MomentsSignUpEligibilityOutcome {
-    data object Eligible : MomentsSignUpEligibilityOutcome
-
-    data class LockedUnder16(
-        val messageVi: String = CoreErrorFormatter.formatVi(CoreError.MomentsAgeGateLocked),
-    ) : MomentsSignUpEligibilityOutcome
-
-    data class InvalidInput(
-        val messageVi: String,
-    ) : MomentsSignUpEligibilityOutcome
-}
-
 sealed interface MomentsAccountOutcome {
     data class Connected(
         val account: MomentsAccountState,
@@ -377,10 +369,6 @@ sealed interface MomentsAccountOutcome {
 
     data class AccountAlreadyExists(
         val messageVi: String = CoreErrorFormatter.formatVi(CoreError.MomentsAccountAlreadyExists),
-    ) : MomentsAccountOutcome
-
-    data class AgeGateUnder16(
-        val messageVi: String = CoreErrorFormatter.formatVi(CoreError.MomentsAgeGateLocked),
     ) : MomentsAccountOutcome
 
     data class RateLimited(

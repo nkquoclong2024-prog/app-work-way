@@ -55,7 +55,7 @@ class WordwayM3ProgressMinigameAndPamTest {
         )
 
     @Test
-    fun epic04ProgressSnapshotComputesOfflineHeatmapGoalsTopicsTripsMilestonesAndCefrEstimate() {
+    fun epic04ProgressSnapshotComputesOfflineHeatmapGoalsTopicsTripsMilestonesAndXpProgress() {
         val driver = createInMemorySqlDriver()
         driver.use {
             val clock = FakeClock(utcMs = 1_796_700_000_000L, tzOffsetMinutes = 420)
@@ -95,11 +95,17 @@ class WordwayM3ProgressMinigameAndPamTest {
             assertNotNull(snap.weakestTopic)
             assertEquals(1, snap.tripBreakdown.size)
             assertEquals("Hanoi 12/2026", snap.tripBreakdown.single().tripName)
-            assertEquals("Pre-A1 – A1", snap.cefrEstimate.rangeLabel)
-            assertTrue(snap.cefrEstimate.disclaimerVi.contains("Ước lượng"))
-            val firstTen = snap.milestones.first { it.id == PersonalMilestoneId.FIRST_10_CARDS }
-            assertFalse(firstTen.unlocked)
-            assertEquals(3, firstTen.currentValue)
+            assertEquals(Level.A2, snap.targetLevel)
+            assertEquals(55, snap.xpProgress.totalXp)
+            assertEquals(1, snap.xpProgress.level)
+            val savedCardsMilestone = snap.milestones.first { it.id == PersonalMilestoneId.SAVED_CARDS }
+            assertFalse(savedCardsMilestone.unlocked)
+            assertEquals(3, savedCardsMilestone.currentValue)
+            assertEquals(10, savedCardsMilestone.targetValue)
+            assertEquals(1, savedCardsMilestone.tierIndex)
+            val masteredMilestone = snap.milestones.first { it.id == PersonalMilestoneId.MASTERED_FOR_LEVEL }
+            assertEquals("Từ đã thuộc (A2)", masteredMilestone.titleVi)
+            assertEquals(100, masteredMilestone.targetValue)
 
             core.close()
         }

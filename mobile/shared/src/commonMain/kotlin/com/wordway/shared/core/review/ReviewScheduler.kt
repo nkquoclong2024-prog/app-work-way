@@ -13,6 +13,7 @@ import com.wordway.shared.core.Track
 import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.CardManager
 import com.wordway.shared.core.cards.LocalDateCodec
+import com.wordway.shared.core.progress.XpProgress
 import com.wordway.shared.core.streak.LearningActivityType
 import com.wordway.shared.core.streak.StreakTracker
 import com.wordway.shared.core.streak.StreakTransition
@@ -22,6 +23,7 @@ import com.wordway.shared.db.WordwayDatabase
 
 internal class ReviewScheduler(
     private val database: WordwayDatabase,
+    private val learnerId: String,
     private val cardManager: CardManager,
     private val streakTracker: StreakTracker,
     private val clock: Clock,
@@ -404,6 +406,13 @@ internal class ReviewScheduler(
             prev_mastery = prevMastery.name,
             next_mastery = nextSchedule.mastery.name,
         )
+        if (passed) {
+            database.learnerProfileQueries.addLearnerXp(
+                total_xp = XpProgress.XP_PER_PASSING_RECALL.toLong(),
+                updated_at_utc_ms = nowUtcMs,
+                id = learnerId,
+            )
+        }
     }
 }
 

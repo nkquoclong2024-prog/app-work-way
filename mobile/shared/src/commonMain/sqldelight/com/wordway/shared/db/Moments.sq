@@ -100,10 +100,8 @@ INSERT OR REPLACE INTO moments_account (
     access_token,
     expires_at_utc_ms,
     discover_enabled,
-    age_gate_blocked,
-    age_gate_blocked_at_utc_ms,
     updated_at_utc_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
 scrubMomentsAccountTokens:
 UPDATE moments_account
