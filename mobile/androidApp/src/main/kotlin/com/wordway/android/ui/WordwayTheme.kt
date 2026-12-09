@@ -76,6 +76,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
@@ -93,6 +94,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.wordway.android.R
 import com.wordway.android.platform.AndroidBitmapLoader
+import com.wordway.shared.core.WordwayUiTextFormatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -124,6 +126,7 @@ object WordwayColors {
     val InkPrimary = Color(0xFF211B18)
     val InkSecondary = Color(0xFF524A44)
     val InkTertiary = Color(0xFF6E655E)
+    val InkPlaceholder = Color(0xFF766D65)
     val InkOnDark = Color(0xFFFFFFFF)
 
     val BrandTangerine = Color(0xFFFF9D4D)
@@ -323,6 +326,7 @@ fun WordwayText(
     maxLines: Int = Int.MAX_VALUE,
     softWrap: Boolean = true,
     overflow: TextOverflow = TextOverflow.Clip,
+    onTextLayout: ((TextLayoutResult) -> Unit)? = null,
 ) {
     BasicText(
         text = text,
@@ -336,6 +340,7 @@ fun WordwayText(
         maxLines = maxLines,
         softWrap = softWrap,
         overflow = overflow,
+        onTextLayout = onTextLayout,
     )
 }
 
@@ -844,7 +849,8 @@ fun WordwayTextField(
                     WordwayText(
                         text = placeholder,
                         style = baseInputStyle,
-                        color = WordwayColors.InkTertiary,
+                        color = WordwayColors.InkPlaceholder,
+                        fontWeight = FontWeight.Normal,
                         maxLines = if (singleLine) 1 else 3,
                     )
                 }
@@ -975,8 +981,14 @@ fun WordwayToggle(
     }
 }
 
+internal fun normalizeProgressFill(progress: Float): Float {
+    if (progress.isNaN() || progress <= 0f) return 0f
+    return progress.coerceIn(0f, 1f)
+}
+
 /**
  * Chunky Duolingo-style glossy candy progress bar (12dp tall + upper highlight stripe).
+ * Renders an empty track with zero colored stub when [progress] <= 0f.
  */
 @Composable
 fun WordwayProgressBar(
@@ -986,13 +998,13 @@ fun WordwayProgressBar(
     height: Dp = 12.dp,
     animated: Boolean = true,
 ) {
-    val target = progress.coerceIn(0.04f, 1f)
+    val target = normalizeProgressFill(progress)
     val animatedVal by animateFloatAsState(
         targetValue = target,
         animationSpec = tween(220),
         label = "candyProgress",
     )
-    val clamped = if (animated) animatedVal else target
+    val clamped = normalizeProgressFill(if (animated) animatedVal else target)
     val shape = RoundedCornerShape(999.dp)
 
     Box(
@@ -1004,24 +1016,28 @@ fun WordwayProgressBar(
                 .background(WordwayColors.SurfaceTrack)
                 .border(1.5.dp, WordwayColors.BorderCrisp, shape),
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth(clamped)
-                    .fillMaxHeight()
-                    .clip(shape)
-                    .background(fillColor),
-        ) {
-            // Glossy top highlight stripe characteristic of Duolingo progress bars
+        if (clamped > 0f) {
             Box(
                 modifier =
                     Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 2.5.dp)
-                        .height(3.dp)
+                        .fillMaxWidth(clamped)
+                        .fillMaxHeight()
                         .clip(shape)
-                        .background(Color.White.copy(alpha = 0.38f)),
-            )
+                        .background(fillColor),
+            ) {
+                if (clamped >= 0.06f) {
+                    // Glossy top highlight stripe characteristic of Duolingo progress bars
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 2.5.dp)
+                                .height(3.dp)
+                                .clip(shape)
+                                .background(Color.White.copy(alpha = 0.38f)),
+                    )
+                }
+            }
         }
     }
 }
@@ -1209,12 +1225,12 @@ fun WordwayBottomSheet(
                                 .fillMaxWidth()
                                 .background(WordwayColors.SurfaceElevated)
                                 .navigationBarsPadding()
-                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                                .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 26.dp),
                     ) {
                         footer()
                     }
                 } else {
-                    Spacer(Modifier.navigationBarsPadding().height(8.dp))
+                    Spacer(Modifier.navigationBarsPadding().height(20.dp))
                 }
             }
         }
@@ -1736,7 +1752,13 @@ fun WordwayPillTag(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (icon != null) {
-            WordwayIcon(glyph = icon, tint = contentColor, modifier = Modifier.size(14.dp), filled = true)
+            WordwayIcon(
+                glyph = icon,
+                tint = contentColor,
+                modifier = Modifier.size(14.dp),
+                filled = icon == WordwayIconGlyph.STAR || icon == WordwayIconGlyph.HEART,
+                strokeWidth = 1.65.dp,
+            )
         }
         WordwayText(
             text = text,
@@ -1884,14 +1906,30 @@ fun WordwayPhotoVisual(
     }
 
     val shape = RoundedCornerShape(cornerRadius)
+    val bmp = decodedBitmap
+    val isPlaceholder = bmp == null
     Box(
         modifier =
             modifier
                 .clip(shape)
-                .background(if (isStarterVirtualUri || isStickerUri) WordwayColors.HeroPeachBg else containerColor)
-                .border(1.5.dp, WordwayColors.BorderCrisp, shape),
+                .background(
+                    if (isPlaceholder || isStarterVirtualUri || isStickerUri) {
+                        WordwayColors.HeroPeachBg
+                    } else {
+                        containerColor
+                    },
+                ).border(
+                    width = 1.5.dp,
+                    color = if (isPlaceholder) WordwayColors.BorderTonal else WordwayColors.BorderCrisp,
+                    shape = shape,
+                ).then(
+                    if (isPlaceholder && label.isNotBlank()) {
+                        Modifier.semantics { contentDescription = label }
+                    } else {
+                        Modifier
+                    },
+                ),
     ) {
-        val bmp = decodedBitmap
         if (bmp != null) {
             Image(
                 bitmap = bmp,
@@ -1903,31 +1941,14 @@ fun WordwayPhotoVisual(
                         .then(if (isStickerUri) Modifier.padding(6.dp) else Modifier),
             )
         } else {
-            Column(
-                modifier = Modifier.align(Alignment.Center).padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                WordwayIcon(
-                    glyph = WordwayIconGlyph.PHOTO,
-                    tint =
-                        if (isStarterVirtualUri) {
-                            WordwayColors.ActionOrangePrimary
-                        } else {
-                            WordwayColors.ActionGreenPrimary.copy(alpha = 0.72f)
-                        },
-                    modifier = Modifier.size(24.dp),
-                )
-                if (!withBottomScrim && label.isNotBlank()) {
-                    WordwayText(
-                        text = label,
-                        style = WordwayDesign.typography.labelChip,
-                        color = WordwayColors.InkPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            WordwayText(
+                text = WordwayUiTextFormatters.monogramInitialFor(label),
+                style = WordwayDesign.typography.headlineSmall,
+                fontWeight = FontWeight.ExtraBold,
+                color = WordwayColors.ActionOrangeInk,
+                maxLines = 1,
+                modifier = Modifier.align(Alignment.Center),
+            )
         }
         if (withBottomScrim) {
             Box(
@@ -2135,6 +2156,7 @@ fun WordwayBottomNavBar(
                             else -> WordwayColors.ActionOrangeInk
                         }
 
+                    val labelBaselineBottomPadding = 9.dp
                     Column(
                         modifier =
                             Modifier
@@ -2148,7 +2170,7 @@ fun WordwayBottomNavBar(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSelectTab(tab)
                                     },
-                                ).padding(bottom = 4.dp),
+                                ).padding(bottom = labelBaselineBottomPadding),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Bottom,
                     ) {
@@ -2211,7 +2233,7 @@ fun WordwayBottomNavBar(
                                 )
                             }
                         }
-                        Spacer(Modifier.height(1.dp))
+                        Spacer(Modifier.height(3.dp))
                         WordwayText(
                             text = tab.shortLabel,
                             style = WordwayDesign.typography.labelNav.copy(fontSize = 11.sp),
@@ -2249,6 +2271,8 @@ fun WordwayBottomNavBar(
                             else -> WordwayColors.InkTertiary
                         }
 
+                    // Aligns sibling tab label bottoms to the exact same 9.dp baseline as the focal Chụp label
+                    // (4.dp outer tile vertical padding + 5.dp inner bottom padding = 9.dp).
                     Box(
                         modifier =
                             Modifier
@@ -2272,11 +2296,12 @@ fun WordwayBottomNavBar(
                                         onSelectTab(tab)
                                     },
                                 ),
-                        contentAlignment = Alignment.Center,
+                        contentAlignment = Alignment.BottomCenter,
                     ) {
                         Column(
+                            modifier = Modifier.padding(bottom = 5.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
+                            verticalArrangement = Arrangement.Bottom,
                         ) {
                             Box(
                                 modifier = Modifier.scale(iconScale),

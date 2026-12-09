@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -50,6 +51,7 @@ import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.minigame.MinigameRound
 import com.wordway.shared.core.speech.TtsOrchestrator
+import kotlinx.coroutines.delay
 
 enum class WordwayNavTab(
     val shortLabel: String,
@@ -70,9 +72,9 @@ enum class LearnSubSection(
 }
 
 object WordwayNavigationPolicy {
-    const val DOCKED_BAR_HEIGHT_DP = 62
+    const val DOCKED_BAR_HEIGHT_DP = 64
     const val CAMERA_HERO_BUTTON_SIZE_DP = 54
-    const val CAMERA_HERO_PROTRUSION_DP = 10
+    const val CAMERA_HERO_PROTRUSION_DP = 17
     const val CAMERA_HERO_ICON_SIZE_DP = 28
 
     fun isFocalHeroTab(tab: WordwayNavTab): Boolean = tab == WordwayNavTab.CAMERA
@@ -104,6 +106,11 @@ object WordwayNavigationPolicy {
         (subSection == LearnSubSection.REVIEW && (isReviewSessionActive || isReviewCelebrating)) ||
             (subSection == LearnSubSection.PLAY && isPlayImmersive)
 }
+
+private data class ShellNotice(
+    val message: String,
+    val isError: Boolean,
+)
 
 @Composable
 fun WordwayAppShell(
@@ -141,7 +148,16 @@ fun WordwayAppShell(
     var pendingShareCardId by remember { mutableStateOf<String?>(null) }
     var pendingCreateCard by remember { mutableStateOf(false) }
     var pendingTripSheet by remember { mutableStateOf(false) }
-    var shellErrorNotice by remember { mutableStateOf<String?>(null) }
+    var homeDetailCardId by remember { mutableStateOf<String?>(null) }
+    var shellNotice by remember { mutableStateOf<ShellNotice?>(null) }
+
+    LaunchedEffect(shellNotice) {
+        val current = shellNotice
+        if (current != null && !current.isError) {
+            delay(3200L)
+            shellNotice = null
+        }
+    }
 
     // Hoisted Onboarding draft survives non-destructive pre-onboarding Moments Auth overlay + Back navigation.
     var onboardingDraft by remember(enableMoments) {
@@ -205,7 +221,8 @@ fun WordwayAppShell(
                         .fillMaxSize()
                         .background(WordwayColors.CanvasCream)
                         .statusBarsPadding()
-                        .navigationBarsPadding(),
+                        .navigationBarsPadding()
+                        .imePadding(),
             ) {
                 if (onboardingDraft.showPreOnboardingAuth && enableMoments) {
                     MomentsScreen(
@@ -293,12 +310,12 @@ fun WordwayAppShell(
                             },
                         ),
             ) {
-                shellErrorNotice?.let { errorMessage ->
+                shellNotice?.let { notice ->
                     WordwayNoticeBanner(
-                        text = errorMessage,
-                        isError = true,
+                        text = notice.message,
+                        isError = notice.isError,
                         actionLabel = "Đóng",
-                        onAction = { shellErrorNotice = null },
+                        onAction = { shellNotice = null },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
@@ -311,6 +328,7 @@ fun WordwayAppShell(
                                 onOpenReview = { openLearnSection(LearnSubSection.REVIEW) },
                                 onOpenCollection = { openLearnSection(LearnSubSection.COLLECTION) },
                                 onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
+                                onOpenCard = { cardId -> homeDetailCardId = cardId },
                             )
                         WordwayNavTab.LEARN ->
                             Column(modifier = Modifier.fillMaxSize()) {
@@ -397,7 +415,7 @@ fun WordwayAppShell(
                                 onSelectPhotoUri = onSelectPhotoUri,
                                 onPickGalleryPhoto = onPickGalleryPhoto,
                                 onOpenSettings = openSettings,
-                                onShowError = { shellErrorNotice = it },
+                                onShowError = { shellNotice = ShellNotice(message = it, isError = true) },
                                 onDarkStageChanged = { isCameraDarkStage = it },
                                 onResultsSheetOpenChanged = { isCameraSheetOpen = it },
                                 onHideBottomBarChanged = { isCameraBottomBarHidden = it },
@@ -419,7 +437,7 @@ fun WordwayAppShell(
                                     ttsOrchestrator = ttsOrchestrator,
                                     isCloudConfigured = isCloudConfigured,
                                     enableMoments = false,
-                                    onShowError = { shellErrorNotice = it },
+                                    onShowError = { shellNotice = ShellNotice(message = it, isError = true) },
                                 )
                             }
                         WordwayNavTab.SETTINGS ->
@@ -429,7 +447,7 @@ fun WordwayAppShell(
                                 isCloudConfigured = isCloudConfigured,
                                 enableMoments = enableMoments,
                                 onOpenMoments = { activeTab = WordwayNavTab.MOMENTS },
-                                onShowError = { shellErrorNotice = it },
+                                onShowError = { shellNotice = ShellNotice(message = it, isError = true) },
                             )
                     }
                 }
@@ -458,6 +476,26 @@ fun WordwayAppShell(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
+
+            // Direct in-place CardDetailSheet host for Home "Vừa học gần đây" cards
+            CardDetailHost(
+                core = core,
+                ttsOrchestrator = ttsOrchestrator,
+                photoCompressor = photoCompressor,
+                stickerProcessor = stickerProcessor,
+                cardId = homeDetailCardId,
+                onDismiss = { homeDetailCardId = null },
+                onShareCardToFriends =
+                    if (enableMoments) {
+                        { cardId ->
+                            pendingShareCardId = cardId
+                            activeTab = WordwayNavTab.MOMENTS
+                        }
+                    } else {
+                        null
+                    },
+                onStatusNotice = { msg, isError -> shellNotice = ShellNotice(message = msg, isError = isError) },
+            )
         }
     }
 }

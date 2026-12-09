@@ -137,14 +137,7 @@ data class ModelPackEntry(
         get() = installedState?.downloadedBytes ?: 0L
 
     val progressFraction: Float
-        get() =
-            if (descriptor.sizeBytes <= 0L) {
-                0f
-            } else {
-                (downloadedBytes.toDouble() / descriptor.sizeBytes.toDouble())
-                    .toFloat()
-                    .coerceIn(0f, 1f)
-            }
+        get() = downloadProgressFraction(downloadedBytes, descriptor.sizeBytes)
 }
 
 @Serializable

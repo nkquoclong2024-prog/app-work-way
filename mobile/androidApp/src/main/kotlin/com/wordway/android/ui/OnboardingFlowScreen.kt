@@ -59,6 +59,7 @@ import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.WordwayUiTextFormatters
 import com.wordway.shared.core.packs.ModelPackItemUi
 import com.wordway.shared.core.packs.ModelPackRole
 import com.wordway.shared.core.packs.ModelPacksUiState
@@ -1202,8 +1203,14 @@ private fun OnboardingAiSetupStep(
                             progress = recommendedItem.progressFraction,
                             fillColor = WordwayColors.BrandTangerine,
                         )
+                        val statusTail =
+                            WordwayUiTextFormatters.formatPackDownloadStatusVi(
+                                statusDetailVi = stage.statusDetailVi ?: recommendedItem.statusDetailVi,
+                                speedBytesPerSec = stage.speedBytesPerSec,
+                                etaSeconds = stage.etaSeconds,
+                            )
                         WordwayText(
-                            text = "Đang tải chạy nền · ${recommendedItem.percent}%",
+                            text = "${recommendedItem.percent}% · $statusTail",
                             style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                             color = WordwayColors.ActionOrangeInk,
                         )
@@ -1214,8 +1221,11 @@ private fun OnboardingAiSetupStep(
                             fillColor = WordwayColors.ActionGreenPrimary,
                         )
                         WordwayText(
-                            text = "Đang xác minh gói AI...",
-                            style = WordwayDesign.typography.labelChip,
+                            text =
+                                WordwayUiTextFormatters.formatPackVerifyStatusVi(
+                                    statusDetailVi = stage.statusDetailVi ?: recommendedItem.statusDetailVi,
+                                ),
+                            style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                             color = WordwayColors.PamGoodInk,
                         )
                     }
@@ -1429,8 +1439,14 @@ private fun OnboardingSpeechPackRow(
                     progress = item.progressFraction,
                     fillColor = WordwayColors.BrandTangerine,
                 )
+                val statusTail =
+                    WordwayUiTextFormatters.formatPackDownloadStatusVi(
+                        statusDetailVi = stage.statusDetailVi ?: item.statusDetailVi,
+                        speedBytesPerSec = stage.speedBytesPerSec,
+                        etaSeconds = stage.etaSeconds,
+                    )
                 WordwayText(
-                    text = "Đang tải · ${item.percent}%",
+                    text = "${item.percent}% · $statusTail",
                     style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.ActionOrangeInk,
                 )
@@ -1441,8 +1457,11 @@ private fun OnboardingSpeechPackRow(
                     fillColor = WordwayColors.ActionGreenPrimary,
                 )
                 WordwayText(
-                    text = "Đang xác minh tệp...",
-                    style = WordwayDesign.typography.labelNav,
+                    text =
+                        WordwayUiTextFormatters.formatPackVerifyStatusVi(
+                            statusDetailVi = stage.statusDetailVi ?: item.statusDetailVi,
+                        ),
+                    style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.PamGoodInk,
                 )
             }

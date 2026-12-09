@@ -29,6 +29,7 @@ enum WordwayIconGlyph {
     case keyboard
     case heart
     case search
+    case globe
 
     var defaultAccessibilityLabelVi: String {
         switch self {
@@ -59,6 +60,7 @@ enum WordwayIconGlyph {
         case .keyboard: return "Nhập câu hỏi"
         case .heart: return "Moments"
         case .search: return "Tìm kiếm"
+        case .globe: return "Ngôn ngữ"
         }
     }
 }
@@ -399,6 +401,21 @@ struct WordwayIcon: View {
                 handle.move(to: CGPoint(x: w * 0.64, y: h * 0.64))
                 handle.addLine(to: CGPoint(x: w * 0.85, y: h * 0.85))
                 ctx.stroke(handle, with: .color(tint), style: style)
+
+            case .globe:
+                let globeSw = min(strokeWidth, min(w, h) * 0.115)
+                let globeStyle = StrokeStyle(lineWidth: globeSw, lineCap: .round, lineJoin: .round)
+                let radius = min(w, h) * 0.39
+                let cx = w * 0.5
+                let cy = h * 0.5
+                let outer = Path(ellipseIn: CGRect(x: cx - radius, y: cy - radius, width: radius * 2, height: radius * 2))
+                ctx.stroke(outer, with: .color(tint), style: globeStyle)
+                let meridian = Path(ellipseIn: CGRect(x: cx - radius * 0.48, y: cy - radius, width: radius * 0.96, height: radius * 2))
+                ctx.stroke(meridian, with: .color(tint), style: globeStyle)
+                var equator = Path()
+                equator.move(to: CGPoint(x: cx - radius, y: cy))
+                equator.addLine(to: CGPoint(x: cx + radius, y: cy))
+                ctx.stroke(equator, with: .color(tint), style: globeStyle)
             }
         }
         .frame(width: size, height: size)

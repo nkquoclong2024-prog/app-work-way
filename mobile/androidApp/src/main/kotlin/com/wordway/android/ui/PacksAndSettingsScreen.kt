@@ -51,6 +51,7 @@ import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.TrackMutationOutcome
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.WordwayUiTextFormatters
 import com.wordway.shared.core.packs.BenchmarkTriggerOutcome
 import com.wordway.shared.core.packs.BenchmarkUiState
 import com.wordway.shared.core.packs.ModelPackArchiveFormat
@@ -260,7 +261,7 @@ fun PacksAndSettingsScreen(
                     WordwayDivider()
 
                     WordwayText(
-                        text = "Trình độ (Level)",
+                        text = "Trình độ",
                         style = WordwayDesign.typography.titleSmall,
                     )
                     FlowRow(
@@ -367,7 +368,7 @@ fun PacksAndSettingsScreen(
                     )
                     WordwayDivider()
                     ToggleRow(
-                        label = "Rung phản hồi (Haptics)",
+                        label = "Rung phản hồi",
                         checked = learner.hapticsEnabled,
                         onCheckedChange = { enabled ->
                             core.learner.setAudioPreferences(
@@ -686,19 +687,18 @@ fun PacksAndSettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { showOssLicensesSheet = true },
                     )
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        WordwayGhostButton(
+                        LegalLinkRow(
                             text = "Chính sách bảo mật",
                             onClick = { openExternalUrl(BuildConfig.WORDWAY_PRIVACY_POLICY_URL) },
-                            modifier = Modifier.weight(1f),
                         )
-                        WordwayGhostButton(
+                        WordwayDivider()
+                        LegalLinkRow(
                             text = "Điều khoản sử dụng",
                             onClick = { openExternalUrl(BuildConfig.WORDWAY_TERMS_URL) },
-                            modifier = Modifier.weight(1f),
                         )
                     }
 
@@ -1017,38 +1017,34 @@ private fun OfflineModelPackRowCard(
 
         when (stage) {
             is PackStage.Downloading -> {
+                val downloadedLabel = WordwayDisplayLabels.formatBytesVi(item.downloadedBytes)
+                val totalLabel = WordwayDisplayLabels.formatBytesVi(item.totalBytes)
+                val statusTail =
+                    WordwayUiTextFormatters.formatPackDownloadStatusVi(
+                        statusDetailVi = stage.statusDetailVi ?: item.statusDetailVi,
+                        speedBytesPerSec = stage.speedBytesPerSec,
+                        etaSeconds = stage.etaSeconds,
+                    )
                 WordwayProgressBar(
                     progress = item.progressFraction,
                     fillColor = WordwayColors.BrandTangerine,
                 )
-                val etaLabel = WordwayDisplayLabels.formatEtaVi(item.etaSeconds)
-                val etaText = if (etaLabel.isNotEmpty()) " · còn $etaLabel" else ""
-                val downloadedLabel = WordwayDisplayLabels.formatBytesVi(item.downloadedBytes)
-                val totalLabel = WordwayDisplayLabels.formatBytesVi(item.totalBytes)
-                val speedLabel = WordwayDisplayLabels.formatTransferSpeedVi(item.speedBytesPerSec)
                 WordwayText(
-                    text = "${item.percent}% · $downloadedLabel / $totalLabel · $speedLabel$etaText",
+                    text = "${item.percent}% · $downloadedLabel / $totalLabel · $statusTail",
                     style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.InkSecondary,
                 )
             }
             is PackStage.Verifying -> {
-                val totalLabel = WordwayDisplayLabels.formatBytesVi(stage.totalBytes)
-                val verifyText =
-                    when (desc.archiveFormat) {
-                        ModelPackArchiveFormat.ZIP_ARCHIVE ->
-                            "Đang xác minh & giải nén ($totalLabel)..."
-                        ModelPackArchiveFormat.MULTI_FILE_MANIFEST ->
-                            "Đang xác minh & hoàn tất gói ($totalLabel)..."
-                        ModelPackArchiveFormat.SINGLE_FILE ->
-                            "Đang xác minh tệp tải về ($totalLabel)..."
-                    }
                 WordwayProgressBar(
                     progress = 1f,
                     fillColor = WordwayColors.ActionGreenPrimary,
                 )
                 WordwayText(
-                    text = verifyText,
+                    text =
+                        WordwayUiTextFormatters.formatPackVerifyStatusVi(
+                            statusDetailVi = stage.statusDetailVi ?: item.statusDetailVi,
+                        ),
                     style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.PamGoodInk,
                 )
@@ -1384,6 +1380,36 @@ internal fun ModelPackPromptDialog(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun LegalLinkRow(
+    text: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 4.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        WordwayText(
+            text = text,
+            style = WordwayDesign.typography.labelButton,
+            color = WordwayColors.ActionOrangePrimary,
+            modifier = Modifier.weight(1f),
+        )
+        WordwayIcon(
+            glyph = WordwayIconGlyph.FORWARD,
+            tint = WordwayColors.ActionOrangePrimary,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 

@@ -587,4 +587,15 @@ class AskInputFlowCoordinatorTest {
             gate.complete(Unit)
         }
     }
+
+    @Test
+    fun backInterceptionCoversThinkingResultsNoticesAndActiveVoiceOnly() {
+        assertFalse(AskInputFlowPolicy.shouldInterceptBack(AskOverlayPresentation.NONE, isListening = false))
+        assertTrue(AskInputFlowPolicy.shouldInterceptBack(AskOverlayPresentation.NONE, isListening = true))
+        assertTrue(AskInputFlowPolicy.shouldInterceptBack(AskOverlayPresentation.THINKING_SPHERE, isListening = false))
+        assertTrue(
+            AskInputFlowPolicy.shouldInterceptBack(AskOverlayPresentation.SINGLE_VOCAB_RESULT, isListening = false),
+        )
+        assertTrue(AskInputFlowPolicy.shouldInterceptBack(AskOverlayPresentation.NOTICE_ONLY, isListening = false))
+    }
 }

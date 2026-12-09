@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -77,6 +78,7 @@ import com.wordway.shared.core.CardDeleteOutcome
 import com.wordway.shared.core.CardMutationOutcome
 import com.wordway.shared.core.CardSaveOutcome
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.Track
 import com.wordway.shared.core.TripMutationOutcome
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
@@ -87,6 +89,7 @@ import com.wordway.shared.core.cards.ManualCardInput
 import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.TtsOrchestrator
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -105,6 +108,20 @@ internal object CardPhotoEditPolicy {
     }
 }
 
+private fun launchSpeakTerm(
+    scope: CoroutineScope,
+    ttsOrchestrator: TtsOrchestrator,
+    activeTrack: Track?,
+    term: String,
+    slow: Boolean,
+) {
+    val lang =
+        activeTrack?.targetLanguage?.isoCode?.let {
+            LanguageCode.fromIsoCode(it)
+        } ?: LanguageCode.EN
+    scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
+}
+
 @Composable
 fun CollectionScreen(
     core: WordwayCore,
@@ -120,12 +137,10 @@ fun CollectionScreen(
     onOpenCamera: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
     val hapticsEnabled = learnerState.learner.hapticsEnabled
-    val batterySaver = learnerState.learner.batterySaver
     var searchQuery by remember { mutableStateOf("") }
     var selectedMastery by remember { mutableStateOf<Mastery?>(null) }
     var onlyIncomplete by remember { mutableStateOf(false) }
@@ -133,108 +148,7 @@ fun CollectionScreen(
     var showManualDialog by remember { mutableStateOf(false) }
     var showTripDialog by remember { mutableStateOf(false) }
     var detailCardId by remember { mutableStateOf<String?>(null) }
-    var photoSourceSheetCard by remember { mutableStateOf<Card?>(null) }
-    var pendingCropTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var pendingGalleryCardId by remember { mutableStateOf<String?>(null) }
-    var pendingCameraCapture by remember { mutableStateOf<Pair<String, File>?>(null) }
-    var pendingCameraPermissionCard by remember { mutableStateOf<Card?>(null) }
-    var pendingDeleteCard by remember { mutableStateOf<Card?>(null) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
-
-    val pickVisualMediaLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            val targetCardId = pendingGalleryCardId
-            pendingGalleryCardId = null
-            if (uri == null || targetCardId == null) return@rememberLauncherForActivityResult
-            scope.launch {
-                val compressedUri =
-                    withContext(Dispatchers.IO) {
-                        photoCompressor.compressAndStripExif(
-                            sourceUri = uri,
-                            batterySaver = batterySaver,
-                        )
-                    }
-                if (compressedUri != null) {
-                    pendingCropTarget = targetCardId to compressedUri
-                } else {
-                    statusNotice = "Không đọc được ảnh đã chọn. Hãy thử ảnh khác."
-                }
-            }
-        }
-
-    val takePictureLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
-            val pending = pendingCameraCapture
-            pendingCameraCapture = null
-            if (pending == null) return@rememberLauncherForActivityResult
-            val (targetCardId, tempFile) = pending
-            if (!captured || !tempFile.exists() || tempFile.length() == 0L) {
-                runCatching { tempFile.delete() }
-                return@rememberLauncherForActivityResult
-            }
-            scope.launch {
-                val compressedUri =
-                    withContext(Dispatchers.IO) {
-                        try {
-                            photoCompressor.compressAndStripExif(
-                                sourceUri = Uri.fromFile(tempFile),
-                                batterySaver = batterySaver,
-                            )
-                        } finally {
-                            runCatching { tempFile.delete() }
-                        }
-                    }
-                if (compressedUri != null) {
-                    pendingCropTarget = targetCardId to compressedUri
-                } else {
-                    statusNotice = "Không xử lý được ảnh vừa chụp. Hãy thử lại."
-                }
-            }
-        }
-
-    fun launchCameraCaptureForCard(card: Card) {
-        val captureResult =
-            runCatching {
-                val capturesDir = File(context.cacheDir, "card_camera_captures").apply { mkdirs() }
-                val tempFile = File(capturesDir, "card-capture-${UUID.randomUUID()}.jpg")
-                val contentUri =
-                    FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        tempFile,
-                    )
-                pendingCameraCapture = card.id to tempFile
-                takePictureLauncher.launch(contentUri)
-            }
-        if (captureResult.isFailure) {
-            pendingCameraCapture?.second?.let { runCatching { it.delete() } }
-            pendingCameraCapture = null
-            statusNotice = "Không mở được camera trên thiết bị này."
-        }
-    }
-
-    val cameraPermissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            val pendingCard = pendingCameraPermissionCard
-            pendingCameraPermissionCard = null
-            if (granted && pendingCard != null) {
-                launchCameraCaptureForCard(pendingCard)
-            } else if (!granted) {
-                statusNotice = "Cần cấp quyền Camera để chụp ảnh mới cho thẻ."
-            }
-        }
-
-    fun requestCameraCaptureForCard(card: Card) {
-        val granted =
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            launchCameraCaptureForCard(card)
-        } else {
-            pendingCameraPermissionCard = card
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-        }
-    }
 
     LaunchedEffect(pendingCreateCard) {
         if (pendingCreateCard) {
@@ -256,10 +170,6 @@ fun CollectionScreen(
     }
 
     val activeTrip = cardsState.activeTrip
-    val trackTrips =
-        remember(cardsState.activeTrackId, cardsState.revision) {
-            core.cards.trips()
-        }
     val allTrackCards =
         remember(cardsState.activeTrackId, cardsState.revision) {
             core.cards.collection(CollectionFilter())
@@ -293,20 +203,9 @@ fun CollectionScreen(
             }
         }
 
-    fun speakTerm(
-        term: String,
-        slow: Boolean = false,
-    ) {
-        val lang =
-            learnerState.activeTrack?.targetLanguage?.isoCode?.let {
-                LanguageCode.fromIsoCode(it)
-            } ?: LanguageCode.EN
-        scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
-    }
-
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().imePadding(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -489,7 +388,15 @@ fun CollectionScreen(
                         VocabularyCardRow(
                             card = card,
                             onOpenDetail = { detailCardId = card.id },
-                            onSpeak = { speakTerm(card.term, slow = false) },
+                            onSpeak = {
+                                launchSpeakTerm(
+                                    scope = scope,
+                                    ttsOrchestrator = ttsOrchestrator,
+                                    activeTrack = learnerState.activeTrack,
+                                    term = card.term,
+                                    slow = false,
+                                )
+                            },
                         )
                     }
                 }
@@ -497,153 +404,16 @@ fun CollectionScreen(
         }
     }
 
-    val activeDetailCard =
-        remember(detailCardId, allTrackCards, cardsState.revision) {
-            val id = detailCardId ?: return@remember null
-            allTrackCards.firstOrNull { it.id == id } ?: core.cards.card(id)
-        }
-
-    activeDetailCard?.let { card ->
-        val tripName = card.tripId?.let { tid -> trackTrips.firstOrNull { it.id == tid }?.name }
-        CardDetailSheet(
-            card = card,
-            tripName = tripName,
-            canShareToFriends = card.isEligibleForDirectMoment && onShareCardToFriends != null,
-            onSpeakNormal = { speakTerm(card.term, slow = false) },
-            onSpeakSlow = { speakTerm(card.term, slow = true) },
-            onEditPhoto = { photoSourceSheetCard = card },
-            onShare = {
-                detailCardId = null
-                onShareCardToFriends?.invoke(card.id)
-            },
-            onRequestDelete = {
-                detailCardId = null
-                pendingDeleteCard = card
-            },
-            onDismiss = { detailCardId = null },
-        )
-    }
-
-    photoSourceSheetCard?.let { card ->
-        val coverPhotoUri = card.coverPhoto?.uri?.takeIf { it.isNotBlank() }
-        val canEditCurrent = CardPhotoEditPolicy.canEditExistingCoverPhoto(coverPhotoUri)
-        WordwayBottomSheet(
-            title = "Đổi ảnh thẻ",
-            subtitle = "Cắt lại, tách nhãn dán vật thể hoặc chọn ảnh mới cho “${card.term}”",
-            headerTint = WordwayColors.HeroPeachBg,
-            badgePose = WordwayMascotPose.CAMERA,
-            onDismissRequest = { photoSourceSheetCard = null },
-            footer = {
-                WordwaySecondaryButton(
-                    text = "Đóng",
-                    compact = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { photoSourceSheetCard = null },
-                )
-            },
-        ) {
-            if (canEditCurrent && coverPhotoUri != null) {
-                WordwayPrimaryButton(
-                    text = "Cắt lại / tách nhãn dán ảnh hiện tại",
-                    icon = WordwayIconGlyph.SPARKLE,
-                    tone = WordwayButtonTone.BURNT_ORANGE,
-                    compact = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        photoSourceSheetCard = null
-                        pendingCropTarget = card.id to coverPhotoUri
-                    },
-                )
-            }
-            WordwaySecondaryButton(
-                text = "Chọn ảnh từ Thư viện",
-                icon = WordwayIconGlyph.PHOTO,
-                compact = true,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    photoSourceSheetCard = null
-                    pendingGalleryCardId = card.id
-                    pickVisualMediaLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                    )
-                },
-            )
-            WordwaySecondaryButton(
-                text = "Chụp ảnh mới",
-                icon = WordwayIconGlyph.CAMERA,
-                compact = true,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    photoSourceSheetCard = null
-                    requestCameraCaptureForCard(card)
-                },
-            )
-        }
-    }
-
-    pendingCropTarget?.let { (cardId, sourcePhotoUri) ->
-        WordwayPhotoCropSheet(
-            sourcePhotoUri = sourcePhotoUri,
-            photoCompressor = photoCompressor,
-            batterySaver = batterySaver,
-            stickerProcessor = stickerProcessor,
-            onDismiss = { pendingCropTarget = null },
-            onCropApplied = { croppedUri, _ ->
-                when (val outcome = core.cards.addPhotoToCard(cardId = cardId, uri = croppedUri, setAsCover = true)) {
-                    is CardMutationOutcome.Succeeded -> {
-                        core.playSoundEffect(SoundCue.CARD_SAVED)
-                        WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
-                        statusNotice = "Đã cập nhật ảnh thẻ."
-                    }
-                    is CardMutationOutcome.Failed -> {
-                        statusNotice = outcome.messageVi
-                    }
-                }
-                pendingCropTarget = null
-            },
-            onStickerApplied = { stickerUri, _ ->
-                when (val outcome = core.cards.addPhotoToCard(cardId = cardId, uri = stickerUri, setAsCover = true)) {
-                    is CardMutationOutcome.Succeeded -> {
-                        core.playSoundEffect(SoundCue.CARD_SAVED)
-                        WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
-                        statusNotice = "Đã tách và lưu nhãn dán vật thể cho thẻ."
-                    }
-                    is CardMutationOutcome.Failed -> {
-                        statusNotice = outcome.messageVi
-                    }
-                }
-                pendingCropTarget = null
-            },
-        )
-    }
-
-    pendingDeleteCard?.let { card ->
-        WordwayDialog(
-            title = "Xóa thẻ '${card.term}'?",
-            onDismissRequest = { pendingDeleteCard = null },
-            confirmText = "Xóa thẻ",
-            confirmTone = WordwayButtonTone.DANGER,
-            onConfirm = {
-                when (val res = core.cards.deleteCard(card.id)) {
-                    is CardDeleteOutcome.Deleted -> {
-                        statusNotice = "Đã xóa thẻ '${card.term}'."
-                    }
-                    is CardDeleteOutcome.Failed -> {
-                        statusNotice = res.messageVi
-                    }
-                }
-                pendingDeleteCard = null
-            },
-            dismissText = "Giữ lại",
-            headerTint = WordwayColors.DangerSoft,
-        ) {
-            WordwayText(
-                text = "Thẻ từ vựng và lịch ôn tập của từ này sẽ bị xóa khỏi bộ sưu tập.",
-                style = WordwayDesign.typography.bodyMedium,
-                color = WordwayColors.InkSecondary,
-            )
-        }
-    }
+    CardDetailHost(
+        core = core,
+        ttsOrchestrator = ttsOrchestrator,
+        photoCompressor = photoCompressor,
+        stickerProcessor = stickerProcessor,
+        cardId = detailCardId,
+        onDismiss = { detailCardId = null },
+        onShareCardToFriends = onShareCardToFriends,
+        onStatusNotice = { notice, _ -> statusNotice = notice },
+    )
 
     if (showManualDialog) {
         var term by remember { mutableStateOf("") }
@@ -1389,14 +1159,6 @@ private fun CardDetailSheet(
                 borderColor = WordwayColors.BorderCrisp,
                 tabularNums = true,
             )
-            card.topic?.name?.takeIf { it.isNotBlank() }?.let { topicName ->
-                WordwayPillTag(
-                    text = topicName,
-                    background = WordwayColors.SurfaceTonal,
-                    contentColor = WordwayColors.ActionOrangeInk,
-                    borderColor = WordwayColors.BorderTonal,
-                )
-            }
             tripName?.takeIf { it.isNotBlank() }?.let { trip ->
                 WordwayPillTag(
                     text = trip,
@@ -1550,6 +1312,302 @@ private fun CardPhotoZoomOverlay(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun CardDetailHost(
+    core: WordwayCore,
+    ttsOrchestrator: TtsOrchestrator,
+    photoCompressor: AndroidPhotoCompressor,
+    stickerProcessor: AndroidMagicTouchStickerProcessor,
+    cardId: String?,
+    onDismiss: () -> Unit,
+    onShareCardToFriends: ((String) -> Unit)? = null,
+    onStatusNotice: (message: String, isError: Boolean) -> Unit = { _, _ -> },
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val view = LocalView.current
+    val learnerState by core.learner.state.collectAsState()
+    val cardsState by core.cards.state.collectAsState()
+    val hapticsEnabled = learnerState.learner.hapticsEnabled
+    val batterySaver = learnerState.learner.batterySaver
+
+    var photoSourceSheetCard by remember { mutableStateOf<Card?>(null) }
+    var pendingCropTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingGalleryCardId by remember { mutableStateOf<String?>(null) }
+    var pendingCameraCapture by remember { mutableStateOf<Pair<String, File>?>(null) }
+    var pendingCameraPermissionCard by remember { mutableStateOf<Card?>(null) }
+    var pendingDeleteCard by remember { mutableStateOf<Card?>(null) }
+
+    val pickVisualMediaLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            val targetCardId = pendingGalleryCardId
+            pendingGalleryCardId = null
+            if (uri == null || targetCardId == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val compressedUri =
+                    withContext(Dispatchers.IO) {
+                        photoCompressor.compressAndStripExif(
+                            sourceUri = uri,
+                            batterySaver = batterySaver,
+                        )
+                    }
+                if (compressedUri != null) {
+                    pendingCropTarget = targetCardId to compressedUri
+                } else {
+                    onStatusNotice("Không đọc được ảnh đã chọn. Hãy thử ảnh khác.", true)
+                }
+            }
+        }
+
+    val takePictureLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+            val pending = pendingCameraCapture
+            pendingCameraCapture = null
+            if (pending == null) return@rememberLauncherForActivityResult
+            val (targetCardId, tempFile) = pending
+            if (!captured || !tempFile.exists() || tempFile.length() == 0L) {
+                runCatching { tempFile.delete() }
+                return@rememberLauncherForActivityResult
+            }
+            scope.launch {
+                val compressedUri =
+                    withContext(Dispatchers.IO) {
+                        try {
+                            photoCompressor.compressAndStripExif(
+                                sourceUri = Uri.fromFile(tempFile),
+                                batterySaver = batterySaver,
+                            )
+                        } finally {
+                            runCatching { tempFile.delete() }
+                        }
+                    }
+                if (compressedUri != null) {
+                    pendingCropTarget = targetCardId to compressedUri
+                } else {
+                    onStatusNotice("Không xử lý được ảnh vừa chụp. Hãy thử lại.", true)
+                }
+            }
+        }
+
+    fun launchCameraCaptureForCard(card: Card) {
+        val captureResult =
+            runCatching {
+                val capturesDir = File(context.cacheDir, "card_camera_captures").apply { mkdirs() }
+                val tempFile = File(capturesDir, "card-capture-${UUID.randomUUID()}.jpg")
+                val contentUri =
+                    FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        tempFile,
+                    )
+                pendingCameraCapture = card.id to tempFile
+                takePictureLauncher.launch(contentUri)
+            }
+        if (captureResult.isFailure) {
+            pendingCameraCapture?.second?.let { runCatching { it.delete() } }
+            pendingCameraCapture = null
+            onStatusNotice("Không mở được camera trên thiết bị này.", true)
+        }
+    }
+
+    val cameraPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val pendingCard = pendingCameraPermissionCard
+            pendingCameraPermissionCard = null
+            if (granted && pendingCard != null) {
+                launchCameraCaptureForCard(pendingCard)
+            } else if (!granted) {
+                onStatusNotice("Cần cấp quyền Camera để chụp ảnh mới cho thẻ.", true)
+            }
+        }
+
+    fun requestCameraCaptureForCard(card: Card) {
+        val granted =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchCameraCaptureForCard(card)
+        } else {
+            pendingCameraPermissionCard = card
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    val trackTrips =
+        remember(cardsState.activeTrackId, cardsState.revision) {
+            core.cards.trips()
+        }
+    val activeDetailCard =
+        remember(cardId, cardsState.activeTrackId, cardsState.revision) {
+            val id = cardId ?: return@remember null
+            core.cards.card(id)
+        }
+
+    activeDetailCard?.let { card ->
+        val tripName = card.tripId?.let { tid -> trackTrips.firstOrNull { it.id == tid }?.name }
+        CardDetailSheet(
+            card = card,
+            tripName = tripName,
+            canShareToFriends = card.isEligibleForDirectMoment && onShareCardToFriends != null,
+            onSpeakNormal = {
+                launchSpeakTerm(
+                    scope = scope,
+                    ttsOrchestrator = ttsOrchestrator,
+                    activeTrack = learnerState.activeTrack,
+                    term = card.term,
+                    slow = false,
+                )
+            },
+            onSpeakSlow = {
+                launchSpeakTerm(
+                    scope = scope,
+                    ttsOrchestrator = ttsOrchestrator,
+                    activeTrack = learnerState.activeTrack,
+                    term = card.term,
+                    slow = true,
+                )
+            },
+            onEditPhoto = { photoSourceSheetCard = card },
+            onShare = {
+                onDismiss()
+                onShareCardToFriends?.invoke(card.id)
+            },
+            onRequestDelete = {
+                onDismiss()
+                pendingDeleteCard = card
+            },
+            onDismiss = onDismiss,
+        )
+    }
+
+    photoSourceSheetCard?.let { card ->
+        val coverPhotoUri = card.coverPhoto?.uri?.takeIf { it.isNotBlank() }
+        val canEditCurrent = CardPhotoEditPolicy.canEditExistingCoverPhoto(coverPhotoUri)
+        WordwayBottomSheet(
+            title = "Đổi ảnh thẻ",
+            subtitle = "Cắt lại, tách nhãn dán vật thể hoặc chọn ảnh mới cho “${card.term}”",
+            headerTint = WordwayColors.HeroPeachBg,
+            badgePose = WordwayMascotPose.CAMERA,
+            onDismissRequest = { photoSourceSheetCard = null },
+            footer = {
+                WordwaySecondaryButton(
+                    text = "Đóng",
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { photoSourceSheetCard = null },
+                )
+            },
+        ) {
+            if (canEditCurrent && coverPhotoUri != null) {
+                WordwayPrimaryButton(
+                    text = "Cắt lại / tách nhãn dán ảnh hiện tại",
+                    icon = WordwayIconGlyph.SPARKLE,
+                    tone = WordwayButtonTone.BURNT_ORANGE,
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        photoSourceSheetCard = null
+                        pendingCropTarget = card.id to coverPhotoUri
+                    },
+                )
+            }
+            WordwaySecondaryButton(
+                text = "Chọn ảnh từ Thư viện",
+                icon = WordwayIconGlyph.PHOTO,
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    photoSourceSheetCard = null
+                    pendingGalleryCardId = card.id
+                    pickVisualMediaLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+            )
+            WordwaySecondaryButton(
+                text = "Chụp ảnh mới",
+                icon = WordwayIconGlyph.CAMERA,
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    photoSourceSheetCard = null
+                    requestCameraCaptureForCard(card)
+                },
+            )
+        }
+    }
+
+    pendingCropTarget?.let { (targetCardId, sourcePhotoUri) ->
+        WordwayPhotoCropSheet(
+            sourcePhotoUri = sourcePhotoUri,
+            photoCompressor = photoCompressor,
+            batterySaver = batterySaver,
+            stickerProcessor = stickerProcessor,
+            onDismiss = { pendingCropTarget = null },
+            onCropApplied = { croppedUri, _ ->
+                when (
+                    val outcome =
+                        core.cards.addPhotoToCard(cardId = targetCardId, uri = croppedUri, setAsCover = true)
+                ) {
+                    is CardMutationOutcome.Succeeded -> {
+                        core.playSoundEffect(SoundCue.CARD_SAVED)
+                        WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
+                        onStatusNotice("Đã cập nhật ảnh thẻ.", false)
+                    }
+                    is CardMutationOutcome.Failed -> {
+                        onStatusNotice(outcome.messageVi, true)
+                    }
+                }
+                pendingCropTarget = null
+            },
+            onStickerApplied = { stickerUri, _ ->
+                when (
+                    val outcome =
+                        core.cards.addPhotoToCard(cardId = targetCardId, uri = stickerUri, setAsCover = true)
+                ) {
+                    is CardMutationOutcome.Succeeded -> {
+                        core.playSoundEffect(SoundCue.CARD_SAVED)
+                        WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
+                        onStatusNotice("Đã tách và lưu nhãn dán vật thể cho thẻ.", false)
+                    }
+                    is CardMutationOutcome.Failed -> {
+                        onStatusNotice(outcome.messageVi, true)
+                    }
+                }
+                pendingCropTarget = null
+            },
+        )
+    }
+
+    pendingDeleteCard?.let { card ->
+        WordwayDialog(
+            title = "Xóa thẻ '${card.term}'?",
+            onDismissRequest = { pendingDeleteCard = null },
+            confirmText = "Xóa thẻ",
+            confirmTone = WordwayButtonTone.DANGER,
+            onConfirm = {
+                when (val res = core.cards.deleteCard(card.id)) {
+                    is CardDeleteOutcome.Deleted -> {
+                        onStatusNotice("Đã xóa thẻ '${card.term}'.", false)
+                    }
+                    is CardDeleteOutcome.Failed -> {
+                        onStatusNotice(res.messageVi, true)
+                    }
+                }
+                pendingDeleteCard = null
+            },
+            dismissText = "Giữ lại",
+            headerTint = WordwayColors.DangerSoft,
+        ) {
+            WordwayText(
+                text = "Thẻ từ vựng và lịch ôn tập của từ này sẽ bị xóa khỏi bộ sưu tập.",
+                style = WordwayDesign.typography.bodyMedium,
+                color = WordwayColors.InkSecondary,
+            )
         }
     }
 }

@@ -55,6 +55,11 @@ object AskInputFlowPolicy {
             showCropSheet ||
             showPersonaSheet ||
             isImeVisible
+
+    fun shouldInterceptBack(
+        presentation: AskOverlayPresentation,
+        isListening: Boolean,
+    ): Boolean = presentation != AskOverlayPresentation.NONE || isListening
 }
 
 /**

@@ -60,6 +60,7 @@ fun HomeScreen(
     onOpenReview: () -> Unit,
     onOpenCollection: () -> Unit,
     onOpenCamera: () -> Unit,
+    onOpenCard: (String) -> Unit = { onOpenCollection() },
 ) {
     val learnerState by core.learner.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
@@ -148,7 +149,7 @@ fun HomeScreen(
                     ) {
                         WordwayPillTag(
                             text = trackShortCode,
-                            icon = WordwayIconGlyph.LIBRARY,
+                            icon = WordwayIconGlyph.GLOBE,
                             background = WordwayColors.SurfaceElevated,
                             contentColor = WordwayColors.InkPrimary,
                             borderColor = WordwayColors.BorderCrisp,
@@ -344,7 +345,7 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(
-                            modifier = Modifier.weight(1.25f),
+                            modifier = Modifier.weight(1.15f),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             WordwayText(
@@ -380,49 +381,57 @@ fun HomeScreen(
                         )
 
                         Column(
-                            modifier = Modifier.weight(0.95f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             WordwayText(
                                 text = "Nhớ sau ${window.labelVi}",
                                 style = WordwayDesign.typography.labelNav,
                                 color = WordwayColors.InkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Column(
+                                WordwayText(
+                                    text = "$animatedRetention%",
+                                    style =
+                                        WordwayDesign.typography.headlineSmall.copy(
+                                            fontSize = 24.sp,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = WordwayColors.InkPrimary,
+                                    maxLines = 1,
                                     modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                )
+                                Box(
+                                    modifier = Modifier.size(46.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    WordwayText(
-                                        text = "$animatedRetention%",
-                                        style =
-                                            WordwayDesign.typography.headlineLarge.copy(
-                                                fontFeatureSettings = "tnum",
-                                            ),
-                                        color = WordwayColors.InkPrimary,
-                                    )
-                                    WordwayProgressBar(
-                                        progress = animatedRetention / 100f,
-                                        fillColor = WordwayColors.ActionGreenPrimary,
-                                        height = 10.dp,
-                                    )
-                                    WordwayText(
-                                        text = "$activeDaysInWindow/${window.days} ngày",
-                                        style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
-                                        color = WordwayColors.InkSecondary,
+                                    WordwayMascotView(
+                                        pose = WordwayMascotPose.BOOK,
+                                        height = 46.dp,
+                                        animated = true,
+                                        showShadow = false,
                                     )
                                 }
-                                WordwayMascotView(
-                                    pose = WordwayMascotPose.BOOK,
-                                    height = 68.dp,
-                                    animated = true,
-                                    showShadow = false,
-                                )
                             }
+                            WordwayProgressBar(
+                                progress = animatedRetention / 100f,
+                                fillColor = WordwayColors.ActionGreenPrimary,
+                                height = 10.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            WordwayText(
+                                text = "$activeDaysInWindow/${window.days} ngày",
+                                style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
+                                color = WordwayColors.InkSecondary,
+                                maxLines = 1,
+                            )
                         }
                     }
 
@@ -547,7 +556,7 @@ fun HomeScreen(
                                 rowCards.forEach { card ->
                                     RecentCardGridTile(
                                         card = card,
-                                        onClick = onOpenCollection,
+                                        onClick = { onOpenCard(card.id) },
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -599,9 +608,9 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             WordwayText(
-                                text = "Cấp ${xp.level}",
-                                style = WordwayDesign.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.ExtraBold,
+                                text = "Tiến độ XP",
+                                style = WordwayDesign.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
                                 color = WordwayColors.InkPrimary,
                             )
                             WordwayText(

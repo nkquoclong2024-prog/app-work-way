@@ -1055,6 +1055,7 @@ internal data class ProjectedSphereDot(
     val depthZ: Float,
     val radiusPx: Float,
     val alpha: Float,
+    val haloAlpha: Float,
     val colorFraction: Float,
     val isFrontHemisphere: Boolean,
 )
@@ -1098,9 +1099,9 @@ internal data class SphereProjectionSpec(
 
 /**
  * Pure perspective-projected 3D Fibonacci sphere renderer math (`ADR-0013`), sorted strictly
- * back-to-front by rotated depth `z` so closer glowing dots paint over far-hemisphere dots:
- * - Front hemisphere (`z >= 0`): radius `3.6..5.8 dp`, alpha `0.72..1.0`.
- * - Back hemisphere (`z < 0`): radius `1.4..2.6 dp`, alpha `0.16..0.42`.
+ * back-to-front by rotated depth `z` so closer luminous pinpoint dots paint over far-hemisphere dots:
+ * - Front hemisphere (`z >= 0`): pinpoint core `1.52..3.20 dp`, alpha `0.72..1.0`, halo alpha `0.06..0.22`.
+ * - Back hemisphere (`z < 0`): pinpoint core `0.90..1.48 dp`, alpha `0.16..0.42`, halo alpha fading to `0.0`.
  */
 internal fun projectFibonacciSphereDots(
     points: List<UnitSpherePoint>,
@@ -1138,14 +1139,18 @@ internal fun projectFibonacciSphereDots(
         val isFront = z2 >= 0f
         val radiusDp: Float
         val alpha: Float
+        val haloAlpha: Float
+        val luminancePulse = 0.94f + 0.06f * sin(spec.wavePhaseRad * 1.3f + pt.azimuthRad * 2f)
         if (isFront) {
             val t = z2.coerceIn(0f, 1f)
-            radiusDp = 3.6f + 2.2f * t
-            alpha = 0.72f + 0.28f * t
+            radiusDp = 1.52f + 1.68f * t
+            alpha = ((0.72f + 0.28f * t) * luminancePulse).coerceIn(0.68f, 1f)
+            haloAlpha = ((0.06f + 0.16f * t) * luminancePulse).coerceIn(0f, 0.22f)
         } else {
             val t = (z2 + 1f).coerceIn(0f, 1f)
-            radiusDp = 1.4f + 1.2f * t
-            alpha = 0.16f + 0.26f * t
+            radiusDp = 0.90f + 0.58f * t
+            alpha = (0.16f + 0.26f * t).coerceIn(0.14f, 0.42f)
+            haloAlpha = (0.06f * t * t).coerceIn(0f, 0.06f)
         }
 
         val rawColorFrac =
@@ -1159,6 +1164,7 @@ internal fun projectFibonacciSphereDots(
                 depthZ = rz,
                 radiusPx = radiusDp * spec.dotScalePx,
                 alpha = alpha,
+                haloAlpha = haloAlpha,
                 colorFraction = colorFrac,
                 isFrontHemisphere = isFront,
             ),
@@ -1192,7 +1198,7 @@ private fun rememberSystemReduceMotion(): Boolean {
 @Composable
 fun WordwayDottedSphereCanvas(
     reduceMotion: Boolean,
-    modifier: Modifier = Modifier.size(216.dp),
+    modifier: Modifier = Modifier.size(276.dp),
 ) {
     val unitPoints = remember { generateFibonacciUnitSpherePoints(DEFAULT_THINKING_SPHERE_DOT_COUNT) }
 
@@ -1233,14 +1239,14 @@ fun WordwayDottedSphereCanvas(
         )
         yawRad = animatedYaw
         pitchRad = 0.24f * sin(animatedWobble) + 0.16f
-        breathingScale = 1.0f + 0.06f * sin(animatedBreath)
+        breathingScale = 1.0f + 0.05f * sin(animatedBreath)
         wavePhaseRad = animatedWave
     }
 
     Canvas(modifier = modifier) {
         val cx = size.width * 0.5f
         val cy = size.height * 0.5f
-        val sphereRadius = size.minDimension * 0.34f
+        val sphereRadius = (size.minDimension * 0.377f).coerceAtMost(104.dp.toPx())
 
         // Soft ambient spherical core aura
         drawCircle(
@@ -1248,15 +1254,15 @@ fun WordwayDottedSphereCanvas(
                 Brush.radialGradient(
                     colors =
                         listOf(
-                            Color(0xFFEA580C).copy(alpha = 0.28f),
-                            Color(0xFFF59E0B).copy(alpha = 0.14f),
-                            Color(0xFF10B981).copy(alpha = 0.06f),
+                            Color(0xFFEA580C).copy(alpha = 0.18f),
+                            Color(0xFFF59E0B).copy(alpha = 0.09f),
+                            Color(0xFF10B981).copy(alpha = 0.04f),
                             Color.Transparent,
                         ),
                     center = Offset(cx, cy),
-                    radius = size.minDimension * 0.48f * breathingScale,
+                    radius = size.minDimension * 0.46f * breathingScale,
                 ),
-            radius = size.minDimension * 0.48f * breathingScale,
+            radius = size.minDimension * 0.46f * breathingScale,
             center = Offset(cx, cy),
         )
 
@@ -1279,11 +1285,10 @@ fun WordwayDottedSphereCanvas(
         for (dot in dots) {
             val color = sampleThinkingSphereColor(dot.colorFraction)
             val center = Offset(dot.screenX, dot.screenY)
-            if (dot.isFrontHemisphere) {
-                // Soft warm glow halo behind closer particles
+            if (dot.haloAlpha > 0.01f) {
                 drawCircle(
-                    color = color.copy(alpha = dot.alpha * 0.26f),
-                    radius = dot.radiusPx * 2.05f,
+                    color = color.copy(alpha = dot.haloAlpha),
+                    radius = dot.radiusPx * 2.0f,
                     center = center,
                 )
             }
@@ -1294,8 +1299,8 @@ fun WordwayDottedSphereCanvas(
             )
             if (dot.isFrontHemisphere) {
                 drawCircle(
-                    color = Color.White.copy(alpha = dot.alpha * 0.48f),
-                    radius = dot.radiusPx * 0.38f,
+                    color = Color.White.copy(alpha = dot.alpha * 0.54f),
+                    radius = dot.radiusPx * 0.40f,
                     center = center,
                 )
             }
@@ -1335,13 +1340,13 @@ fun WordwayThinkingSphereOverlay(
                 Modifier
                     .align(Alignment.Center)
                     .fillMaxWidth()
-                    .padding(horizontal = 32.dp),
+                    .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             WordwayDottedSphereCanvas(
                 reduceMotion = reduceMotion,
-                modifier = Modifier.size(216.dp),
+                modifier = Modifier.size(276.dp),
             )
 
             AnimatedContent(

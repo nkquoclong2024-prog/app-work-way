@@ -618,18 +618,27 @@ struct WordwayOnboardingView: View {
                 case .downloading(let dl):
                     let downloaded = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.downloadedBytes)
                     let total = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.totalBytes)
+                    let statusTail = WordwayUiTextFormatters.shared.formatPackDownloadStatusVi(
+                        statusDetailVi: dl.statusDetailVi ?? item.statusDetailVi,
+                        speedBytesPerSec: dl.speedBytesPerSec,
+                        etaSeconds: dl.etaSeconds
+                    )
                     WordwayProgressBar(
                         progress: min(1.0, max(0.0, Double(item.progressFraction))),
                         fillColor: WordwayColors.actionOrangePrimary
                     )
-                    Text("Đang tải ngầm \(item.percent)% · \(downloaded) / \(total)")
+                    Text("\(item.percent)% · \(downloaded) / \(total) · \(statusTail)")
                         .font(WordwayFonts.labelChip)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.inkSecondary)
-                case .verifying:
+                case .verifying(let verifying):
+                    let verifyLine = WordwayUiTextFormatters.shared.formatPackVerifyStatusVi(
+                        statusDetailVi: verifying.statusDetailVi ?? item.statusDetailVi
+                    )
                     WordwayProgressBar(progress: 1.0, fillColor: WordwayColors.actionGreenPrimary)
-                    Text("Đang xác minh toàn vẹn tệp AI...")
+                    Text(verifyLine)
                         .font(WordwayFonts.labelChip)
+                        .monospacedDigit()
                         .foregroundColor(WordwayColors.pamGoodInk)
                 case .paused(let paused):
                     let downloaded = WordwayDisplayLabels.shared.formatBytesVi(bytes: paused.downloadedBytes)
@@ -799,24 +808,33 @@ struct WordwayOnboardingView: View {
             case .downloading(let dl):
                 let downloaded = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.downloadedBytes)
                 let total = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.totalBytes)
+                let statusTail = WordwayUiTextFormatters.shared.formatPackDownloadStatusVi(
+                    statusDetailVi: dl.statusDetailVi ?? item.statusDetailVi,
+                    speedBytesPerSec: dl.speedBytesPerSec,
+                    etaSeconds: dl.etaSeconds
+                )
                 WordwayProgressBar(
                     progress: min(1.0, max(0.0, Double(item.progressFraction))),
                     fillColor: WordwayColors.brandTangerine
                 )
-                HStack {
-                    Text("\(item.percent)% · \(downloaded) / \(total)")
+                HStack(alignment: .center, spacing: 8) {
+                    Text("\(item.percent)% · \(downloaded) / \(total) · \(statusTail)")
                         .font(WordwayFonts.labelNav)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.inkSecondary)
-                    Spacer()
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     WordwayGhostButton(text: "Tạm dừng") {
                         _ = store.core.modelPacks.pauseDownload(packId: desc.id)
                     }
                 }
-            case .verifying:
+            case .verifying(let verifying):
+                let verifyLine = WordwayUiTextFormatters.shared.formatPackVerifyStatusVi(
+                    statusDetailVi: verifying.statusDetailVi ?? item.statusDetailVi
+                )
                 WordwayProgressBar(progress: 1.0, fillColor: WordwayColors.actionGreenPrimary)
-                Text("Đang xác minh gói giọng nói...")
+                Text(verifyLine)
                     .font(WordwayFonts.labelNav)
+                    .monospacedDigit()
                     .foregroundColor(WordwayColors.pamGoodInk)
             case .paused(let paused):
                 let downloaded = WordwayDisplayLabels.shared.formatBytesVi(bytes: paused.downloadedBytes)

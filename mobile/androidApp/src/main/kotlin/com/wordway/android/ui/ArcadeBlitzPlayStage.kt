@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +47,7 @@ import kotlinx.coroutines.launch
 /**
  * Pinned hero card at the top of the Play tab launching the 60-second Arcade Blitz minigame.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ArcadeBlitzHeroCard(
     bestScore: Int,
@@ -59,6 +62,29 @@ fun ArcadeBlitzHeroCard(
         contentPadding = PaddingValues(18.dp),
         showBottomLip = true,
     ) {
+        // Full-width badge row prevents "Kỷ lục: N" truncation on 372 dp screens.
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            WordwayPillTag(
+                text = "60s · 3 tim",
+                icon = WordwayIconGlyph.HEART,
+                background = WordwayColors.DangerSoft,
+                contentColor = WordwayColors.DangerInk,
+                borderColor = null,
+                tabularNums = true,
+            )
+            WordwayPillTag(
+                text = "Kỷ lục: $bestScore",
+                icon = WordwayIconGlyph.STAR,
+                background = WordwayColors.SunGoldSoft,
+                contentColor = WordwayColors.InkWarmBrown,
+                borderColor = WordwayColors.SunGold,
+                tabularNums = true,
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -66,7 +92,7 @@ fun ArcadeBlitzHeroCard(
         ) {
             WordwayMascotView(
                 pose = WordwayMascotPose.ARCADE,
-                height = 80.dp,
+                height = 76.dp,
                 animated = true,
                 showShadow = false,
             )
@@ -74,25 +100,6 @@ fun ArcadeBlitzHeroCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    WordwayPillTag(
-                        text = "60s · 3 tim",
-                        icon = WordwayIconGlyph.HEART,
-                        background = WordwayColors.DangerSoft,
-                        contentColor = WordwayColors.DangerInk,
-                        borderColor = null,
-                    )
-                    WordwayPillTag(
-                        text = "Kỷ lục: $bestScore",
-                        icon = WordwayIconGlyph.STAR,
-                        background = WordwayColors.SunGoldSoft,
-                        contentColor = WordwayColors.InkWarmBrown,
-                        borderColor = WordwayColors.SunGold,
-                    )
-                }
                 WordwayText(
                     text = "Phản xạ 60s",
                     style = WordwayDesign.typography.headlineSmall,

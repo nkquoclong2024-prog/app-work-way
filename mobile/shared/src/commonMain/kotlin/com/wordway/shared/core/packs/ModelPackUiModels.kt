@@ -18,10 +18,12 @@ sealed interface PackStage {
         val totalBytes: Long,
         val speedBytesPerSec: Long,
         val etaSeconds: Long?,
+        val statusDetailVi: String? = null,
     ) : PackStage
 
     data class Verifying(
         val totalBytes: Long,
+        val statusDetailVi: String? = null,
     ) : PackStage
 
     data class Paused(
@@ -57,7 +59,44 @@ data class ModelPackItemUi(
     val etaSeconds: Long? = null,
     val errorMessageVi: String? = null,
     val isActiveCore: Boolean = false,
+    val statusDetailVi: String? = null,
 )
+
+private const val MAX_INCOMPLETE_FRACTION = 0.9999f
+
+/**
+ * Computes an honest download percentage in `0..100`, floored and capped at `99` whenever
+ * `downloadedBytes < totalBytes` so an incomplete transfer never rounds up to `100%`.
+ */
+fun downloadPercent(
+    downloadedBytes: Long,
+    totalBytes: Long,
+): Int {
+    if (totalBytes <= 0L || downloadedBytes <= 0L) return 0
+    if (downloadedBytes >= totalBytes) return 100
+    val raw =
+        if (downloadedBytes <= Long.MAX_VALUE / 100L) {
+            (downloadedBytes * 100L) / totalBytes
+        } else {
+            ((downloadedBytes.toDouble() / totalBytes.toDouble()) * 100.0).toLong()
+        }
+    return raw.toInt().coerceIn(0, 99)
+}
+
+/**
+ * Computes a download fraction in `0f..1f`, strictly below `1f` whenever
+ * `downloadedBytes < totalBytes`.
+ */
+fun downloadProgressFraction(
+    downloadedBytes: Long,
+    totalBytes: Long,
+): Float {
+    if (totalBytes <= 0L || downloadedBytes <= 0L) return 0f
+    if (downloadedBytes >= totalBytes) return 1f
+    return (downloadedBytes.toDouble() / totalBytes.toDouble())
+        .toFloat()
+        .coerceIn(0f, MAX_INCOMPLETE_FRACTION)
+}
 
 /**
  * Pre-projected onboarding banner state for the Ask viewfinder when offline core is not yet ready.
@@ -83,12 +122,14 @@ sealed interface OfflineSetupBannerState {
         val percent: Int,
         val speedBytesPerSec: Long,
         val etaSeconds: Long?,
+        val statusDetailVi: String? = null,
     ) : OfflineSetupBannerState
 
     data class Verifying(
         val packId: String,
         val displayName: String,
         val totalBytes: Long,
+        val statusDetailVi: String? = null,
     ) : OfflineSetupBannerState
 }
 
