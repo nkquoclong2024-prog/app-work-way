@@ -35,7 +35,7 @@ Core design principles enforced across the entire codebase:
 
 - **Offline-first & account-optional core (`ADR-0002`)**: Camera asks, vocabulary `Card` collection, FSRS-5 spaced repetition, streaks, and minigames run locally with zero account required.
 - **Stateless opt-in Cloud Mode (`ADR-0003`)**: Devices that opt into Cloud inference authenticate anonymously via platform App Attestation (`Play Integrity` / `App Attest`). Photos and audio stay strictly in RAM (`ephemeral_media_buffer`) and are zeroed immediately after each response.
-- **Privacy-safe social learning (`ADR-0004`)**: Wordway **Moments** is strictly 16+ (Email OTP / Google / Apple; no SMS OTP), limited to a symmetric 20-friend **Circle**, accepts square EXIF-stripped photos only (never sender audio), and has zero comments, follows, DMs, or leaderboards.
+- **Privacy-safe social learning (`ADR-0004`, `ADR-0012`)**: Wordway **Moments** uses unified single-step authentication (Email OTP / Google / Apple; no SMS OTP, no manual Date of Birth form; Wave 2 targets a non-child 16+/17+ store age rating), is limited to a symmetric 20-friend **Circle**, accepts square EXIF-stripped photos only (never sender audio), and has zero comments, follows, DMs, or leaderboards.
 - **On-device Discover personalization (`EPIC-08`)**: Opt-in Discover downloads moderated 50-item batches using **only** `targetLanguage` and `cursor`; ranking by Collection Topics and Track Level happens 100% on-device inside KMP `shared`.
 
 ---
@@ -46,8 +46,8 @@ Core design principles enforced across the entire codebase:
 | :--- | :--- |
 | **Multimodal Ask & Scenarios** | Camera + voice bilingual streaming responses, 12 curated roleplay scenarios (`en/ja/ko/zh/fr`), offline demo bundle, and offline Cloud retry queue (`QueuedAsk`). |
 | **Collection & FSRS-5 Review** | Deduplicated `Card`s, `ManualCard` & `IncompleteCard` support, multi-photo rotation, Trip/Topic filters, FSRS-5 scheduler, and clock-rollback-safe Streak tracking. |
-| **Progress, Minigames & PAM** | Personal milestones, CEFR range estimates, 7 real-photo minigames, offline `WordCheck`, and calibrated English Pronunciation Assessment (Band feedback without penalizing Mastery). |
-| **Direct Moments & Widgets** | 16+ age gate, 20-friend symmetric Circle, immutable snapshots (no Mastery/audio), TTL `24h/7d/30d`, 24h hard media purge on withdrawal/deletion, on-device square crop + privacy blur, Android `AppWidgetProvider` & iOS `WidgetKit`. |
+| **Progress, Minigames & PAM** | Persisted cumulative XP levels (`Cấp 1, 2, 3...`), dynamic tiered milestones aligned to `Track.level` (`A1`–`C1`), `dailyGoalMinutes`-driven daily goal, 7 real-photo minigames, offline `WordCheck`, and calibrated English Pronunciation Assessment (Band feedback without penalizing Mastery). |
+| **Direct Moments & Widgets** | Unified single-step auth (Email OTP / Google / Apple, `ADR-0012`), 20-friend symmetric Circle, immutable snapshots (no Mastery/audio), TTL `24h/7d/30d`, 24h hard media purge on withdrawal/deletion, on-device square crop + privacy blur, Android `AppWidgetProvider` & iOS `WidgetKit`. |
 | **Discover & Internal Moderation** | 100 curated `"Từ Wordway"` official cold-start seeds (20 per language), `DiscoverRanker` on-device ranking, strict `ADMIN` vs `MODERATOR` internal web consoles. |
 
 ---
@@ -68,7 +68,7 @@ Wordway uses a single contract-verified monorepo (`ADR-0005`) coordinated by Gra
 │       ├── contracts/          # TypeScript Ajv + Scalar OpenAPI validators
 │       ├── server-auth/        # Shared OIDC/JWKS verifier, Google OAuth2 JWT exchange & PRD §5.4 RBAC
 │       ├── cloud/              # Stateless /api/cloud/v1 gateway + App Attestation + quotas
-│       ├── moments/            # /api/moments/v1 service, 16+ gate, Circle, seeds, moderation
+│       ├── moments/            # /api/moments/v1 service, unified auth, Circle, seeds, moderation
 │       └── admin-web/          # Internal SSR ADMIN Cloud Ops & MODERATOR Web Moderation consoles
 ├── inference/                  # Stateless Python GPU inference worker (wordway_inference)
 ├── infra/
@@ -91,7 +91,7 @@ Wordway uses a single contract-verified monorepo (`ADR-0005`) coordinated by Gra
 | **`@wordway/contracts`** | TypeScript | [`server/packages/contracts`](./server/packages/contracts) | Shared JSON Schema & OpenAPI 3.1 contract validation |
 | **`@wordway/server-auth`** | TypeScript | [`server/packages/server-auth`](./server/packages/server-auth) | Shared OIDC/JWKS verifier, Google service-account OAuth2 token exchange, and strict PRD §5.4 RBAC |
 | **`@wordway/cloud`** | Node.js / TS | [`server/packages/cloud`](./server/packages/cloud) | Stateless `/api/cloud/v1` API, App Attestation, daily quotas, SSE ask streaming |
-| **`@wordway/moments`** | Node.js / TS | [`server/packages/moments`](./server/packages/moments) | `/api/moments/v1` API, 16+ gate, 20-friend Circle, Discover seeds, moderation queue |
+| **`@wordway/moments`** | Node.js / TS | [`server/packages/moments`](./server/packages/moments) | `/api/moments/v1` API, unified find-or-create auth, 20-friend Circle, Discover seeds, moderation queue |
 | **`@wordway/admin-web`** | Node.js / TS | [`server/packages/admin-web`](./server/packages/admin-web) | Internal `/admin` (`ADMIN`) & `/moderation` (`MODERATOR`) SSR consoles |
 | **`wordway_inference`** | Python 3.11+ | [`inference`](./inference) | Internal stateless GPU/CPU inference worker (`espeak-ng` isolated server-side only) |
 
@@ -152,16 +152,18 @@ adb install -r mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk
 
 ### 1. Mobile App (Android & iOS)
 
-Both Android (`mobile/androidApp`) and iOS (`mobile/iosApp`) expose the same 6 tabs backed directly by KMP `WordwayCore`'s 5 scoped modules (`learner`, `modelPacks`, `ask`, `cards`, `moments`) and `StateFlow` slices:
+Both Android (`mobile/androidApp`) and iOS (`mobile/iosApp`) share the same **5-tab docked bottom bar** (`Trang chủ · Học tập · Chụp · Moments · Cài đặt`, or 4 equal tabs `Trang chủ · Học tập · Chụp · Cài đặt` in Wave 1 default builds where `WORDWAY_ENABLE_MOMENTS=false`), backed directly by KMP `WordwayCore`'s 5 scoped modules (`learner`, `modelPacks`, `ask`, `cards`, `moments`) and `StateFlow` slices (`ADR-0008`, `ADR-0012`):
 
-1. **Hỏi đáp (`Ask`)**: Tap any **Offline Demo** prompt (`F-30`) or pick one of the **12 Curated Scenarios** (`F-14`), ask in Vietnamese, listen to bilingual TTS segments, and save generated `CardCandidate`s.
-2. **Thẻ (`Collection`)**: Browse saved cards, filter by `Mastery` / `Trip` / `Incomplete`, create a `ManualCard`, listen to local TTS, or tap **"Gửi bạn"** (`F-73`) to share directly to friends.
-3. **Ôn tập (`Review`)**: Study due cards using the FSRS-5 queue, practice English pronunciation via **WordCheck** or calibrated **PAM** (Band feedback only), and mark recalls to advance your Streak.
-4. **Chơi (`Progress & Play`)**: View learning streaks, CEFR range estimates, personal milestones, weakest topic suggestions, and play real-photo **Minigames** (or try demo cards before saving 4 cards).
-5. **Moments**:
-   - Opt-in 16+ onboarding (`EMAIL_OTP`, `GOOGLE`, or `APPLE`). Under-16 entries lock Moments locally while keeping tabs 1–4 100% functional offline.
+1. **Trang chủ (`Home`)**: View persisted cumulative XP levels (`Cấp 1, 2, 3...`), learning streaks, daily goals derived from `dailyGoalMinutes`, dynamic tiered milestones aligned to your Track `Level` (`A1`–`C1`), and weakest topic suggestions.
+2. **Học tập (`Learn` Hub — 3-segment switcher: `Bộ thẻ` | `Ôn tập` | `Trò chơi`)**:
+   - **Bộ thẻ (`Collection`)**: Browse saved cards, filter by `Mastery` / `Trip` / `Incomplete`, create a `ManualCard`, inspect the compact `96×96` horizontal hero Card Detail sheet with tap-to-zoom photo lightbox, listen to local TTS, or tap **"Gửi bạn"** (`F-73`) to share directly to friends.
+   - **Ôn tập (`Review`)**: Study due cards using the FSRS-5 queue, practice English pronunciation via **WordCheck** or calibrated **PAM** (Band feedback only), and mark recalls to earn XP and advance your Streak.
+   - **Trò chơi (`Play`)**: Play 7 real-photo **Minigames** (or demo cards before saving 4 cards) and launch the **12 Curated Scenarios (`Hội thoại tình huống`)** (`F-14`).
+3. **Chụp (`Camera / Ask`, default center tab)**: 3-style `AskInputStyle` (`Chụp` · `Nói` · `Nhập`), **Offline Demo** prompts (`F-30`), Gemini-style warm edge glow thinking animation driven by live `ThinkingStage` emissions, streamlined 1-card 2-action Ask Results (`"Hỏi ảnh mới"` and `"Lưu vào Bộ thẻ"` / `"Đã lưu ✓"`), and offline Cloud retry queue (`QueuedAsk`).
+4. **Moments** *(Wave 2 opt-in, `WORDWAY_ENABLE_MOMENTS=true`)*:
+   - Unified single-screen authentication (`EMAIL_OTP`, `GOOGLE`, or `APPLE` on iOS) with atomic find-or-create via `POST /api/moments/v1/sessions` (zero manual DOB/16+ gate; non-destructive pre-onboarding overlay with `← Quay lại`; Wave 2 targets a non-child 16+/17+ store age rating per `ADR-0012`).
    - Manage your 20-friend symmetric **Circle**, send **DirectMoments** (square EXIF-stripped photo, TTL `24h/7d/30d`, optional privacy blur), save received Moments (prompting to create missing language Tracks automatically), Report/Block senders (anonymizing `source_sender` on saved cards), or opt into **Discover** (disabled by default; ranked locally on device).
-6. **Cài đặt (`Packs & Settings`)**: Inspect `DeviceTier` assessment, manage 3-tier offline model packs, or opt into **Cloud Mode** after explicit privacy consent (`F-34`).
+5. **Cài đặt (`Settings`, permanent Slot 5)**: 5-group settings (`Học tập`, `Âm thanh & Trải nghiệm`, `AI & Gói ngoại tuyến`, `Moments & Quyền riêng tư`, `Thông tin & Pháp lý`), `DeviceTier` assessment, Gemma 4 & direct-HF ONNX speech packs, and explicit opt-in **Cloud Mode** (`F-34`).
 
 ### 2. Local Backend Stack (`pnpm dev:stack`)
 
@@ -197,17 +199,15 @@ curl -N -X POST http://127.0.0.1:8081/api/cloud/v1/asks \
   }'
 ```
 
-**Create a 16+ Moments account, opt into Discover, and fetch Japanese `"Từ Wordway"` seeds:**
+**Sign in or create a Moments account atomically, opt into Discover, and fetch Japanese `"Từ Wordway"` seeds:**
 
 ```bash
-ACCESS_TOKEN=$(curl -s -X POST http://127.0.0.1:8082/api/moments/v1/accounts \
+ACCESS_TOKEN=$(curl -s -X POST http://127.0.0.1:8082/api/moments/v1/sessions \
   -H "Content-Type: application/json" \
   -d '{
     "auth_provider": "EMAIL_OTP",
-    "provider_token": "an@wordway.app",
-    "display_name": "An",
-    "date_of_birth": "2002-05-15",
-    "age_attested_16_plus": true
+    "provider_token": "dev-an@wordway.app",
+    "display_name": "An"
   }' | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));console.log(d.access_token)")
 
 curl -s -X PUT http://127.0.0.1:8082/api/moments/v1/settings/discover \
@@ -277,7 +277,7 @@ inference/.venv/bin/python scripts/verify-release-readiness.py
 - **Product Spec**: [`PRD-WordWay.md`](./PRD-WordWay.md)
 - **Domain Ubiquitous Language**: [`GLOSSARY.md`](./GLOSSARY.md)
 - **Coding Standards**: [`CODING_STANDARDS.md`](./CODING_STANDARDS.md)
-- **Architecture Decision Records**: [`docs/adr/`](./docs/adr/) (`ADR-0001` through `ADR-0008`)
+- **Architecture Decision Records**: [`docs/adr/`](./docs/adr/) (`ADR-0001` through `ADR-0012`)
 - **Cross-Stack Contracts**: [`contracts/schemas/`](./contracts/schemas/) & [`contracts/openapi/`](./contracts/openapi/)
 - **Physical Device Benchmark Kit (M0 HITL)**: [`docs/benchmarks/m0-device-benchmark.md`](./docs/benchmarks/m0-device-benchmark.md)
 - **Store Compliance & Launch Runbooks (M6)**:

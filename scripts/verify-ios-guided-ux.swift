@@ -39,10 +39,10 @@ private func assertNil<T>(_ value: T?, _ label: String) {
 struct VerifyIosGuidedUx {
     static func main() {
         verifyOnboardingStepsAndDraft()
+        verifyPreOnboardingAuthFlow()
         verifyCameraCapturePlanner()
-        verifyMomentsDateOfBirthFormatter()
         verifySoundResourceCatalog()
-        print("iOS Guided UX onboarding, 3-style camera planner, DOB formatter & sound catalog checks passed.")
+        print("iOS Guided UX onboarding, pre-onboarding auth flow, 3-style camera planner & sound catalog checks passed.")
     }
 
     private static func verifyOnboardingStepsAndDraft() {
@@ -416,120 +416,48 @@ struct VerifyIosGuidedUx {
         )
     }
 
-    private static func verifyMomentsDateOfBirthFormatter() {
-        assertEqual(
-            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "9", year: "2002"),
-            "2002-09-05",
-            "formatIso zero-pads single-digit day and month"
-        )
-        assertEqual(
-            IosMomentsDateOfBirthFormatter.formatIso(day: " 29 ", month: " 2 ", year: " 2000 "),
-            "2000-02-29",
-            "formatIso trims whitespace and accepts valid leap day"
-        )
+    private static func verifyPreOnboardingAuthFlow() {
+        let defaultFlow = IosPreOnboardingAuthFlow()
+        assertFalse(defaultFlow.isAuthOverlayPresented, "Default pre-onboarding auth flow hides overlay")
+        assertEqual(defaultFlow.draft, IosOnboardingDraft(), "Default pre-onboarding auth flow starts with default draft")
 
-        // Reject invalid calendar dates, out-of-range months/years, and non-digit input.
-        assertNil(
-            IosMomentsDateOfBirthFormatter.formatIso(day: "31", month: "2", year: "2000"),
-            "formatIso rejects Feb 31"
+        let welcomeDraft = IosOnboardingDraft(
+            step: .welcome,
+            targetLanguage: .ko,
+            level: .b1,
+            persona: .coach,
+            dailyGoalMinutes: 15,
+            enableMoments: true
         )
-        assertNil(
-            IosMomentsDateOfBirthFormatter.formatIso(day: "29", month: "2", year: "2001"),
-            "formatIso rejects Feb 29 on non-leap year"
-        )
-        assertNil(
-            IosMomentsDateOfBirthFormatter.formatIso(day: "31", month: "4", year: "2000"),
-            "formatIso rejects Apr 31"
-        )
-        assertNil(
-            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "13", year: "2002"),
-            "formatIso rejects month 13"
-        )
-        assertNil(
-            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "0", year: "2002"),
-            "formatIso rejects month 0"
-        )
-        assertNil(
-            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "9", year: "02"),
-            "formatIso rejects 2-digit year"
-        )
-        assertNil(
-            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "9", year: "1899"),
-            "formatIso rejects year below 1900"
-        )
-        assertNil(
-            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "9", year: "2101"),
-            "formatIso rejects year above 2100"
-        )
-        assertNil(
-            IosMomentsDateOfBirthFormatter.formatIso(day: "5", month: "ab", year: "2002"),
-            "formatIso rejects non-numeric month"
-        )
+        let openedFromWelcome = IosPreOnboardingAuthFlow(draft: welcomeDraft).openAuthOverlay()
+        assertTrue(openedFromWelcome.isAuthOverlayPresented, "openAuthOverlay sets isAuthOverlayPresented true from welcome")
+        assertEqual(openedFromWelcome.draft, welcomeDraft, "openAuthOverlay preserves welcome step and all draft selections")
 
-        // Deterministic 16+ age-gate boundary check in Asia/Ho_Chi_Minh.
-        let ict = TimeZone(identifier: "Asia/Ho_Chi_Minh") ?? TimeZone(secondsFromGMT: 7 * 3600)!
-        var gregorian = Calendar(identifier: .gregorian)
-        gregorian.timeZone = ict
-        guard let refDate = gregorian.date(
-            from: DateComponents(year: 2026, month: 6, day: 15, hour: 12, minute: 0)
-        ) else {
-            fail("Failed to construct deterministic reference date")
-        }
+        let dismissedToWelcome = openedFromWelcome.dismissAuthOverlay()
+        assertFalse(dismissedToWelcome.isAuthOverlayPresented, "dismissAuthOverlay sets isAuthOverlayPresented false")
+        assertEqual(dismissedToWelcome.draft, welcomeDraft, "dismissAuthOverlay restores exact welcome step and draft")
 
-        assertEqual(
-            IosMomentsDateOfBirthFormatter.isAtLeastAge(
-                day: "15",
-                month: "6",
-                year: "2010",
-                referenceDate: refDate,
-                timeZone: ict
-            ),
-            true,
-            "Exactly 16 on reference date passes 16+ gate"
+        let accountChoiceDraft = IosOnboardingDraft(
+            step: .accountChoice,
+            targetLanguage: .ja,
+            level: .b2,
+            persona: .traveler,
+            dailyGoalMinutes: 20,
+            enableMoments: true
         )
-        assertEqual(
-            IosMomentsDateOfBirthFormatter.isAtLeastAge(
-                day: "16",
-                month: "6",
-                year: "2010",
-                referenceDate: refDate,
-                timeZone: ict
-            ),
-            false,
-            "One day shy of 16 fails 16+ gate"
-        )
-        assertEqual(
-            IosMomentsDateOfBirthFormatter.isAtLeastAge(
-                day: "5",
-                month: "9",
-                year: "2002",
-                referenceDate: refDate,
-                timeZone: ict
-            ),
-            true,
-            "Adult learner (2002-09-05) passes 16+ gate"
-        )
-        assertEqual(
-            IosMomentsDateOfBirthFormatter.isAtLeastAge(
-                day: "1",
-                month: "1",
-                year: "2015",
-                referenceDate: refDate,
-                timeZone: ict
-            ),
-            false,
-            "Under-16 learner fails 16+ gate"
-        )
-        assertNil(
-            IosMomentsDateOfBirthFormatter.isAtLeastAge(
-                day: "31",
-                month: "2",
-                year: "2000",
-                referenceDate: refDate,
-                timeZone: ict
-            ),
-            "Invalid DOB returns nil for isAtLeastAge"
-        )
+        let openedFromChoice = IosPreOnboardingAuthFlow(draft: accountChoiceDraft)
+            .openAuthOverlay()
+            .openAuthOverlay()
+        assertTrue(openedFromChoice.isAuthOverlayPresented, "openAuthOverlay is idempotent and stays presented")
+        assertEqual(openedFromChoice.draft.step, .accountChoice, "openAuthOverlay preserves .accountChoice step")
+        assertEqual(openedFromChoice.draft.targetLanguage, .ja, "openAuthOverlay preserves targetLanguage")
+        assertEqual(openedFromChoice.draft.level, .b2, "openAuthOverlay preserves level")
+        assertEqual(openedFromChoice.draft.persona, .traveler, "openAuthOverlay preserves persona")
+        assertEqual(openedFromChoice.draft.dailyGoalMinutes, 20, "openAuthOverlay preserves dailyGoalMinutes")
+
+        let dismissedToChoice = openedFromChoice.dismissAuthOverlay().dismissAuthOverlay()
+        assertFalse(dismissedToChoice.isAuthOverlayPresented, "dismissAuthOverlay is idempotent and clears overlay")
+        assertEqual(dismissedToChoice.draft, accountChoiceDraft, "dismissAuthOverlay keeps exact accountChoice draft intact")
     }
 
     private static func verifySoundResourceCatalog() {

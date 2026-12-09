@@ -12,7 +12,7 @@
 | **Phân loại sản phẩm** | Ứng dụng di động học ngoại ngữ theo ngữ cảnh, ưu tiên chạy trên thiết bị (`On-device Contextual Language Learning App`) |
 | **Đối tượng đọc tài liệu** | Product Manager, Mobile Engineers (Android/iOS), Backend Engineers, ML Engineers, QA, Product Designer, Pháp chế |
 | **Ngôn ngữ & Khu vực vận hành** | Giao diện & ngôn ngữ mẹ đẻ `v1.0`: cố định tiếng Việt (`vi`, schema `Track` giữ cặp ngôn ngữ cho giai đoạn sau) · Thị trường ưu tiên: Việt Nam (Google Play & App Store) · Ngôn ngữ đích `v1.0`: Anh (ưu tiên đầu tiên), Nhật, Hàn, Trung, Pháp · Ngày học tính theo giờ địa phương thiết bị |
-| **Phạm vi tài liệu** | Tài liệu đặc tả sản phẩm đồng bộ với [GLOSSARY.md](GLOSSARY.md) và các ADR kiến trúc (`docs/adr/0001`–`0005`); quyết định thiết kế tóm tắt ở mục 2.4, thuật ngữ miền ở mục 2.5 |
+| **Phạm vi tài liệu** | Tài liệu đặc tả sản phẩm đồng bộ với [GLOSSARY.md](GLOSSARY.md) và các ADR kiến trúc (`docs/adr/0001`–`0012`); quyết định thiết kế tóm tắt ở mục 2.4, thuật ngữ miền ở mục 2.5 |
 
 ### Mục lục (Table of Contents)
 - **Phần I — Đặc tả Sản phẩm & Yêu cầu**
@@ -55,12 +55,12 @@ Các mô hình đa phương thức nhỏ (Gemma 4, Gemini Nano) cùng ASR và TT
 - **Nền tảng sẵn sàng cho kính thông minh**: Giao diện ưu tiên âm thanh và lớp `Engine` tách biệt, chuẩn bị cho hướng mở rộng sang kính Android XR sau `v1.0`.
 
 ### 2.4. Quyết định thiết kế đã chốt (Design Decisions)
-Các quyết định dưới đây khó đảo ngược và định hình nhiều phần của tài liệu (chi tiết đánh đổi ghi trong `docs/adr/0001`–`0005`). Khi cần thay đổi, phải cập nhật mục này và ADR tương ứng trước rồi mới sửa các phần liên quan.
+Các quyết định dưới đây khó đảo ngược và định hình nhiều phần của tài liệu (chi tiết đánh đổi ghi trong `docs/adr/0001`–`0012`). Khi cần thay đổi, phải cập nhật mục này và ADR tương ứng trước rồi mới sửa các phần liên quan.
 
 | Mã | Quyết định | Hệ quả chính |
 | :--- | :--- | :--- |
 | **QĐ-01** | **Moment công khai chỉ hiển thị trong Discover & Circle đối xứng hai chiều** (`ADR-0004`). Phần xã hội chỉ gồm Moments; không có diễn đàn, bình luận, theo dõi, tin nhắn hay bảng xếp hạng. `Circle` là quan hệ bạn bè đối xứng hai chiều (`friendships`). | Người lạ không bao giờ lên widget (`F-80`); `ManualCard` không được đăng lên Discover (`F-86`); Moment công khai bắt buộc qua kiểm duyệt tự động và làm mờ khuôn mặt/biển số (`F-91`); Discover xếp hạng cục bộ theo lô trên thiết bị (`F-89`). |
-| **QĐ-02** | **Không có tài khoản trẻ em** (`ADR-0004`). Tài khoản chỉ dành cho người từ 16 tuổi (xác nhận ngày sinh kèm chống thử lại) và chỉ tạo khi bật Moments; đăng nhập bằng Email OTP / Google / Apple (không dùng SMS OTP ở `v1.0`). | Lõi học và Chế độ Cloud không bao giờ yêu cầu Tài khoản; bật Moments bắt buộc xác nhận đủ 16 tuổi (`F-71`, `F-84`); tránh nghĩa vụ xin đồng ý của cha mẹ/người giám hộ theo Nghị định 13/2023 (Phụ lục C). |
+| **QĐ-02** | **Tài khoản tùy chọn thống nhất một bước & xếp hạng độ tuổi cửa hàng phi-trẻ-em ở Wave 2** (`ADR-0012`, thay thế điều khoản cổng 16+/ngày sinh của `ADR-0004`). Tài khoản chỉ tạo khi bật Moments; đăng nhập hoặc tạo mới thống nhất trong một bước qua Email OTP / Google / Apple (`POST /api/moments/v1/sessions`, không SMS OTP, không yêu cầu nhập ngày sinh trong ứng dụng). | Lõi học và Chế độ Cloud không bao giờ yêu cầu Tài khoản. Bản Wave 1 (`WORDWAY_ENABLE_MOMENTS=false`) không có tài khoản hay lớp xã hội; bản Wave 2 (`WORDWAY_ENABLE_MOMENTS=true`) khai báo xếp hạng độ tuổi phi-trẻ-em 16+/17+ trên Google Play & App Store, không có tài khoản trẻ em, đồng thời duy trì đầy đủ báo cáo/chặn và kiểm duyệt UGC (`F-71`, `F-80`–`F-85`, Phụ lục C). |
 | **QĐ-03** | **Monorepo duy nhất với KMP `shared` + UI native song song Android/iOS, máy chủ TypeScript Modular Monolith và container suy luận Python GPU** (`ADR-0001`, `ADR-0005`, `ADR-0008`). Toàn bộ domain, FSRS-5, SQLDelight, hàng đợi và `WordwayCore` (5 module theo miền + các `StateFlow` slice) nằm trong KMP `shared`; UI, Camera, Audio, AI adapters, làm mờ, Attestation, Push và Widget nằm ở tầng native; hợp đồng API/JSON Schema quản lý chung trong `contracts/`. | Android và iOS phát triển song song từ `M0`–`M1` không lệch logic; hai module máy chủ `Cloud`/`Moments` và Web Admin tối giản dùng chung hệ sinh thái TypeScript; Python GPU workers chỉ nhận việc từ hàng đợi nội bộ. |
 | **QĐ-04** | **LiteRT / MediaPipe làm runtime AI Offline chuẩn cho cả Android và iOS** (`ADR-0002`). `ML Kit GenAI / AICore` trên Android chỉ đóng vai trò lớp tăng tốc tùy chọn cho flagship có hỗ trợ. | Phủ được điện thoại Android tầm trung tại Việt Nam không có AICore, giảm lệch hành vi giữa Android và iOS; quản lý phân phối gói mô hình 3 lớp trên cả hai nền tảng (`F-27`, mục 8.4). |
 | **QĐ-05** | **Chế độ Cloud không Tài khoản, máy chủ stateless và bắt buộc App Attestation** (`ADR-0003`). Mọi request `/api/cloud/v1` bắt buộc chứng thực Play Integrity (Android) / App Attest (iOS) gắn với `X-Device-Id`; máy chủ xóa media ngay sau từng lượt và client tự gửi kèm ngữ cảnh phiên ngắn hạn cho hỏi nối tiếp/`Scenario`. | Ngăn bot/script đốt GPU mà vẫn giữ ẩn danh tuyệt đối không cần đăng nhập; đảm bảo cam kết không lưu lịch sử ảnh/âm thanh trên máy chủ (`F-41`). |
@@ -90,6 +90,7 @@ Toàn bộ dự án thống nhất bộ thuật ngữ dưới đây giữa giao 
 | **Lượt nhớ** | `Recall` (`recalls`) | Một lần trả lời có chấm đúng/sai về một Thẻ, ghi nguồn (`REVIEW`, `MINIGAME`, `PRONUNCIATION`). Mọi Lượt nhớ dồn về lịch ôn FSRS-5 thống nhất có trọng số theo nguồn và chỉ giãn khoảng cách khi đến hạn. |
 | **Mức thuộc** | `Mastery` (`NEW` / `LEARNING` / `MASTERED`) | Mức độ người học đã thuộc một Thẻ. Đạt `MASTERED` khi `interval >= 21 ngày` và có ít nhất một Lượt nhớ đạt ngoài `PRONUNCIATION`. |
 | **Ngày học / Chuỗi ngày học** | `LearningDay` / `Streak` | Ngày dương lịch địa phương có ít nhất một Lượt nhớ hoặc một Thẻ được lưu / số Ngày học liên tiếp (một chuỗi chung cho mỗi Người học). |
+| **Tiến trình XP** | `XpProgress` (`learner_profile.total_xp`) | Điểm kinh nghiệm tích lũy bền vững trên thiết bị qua lưu Thẻ, Lượt nhớ đạt và Minigame, quy đổi thành cấp độ (`Cấp 1, 2, 3...`, cần `100 × L` XP mỗi cấp), độc lập với Trình độ CEFR mục tiêu `Track.level` (`A1`–`C1`, `ADR-0012`). |
 
 #### B. Xử lý, Phát âm & Thiết bị
 | Thuật ngữ Tiếng Việt | Định danh Tiếng Anh chuẩn (Code / DB / API) | Định nghĩa nghiệp vụ chính xác |
@@ -109,7 +110,7 @@ Toàn bộ dự án thống nhất bộ thuật ngữ dưới đây giữa giao 
 | **Moment trực tiếp / công khai** | `DirectMoment` / `PublicMoment` | Gửi cho bạn trong Vòng bạn bè (mặc định 7 ngày), hiển thị lên widget / người gửi chủ động mở từ Thẻ không phải `ManualCard`, hiện trong Discover sau kiểm duyệt (rút sau 90 ngày không có lượt lưu mới). |
 | **Vòng bạn bè** | `Circle` (`friendships`, `friend_invites`) | Tập bạn bè **đối xứng hai chiều**, chỉ tham gia qua lời mời (giới hạn khoảng 20 bạn) của một Tài khoản. |
 | **Discover** | `Discover` | Mục tùy chọn hiển thị Moment công khai của người lạ (kèm bộ thẻ mẫu chính chủ *"Từ Wordway"* giai đoạn đầu), tải theo lô 50 mục và xếp hạng cục bộ theo Chủ đề và Trình độ. |
-| **Tài khoản** | `Account` (`accounts`) | Danh tính trên máy chủ Wordway, chỉ tạo khi bật Moments và chỉ cho người từ 16 tuổi (`QĐ-02`). Chế độ Cloud không bao giờ cần Tài khoản. |
+| **Tài khoản** | `Account` (`accounts`) | Danh tính trên máy chủ Wordway, chỉ tạo khi bật Moments (`QĐ-02`, `ADR-0012`). Chế độ Cloud và lõi học ngoại tuyến không bao giờ cần Tài khoản. |
 
 ---
 
@@ -154,14 +155,14 @@ Toàn bộ dự án thống nhất bộ thuật ngữ dưới đây giữa giao 
 3. **Ngôn ngữ**: `v1.0` khóa giao diện và ngôn ngữ mẹ đẻ là tiếng Việt (`vi`); hỗ trợ 5 ngôn ngữ đích (`Anh`, `Nhật`, `Hàn`, `Trung`, `Pháp`) trên cùng kiến trúc Track lưu cặp `(native_language, target_language)` để mở rộng sau `v1.0` (chấm phát âm bật trước cho tiếng Anh).
 4. **Quản lý gói mô hình & bản demo**: Đánh giá thiết bị, tải/tạm dừng/tiếp tục/kiểm tra checksum/xóa gói mô hình, bản demo giới hạn trong lúc tải gói.
 5. **Máy chủ Chế độ Cloud**: API nhận Lượt hỏi và lần Đọc thử, suy luận trên GPU bằng cùng họ mô hình, trả về cùng lược đồ như Chế độ Offline; định danh bằng mã thiết bị ẩn danh; công cụ cấu hình hạn mức/metrics cho `ADMIN`.
-6. **Máy chủ Moments & Discover**: Tài khoản (từ 16 tuổi), Vòng bạn bè, gửi/lưu/thu hồi Moment trực tiếp, widget màn hình chính (Android & iOS), thông báo đẩy, Moment công khai và Discover xếp hạng trên thiết bị.
+6. **Máy chủ Moments & Discover**: Tài khoản tùy chọn đăng nhập/tạo mới thống nhất một bước (`ADR-0012`, phát hành Wave 2 với xếp hạng độ tuổi cửa hàng phi-trẻ-em 16+/17+), Vòng bạn bè, gửi/lưu/thu hồi Moment trực tiếp, widget màn hình chính (Android & iOS), thông báo đẩy, Moment công khai và Discover xếp hạng trên thiết bị.
 7. **An toàn, kiểm duyệt & vận hành**: Làm mờ tự động khuôn mặt/biển số trên thiết bị, kiểm duyệt tự động ảnh/văn bản, hàng chờ báo cáo và công cụ xử lý/khóa tài khoản cho `MODERATOR`.
 
 ### 4.2. Ngoài phạm vi `Wordway v1.0` (Out-of-Scope)
 1. **Giáo trình, bài kiểm tra xếp lớp, chứng chỉ**: Kết quả chấm phát âm chỉ là gợi ý luyện tập, không phải bài kiểm tra năng lực.
 2. **Mạng xã hội mở rộng**: Không có diễn đàn, bình luận, hỏi đáp, theo dõi, tin nhắn riêng hay phát trực tiếp (`QĐ-01`).
 3. **Bảng xếp hạng**: Không so sánh thành tích giữa người học, kể cả trong Vòng bạn bè; chỉ có huy hiệu và cột mốc cá nhân.
-4. **Trải nghiệm và tài khoản trẻ em**: Không có chế độ gia đình/trẻ em; Moments chỉ dành cho người từ 16 tuổi (`QĐ-02`).
+4. **Trải nghiệm và tài khoản trẻ em**: Không có chế độ gia đình/trẻ em hay luồng đồng ý phụ huynh; bản Wave 2 bật Moments áp dụng xếp hạng độ tuổi cửa hàng phi-trẻ-em 16+/17+ (`QĐ-02`, `ADR-0012`).
 5. **Tài khoản bắt buộc cho lõi học hoặc Cloud**: Lõi học và Chế độ Cloud không bao giờ yêu cầu Tài khoản.
 6. **Tính năng cloud chạy ngầm bắt buộc**: Chế độ Cloud, Moments và Discover đều là tùy chọn (opt-in), tắt mặc định.
 7. **Đồng bộ Thẻ giữa nhiều thiết bị (E2EE Sync)**: Để sang giai đoạn sau `v1.0` (mục 11.2) nhằm giữ đơn giản và tránh xung đột với nguyên tắc không yêu cầu Tài khoản cho lõi học.
@@ -188,7 +189,7 @@ Nhóm ưu tiên hàng đầu là Linh và Minh: người học tự chủ, dùng
 | Vai trò | Định danh hệ thống | Mục tiêu & Trách nhiệm cốt lõi | Phạm vi dữ liệu |
 | :--- | :--- | :--- | :--- |
 | **Người học** | `LEARNER` | Dùng toàn bộ lõi học ở Chế độ Offline hoặc Cloud; không có Tài khoản. | **Thiết bị** — dữ liệu học chỉ nằm trên máy; với Cloud, máy chủ chỉ xử lý yêu cầu theo mã thiết bị ẩn danh rồi xóa ngay. |
-| **Người học có Tài khoản** | `ACCOUNT_LEARNER` | Người học từ 16 tuổi đã bật Moments: quản lý Vòng bạn bè, gửi/lưu/thu hồi Moment, bật Discover, báo cáo và chặn. | **Tài khoản** — Moment đã gửi/nhận, Vòng bạn bè của mình; Bộ sưu tập vẫn chỉ nằm trên thiết bị. |
+| **Người học có Tài khoản** | `ACCOUNT_LEARNER` | Người học đã bật Moments ở bản Wave 2: quản lý Vòng bạn bè, gửi/lưu/thu hồi Moment, bật Discover, báo cáo và chặn. | **Tài khoản** — Moment đã gửi/nhận, Vòng bạn bè của mình; Bộ sưu tập vẫn chỉ nằm trên thiết bị. |
 | **Kiểm duyệt viên** | `MODERATOR` | Xử lý hàng chờ báo cáo và nội dung gắn cờ, ẩn Moment, cảnh cáo hoặc khóa Tài khoản vi phạm. | **Kiểm duyệt** — Moment bị báo cáo/gắn cờ và metadata liên quan; không xem Bộ sưu tập hay dữ liệu Cloud. |
 | **Quản trị viên vận hành** | `ADMIN` | Cấu hình hạn mức Cloud, phiên bản mô hình/API, ngưỡng `DeviceTier`, theo dõi chi phí và số liệu vận hành ẩn danh. | **Vận hành** — cấu hình hệ thống và số liệu kỹ thuật ẩn danh; không truy cập ảnh, âm thanh hay nội dung câu hỏi. |
 
@@ -226,18 +227,17 @@ Nhóm ưu tiên hàng đầu là Linh và Minh: người học tự chủ, dùng
 6. **Lưu & chia sẻ Thẻ**: Lưu vào Bộ sưu tập bằng một chạm (tự lưu tắt mặc định). Nếu đã bật Moments, nút **"Gửi bạn"** nằm cạnh nút lưu (có thêm công tắc "Công khai" tách biệt, tắt mặc định).
 7. **Ôn tập & theo dõi tiến độ**: Ôn lại bằng thẻ có ảnh thật của chính mình hoặc chơi ván minigame 1–3 phút; mọi Lượt nhớ cập nhật chung lịch ôn và trang Tiến độ.
 
-#### Kiến trúc Thông tin & Bản đồ Màn hình (Information Architecture)
-Phong cách tối giản, ấm áp (bảng màu kem–cam–xanh lá, chữ thương hiệu `WORDWAY`), thao tác một tay với thanh điều hướng đáy dạng viên thuốc **5 nút** (`Trang chủ · Thẻ · Camera [lớn ở giữa, mặc định] · Chơi · Moments`), ưu tiên cử chỉ và âm thanh hơn văn bản. Thương hiệu và tài sản hình ảnh hoàn toàn độc lập với Google.
+#### Kiến trúc Thông tin & Bản đồ Màn hình (Information Architecture — `ADR-0012`)
+Phong cách Tactile Crisp ấm áp (bảng màu kem–cam–xanh lá, chữ thương hiệu `WORDWAY`), thao tác một tay với thanh điều hướng đáy gắn liền (`WordwayBottomNavBar` / `WordwayBottomTabBar`) gồm **5 nút** (`Trang chủ · Học tập · Chụp [giữa, mặc định] · Moments · Cài đặt`), hoặc **4 cột đều nhau** (`Trang chủ · Học tập · Chụp · Cài đặt`) khi `enableMoments = false` ở bản Wave 1 mà không làm xáo trộn bố cục `Học tập`. Thương hiệu và tài sản hình ảnh hoàn toàn độc lập với Google.
 
 | Màn hình / Tab | Vai trò & Thành phần giao diện chính |
 | :--- | :--- |
-| **Thiết lập lần đầu (Onboarding)** | Chọn cặp ngôn ngữ & Trình độ → đánh giá thiết bị → chọn Offline (tải gói qua Wi-Fi + lối vào Bản demo) hoặc Cloud (màn đồng ý `F-34`). Không yêu cầu đăng nhập. |
-| **Tab 1: Trang chủ (`Home` & Tiến độ)** | Đầu trang gồm thương hiệu `WORDWAY` và nút **Cài đặt ⚙️** ở góc trên phải; thẻ anh hùng **Tiến độ học** (chọn `7 / 15 / 30 ngày`, `Từ đã lưu / Đã nhớ / Đang học`, biểu đồ cột `T2–CN`, tỷ lệ nhớ, `Streak`, mục tiêu ngày và lối mở nhanh phiên Ôn tập hôm nay); phía dưới là lưới **Vừa học gần đây**, chủ đề yếu và cột mốc cá nhân. |
-| **Tab 2: Thẻ (`Collection` & `Review`)** | Thanh chuyển nhanh giữa **Bộ sưu tập** (danh sách/lưới thẻ cam có Ảnh thật, lọc Chuyến đi, Chủ đề, Mức thuộc, Thẻ chưa đầy đủ, nút tạo `ManualCard`) và **Ôn tập** (thẻ cam lớn từng thẻ một, hiện ảnh trước, lật xem nghĩa/ví dụ, nghe TTS, nút **"Đọc thử"** chấm 3 `Band` PAM kèm tô màu âm vị sai, chấm Quên/Nhớ). |
-| **Tab 3 (Giữa, Mặc định): Camera (`Ask`)** | Khung camera trực quan với góc ngắm, huy hiệu `Offline` hoặc `Cloud` (`F-37`), chỉ báo hàng đợi `QueuedAsk`, lối mở nhanh **Hội thoại tình huống (`Scenario`)** và mẫu **Demo ngoại tuyến (`F-30`)**; cụm điều khiển dưới gồm lối chọn ảnh thư viện, nút chụp/hỏi lớn ở giữa và thanh chọn kiểu nhập **`Nói | Ảnh | Gõ`** (không gọi là "chế độ"); lớp Phản hồi song ngữ và Thẻ ứng viên nổi phía trên. |
-| **Tab 4: Chơi (`Minigames`)** | Trung tâm **Play & Learn** với danh sách minigame trực quan (Ghép thẻ, Nghe và chọn ảnh, Nói đúng từ dùng 3 `Band` PAM/WordCheck, Săn đồ vật qua Camera, Xếp chữ, Điền chỗ trống); ẩn trò không đủ dữ liệu kèm lối chơi thử bằng thẻ mẫu (`EC-29`); điểm thưởng ngày có giới hạn, không bảng xếp hạng. |
-| **Tab 5: Moments** | Khi chưa bật: màn giới thiệu giá trị Moments + cổng xác nhận đủ **16 tuổi** (`F-84`) và đăng nhập tùy chọn (Email OTP / Google / Apple). Khi đã bật gồm hai phân mục: **Vòng bạn bè (`Circle`)** (mã mời đối xứng tối đa 20 bạn, gửi/nhận `DirectMoment` lên widget, quản lý thẻ gửi/nhận) và **Discover** *(tắt mặc định, người học tự bật)* dạng chồng thẻ lật xếp hạng cục bộ trên thiết bị, chỉ có nút **Lưu** và **Báo cáo**. |
-| **Cài đặt & Quản lý gói mô hình** *(mở từ góc trên phải Trang chủ)* | Chuyển `Track`/`Level`, chuyển `ProcessingMode` (`OFFLINE`/`CLOUD` + đồng ý `F-34`), quản lý gói mô hình 3 lớp (`F-27`), bật/tắt tự lưu, giọng đọc, `BatterySaver`, `HandsFree`, bật/tắt từng loại minigame, quản lý đồng ý & xóa Tài khoản Moments (`F-85`). |
+| **Thiết lập lần đầu (Onboarding)** | Wizard 7/8 bước một quyết định mỗi màn hình (chọn ngôn ngữ đích, Trình độ `A1`–`C1`, `Persona`, mục tiêu phút/ngày `dailyGoalMinutes`, quyền Camera/Micro, gói AI ngoại tuyến, và tùy chọn tài khoản khi bật Moments). Không bắt buộc đăng nhập; bấm *"Đã có tài khoản? Đăng nhập"* hoặc *"Tạo tài khoản Moments"* mở lớp phủ xác thực toàn màn hình không phá hủy (`← Quay lại` + phím Back Android), giữ nguyên bước hiện tại và mọi lựa chọn nếu người học quay lại (`ADR-0012`). |
+| **Tab 1: Trang chủ (`Home` & Tiến độ)** | Thanh trạng thái gọn ở đầu trang (`Track.level` ví dụ `EN · B2`, huy hiệu chuỗi `Streak`, mục tiêu ngày tính theo `dailyGoalMinutes`); thẻ anh hùng **Tiến độ học** (`7 / 15 / 30 ngày`, `Từ đã lưu / Đã nhớ / Đang học`, biểu đồ cột `T2–CN`, tỷ lệ nhớ và lối mở nhanh phiên Ôn tập); phía dưới là lưới **Vừa học gần đây**, chủ đề yếu, thanh cấp độ **`XpProgress`** (`Cấp N · X/Y XP`) và 4 **Cột mốc cá nhân** tự nâng bậc theo `Track.level`. |
+| **Tab 2: Học tập (`Bộ thẻ` · `Ôn tập` · `Trò chơi`)** | Thanh chuyển 3 phân mục thống nhất (`ADR-0012`): **Bộ thẻ** (lọc Chuyến đi, Chủ đề, Mức thuộc, Thẻ chưa đầy đủ, nút tạo `ManualCard`, và sheet Chi tiết Thẻ gọn ngang `96×96` chạm phóng to toàn màn hình + phát âm + lịch FSRS + nút *"Gửi bạn"* đồng nhất Android/iOS), **Ôn tập** (lịch FSRS-5, chấm 3 `Band` PAM/WordCheck), và **Trò chơi** (7 minigame dùng ảnh thật + lối mở **Hội thoại tình huống `Scenario`**). Thanh đầu trang và thanh điều hướng đáy tự ẩn khi đang trong phiên Ôn tập hoặc ván Minigame. |
+| **Tab 3 (Giữa, Mặc định): Chụp (`Camera` / `Ask`)** | Khung camera toàn màn hình tối với thanh kính trên cùng (`Chế độ xử lý` `Offline`/`Cloud`, `Persona`, `Track`, chỉ báo hàng đợi `QueuedAsk`), thanh chọn 3 kiểu hỏi **`Chụp | Nói | Nhập`** (`AskInputStyle`, không gọi là "chế độ"), mẫu **Demo ngoại tuyến (`F-30`)**; hiệu ứng viền sáng động kiểu Gemini (`WordwayThinkingEdgeGlowOverlay`) kèm dòng trạng thái tiếng Việt theo `ThinkingStage` thực khi AI đang suy luận; kết quả Lượt hỏi thường tinh gọn thành **1 thẻ từ vựng + 2 hành động** (*"Hỏi ảnh mới"* và *"Lưu vào Bộ thẻ"* / *"Đã lưu ✓"*), còn **Hội thoại tình huống** giữ thanh đối đáp nhiều lượt riêng. |
+| **Tab 4: Moments** *(Wave 2, `WORDWAY_ENABLE_MOMENTS=true`)* | Khi chưa đăng nhập: màn hình xác thực thống nhất một bước (**"Đăng nhập hoặc tạo Moments"** — Email OTP ở trên + `"— hoặc —"` + Google một chạm và Apple đồng trọng lượng trên iOS, tự động đăng nhập hoặc tạo tài khoản mới qua `POST /api/moments/v1/sessions`, không có cổng 16+/ngày sinh trong ứng dụng). Khi đã đăng nhập gồm **Bạn bè (`Circle`)** (mã mời đối xứng tối đa 20 bạn, gửi/nhận `DirectMoment` lên widget) và **Khám phá (`Discover`)** *(tắt mặc định)* dạng chồng thẻ xếp hạng cục bộ trên thiết bị, chỉ có nút **Lưu** và **Báo cáo**. |
+| **Tab 5: Cài đặt (`Settings`)** | Nằm cố định ở vị trí cuối thanh điều hướng đáy (`ADR-0012`), gom chuẩn 5 nhóm đồng nhất Android/iOS: `Học tập` (`Track`/`Level`/`Persona`/`dailyGoalMinutes`), `Âm thanh & Trải nghiệm`, `AI & Gói ngoại tuyến` (`ProcessingMode`, đồng ý/rút đồng ý Cloud `F-34`, gói Gemma 4 & giọng nói ONNX trực tiếp từ HuggingFace, `BatterySaver`), `Moments & Quyền riêng tư`, và `Thông tin & Pháp lý`. |
 
 ### 6.2. Quy ước Ưu tiên & Mã Truy vết
 - **Ưu tiên thống nhất cho `Wordway v1.0`**:
@@ -449,11 +449,11 @@ Giúp người học thấy rõ thành quả và duy trì thói quen học mỗi
    - **F-44** `P0` — Chuỗi ngày học (`Streak`) và lịch hoạt động dạng bản đồ nhiệt (một chuỗi cho mỗi người học trên mọi Track). Ngày học là ngày có ít nhất một Lượt nhớ hoặc một Thẻ được lưu; hỏi mà không lưu không tính.
    - **F-45** `P0` — Mức thuộc (`Mastery`) của từng Thẻ: `NEW` (chưa có Lượt nhớ nào), `MASTERED` (`interval >= 21 ngày` **và** có ít nhất một Lượt nhớ đạt từ nguồn `REVIEW` hoặc `MINIGAME`), còn lại là `LEARNING`; cập nhật từ lịch ôn thống nhất (`F-23`).
 2. **Động lực & gợi ý**:
-   - **F-46** `P1` — Mục tiêu hằng ngày do người học đặt (ví dụ 5 từ mới hoặc 10 phút) kèm nhắc học bằng thông báo cục bộ.
-   - **F-47** `P1` — Huy hiệu và cột mốc cá nhân (10 từ đầu tiên, chuỗi 7 ngày, 100 từ đã thuộc); không có bảng xếp hạng hay so sánh với người khác.
+   - **F-46** `P1` — Mục tiêu hằng ngày dẫn xuất trực tiếp từ cấu hình bền vững `dailyGoalMinutes` (`5 / 10 / 15 / 20 phút/ngày`, `ADR-0012`) kèm nhắc học bằng thông báo cục bộ.
+   - **F-47** `P1` — Huy hiệu và 4 cột mốc cá nhân tự nâng bậc động theo `Track.level` (`A1: 100`, `A2: 350`, `B1: 800`, `B2: 1600`, `C1: 3000` thẻ mục tiêu, tự chuyển bậc cao hơn khi vượt mốc để không bao giờ tràn tỷ số như `25/10`); không có bảng xếp hạng hay so sánh với người khác (`ADR-0012`).
    - **F-48** `P1` — Phân bố Thẻ theo Chủ đề và Chuyến đi, chỉ ra chủ đề còn yếu để gợi ý ôn nhanh.
    - **F-49** `P2` — Đóng băng chuỗi (`Streak Freeze`), giúp một ngày bận không làm mất cả chuỗi.
-   - **F-50** `P2` — Ước lượng trình độ theo khung CEFR dựa trên số Thẻ đã thuộc, hiển thị dạng khoảng và ghi rõ là ước lượng.
+   - **F-50** `P1` — **Tiến trình XP (`XpProgress`, `ADR-0012`)**: lưu bền vững tổng điểm XP tích lũy trên thiết bị (`learner_profile.total_xp` qua migration `5.sqm`; `+15 XP` khi lưu Thẻ, `+10 XP` mỗi Lượt nhớ đạt hoặc câu trả lời/thưởng Minigame), hiển thị thanh tiến trình cấp độ **`Cấp L`** (cần `100 × L` XP mỗi cấp) tách bạch hoàn toàn với Trình độ CEFR mục tiêu `Track.level` (`A1`–`C1`), thay thế nhãn ước lượng `Pre-A1 – A1` gây mâu thuẫn trước đây.
    - **F-51** `P2` — Báo cáo tuần dạng ảnh chia sẻ được, chỉ chứa số liệu, không chứa Ảnh gốc của người học.
 3. **Ngoại lệ EPIC-04**:
    - **EC-28** `P1` — **Đổi múi giờ khi đi du lịch hoặc chỉnh đồng hồ thiết bị**: Ngày học ghi theo ngày địa phương tại thời điểm hoàn thành; nếu chuyển múi giờ khiến hai ngày học liên tiếp cách nhau không quá 36 giờ thực tế thì vẫn giữ nguyên `Streak` (không cắt chuỗi oan); nếu đồng hồ thiết bị bị chỉnh lùi về quá khứ, không ghi đè ngày đã hoàn thành và bỏ qua mốc thời gian bất hợp lệ.
@@ -511,7 +511,7 @@ Biến việc ôn từ thành ván chơi ngắn 1–3 phút dùng chính Thẻ v
   - *Then* một Lượt nhớ đạt nguồn `MINIGAME` được ghi nhận, lịch ôn của `"bottle"` giãn ra và Thẻ không còn đến hạn trong phiên ôn hôm nay.
 - **AC-05.2 (Ẩn trò không đủ dữ liệu)**:
   - *Given* Track đang học chỉ có 3 Thẻ đầy đủ,
-  - *When* người học mở tab Chơi,
+  - *When* người học mở `Học tập → Trò chơi`,
   - *Then* các trò yêu cầu từ 4 thẻ trở lên bị ẩn kèm thông báo cần thêm thẻ và có nút chơi thử bằng thẻ mẫu.
 
 ---
@@ -565,7 +565,7 @@ Mô-đun chấm phát âm (**PAM**) tách hoàn toàn khỏi ASR. ASR cố đoá
 ### EPIC-07: Moments Trực tiếp, Vòng Bạn bè & An toàn (`Direct Moments, Circle & Safety`)
 
 #### Mô tả nghiệp vụ
-**Moments** là lớp xã hội tùy chọn (cần Tài khoản từ 16 tuổi theo `QĐ-02` và kết nối mạng, tách biệt hoàn toàn với lõi offline) cho phép gửi Thẻ trực tiếp đến widget màn hình chính của bạn bè trong Vòng bạn bè như Locket. Mỗi Moment luôn mang nội dung học (Từ, Nghĩa, phát âm, Ảnh), không chỉ là ảnh thuần túy.
+**Moments** là lớp xã hội tùy chọn (chỉ yêu cầu Tài khoản khi bật Moments ở bản Wave 2 theo `QĐ-02`, `ADR-0012` và kết nối mạng, tách biệt hoàn toàn với lõi offline) cho phép gửi Thẻ trực tiếp đến widget màn hình chính của bạn bè trong Vòng bạn bè như Locket. Mỗi Moment luôn mang nội dung học (Từ, Nghĩa, phát âm, Ảnh), không chỉ là ảnh thuần túy.
 
 #### User Stories tiêu biểu
 - **US-07.1**: Là một `ACCOUNT_LEARNER`, tôi muốn bấm *"Gửi bạn"* ngay trên thẻ vừa lưu để bạn thấy ảnh và từ mới trên widget màn hình chính.
@@ -581,7 +581,7 @@ Mô-đun chấm phát âm (**PAM**) tách hoàn toàn khỏi ASR. ASR cố đoá
    - Moment thuộc ngôn ngữ mà người nhận chưa có Track vẫn xem được; bấm Lưu sẽ đề nghị tạo Track cho ngôn ngữ đó trước.
    - Một `Account` có thể đăng nhập lại trên thiết bị mới (hoặc vài thiết bị cùng nhận push Moments): hệ thống khôi phục Vòng bạn bè và lịch sử Moments còn hiệu lực từ máy chủ, kèm thông báo một lần nêu rõ Bộ sưu tập thẻ là dữ liệu cục bộ theo từng máy (chưa đồng bộ E2EE ở `v1.0`).
 2. **Tài khoản, Vòng bạn bè & gửi/nhận**:
-   - **F-71** `P0` — Tạo/đăng nhập Tài khoản bằng **Email OTP, Sign in with Google hoặc Sign in with Apple** (không dùng SMS OTP ở `v1.0`) chỉ khi người học bật Moments, kèm bước nhập ngày sinh xác nhận đủ 16 tuổi (`QĐ-02`).
+   - **F-71** `P0` — Xác thực thống nhất một bước bằng **Email OTP, Sign in with Google hoặc Sign in with Apple** (không dùng SMS OTP ở `v1.0`, không tách tab đăng ký/đăng nhập, không yêu cầu nhập ngày sinh trong ứng dụng; `POST /api/moments/v1/sessions` tự động đăng nhập tài khoản hiện có hoặc tạo mới nguyên tử — `QĐ-02`, `ADR-0012`) chỉ khi người học bật Moments.
    - **F-72** `P0` — Gửi Moment trực tiếp: ảnh vuông, Từ và Nghĩa (phát âm đọc bằng TTS trên máy người nhận); chọn một hoặc nhiều bạn trong Vòng bạn bè (không tạo nhóm chat).
    - **F-73** `P0` — Nút *"Gửi bạn"* đặt cạnh nút lưu trên Thẻ vừa lưu để gửi nhanh trong một chạm.
    - **F-74** `P0` — **Widget màn hình chính** (Android App Widget và iOS WidgetKit) hiển thị Moment trực tiếp mới nhất từ bạn bè; chạm mở đầy đủ và nghe phát âm TTS; lưu bản sao cục bộ (`moments_cache`) để vẫn hiển thị khi mất mạng.
@@ -595,7 +595,7 @@ Mô-đun chấm phát âm (**PAM**) tách hoàn toàn khỏi ASR. ASR cố đoá
    - **F-81** `P0` — Kiểm duyệt tự động ảnh và văn bản trước khi hiển thị. Ứng dụng phát hiện tự động khuôn mặt và biển số xe trên thiết bị để gợi ý làm mờ (kèm cọ che thủ công bổ sung) trước khi gửi trực tiếp, và bắt buộc làm mờ với Moment công khai (`F-91`).
    - **F-82** `P0` — Xóa toàn bộ dữ liệu EXIF/vị trí khỏi ảnh ngay trên thiết bị trước khi tải lên.
    - **F-83** `P0` — Người học báo cáo Moment/Tài khoản, chặn người dùng và ẩn Moment. Khi Moment bị từ chối kiểm duyệt hoặc ẩn, người gửi thấy trạng thái *"Không được duyệt"* kèm lý do khái quát; nếu vi phạm kiểm duyệt `>= 3 lần` trong `24 giờ` thì tự động tạm khóa quyền đăng công khai `24 giờ` và gắn cờ cho `MODERATOR`. Web Moderation nội bộ tối giản (SSO/VPN) cung cấp hàng chờ kiểm duyệt cho `MODERATOR` xem nội dung gắn cờ/báo cáo và ra quyết định (duyệt, ẩn Moment, cảnh cáo, khóa/mở Tài khoản vi phạm) kèm nhật ký kiểm toán.
-   - **F-84** `P0` — Xác nhận độ tuổi từ 16 trở lên bằng nhập ngày sinh (self-attestation) có khóa thử lại cục bộ nếu khai dưới 16 tuổi (`QĐ-02`).
+   - **F-84** `P0` — *(Đã cập nhật bởi `ADR-0012`)* Gỡ bỏ cổng nhập ngày sinh/16+ trong ứng dụng (`004_moments_drop_age_gate.sql`); thay bằng tách phát hành fail-closed Wave 1 (`WORDWAY_ENABLE_MOMENTS=false`, không có tài khoản hay lớp xã hội) và Wave 2 (`WORDWAY_ENABLE_MOMENTS=true`, khai báo xếp hạng độ tuổi phi-trẻ-em 16+/17+ trên Google Play & App Store, không có tài khoản trẻ em, duy trì trọn vẹn báo cáo/chặn và kiểm duyệt UGC `F-80`–`F-83`).
    - **F-85** `P0` — Cho phép xóa Tài khoản và toàn bộ Moment đã gửi theo yêu cầu (xóa cứng media khỏi Object Storage trong `24 giờ`).
 4. **Ngoại lệ EPIC-07**:
    - **EC-36** `P0` — **Gửi Moment khi mất mạng hoặc lỗi tải ảnh giữa chừng**: không phát hành Moment thiếu ảnh; giữ ở trạng thái chờ thử lại cục bộ và cho phép hủy hoặc gửi lại khi có mạng.
@@ -617,10 +617,10 @@ Mô-đun chấm phát âm (**PAM**) tách hoàn toàn khỏi ASR. ASR cố đoá
   - *Given* Bình chỉ có Track Việt–Anh và nhận một Moment tiếng Nhật,
   - *When* Bình bấm *"Lưu về học"*,
   - *Then* ứng dụng đề nghị tạo Track Việt–Nhật trước; nếu đồng ý thì lưu vào Track mới, nếu hủy thì không tạo Thẻ nào.
-- **AC-07.4 (Chặn người dưới 16 tuổi)**:
-  - *Given* Người học bật Moments lần đầu,
-  - *When* người học không xác nhận đủ 16 tuổi,
-  - *Then* không tạo Tài khoản, tab Moments không xuất hiện và lõi học vẫn hoạt động bình thường.
+- **AC-07.4 (Tách bạch Wave 1 không tài khoản & xác thực thống nhất một bước Wave 2 — `ADR-0012`)**:
+  - *Given* Bản dựng Wave 1 có `WORDWAY_ENABLE_MOMENTS=false` hoặc người học ở Wave 2 chưa đăng nhập Moments (kể cả khi mở lớp phủ đăng nhập từ Onboarding rồi bấm `← Quay lại`),
+  - *When* người học không đăng nhập hoặc hủy xác thực,
+  - *Then* không tạo Tài khoản, Onboarding giữ nguyên bước/lựa chọn nháp (không tự hoàn tất), và toàn bộ lõi học ngoại tuyến hoạt động đầy đủ; khi người học hoàn tất Email OTP / Google / Apple trên màn hình thống nhất Wave 2, `POST /api/moments/v1/sessions` tự động đăng nhập hoặc tạo Tài khoản trong một bước mà không yêu cầu nhập ngày sinh.
 - **AC-07.5 (Chặn người gửi vẫn bảo toàn Thẻ đã lưu)**:
   - *Given* Bình đã lưu Thẻ từ một Moment của An,
   - *When* Bình chặn An,
@@ -831,7 +831,7 @@ erDiagram
 
 | Nhóm | Tên bảng chuẩn hóa | Mô tả chức năng chính |
 | :--- | :--- | :--- |
-| **Thiết bị — Hồ sơ** | `learner_profile` | Ngôn ngữ mẹ đẻ (`vi` ở `v1.0`), Track đang học, Chế độ xử lý, Nhóm thiết bị, cài đặt (tự lưu, minigame, Discover, Rảnh tay, Tiết kiệm pin). |
+| **Thiết bị — Hồ sơ** | `learner_profile` | Ngôn ngữ mẹ đẻ (`vi` ở `v1.0`), Track đang học, `onboarding_completed`, `daily_goal_minutes`, tổng XP tích lũy `total_xp` (`5.sqm`), Chế độ xử lý, Nhóm thiết bị, cài đặt âm thanh/TTS (tự lưu, minigame, Discover, Rảnh tay, Tiết kiệm pin). |
 | | `tracks` | Track: cặp `(native_language, target_language)`, Trình độ, cấu hình lịch ôn. |
 | | `consents` | Lịch sử đồng ý/rút lại Chế độ Cloud, phân tích ẩn danh, lưu bản thu phát âm và gửi dữ liệu báo lỗi. |
 | | `model_packs` | Gói mô hình 3 lớp đã tải: nhóm gói (lõi / ngôn ngữ đích / PAM), phiên bản, dung lượng, checksum, tiến độ tải. |
@@ -845,7 +845,7 @@ erDiagram
 | **Máy chủ — Cloud** | `device_quotas` | Hạn mức ngày (mặc định `20 asks + 30 PAM`) và tần suất theo mã thiết bị ẩn danh đã chứng thực (`X-Device-Id`). |
 | | `cloud_request_metrics` | Số liệu kỹ thuật ẩn danh: độ trễ, mã lỗi, phiên bản mô hình, chi phí mỗi lượt; không chứa ảnh, âm thanh hay nội dung câu hỏi. |
 | | `runtime_configs` | Cấu hình động do `ADMIN` quản lý: hạn mức ngày, phiên bản API tối thiểu, ngưỡng `DeviceTier` (Android/iOS), manifest gói mô hình (`F-42`). |
-| **Máy chủ — Moments** | `accounts` | Tài khoản (email đã băm & mã hóa / định danh Google hoặc Apple), tên hiển thị, xác nhận đủ 16 tuổi, trạng thái khóa/tạm khóa đăng công khai, cờ bật Discover. |
+| **Máy chủ — Moments** | `accounts` | Tài khoản (email đã băm & mã hóa / định danh Google hoặc Apple), tên hiển thị, trạng thái khóa/tạm khóa đăng công khai, cờ bật Discover (cột `date_of_birth` & `age_attested_16_plus` cũ được nới lỏng `NULL`/gỡ ràng buộc qua migration tiến tới `004_moments_drop_age_gate.sql` theo `ADR-0012`). |
 | | `friendships`, `friend_invites` | Quan hệ bạn bè **đối xứng hai chiều** (`account_a < account_b`, giới hạn `<= 20` bạn mỗi phía) và lời mời kết bạn (liên kết, mã). |
 | | `moments` & `moment_recipients` | Moment (bản chụp Thẻ gồm Từ/Nghĩa, khóa **ảnh vuông** trên object storage — không lưu âm thanh, `visibility`, `is_official_seed`, thời hạn `7d`/`90d`, trạng thái kiểm duyệt/lý do từ chối) và danh sách người nhận Moment trực tiếp. |
 | | `moment_saves` | Ai đã lưu Moment nào (hiển thị cho người gửi theo `F-79`, cập nhật `last_saved_at` cho vòng đời 90 ngày của Moment công khai). |
@@ -874,7 +874,7 @@ Toàn bộ lược đồ yêu cầu/phản hồi (`F-08`, `F-10`, `F-62`) và đ
 ### 8.2. API Moments (`/api/moments/v1`)
 - **Xác thực client**: Token phiên của Tài khoản (`Authorization: Bearer <token>`).
 - **Nhóm Endpoint cho người học (`ACCOUNT_SESSION`)**:
-  - `POST /accounts` · `POST /sessions` · `DELETE /accounts/me`: Tạo/đăng nhập Tài khoản bằng Email OTP, Sign in with Google hoặc Sign in with Apple kèm xác nhận ngày sinh từ 16 tuổi (`F-71`, `F-84`); xóa Tài khoản và toàn bộ Moment đã gửi (`F-85`).
+  - `POST /auth/email-otp` · `POST /sessions` · `POST /sessions/refresh` · `DELETE /sessions/me` · `POST /accounts` · `DELETE /accounts/me`: Cấp mã Email OTP 6 số, đăng nhập hoặc tạo mới Tài khoản thống nhất một bước (`POST /sessions`, Email OTP / Google / Apple, không dùng SMS OTP, không yêu cầu ngày sinh — `F-71`, `ADR-0009`, `ADR-0012`), xoay vòng phiên `24h`/`30d`, đăng xuất phiên hiện tại không phá hủy dữ liệu cục bộ, và xóa Tài khoản cùng toàn bộ Moment đã gửi (`F-85`).
   - `POST /friends/invites` · `POST /friends/invites/:code/accept` · `DELETE /friends/:accountId`: Mời, chấp nhận lời mời đối xứng hai chiều (kiểm tra trần `20` bạn ở cả hai phía) và hủy kết bạn (`F-76`, `EC-40`).
   - `POST /media/uploads`: Cấp Presigned PUT URL ngắn hạn để tải **ảnh vuông** của Moment lên object storage (mục 8.3; không tải tệp âm thanh).
   - `POST /moments`: Gửi Moment với `visibility = DIRECT` (kèm danh sách bạn nhận trong Vòng và TTL `24h`/`7d`/`30d`) hoặc `PUBLIC` (từ chối `ManualCard`, gắn cờ `is_user_edited` để kiểm duyệt tăng cường theo `F-86`, `F-91`).
@@ -965,7 +965,7 @@ Mọi mục tiêu dưới đây là ngưỡng đề xuất, được xác nhận
 | **Phụ thuộc SDK còn mới (ML Kit GenAI, LiteRT)** | Trung bình | Tốn công sửa khi API thay đổi | Cô lập sau lớp `Engine` và lõi nghiệp vụ KMP tách biệt UI/runtime |
 | **Bị coi là bản sao thuần túy của demo** | Trung bình | Khó giữ chân người học | Tập trung lớp học tập đầy đủ: lịch ôn thống nhất, Hội thoại tình huống, minigame ảnh thật, PAM cho người Việt, Moments |
 | **Nội dung vi phạm trên Moments, đặc biệt Moment công khai** | Cao | Hại người dùng, rủi ro pháp lý | Mặc định chỉ gửi trong Vòng, công khai cần hai phía chủ động bật, kiểm duyệt tự động trước hiển thị, bắt buộc làm mờ, báo cáo/chặn và khóa nhanh (`F-80`–`F-83`, `F-91`) |
-| **Người dưới 16 tuổi dùng Moments hoặc Discover** | Cao | Vi phạm Nghị định 13/2023 | Xác nhận độ tuổi khi bật Moments, không có tài khoản trẻ em (`QĐ-02`), báo cáo và khóa tài khoản vi phạm |
+| **Rủi ro tuân thủ độ tuổi & UGC trên Moments / Discover ở Wave 2** | Cao | Rủi ro pháp lý & duyệt cửa hàng | Tách bản Wave 1 không tài khoản (`WORDWAY_ENABLE_MOMENTS=false`); bản Wave 2 khai báo xếp hạng độ tuổi phi-trẻ-em 16+/17+ trên Google Play & App Store (`QĐ-02`, `ADR-0012`), không có tài khoản trẻ em, duy trì kiểm duyệt tự động + báo cáo/chặn + khóa tài khoản vi phạm (`P90 < 24h`) |
 | **Discover bị lạm dụng phát tán nội dung rác/quảng cáo** | Trung bình | Giảm chất lượng gợi ý | Chỉ có Lưu & Báo cáo (`F-90`), chặn `ManualCard` khỏi Discover (`F-86`), kiểm duyệt tăng cường với Thẻ sửa tay (`F-91`), tự tạm khóa đăng công khai `24h` nếu vi phạm `>= 3 lần/24h` (`F-83`) |
 | **Ảnh vô tình lộ khuôn mặt, biển số xe hoặc tọa độ GPS** | Cao | Lộ thông tin cá nhân | Xóa EXIF trên thiết bị (`F-22`, `F-36`, `F-82`), phát hiện & gợi ý làm mờ tự động, bắt buộc làm mờ với Moment công khai (`F-81`, `F-91`) |
 | **PAM chấm thiếu công bằng với người học tiếng Việt** | Cao | Người học nản hoặc luyện sai | Bộ dữ liệu người học Việt, tiêu chí nhận mục 7.5, hiển thị theo Mức, nút báo lỗi (`F-70`), không làm tụt Mức thuộc (`F-69`) |
@@ -1013,7 +1013,7 @@ flowchart LR
 | **M1: Lõi Học Offline (Android & iOS)** | `6–7 tuần` | Lõi KMP `shared` (`Card` dedup `EC-11`, **FSRS-5** thuần Kotlin với trọng số nguồn `Recall`, `Mastery`, `Streak`, `SQLDelight`, `WordwayCore` 5 module theo miền + `StateFlow` slice qua SKIE) và `LocalEngine` (LiteRT/MediaPipe + tùy chọn AICore); giao diện Jetpack Compose & SwiftUI cho `EPIC-01` (trừ `F-14`), `EPIC-02` (nén ảnh `<= 1080 px` + xoay vòng ảnh), `EPIC-03` phần gói mô hình **3 lớp**, đánh giá thiết bị và Bản demo (`F-27`–`F-33`). | 100% luồng hỏi-đáp-lưu-ôn chạy khi tắt mạng trên cả Android và iOS; hợp đồng `contracts/` kiểm chứng đạt trên CI; `AC-01.1`–`AC-01.3`, `AC-02.x`, `AC-03.3` đạt trên hai nền tảng; toàn bộ `EC` mức `P0` của EPIC-01, EPIC-02 và tải gói đạt kiểm thử. |
 | **M2: Chế độ Cloud, Đa ngôn ngữ & Hội thoại** | `4–5 tuần` | `CloudEngine` dùng chung trong KMP `shared` và Module Cloud stateless (`/api/cloud/v1`), bắt buộc **Play Integrity / App Attest** (`QĐ-05`), hàng đợi suy luận GPU, màn đồng ý (`F-34`), hàng đợi `QueuedAsk` (`<= 10 lượt / 7 ngày`, `F-39`), **Web Admin nội bộ tối giản** cho `ADMIN` (`F-42`); mở rộng 5 ngôn ngữ đích (`F-29`) và bộ **12–15 kịch bản tuyển chọn `Scenario`** (`F-14`) trên cả Android và iOS. | `AC-01.4`, `AC-03.1`, `AC-03.2` đạt trên cả hai nền tảng; độ trễ Cloud `P90 < 6 giây`, tỷ lệ thành công `>= 99%`; xác minh kỹ thuật máy chủ stateless không lưu ảnh/âm thanh (`F-41`) và chặn được request thiếu Attestation; `EC-21`–`EC-27` đạt kiểm thử. |
 | **M3: Tiến độ, Minigame & Chấm Phát âm** | `5–6 tuần` | Hoàn thiện `EPIC-04` (Tiến độ, Chuỗi ngày học, `EC-28`), `EPIC-05` (bộ Minigame `P0`/`P1`, hiển thị hạn mức Cloud cho `F-58`, hạ cấp ASR cho `F-54`, `EC-29`), `EPIC-06` (PAM tiếng Anh hiệu chỉnh trên dữ liệu người học Việt, giữ Offline thuần khiết, `EC-30`–`EC-35`) đồng thời trên Android và iOS. Chạy **beta nội bộ lõi học** qua Google Play Internal Testing & TestFlight. | `AC-04.x`, `AC-05.x`, `AC-06.x` đạt trên cả Android và iOS; PAM đạt tiêu chí nhận ở mục 7.5 (`Pearson/Spearman >= 0,6`, báo sai `<= 10%`); chấm phát âm chỉ bật cho tiếng Anh; đo xong độ lệch chéo Offline/Cloud & Android/iOS (`EC-34`). |
-| **M4: Moments Trực tiếp & Hệ thống Kiểm duyệt** | `5–6 tuần` | Module Moments (`/api/moments/v1`), Tài khoản từ 16 tuổi (**Email OTP / Google / Apple**, không SMS OTP), quan hệ bạn bè đối xứng `friendships`, gửi/nhận/lưu/thu hồi Moment trực tiếp (chỉ ảnh vuông, phát âm TTS trên máy người nhận, TTL `7d`, dọn media `24h`), **Android App Widget (FCM)** và **iOS WidgetKit (APNs)**, làm mờ tự động gợi ý (ML Kit & Vision), kiểm duyệt tự động & **Web Moderation nội bộ tối giản** cho `MODERATOR` (`EPIC-07`, `F-71`–`F-85`, `EC-36`–`EC-40`). | `AC-07.x` đạt trên cả Android và iOS; toàn bộ yêu cầu an toàn `F-80`–`F-85` hoàn tất; Moment trực tiếp cập nhật lên widget trong `<= 10 giây` (trong giới hạn OS, `EC-39`); quy trình xử lý báo cáo `P90 < 24 giờ` vận hành thử đạt; hoàn tất bộ tiêu chuẩn App Store Review cho UGC & Guideline 4.8. |
+| **M4: Moments Trực tiếp & Hệ thống Kiểm duyệt** | `5–6 tuần` | Module Moments (`/api/moments/v1`), Tài khoản tùy chọn đăng nhập/tạo mới thống nhất một bước (**Email OTP / Google / Apple**, không SMS OTP, `ADR-0012`), quan hệ bạn bè đối xứng `friendships`, gửi/nhận/lưu/thu hồi Moment trực tiếp (chỉ ảnh vuông, phát âm TTS trên máy người nhận, TTL `7d`, dọn media `24h`), **Android App Widget (FCM)** và **iOS WidgetKit (APNs)**, làm mờ tự động gợi ý (ML Kit & Vision), kiểm duyệt tự động & **Web Moderation nội bộ tối giản** cho `MODERATOR` (`EPIC-07`, `F-71`–`F-85`, `EC-36`–`EC-40`). | `AC-07.x` đạt trên cả Android và iOS; toàn bộ yêu cầu an toàn `F-80`–`F-85` hoàn tất; Moment trực tiếp cập nhật lên widget trong `<= 10 giây` (trong giới hạn OS, `EC-39`); quy trình xử lý báo cáo `P90 < 24 giờ` vận hành thử đạt; hoàn tất bộ tiêu chuẩn App Store Review cho UGC (Guideline 1.2), Guideline 4.8 và xếp hạng độ tuổi phi-trẻ-em 16+/17+ ở Wave 2. |
 | **M5: Discover & Moment Công khai** | `3–4 tuần` | Hoàn thiện `EPIC-08` trên cả Android và iOS: công tắc Moment công khai tách biệt (chặn `ManualCard`, lọc tăng cường với Thẻ sửa tay), bắt buộc làm mờ tự động khuôn mặt/biển số trên thiết bị, Discover tải lô `50` mục + xếp hạng cục bộ trong KMP `shared` (`seen_moment_ids`), bộ mẫu chính chủ **20–30 thẻ *"Từ Wordway"*** cho mỗi ngôn ngữ đích, vòng đời công khai `90 ngày` không có lượt lưu (`F-86`–`F-92`, `EC-41`–`EC-42`). | `AC-08.x` đạt trên cả Android và iOS; xác minh Bộ sưu tập không rời thiết bị khi gọi Discover (`AC-08.2`); hoàn tất rà soát pháp lý cho chia sẻ công khai. |
 | **M6: Beta Tổng thể & Phát hành `Wordway v1.0`** | `4 tuần` | Beta kín 200–500 người học trên Android & iOS (kích hoạt mở dần trong beta: Lõi học → Moments trực tiếp theo vòng bạn bè nhỏ → Discover); kiểm thử hồi quy toàn diện, chịu tải GPU & đo chi phí thực tế; hoàn tất pháp lý, khai báo quyền riêng tư cửa hàng (`Privacy Nutrition Labels` / `Data Safety`) và phát hành chính thức **Wordway v1.0** đồng thời trên Google Play & App Store. | Độ trễ Offline `P90 < 5 giây`, Cloud `>= 99%` thành công, phiên không treo `>= 99%` trên cả hai nền tảng; 100% ca kiểm thử `P0` (`EC-01`–`EC-42`) đạt; chi phí Cloud/lưu trữ/kiểm duyệt trong ngân sách; hoàn tất rà soát Phụ lục C và vượt duyệt Google Play & App Store. |
 
@@ -1089,7 +1089,7 @@ GOP (Goodness of Pronunciation) là điểm tính từ xác suất hậu nghiệ
 **Moments & Discover**
 - Chia sẻ ảnh giữa người dùng tại Việt Nam và thị trường khác có thể chịu quy định riêng về xác thực tài khoản, gỡ nội dung vi phạm và lưu trữ dữ liệu; cần tư vấn pháp lý từng thị trường trước khi mở beta `M4`/`M6`.
 - Điều khoản sử dụng phải nêu rõ quyền xử lý của Wordway đối với ảnh người dùng gửi, quy trình gỡ nội dung theo yêu cầu và kênh báo cáo vi phạm; nêu rõ Moment công khai có thể được người lạ lưu về và việc rút lại Moment không xóa Thẻ người khác đã lưu.
-- Moments chỉ dành cho người từ 16 tuổi (`QĐ-02`); tại Việt Nam, Nghị định 13/2023 yêu cầu sự đồng ý của cha mẹ hoặc người giám hộ khi xử lý dữ liệu cá nhân của trẻ em (dưới 16 tuổi). Cần pháp chế xác nhận cơ chế xác nhận độ tuổi (`F-84`).
+- Theo `ADR-0012` (`QĐ-02`), bản Wave 1 (`WORDWAY_ENABLE_MOMENTS=false`) không có tài khoản hay tính năng xã hội; bản Wave 2 (`WORDWAY_ENABLE_MOMENTS=true`) bỏ cổng nhập ngày sinh trong ứng dụng để dùng xác thực thống nhất một bước và khai báo xếp hạng độ tuổi phi-trẻ-em **16+/17+** trên Google Play & App Store (không xây dựng tài khoản trẻ em hay luồng đồng ý phụ huynh), đồng thời duy trì đầy đủ kiểm duyệt UGC, báo cáo/chặn (`F-80`–`F-85`) và rà soát tuân thủ Nghị định 13/2023 cùng pháp chế trước khi mở Wave 2.
 - Dịch vụ lưu ảnh và kiểm duyệt của bên thứ ba cần rà soát vị trí lưu trữ dữ liệu và thỏa thuận xử lý dữ liệu (DPA).
 
 **Chế độ Cloud và chấm phát âm**

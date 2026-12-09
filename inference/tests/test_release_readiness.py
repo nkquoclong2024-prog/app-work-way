@@ -234,10 +234,8 @@ def test_ios_bundle_and_store_metadata_rejects_regressions(tmp_path: Path) -> No
     # 3. Regress WordwayCheckboxRow to invalid isChecked:
     moments_swift = root / "mobile/iosApp/WordwayApp/WordwayMomentsTabView.swift"
     moments_swift.write_text(
-        moments_swift.read_text(encoding="utf-8").replace(
-            "checked: $attested16Plus",
-            "isChecked: $attested16Plus",
-        ),
+        moments_swift.read_text(encoding="utf-8")
+        + '\nlet _ = WordwayCheckboxRow(label: "Test", isChecked: $flag)\n',
         encoding="utf-8",
     )
 
@@ -668,6 +666,7 @@ def test_release_docs_reject_missing_moments_native_oauth_disclosures(tmp_path: 
     assert any("androidx.credentials" in err for err in errors)
     assert any("AuthenticationServices" in err for err in errors)
     assert any("003_moments_sessions_refresh.sql" in err for err in errors)
+    assert any("004_moments_drop_age_gate.sql" in err for err in errors)
     assert any("WORDWAY_GOOGLE_WEB_CLIENT_ID" in err for err in errors)
     assert any("WORDWAY_GOOGLE_IOS_CLIENT_ID" in err for err in errors)
 
@@ -1237,29 +1236,40 @@ def test_guided_ux_and_audio_parity_rejects_camera_ask_input_style_regressions(
     ask_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt"
     ask_kt_text = ask_kt.read_text(encoding="utf-8")
     ask_kt_text = ask_kt_text.replace("AskInputStyle", "RemovedStyle")
-    ask_kt_text = ask_kt_text.replace("Quay lại camera", "Đóng ảnh")
-    ask_kt_text = ask_kt_text.replace("Sửa câu hỏi", "Chỉnh text")
+    ask_kt_text = ask_kt_text.replace("Hỏi ảnh mới", "Đóng ảnh")
+    ask_kt_text = ask_kt_text.replace("Lưu vào Bộ thẻ", "Lưu tạm")
+    ask_kt_text = ask_kt_text.replace("WordwayThinkingEdgeGlowOverlay", "StaticThinkingBanner")
     ask_kt.write_text(ask_kt_text, encoding="utf-8")
 
     ask_swift = root / "mobile/iosApp/WordwayApp/WordwayAskTabView.swift"
     ask_swift_text = ask_swift.read_text(encoding="utf-8")
     ask_swift_text = ask_swift_text.replace("AskInputStyle", "RemovedStyle")
-    ask_swift_text = ask_swift_text.replace("Quay lại camera", "Đóng ảnh")
-    ask_swift_text = ask_swift_text.replace("Sửa câu hỏi", "Chỉnh text")
+    ask_swift_text = ask_swift_text.replace("Hỏi ảnh mới", "Đóng ảnh")
+    ask_swift_text = ask_swift_text.replace("Lưu vào Bộ thẻ", "Lưu tạm")
+    ask_swift_text = ask_swift_text.replace(
+        "WordwayThinkingEdgeGlowOverlay", "StaticThinkingBanner"
+    )
     ask_swift_text = ask_swift_text.replace("queuedAskCount", "removedQueue")
     ask_swift.write_text(ask_swift_text, encoding="utf-8")
 
     errors = verifier.verify_guided_ux_and_audio_parity(root)
     assert any("AskScreen.kt" in err and "AskInputStyle" in err for err in errors), errors
-    assert any("AskScreen.kt" in err and "Quay lại camera" in err for err in errors), errors
-    assert any("AskScreen.kt" in err and "Sửa câu hỏi" in err for err in errors), errors
+    assert any("AskScreen.kt" in err and "Hỏi ảnh mới" in err for err in errors), errors
+    assert any("AskScreen.kt" in err and "Lưu vào Bộ thẻ" in err for err in errors), errors
+    assert any(
+        "AskScreen.kt" in err and "WordwayThinkingEdgeGlowOverlay" in err for err in errors
+    ), errors
     assert any("WordwayAskTabView.swift" in err and "AskInputStyle" in err for err in errors), (
         errors
     )
-    assert any("WordwayAskTabView.swift" in err and "Quay lại camera" in err for err in errors), (
+    assert any("WordwayAskTabView.swift" in err and "Hỏi ảnh mới" in err for err in errors), errors
+    assert any("WordwayAskTabView.swift" in err and "Lưu vào Bộ thẻ" in err for err in errors), (
         errors
     )
-    assert any("WordwayAskTabView.swift" in err and "Sửa câu hỏi" in err for err in errors), errors
+    assert any(
+        "WordwayAskTabView.swift" in err and "WordwayThinkingEdgeGlowOverlay" in err
+        for err in errors
+    ), errors
     assert any("WordwayAskTabView.swift" in err and "queuedAskCount" in err for err in errors), (
         errors
     )
@@ -1770,6 +1780,7 @@ def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_c
     icons_kt.write_text(
         icons_kt.read_text(encoding="utf-8")
         .replace("fun WordwayGoogleLogoIcon(", "fun RemovedGoogleIcon(")
+        .replace("fun WordwayFlameIcon(", "fun RemovedFlameIcon(")
         .replace("fun WordwayTabCameraIcon(", "fun RemovedCameraTabIcon("),
         encoding="utf-8",
     )
@@ -1778,7 +1789,8 @@ def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_c
     icons_swift.write_text(
         icons_swift.read_text(encoding="utf-8")
         .replace("struct WordwayGoogleLogoIcon", "struct RemovedGoogleIcon")
-        .replace("struct WordwayTabPlayIcon", "struct RemovedPlayTabIcon"),
+        .replace("struct WordwayFlameIcon", "struct RemovedFlameIcon")
+        .replace("struct WordwayTabSettingsIcon", "struct RemovedSettingsTabIcon"),
         encoding="utf-8",
     )
 
@@ -1802,7 +1814,7 @@ def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_c
     moments_kt.write_text(
         moments_kt.read_text(encoding="utf-8")
         .replace("WordwayGoogleSignInButton(", "WordwaySecondaryButton(")
-        .replace("Đăng ký (16+)", "Tạo mới"),
+        .replace("Đăng nhập hoặc tạo Moments", "Tạo mới"),
         encoding="utf-8",
     )
 
@@ -1832,7 +1844,8 @@ def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_c
 
     ask_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/AskScreen.kt"
     ask_kt.write_text(
-        ask_kt.read_text(encoding="utf-8").replace('label = "Thư viện"', 'label = "Tình huống"'),
+        ask_kt.read_text(encoding="utf-8").replace('label = "Thư viện"', 'label = "Tình huống"')
+        + '\nprivate const val LEAKED_SHEET = "Hội thoại tình huống"\n',
         encoding="utf-8",
     )
 
@@ -1841,7 +1854,8 @@ def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_c
         ask_swift.read_text(encoding="utf-8").replace(
             'Text("Thư viện")',
             'Text("Tình huống")',
-        ),
+        )
+        + '\nprivate let leakedSheet = "Hội thoại tình huống"\n',
         encoding="utf-8",
     )
 
@@ -1863,11 +1877,13 @@ def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_c
     assert any("WordwayIcons.kt" in err and "WordwayGoogleLogoIcon" in err for err in errors), (
         errors
     )
+    assert any("WordwayIcons.kt" in err and "WordwayFlameIcon" in err for err in errors), errors
     assert any("WordwayIcons.kt" in err and "WordwayTabCameraIcon" in err for err in errors), errors
     assert any("WordwayIcons.swift" in err and "WordwayGoogleLogoIcon" in err for err in errors), (
         errors
     )
-    assert any("WordwayIcons.swift" in err and "WordwayTabPlayIcon" in err for err in errors), (
+    assert any("WordwayIcons.swift" in err and "WordwayFlameIcon" in err for err in errors), errors
+    assert any("WordwayIcons.swift" in err and "WordwayTabSettingsIcon" in err for err in errors), (
         errors
     )
     assert any("WordwayTheme.kt" in err and "WordwayBottomNavBar" in err for err in errors), errors
@@ -1875,7 +1891,9 @@ def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_c
         errors
     )
     assert any("MomentsScreen.kt" in err and "WordwayGoogle" in err for err in errors), errors
-    assert any("MomentsScreen.kt" in err and "Đăng ký (16+)" in err for err in errors), errors
+    assert any(
+        "MomentsScreen.kt" in err and "Đăng nhập hoặc tạo Moments" in err for err in errors
+    ), errors
     assert any(
         "WordwayMomentsTabView.swift" in err and "WordwayGoogleLogoIcon" in err for err in errors
     ), errors
@@ -1888,10 +1906,215 @@ def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_c
         for err in errors
     ), errors
     assert any("AskScreen.kt" in err and "Tình huống" in err for err in errors), errors
+    assert any("AskScreen.kt" in err and "Hội thoại tình huống" in err for err in errors), errors
     assert any("WordwayAskTabView.swift" in err and "Tình huống" in err for err in errors), errors
+    assert any(
+        "WordwayAskTabView.swift" in err and "Hội thoại tình huống" in err for err in errors
+    ), errors
     assert any(
         "ProgressAndPlayScreen.kt" in err and "Hội thoại tình huống" in err for err in errors
     ), errors
     assert any(
         "WordwayTabsView.swift" in err and "Hội thoại tình huống" in err for err in errors
+    ), errors
+
+
+def test_moments_auth_rejects_reintroduced_age_gate_and_missing_unified_ui(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    root = _clone_moments_auth_tree(tmp_path)
+
+    moments_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsScreen.kt"
+    moments_kt.write_text(
+        moments_kt.read_text(encoding="utf-8")
+        .replace("Đăng nhập hoặc tạo Moments", "Đăng ký cũ")
+        .replace("Email của bạn", "Địa chỉ")
+        .replace("Gửi mã", "Yêu cầu")
+        .replace('"Tiếp tục"', '"Gửi đi"')
+        + '\nval dob = "date_of_birth"\nval err = "AGE_GATE_UNDER_16"\nval tab = MomentsAuthTab\n',
+        encoding="utf-8",
+    )
+
+    coord_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsAuthCoordinator.kt"
+    )
+    coord_kt.write_text(
+        coord_kt.read_text(encoding="utf-8").replace("signInWithProvider(", "legacySignUp(")
+        + "\nfun validateSignUpEligibility() = Unit\n",
+        encoding="utf-8",
+    )
+
+    moments_swift = root / "mobile/iosApp/WordwayApp/WordwayMomentsTabView.swift"
+    moments_swift.write_text(
+        moments_swift.read_text(encoding="utf-8")
+        .replace("Đăng nhập hoặc tạo Moments", "Đăng ký cũ")
+        .replace("Email của bạn", "Địa chỉ")
+        .replace("Gửi mã", "Yêu cầu")
+        .replace('"Tiếp tục"', '"Gửi đi"')
+        + '\nlet dob = "date_of_birth"\nlet err = "AGE_GATE_UNDER_16"\n',
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_moments_native_auth(root)
+    assert any(
+        "MomentsScreen.kt" in err and "Đăng nhập hoặc tạo Moments" in err for err in errors
+    ), errors
+    assert any("MomentsScreen.kt" in err and "Email của bạn" in err for err in errors), errors
+    assert any("MomentsScreen.kt" in err and "Gửi mã" in err for err in errors), errors
+    assert any("MomentsScreen.kt" in err and '"Tiếp tục"' in err for err in errors), errors
+    assert any("MomentsScreen.kt" in err and "date_of_birth" in err for err in errors), errors
+    assert any("MomentsScreen.kt" in err and "AGE_GATE_UNDER_16" in err for err in errors), errors
+    assert any("MomentsScreen.kt" in err and "MomentsAuthTab" in err for err in errors), errors
+    assert any(
+        "MomentsAuthCoordinator.kt" in err and "signInWithProvider(" in err for err in errors
+    ), errors
+    assert any(
+        "MomentsAuthCoordinator.kt" in err and "validateSignUpEligibility" in err for err in errors
+    ), errors
+    assert any(
+        "WordwayMomentsTabView.swift" in err and "Đăng nhập hoặc tạo Moments" in err
+        for err in errors
+    ), errors
+    assert any("WordwayMomentsTabView.swift" in err and "date_of_birth" in err for err in errors), (
+        errors
+    )
+    assert any(
+        "WordwayMomentsTabView.swift" in err and "AGE_GATE_UNDER_16" in err for err in errors
+    ), errors
+
+
+def _clone_unified_ux_tree(tmp_path: Path) -> Path:
+    """Copy all files inspected by verify_unified_ux_parity into tmp_path."""
+    rel_paths = [
+        "server/migrations/004_moments_drop_age_gate.sql",
+        "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/5.sqm",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayAppShell.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/CollectionScreen.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayLivingKit.kt",
+        "mobile/iosApp/WordwayApp/WordwayTheme.swift",
+        "mobile/iosApp/WordwayApp/WordwayTabsView.swift",
+        "mobile/iosApp/WordwayApp/IosGuidedUxState.swift",
+    ]
+    for rel in rel_paths:
+        src = REPO_ROOT / rel
+        assert src.is_file(), f"Expected source file missing: {rel}"
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    return tmp_path
+
+
+def test_unified_ux_parity_passes_repo_and_fails_closed_on_missing_tree(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    assert verifier.verify_unified_ux_parity(REPO_ROOT) == []
+
+    missing_errors = verifier.verify_unified_ux_parity(tmp_path)
+    for expected_file in (
+        "004_moments_drop_age_gate.sql",
+        "5.sqm",
+        "WordwayAppShell.kt",
+        "CollectionScreen.kt",
+        "WordwayLivingKit.kt",
+        "WordwayTheme.swift",
+        "WordwayTabsView.swift",
+        "IosGuidedUxState.swift",
+    ):
+        assert any(expected_file in err for err in missing_errors), (expected_file, missing_errors)
+
+
+def test_unified_ux_parity_rejects_migration_and_nav_detail_regressions(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    clean_root = _clone_unified_ux_tree(tmp_path / "clean")
+    assert verifier.verify_unified_ux_parity(clean_root) == []
+
+    root = _clone_unified_ux_tree(tmp_path / "regressed")
+    (root / "server/migrations/004_moments_drop_age_gate.sql").write_text(
+        "SELECT 1;\n", encoding="utf-8"
+    )
+    (root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/5.sqm").write_text(
+        "SELECT 1;\n", encoding="utf-8"
+    )
+
+    shell_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayAppShell.kt"
+    shell_kt.write_text(
+        shell_kt.read_text(encoding="utf-8")
+        .replace('"Học tập"', '"Ôn tập"')
+        .replace('"Cài đặt"', '"Khác"')
+        .replace("BackHandler", "RemovedBack"),
+        encoding="utf-8",
+    )
+
+    coll_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/CollectionScreen.kt"
+    coll_kt.write_text(
+        coll_kt.read_text(encoding="utf-8")
+        .replace("CardPhotoZoomOverlay", "RemovedZoom")
+        .replace('"Gửi bạn"', '"Chia sẻ"'),
+        encoding="utf-8",
+    )
+
+    living_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayLivingKit.kt"
+    )
+    living_kt.write_text(
+        living_kt.read_text(encoding="utf-8").replace(
+            "fun WordwayThinkingEdgeGlowOverlay(", "fun RemovedThinkingOverlay("
+        ),
+        encoding="utf-8",
+    )
+
+    theme_swift = root / "mobile/iosApp/WordwayApp/WordwayTheme.swift"
+    theme_swift.write_text(
+        theme_swift.read_text(encoding="utf-8")
+        .replace('"Học tập"', '"Ôn tập"')
+        .replace('"Cài đặt"', '"Khác"')
+        .replace("struct WordwayPhotoZoomLightbox", "struct RemovedLightbox")
+        .replace("struct WordwayThinkingEdgeGlowOverlay", "struct RemovedGlow"),
+        encoding="utf-8",
+    )
+
+    tabs_swift = root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
+    tabs_swift.write_text(
+        tabs_swift.read_text(encoding="utf-8")
+        .replace('"Học tập"', '"Ôn tập"')
+        .replace('"Cài đặt"', '"Khác"')
+        .replace('"Gửi bạn"', '"Chia sẻ"')
+        .replace("WordwayPhotoZoomLightbox", "RemovedLightbox")
+        .replace("IosPreOnboardingAuthFlow", "RemovedFlow"),
+        encoding="utf-8",
+    )
+
+    guided_swift = root / "mobile/iosApp/WordwayApp/IosGuidedUxState.swift"
+    guided_swift.write_text(
+        guided_swift.read_text(encoding="utf-8").replace(
+            "struct IosPreOnboardingAuthFlow", "struct RemovedPreOnboardingFlow"
+        ),
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_unified_ux_parity(root)
+    assert any("accounts_age_16_plus_check" in err for err in errors), errors
+    assert any("date_of_birth DROP NOT NULL" in err for err in errors), errors
+    assert any("5.sqm" in err and "total_xp" in err for err in errors), errors
+    assert any("WordwayAppShell.kt" in err and "Học tập" in err for err in errors), errors
+    assert any("WordwayAppShell.kt" in err and "Cài đặt" in err for err in errors), errors
+    assert any("WordwayAppShell.kt" in err and "BackHandler" in err for err in errors), errors
+    assert any("CollectionScreen.kt" in err and "CardPhotoZoomOverlay" in err for err in errors), (
+        errors
+    )
+    assert any("CollectionScreen.kt" in err and "Gửi bạn" in err for err in errors), errors
+    assert any(
+        "WordwayLivingKit.kt" in err and "WordwayThinkingEdgeGlowOverlay" in err for err in errors
+    ), errors
+    assert any("WordwayTheme.swift" in err and "Học tập" in err for err in errors), errors
+    assert any(
+        "WordwayTheme.swift" in err and "WordwayPhotoZoomLightbox" in err for err in errors
+    ), errors
+    assert any(
+        "WordwayTheme.swift" in err and "WordwayThinkingEdgeGlowOverlay" in err for err in errors
+    ), errors
+    assert any("WordwayTabsView.swift" in err and "Gửi bạn" in err for err in errors), errors
+    assert any(
+        "WordwayTabsView.swift" in err and "IosPreOnboardingAuthFlow" in err for err in errors
+    ), errors
+    assert any(
+        "IosGuidedUxState.swift" in err and "IosPreOnboardingAuthFlow" in err for err in errors
     ), errors
