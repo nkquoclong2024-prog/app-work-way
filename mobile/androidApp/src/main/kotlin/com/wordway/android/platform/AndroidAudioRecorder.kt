@@ -50,7 +50,7 @@ object WavPcmEncoder {
             else -> AudioCaptureAvailability.READY
         }
 
-    fun computeNormalizedAmplitude(
+    fun computeRawRms(
         samples: ShortArray,
         count: Int,
     ): Float {
@@ -61,7 +61,14 @@ object WavPcmEncoder {
             val normalized = samples[i].toDouble() / Short.MAX_VALUE.toDouble()
             sumSquares += normalized * normalized
         }
-        val rms = sqrt(sumSquares / safeCount.toDouble()).toFloat()
+        return sqrt(sumSquares / safeCount.toDouble()).toFloat()
+    }
+
+    fun computeNormalizedAmplitude(
+        samples: ShortArray,
+        count: Int,
+    ): Float {
+        val rms = computeRawRms(samples, count)
         // Boost conversational speech levels smoothly while capping strictly at 1.0f.
         return (rms * 2.2f).coerceIn(0f, 1f)
     }
@@ -164,9 +171,12 @@ class AndroidAudioRecorder(
 
     fun isRecording(): Boolean = recordingFlag.get()
 
-    // Guarded by hasAudioPermission() check at line 169; Android Lint cannot trace permission helpers.
+    // Guarded by hasAudioPermission() check at line 179; Android Lint cannot trace permission helpers.
     @SuppressLint("MissingPermission")
-    fun startRecording(onAmplitudeLevel: (Float) -> Unit = {}): Boolean {
+    fun startRecording(
+        onPcmChunk: ((rawRms: Float, chunkDurationMs: Long) -> Unit)? = null,
+        onAmplitudeLevel: (Float) -> Unit = {},
+    ): Boolean {
         if (!hasAudioPermission() || !hasMicrophoneHardware()) {
             return false
         }
@@ -235,11 +245,17 @@ class AndroidAudioRecorder(
                             if (readCount < 0) break
                             continue
                         }
-                        val level = WavPcmEncoder.computeNormalizedAmplitude(readShorts, readCount)
+                        val rawRms = WavPcmEncoder.computeRawRms(readShorts, readCount)
+                        val level = (rawRms * 2.2f).coerceIn(0f, 1f)
                         if (level > peakAmplitude) {
                             peakAmplitude = level
                         }
                         runCatching { onAmplitudeLevel(level) }
+                        if (onPcmChunk != null) {
+                            val chunkDurationMs =
+                                (readCount.toLong() * 1_000L / WavPcmEncoder.SAMPLE_RATE_HZ.toLong()).coerceAtLeast(1L)
+                            runCatching { onPcmChunk(rawRms, chunkDurationMs) }
+                        }
 
                         val chunkBytes = readCount * 2
                         for (i in 0 until readCount) {

@@ -16,36 +16,23 @@ data class CapturedCameraPhoto(
 
 enum class AskOverlayPresentation {
     NONE,
-    THINKING_EDGE_GLOW,
+    THINKING_SPHERE,
     NOTICE_ONLY,
     SINGLE_VOCAB_RESULT,
-    SCENARIO_CONVERSATION,
 }
 
 object AskInputFlowPolicy {
     fun classifyOverlay(state: AskSessionState): AskOverlayPresentation =
         when (state.phase) {
             AskPhase.Viewfinder -> AskOverlayPresentation.NONE
-            is AskPhase.Thinking -> AskOverlayPresentation.THINKING_EDGE_GLOW
+            is AskPhase.Thinking -> AskOverlayPresentation.THINKING_SPHERE
             is AskPhase.Queued,
             is AskPhase.Failed,
-            ->
-                if (state.activeScenario != null) {
-                    AskOverlayPresentation.SCENARIO_CONVERSATION
-                } else {
-                    AskOverlayPresentation.NOTICE_ONLY
-                }
-            is AskPhase.Answered ->
-                if (state.activeScenario != null) {
-                    AskOverlayPresentation.SCENARIO_CONVERSATION
-                } else {
-                    AskOverlayPresentation.SINGLE_VOCAB_RESULT
-                }
+            -> AskOverlayPresentation.NOTICE_ONLY
+            is AskPhase.Answered -> AskOverlayPresentation.SINGLE_VOCAB_RESULT
         }
 
-    fun shouldShowTopBar(presentation: AskOverlayPresentation): Boolean =
-        presentation == AskOverlayPresentation.NONE ||
-            presentation == AskOverlayPresentation.SCENARIO_CONVERSATION
+    fun shouldShowTopBar(presentation: AskOverlayPresentation): Boolean = presentation == AskOverlayPresentation.NONE
 
     fun shouldShowOfflineSetupCard(
         hasCameraPermission: Boolean,
@@ -117,7 +104,7 @@ class AskInputFlowCoordinator(
     suspend fun triggerPhotoShutter() {
         val current = askSession.state.value
         hasEphemeralLiveAnchor = false
-        if (current.activeScenarioSession == null && !hasAnchoredPhoto(current) && isLiveViewfinderReady()) {
+        if (!hasAnchoredPhoto(current) && isLiveViewfinderReady()) {
             captureLiveFrame()?.let { captured ->
                 askSession.attachCapturedPhoto(
                     rawPhotoUri = captured.rawPhotoUri,
@@ -140,11 +127,7 @@ class AskInputFlowCoordinator(
         var capturedEphemeralFrame = false
         // Regression guard (ADR-0010): anchor camera frame strictly BEFORE speech recognition begins
         // so movement while speaking never captures a blurry/shifted frame. Reuse existing gallery photo if anchored.
-        if (!isFollowUp &&
-            current.activeScenarioSession == null &&
-            !hasAnchoredPhoto(current) &&
-            isLiveViewfinderReady()
-        ) {
+        if (!isFollowUp && !hasAnchoredPhoto(current) && isLiveViewfinderReady()) {
             captureLiveFrame()?.let { captured ->
                 askSession.attachCapturedPhoto(
                     rawPhotoUri = captured.rawPhotoUri,
@@ -233,9 +216,8 @@ class AskInputFlowCoordinator(
         if (trimmed.isEmpty()) return false
         hasEphemeralLiveAnchor = false
         val current = askSession.state.value
-        val effectiveIncludePhoto = includePhoto && current.activeScenarioSession == null
 
-        if (effectiveIncludePhoto && !isFollowUp && !hasAnchoredPhoto(current) && isLiveViewfinderReady()) {
+        if (includePhoto && !isFollowUp && !hasAnchoredPhoto(current) && isLiveViewfinderReady()) {
             captureLiveFrame()?.let { captured ->
                 askSession.attachCapturedPhoto(
                     rawPhotoUri = captured.rawPhotoUri,
@@ -245,24 +227,19 @@ class AskInputFlowCoordinator(
         }
 
         if (isFollowUp) {
-            askSession.askFollowUp(questionText = trimmed, includePhoto = effectiveIncludePhoto)
+            askSession.askFollowUp(questionText = trimmed, includePhoto = includePhoto)
         } else {
             askSession.askText(
                 questionText = trimmed,
                 photoUri = null,
-                includePhoto = effectiveIncludePhoto,
+                includePhoto = includePhoto,
             )
         }
         return true
     }
 
     fun cancelThinking(onReturnToLiveCamera: () -> Unit = { returnToLiveCamera() }) {
-        if (askSession.state.value.activeScenario != null) {
-            speechRecognizer.cancel()
-            askSession.cancelCurrentAsk()
-        } else {
-            onReturnToLiveCamera()
-        }
+        onReturnToLiveCamera()
     }
 
     fun returnToLiveCamera() {

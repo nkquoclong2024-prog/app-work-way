@@ -39,7 +39,7 @@ enum class WordwayIconGlyph {
     REFRESH,
     HINT,
     CLOSE,
-    SCENARIOS,
+    CHAT_BUBBLE,
     CHEVRON_DOWN,
     CHEVRON_UP,
     EDIT,
@@ -347,7 +347,7 @@ fun WordwayIcon(
                 drawLine(tint, Offset(w * 0.24f, h * 0.24f), Offset(w * 0.76f, h * 0.76f), sw, StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.76f, h * 0.24f), Offset(w * 0.24f, h * 0.76f), sw, StrokeCap.Round)
             }
-            WordwayIconGlyph.SCENARIOS -> {
+            WordwayIconGlyph.CHAT_BUBBLE -> {
                 val bubble =
                     Path().apply {
                         moveTo(w * 0.16f, h * 0.24f)

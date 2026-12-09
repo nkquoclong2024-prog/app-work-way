@@ -1,5 +1,6 @@
 package com.wordway.android.platform
 
+import android.media.AudioTrack
 import android.speech.SpeechRecognizer
 import android.view.HapticFeedbackConstants
 import com.wordway.android.R
@@ -32,6 +33,7 @@ class AndroidSoundEffectsAdapterTest {
         var releaseCount: Int = 0
         var onLoadHandler: ((rawResId: Int, assignedId: Int, listener: ((Int, Int) -> Unit)?) -> Int)? = null
         var onStartBgmHandler: ((rawResId: Int, volume: Float) -> Boolean)? = null
+        var onResumeBgmHandler: (() -> Boolean)? = null
         private var loadCompleteListener: ((Int, Int) -> Unit)? = null
         private var nextSoundId = 100
 
@@ -93,11 +95,17 @@ class AndroidSoundEffectsAdapterTest {
             }
         }
 
-        override fun resumeBgm() {
+        override fun resumeBgm(): Boolean {
+            val custom = onResumeBgmHandler
+            if (custom != null && !custom()) {
+                return false
+            }
             if (bgmPaused) {
                 bgmPlaying = true
                 bgmPaused = false
+                return true
             }
+            return bgmPlaying
         }
 
         override fun stopBgm() {
@@ -243,19 +251,18 @@ class AndroidSoundEffectsAdapterTest {
         val backend = FakeAudioBackend()
         val adapter = AndroidSoundEffectsAdapter(backend)
 
-        adapter.setBackgroundMusicPlaying(true)
+        assertTrue(adapter.setBackgroundMusicPlaying(true))
         assertEquals(R.raw.ww_upbeat_bgm_loop, backend.bgmStartedRawId)
         assertTrue(backend.bgmPlaying)
         val normalVolume = backend.currentBgmVolume
-        assertTrue(normalVolume > 0f && normalVolume <= 1f, "Normal BGM volume must be audible (actual: $normalVolume)")
+        assertEquals(0.45f, normalVolume, "Audible BGM gain must be 0.45f per ADR-0013")
 
-        // Soft ~20% TTS ducking lowers volume without muting or pausing playback
+        // Soft ~22% TTS ducking lowers volume without muting or pausing playback
         adapter.duckBackgroundMusic(true)
         val duckedVolume = backend.currentBgmVolume
-        assertTrue(duckedVolume > 0f, "Soft TTS ducking must remain audible (> 0)")
-        assertTrue(duckedVolume < normalVolume, "Ducked volume must stay below normal BGM volume")
+        assertEquals(0.10f, duckedVolume, "Ducked BGM gain must be 0.10f per ADR-0013")
         val duckRatio = duckedVolume / normalVolume
-        assertTrue(duckRatio in 0.15f..0.25f, "Soft ducking ratio must stay near 20% (actual: $duckRatio)")
+        assertTrue(duckRatio in 0.18f..0.26f, "Soft ducking ratio must stay near 22% (actual: $duckRatio)")
         assertTrue(backend.bgmPlaying)
         assertFalse(backend.bgmPaused)
 
@@ -266,12 +273,12 @@ class AndroidSoundEffectsAdapterTest {
         assertFalse(backend.bgmPaused)
 
         // Pausing BGM (e.g. Mic ASR or backgrounding) pauses without releasing SoundPool, then resumes cleanly
-        adapter.setBackgroundMusicPlaying(false)
+        assertTrue(adapter.setBackgroundMusicPlaying(false))
         assertFalse(backend.bgmPlaying)
         assertTrue(backend.bgmPaused)
         assertEquals(0, backend.releaseCount)
 
-        adapter.setBackgroundMusicPlaying(true)
+        assertTrue(adapter.setBackgroundMusicPlaying(true))
         assertTrue(backend.bgmPlaying)
         assertFalse(backend.bgmPaused)
         assertEquals(normalVolume, backend.currentBgmVolume)
@@ -283,22 +290,29 @@ class AndroidSoundEffectsAdapterTest {
     }
 
     @Test
-    fun retriesLoopingBgmCreationAfterInitialAudioTrackInitFailure() {
+    fun retriesLoopingBgmCreationAfterInitialAudioTrackInitFailureAndStalledResume() {
         val backend = FakeAudioBackend()
         var shouldFail = true
         backend.onStartBgmHandler = { _, _ -> !shouldFail }
         val adapter = AndroidSoundEffectsAdapter(backend)
 
         // First attempt returns false (AudioTrack init failed): adapter must NOT wedge bgmStarted = true
-        adapter.setBackgroundMusicPlaying(true)
+        assertFalse(adapter.setBackgroundMusicPlaying(true))
         assertEquals(1, backend.bgmStartAttempts)
         assertFalse(backend.bgmPlaying)
 
         // Subsequent request after recovery retries creation cleanly and starts looping playback
         shouldFail = false
-        adapter.setBackgroundMusicPlaying(true)
+        assertTrue(adapter.setBackgroundMusicPlaying(true))
         assertEquals(2, backend.bgmStartAttempts)
         assertEquals(R.raw.ww_upbeat_bgm_loop, backend.bgmStartedRawId)
+        assertTrue(backend.bgmPlaying)
+
+        // If resumeBgm() stalls on OEM audio-focus loss, adapter recreates cleanly on next start
+        assertTrue(adapter.setBackgroundMusicPlaying(false))
+        backend.onResumeBgmHandler = { false }
+        assertTrue(adapter.setBackgroundMusicPlaying(true))
+        assertEquals(3, backend.bgmStartAttempts)
         assertTrue(backend.bgmPlaying)
 
         // Soft ducking applies cleanly once recovered
@@ -306,6 +320,110 @@ class AndroidSoundEffectsAdapterTest {
         adapter.duckBackgroundMusic(true)
         assertTrue(backend.currentBgmVolume > 0f && backend.currentBgmVolume < normalVolume)
         assertTrue(backend.bgmPlaying)
+    }
+
+    @Test
+    fun staticAudioTrackLifecycleAcceptsStateNoStaticDataBeforeWriteAndVerifiesInitializedAfterWrite() {
+        class FakeStaticTrack(
+            initialState: Int = AudioTrack.STATE_NO_STATIC_DATA,
+            override val bufferSizeInFrames: Int = 100_000,
+            private val transitionToInitializedOnFullWrite: Boolean = true,
+            private val loopStatus: Int = AudioTrack.SUCCESS,
+            private val entersPlayingState: Boolean = true,
+        ) : StaticAudioTrackHandle {
+            override var state: Int = initialState
+            override var playState: Int = AudioTrack.PLAYSTATE_STOPPED
+            var totalWritten: Int = 0
+            var loopRange: Triple<Int, Int, Int>? = null
+            var appliedVolume: Float = -1f
+            var released: Boolean = false
+
+            override fun write(
+                data: ByteArray,
+                offset: Int,
+                length: Int,
+            ): Int {
+                totalWritten += length
+                if (transitionToInitializedOnFullWrite && totalWritten >= data.size) {
+                    state = AudioTrack.STATE_INITIALIZED
+                }
+                return length
+            }
+
+            override fun setLoopPoints(
+                startInFrames: Int,
+                endInFrames: Int,
+                loopCount: Int,
+            ): Int {
+                loopRange = Triple(startInFrames, endInFrames, loopCount)
+                return loopStatus
+            }
+
+            override fun setVolume(gain: Float): Int {
+                appliedVolume = gain
+                return AudioTrack.SUCCESS
+            }
+
+            override fun play() {
+                if (entersPlayingState) {
+                    playState = AudioTrack.PLAYSTATE_PLAYING
+                }
+            }
+
+            override fun pause() {
+                playState = AudioTrack.PLAYSTATE_PAUSED
+            }
+
+            override fun stop() {
+                playState = AudioTrack.PLAYSTATE_STOPPED
+            }
+
+            override fun release() {
+                released = true
+            }
+        }
+
+        val parsed =
+            ParsedWavPcm(
+                sampleRateHz = 11_025,
+                channelCount = 1,
+                bitsPerSample = 16,
+                pcmBytes = ByteArray(302_400),
+            ) // 151,200 frames
+
+        // 1. Happy path: starts in STATE_NO_STATIC_DATA -> writes all bytes -> STATE_INITIALIZED -> clamps loop points
+        val goodTrack = FakeStaticTrack(initialState = AudioTrack.STATE_NO_STATIC_DATA, bufferSizeInFrames = 140_000)
+        assertTrue(initializeAndStartStaticLoopTrack(goodTrack, parsed, 0.45f))
+        assertEquals(302_400, goodTrack.totalWritten)
+        assertEquals(AudioTrack.STATE_INITIALIZED, goodTrack.state)
+        assertEquals(Triple(0, 140_000, -1), goodTrack.loopRange)
+        assertEquals(0.45f, goodTrack.appliedVolume)
+        assertEquals(AudioTrack.PLAYSTATE_PLAYING, goodTrack.playState)
+        assertFalse(goodTrack.released)
+
+        // 2. Rejects STATE_UNINITIALIZED before write and releases track
+        val uninitTrack = FakeStaticTrack(initialState = AudioTrack.STATE_UNINITIALIZED)
+        assertFalse(initializeAndStartStaticLoopTrack(uninitTrack, parsed, 0.45f))
+        assertEquals(0, uninitTrack.totalWritten)
+        assertTrue(uninitTrack.released)
+
+        // 3. Rejects track stuck in STATE_NO_STATIC_DATA after write and releases track
+        val stuckTrack =
+            FakeStaticTrack(
+                initialState = AudioTrack.STATE_NO_STATIC_DATA,
+                transitionToInitializedOnFullWrite = false,
+            )
+        assertFalse(initializeAndStartStaticLoopTrack(stuckTrack, parsed, 0.45f))
+        assertTrue(stuckTrack.released)
+
+        // 4. Rejects failed setLoopPoints or failed PLAYSTATE_PLAYING transition
+        val badLoopTrack = FakeStaticTrack(loopStatus = AudioTrack.ERROR_BAD_VALUE)
+        assertFalse(initializeAndStartStaticLoopTrack(badLoopTrack, parsed, 0.45f))
+        assertTrue(badLoopTrack.released)
+
+        val stalledPlayTrack = FakeStaticTrack(entersPlayingState = false)
+        assertFalse(initializeAndStartStaticLoopTrack(stalledPlayTrack, parsed, 0.45f))
+        assertTrue(stalledPlayTrack.released)
     }
 
     @Test
