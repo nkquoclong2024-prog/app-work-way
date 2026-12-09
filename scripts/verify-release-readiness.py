@@ -362,6 +362,45 @@ def _extract_brace_block(text: str, marker: str) -> str | None:
     return None
 
 
+def _extract_paren_block(text: str, start_idx: int) -> str | None:
+    """Extract balanced `(...)` block starting from first `(` at or after `start_idx`."""
+    paren_start = text.find("(", start_idx)
+    if paren_start == -1:
+        return None
+    depth = 0
+    in_string = False
+    escaped = False
+    idx = paren_start
+    length = len(text)
+    while idx < length:
+        ch = text[idx]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            idx += 1
+            continue
+        if ch == "/" and idx + 1 < length and text[idx + 1] == "/":
+            newline_idx = text.find("\n", idx + 2)
+            if newline_idx == -1:
+                break
+            idx = newline_idx + 1
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return text[paren_start : idx + 1]
+        idx += 1
+    return None
+
+
 def _extract_function_body(text: str, marker: str) -> str | None:
     """Extract balanced `{...}` body for a function declaration starting at `marker`."""
     start = text.find(marker)
@@ -1960,6 +1999,420 @@ def verify_onnx_speech_compliance(repo_root: Path = REPO_ROOT) -> list[str]:
     return errors
 
 
+# ---------------------------------------------------------------------------
+# Spec #112 (ADR-0011): Direct HF Speech Packs, Gapless Audio & Duolingo UX
+# ---------------------------------------------------------------------------
+
+DIRECT_HF_SPEECH_PACKS: tuple[tuple[str, str], ...] = (
+    ("tts-supertonic3-multilang-v1", "SPEECH_TTS_SUPERTONIC3_PACK_ID"),
+    ("tts-vieneu-v3-nano-vi-v1", "SPEECH_TTS_VIENEU_NANO_PACK_ID"),
+    ("asr-zipformer-vi-30m-v1", "SPEECH_ASR_ZIPFORMER_VI_PACK_ID"),
+    ("asr-whisper-base-multilang-v1", "SPEECH_ASR_WHISPER_BASE_PACK_ID"),
+)
+HEX_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+MULTITONE_TAB_ICON_NAMES: tuple[str, ...] = (
+    "WordwayTabHomeIcon",
+    "WordwayTabReviewIcon",
+    "WordwayTabCameraIcon",
+    "WordwayTabPlayIcon",
+    "WordwayTabMomentsIcon",
+)
+
+
+def _iter_call_blocks(text: str, symbol: str) -> list[str]:
+    blocks: list[str] = []
+    pattern = re.compile(rf"\b{re.escape(symbol)}\s*\(")
+    for match in pattern.finditer(text):
+        block = _extract_paren_block(text, match.start())
+        if block is not None:
+            blocks.append(block)
+    return blocks
+
+
+def _resolve_remote_files_block(manager_text: str, descriptor_block: str) -> str | None:
+    ref_match = re.search(r"\bremoteFiles\s*=\s*([A-Za-z_][A-Za-z0-9_]*)", descriptor_block)
+    if ref_match is None:
+        return None
+    ref_name = ref_match.group(1)
+    if ref_name == "listOf":
+        return _extract_paren_block(descriptor_block, ref_match.start(1))
+    val_match = re.search(
+        rf"\bval\s+{re.escape(ref_name)}\b[^=]*=\s*listOf\s*\(",
+        manager_text,
+        flags=re.DOTALL,
+    )
+    if val_match is None:
+        return None
+    return _extract_paren_block(manager_text, val_match.end() - 1)
+
+
+def _verify_direct_hf_speech_packs(repo_root: Path, errors: list[str]) -> None:
+    manager_path = (
+        repo_root / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/packs/"
+        "ModelPackManager.kt"
+    )
+    if not manager_path.is_file():
+        errors.append(
+            "Missing KMP ModelPack catalog for direct HF check: "
+            "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/packs/ModelPackManager.kt"
+        )
+        return
+
+    text = manager_path.read_text(encoding="utf-8")
+    hf_base_consts: dict[str, str] = {
+        match.group(1): match.group(2)
+        for match in re.finditer(
+            r'const\s+val\s+([A-Z0-9_]+)\s*=\s*"(https://huggingface\.co/[^"]+/resolve/main)"',
+            text,
+        )
+    }
+    descriptors = _iter_call_blocks(text, "ModelPackDescriptor")
+
+    for pack_id, pack_const in DIRECT_HF_SPEECH_PACKS:
+        if not re.search(
+            rf'const\s+val\s+{re.escape(pack_const)}\s*=\s*"{re.escape(pack_id)}"',
+            text,
+        ):
+            errors.append(
+                f"ModelPackManager.kt missing constant binding {pack_const} = {pack_id!r}"
+            )
+
+        desc_block = next(
+            (
+                block
+                for block in descriptors
+                if re.search(
+                    rf'\bid\s*=\s*(?:{re.escape(pack_const)}|"{re.escape(pack_id)}")\b',
+                    block,
+                )
+            ),
+            None,
+        )
+        if desc_block is None:
+            errors.append(f"ModelPackManager.kt missing ModelPackDescriptor for {pack_id}")
+            continue
+
+        if not re.search(
+            r"\barchiveFormat\s*=\s*ModelPackArchiveFormat\.MULTI_FILE_MANIFEST\b",
+            desc_block,
+        ):
+            errors.append(
+                f"ModelPackManager.kt speech pack '{pack_id}' must use "
+                "ModelPackArchiveFormat.MULTI_FILE_MANIFEST (ADR-0011)"
+            )
+        if not re.search(r"\brequiresCustomMirror\s*=\s*false\b", desc_block) or re.search(
+            r"\brequiresCustomMirror\s*=\s*true\b",
+            desc_block,
+        ):
+            errors.append(
+                f"ModelPackManager.kt speech pack '{pack_id}' must set "
+                "requiresCustomMirror = false for 1-tap HuggingFace downloads (ADR-0011)"
+            )
+        if "pending-" in desc_block.lower():
+            errors.append(
+                f"ModelPackManager.kt speech pack '{pack_id}' contains forbidden 'pending-' placeholder"
+            )
+        sha_match = re.search(r'\bchecksumSha256\s*=\s*"([^"]+)"', desc_block)
+        if sha_match is None or not HEX_SHA256_RE.match(sha_match.group(1)):
+            errors.append(
+                f"ModelPackManager.kt speech pack '{pack_id}' must declare a valid 64-char hex "
+                "SHA-256 checksum"
+            )
+
+        remote_block = _resolve_remote_files_block(text, desc_block)
+        if remote_block is None:
+            errors.append(
+                f"ModelPackManager.kt speech pack '{pack_id}' must declare non-empty remoteFiles"
+            )
+            continue
+        if "pending-" in remote_block.lower():
+            errors.append(
+                f"ModelPackManager.kt speech pack '{pack_id}' remoteFiles contains forbidden "
+                "'pending-' placeholder"
+            )
+
+        remote_entries = _iter_call_blocks(remote_block, "ModelPackRemoteFile")
+        if not remote_entries:
+            errors.append(
+                f"ModelPackManager.kt speech pack '{pack_id}' remoteFiles list must contain "
+                "at least one ModelPackRemoteFile entry"
+            )
+            continue
+
+        for idx, entry in enumerate(remote_entries, start=1):
+            file_sha = re.search(r'\bchecksumSha256\s*=\s*"([^"]+)"', entry)
+            if file_sha is None or not HEX_SHA256_RE.match(file_sha.group(1)):
+                errors.append(
+                    f"ModelPackManager.kt speech pack '{pack_id}' remoteFile #{idx} missing valid "
+                    "64-char hex SHA-256 checksum"
+                )
+            url_match = re.search(r'\bdownloadUrl\s*=\s*"([^"]+)"', entry)
+            if url_match is None:
+                errors.append(
+                    f"ModelPackManager.kt speech pack '{pack_id}' remoteFile #{idx} missing downloadUrl"
+                )
+                continue
+            raw_url = url_match.group(1)
+            is_direct_hf = (
+                raw_url.startswith("https://huggingface.co/") and "/resolve/main/" in raw_url
+            )
+            var_url_match = re.match(r"^\$([A-Z0-9_]+)/.+", raw_url)
+            is_const_hf = var_url_match is not None and var_url_match.group(1) in hf_base_consts
+            if not is_direct_hf and not is_const_hf:
+                errors.append(
+                    f"ModelPackManager.kt speech pack '{pack_id}' remoteFile #{idx} must target "
+                    f"public HuggingFace resolve/main URL (got {raw_url!r})"
+                )
+
+
+def _verify_gapless_bgm_ducking(repo_root: Path, errors: list[str]) -> None:
+    android_audio = (
+        repo_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/AndroidSoundEffectsAdapter.kt"
+    )
+    if not android_audio.is_file():
+        errors.append(
+            "Missing Android sound adapter: "
+            "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+            "AndroidSoundEffectsAdapter.kt"
+        )
+    else:
+        audio_text = android_audio.read_text(encoding="utf-8")
+        for token in ("AudioTrack", "MODE_STATIC", "setLoopPoints", "parseWavPcm"):
+            if token not in audio_text:
+                errors.append(
+                    f"AndroidSoundEffectsAdapter.kt missing gapless hardware BGM primitive: {token}"
+                )
+        if "MediaPlayer" in audio_text:
+            errors.append(
+                "AndroidSoundEffectsAdapter.kt must use static AudioTrack instead of gapped MediaPlayer"
+            )
+        if not re.search(r"\bDUCKED_BGM_VOLUME\s*(?::\s*Float\s*)?=\s*0\.05f\b", audio_text):
+            errors.append(
+                "AndroidSoundEffectsAdapter.kt must define DUCKED_BGM_VOLUME = 0.05f "
+                "(soft 20% TTS ducking, not 0.0f)"
+            )
+
+    guided_swift = repo_root / "mobile/iosApp/WordwayApp/IosGuidedUxState.swift"
+    if not guided_swift.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/IosGuidedUxState.swift")
+    else:
+        guided_text = guided_swift.read_text(encoding="utf-8")
+        if not re.search(r"\bduckedBgmVolume\s*:\s*Float\s*=\s*0\.05\b", guided_text):
+            errors.append(
+                "IosGuidedUxState.swift IosSoundResourceCatalog must define "
+                "duckedBgmVolume: Float = 0.05 (soft 20% TTS ducking)"
+            )
+
+    ios_audio = repo_root / "mobile/iosApp/WordwayApp/IosAudioFeedbackAdapter.swift"
+    if not ios_audio.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/IosAudioFeedbackAdapter.swift")
+    else:
+        ios_audio_text = ios_audio.read_text(encoding="utf-8")
+        if "IosSoundResourceCatalog.duckedBgmVolume" not in ios_audio_text:
+            errors.append(
+                "IosAudioFeedbackAdapter.swift must apply IosSoundResourceCatalog.duckedBgmVolume "
+                "for continuous soft 20% TTS ducking"
+            )
+        if re.search(
+            r"\b(?:setVolume\s*\(\s*0(?:\.0+)?\b|volume\s*=\s*0(?:\.0+)?\b)",
+            ios_audio_text,
+        ):
+            errors.append(
+                "IosAudioFeedbackAdapter.swift must not mute BGM volume to 0 during ducking"
+            )
+
+    main_kt = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/MainActivity.kt"
+    if not main_kt.is_file():
+        errors.append(
+            "Missing mobile/androidApp/src/main/kotlin/com/wordway/android/MainActivity.kt"
+        )
+    else:
+        main_text = main_kt.read_text(encoding="utf-8")
+        if "setAppForeground(true)" not in main_text or "setAppForeground(false)" not in main_text:
+            errors.append(
+                "MainActivity.kt must invoke setAppForeground(true) and setAppForeground(false) "
+                "for BGM lifecycle restore"
+            )
+
+    app_swift = repo_root / "mobile/iosApp/WordwayApp/WordwayApp.swift"
+    if not app_swift.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/WordwayApp.swift")
+    else:
+        app_text = app_swift.read_text(encoding="utf-8")
+        if "setAppForeground(true)" not in app_text or "setAppForeground(false)" not in app_text:
+            errors.append(
+                "WordwayApp.swift must invoke setAppForeground(true) and setAppForeground(false) "
+                "on scenePhase transitions for BGM lifecycle restore"
+            )
+
+
+def _verify_duolingo_ux_parity(repo_root: Path, errors: list[str]) -> None:
+    android_ui = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui"
+    ios_dir = repo_root / "mobile/iosApp/WordwayApp"
+
+    icons_kt = android_ui / "WordwayIcons.kt"
+    if not icons_kt.is_file():
+        errors.append(f"Missing {icons_kt.relative_to(repo_root).as_posix()}")
+    else:
+        icons_kt_text = icons_kt.read_text(encoding="utf-8")
+        if "fun WordwayGoogleLogoIcon(" not in icons_kt_text:
+            errors.append("WordwayIcons.kt must define fun WordwayGoogleLogoIcon(")
+        for icon_name in MULTITONE_TAB_ICON_NAMES:
+            if f"fun {icon_name}(" not in icons_kt_text:
+                errors.append(f"WordwayIcons.kt missing multi-tone tab icon: fun {icon_name}(")
+
+    icons_swift = ios_dir / "WordwayIcons.swift"
+    if not icons_swift.is_file():
+        errors.append(f"Missing {icons_swift.relative_to(repo_root).as_posix()}")
+    else:
+        icons_swift_text = icons_swift.read_text(encoding="utf-8")
+        if "struct WordwayGoogleLogoIcon" not in icons_swift_text:
+            errors.append("WordwayIcons.swift must define struct WordwayGoogleLogoIcon")
+        for icon_name in MULTITONE_TAB_ICON_NAMES:
+            if f"struct {icon_name}" not in icons_swift_text:
+                errors.append(f"WordwayIcons.swift missing multi-tone tab icon: struct {icon_name}")
+
+    theme_kt = android_ui / "WordwayTheme.kt"
+    if not theme_kt.is_file():
+        errors.append(f"Missing {theme_kt.relative_to(repo_root).as_posix()}")
+    else:
+        theme_kt_text = theme_kt.read_text(encoding="utf-8")
+        if "fun WordwayBottomNavBar(" not in theme_kt_text:
+            errors.append("WordwayTheme.kt must define docked fun WordwayBottomNavBar(")
+        google_btn_body = _extract_function_body(theme_kt_text, "fun WordwayGoogleSignInButton(")
+        if google_btn_body is None or "WordwayGoogleLogoIcon(" not in google_btn_body:
+            errors.append(
+                "WordwayTheme.kt WordwayGoogleSignInButton must render WordwayGoogleLogoIcon("
+            )
+
+    theme_swift = ios_dir / "WordwayTheme.swift"
+    if not theme_swift.is_file():
+        errors.append(f"Missing {theme_swift.relative_to(repo_root).as_posix()}")
+    else:
+        if "struct WordwayBottomTabBar" not in theme_swift.read_text(encoding="utf-8"):
+            errors.append("WordwayTheme.swift must define docked struct WordwayBottomTabBar")
+
+    moments_kt = android_ui / "MomentsScreen.kt"
+    if not moments_kt.is_file():
+        errors.append(f"Missing {moments_kt.relative_to(repo_root).as_posix()}")
+    else:
+        m_kt_text = moments_kt.read_text(encoding="utf-8")
+        if (
+            "WordwayGoogleSignInButton(" not in m_kt_text
+            and "WordwayGoogleLogoIcon(" not in m_kt_text
+        ):
+            errors.append(
+                "MomentsScreen.kt must render WordwayGoogleSignInButton / WordwayGoogleLogoIcon"
+            )
+        if "— hoặc —" not in m_kt_text and 'text = "hoặc"' not in m_kt_text:
+            errors.append("MomentsScreen.kt missing horizontal '— hoặc —' auth divider")
+        if "Đăng ký (16+)" not in m_kt_text:
+            errors.append("MomentsScreen.kt missing 'Đăng ký (16+)' auth label")
+
+    moments_coord_kt = android_ui / "MomentsAuthCoordinator.kt"
+    if not moments_coord_kt.is_file():
+        errors.append(f"Missing {moments_coord_kt.relative_to(repo_root).as_posix()}")
+    else:
+        if "Đăng ký (16+)" not in moments_coord_kt.read_text(encoding="utf-8"):
+            errors.append("MomentsAuthCoordinator.kt missing compact 'Đăng ký (16+)' tab label")
+
+    moments_swift = ios_dir / "WordwayMomentsTabView.swift"
+    if not moments_swift.is_file():
+        errors.append(f"Missing {moments_swift.relative_to(repo_root).as_posix()}")
+    else:
+        m_swift_text = moments_swift.read_text(encoding="utf-8")
+        for required in ("WordwayGoogleLogoIcon", "— hoặc —", "Đăng ký (16+)"):
+            if required not in m_swift_text:
+                errors.append(
+                    f"WordwayMomentsTabView.swift missing Moments auth element: {required}"
+                )
+
+    onboarding_kt = android_ui / "OnboardingFlowScreen.kt"
+    if not onboarding_kt.is_file():
+        errors.append(f"Missing {onboarding_kt.relative_to(repo_root).as_posix()}")
+    else:
+        ob_kt_text = onboarding_kt.read_text(encoding="utf-8")
+        for required in ("Đã có tài khoản? Đăng nhập", "Chạy ngoại tuyến ngay"):
+            if required not in ob_kt_text:
+                errors.append(
+                    f"OnboardingFlowScreen.kt missing onboarding account-fork copy: {required}"
+                )
+
+    onboarding_swift = ios_dir / "WordwayOnboardingView.swift"
+    if not onboarding_swift.is_file():
+        errors.append(f"Missing {onboarding_swift.relative_to(repo_root).as_posix()}")
+    else:
+        ob_swift_text = onboarding_swift.read_text(encoding="utf-8")
+        for required in ("Đã có tài khoản? Đăng nhập", "Chạy ngoại tuyến ngay"):
+            if required not in ob_swift_text:
+                errors.append(
+                    f"WordwayOnboardingView.swift missing onboarding account-fork copy: {required}"
+                )
+
+    ask_kt = android_ui / "AskScreen.kt"
+    if not ask_kt.is_file():
+        errors.append(f"Missing {ask_kt.relative_to(repo_root).as_posix()}")
+    else:
+        ask_kt_text = ask_kt.read_text(encoding="utf-8")
+        dock_kt = _extract_function_body(ask_kt_text, "private fun ThreeStyleCameraDock(")
+        if dock_kt is None:
+            errors.append("AskScreen.kt missing private fun ThreeStyleCameraDock(")
+        elif "Tình huống" in dock_kt or "WordwayIconGlyph.SCENARIOS" in dock_kt:
+            errors.append(
+                "AskScreen.kt ThreeStyleCameraDock must not include Camera 'Tình huống' picker action"
+            )
+        if "Hội thoại tình huống" in ask_kt_text or "showScenarioSheet" in ask_kt_text:
+            errors.append(
+                "AskScreen.kt must not host the Camera 'Hội thoại tình huống' picker sheet "
+                "(moved to Chơi)"
+            )
+
+    ask_swift = ios_dir / "WordwayAskTabView.swift"
+    if not ask_swift.is_file():
+        errors.append(f"Missing {ask_swift.relative_to(repo_root).as_posix()}")
+    else:
+        ask_swift_text = ask_swift.read_text(encoding="utf-8")
+        dock_swift = _extract_function_body(ask_swift_text, "private func threeStyleControlDock(")
+        if dock_swift is None:
+            errors.append("WordwayAskTabView.swift missing private func threeStyleControlDock(")
+        elif "Tình huống" in dock_swift or ".scenarios" in dock_swift:
+            errors.append(
+                "WordwayAskTabView.swift threeStyleControlDock must not include Camera "
+                "'Tình huống' picker action"
+            )
+        if "Hội thoại tình huống" in ask_swift_text or "showScenarioSheet" in ask_swift_text:
+            errors.append(
+                "WordwayAskTabView.swift must not host the Camera 'Hội thoại tình huống' picker "
+                "sheet (moved to Chơi)"
+            )
+
+    play_kt = android_ui / "ProgressAndPlayScreen.kt"
+    if not play_kt.is_file():
+        errors.append(f"Missing {play_kt.relative_to(repo_root).as_posix()}")
+    elif "Hội thoại tình huống" not in play_kt.read_text(encoding="utf-8"):
+        errors.append(
+            "ProgressAndPlayScreen.kt must host relocated 'Hội thoại tình huống' entry in Chơi"
+        )
+
+    tabs_swift = ios_dir / "WordwayTabsView.swift"
+    if not tabs_swift.is_file():
+        errors.append(f"Missing {tabs_swift.relative_to(repo_root).as_posix()}")
+    elif "Hội thoại tình huống" not in tabs_swift.read_text(encoding="utf-8"):
+        errors.append(
+            "WordwayTabsView.swift must host relocated 'Hội thoại tình huống' entry in Chơi"
+        )
+
+
+def verify_hf_audio_ux_parity(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify Spec #112 (ADR-0011) direct HF speech packs, gapless BGM/ducking & Duolingo UX."""
+    errors: list[str] = []
+    _verify_direct_hf_speech_packs(repo_root, errors)
+    _verify_gapless_bgm_ducking(repo_root, errors)
+    _verify_duolingo_ux_parity(repo_root, errors)
+    return errors
+
+
 def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
     return [
         *verify_privacy_manifest(repo_root),
@@ -1972,6 +2425,7 @@ def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
         *verify_moments_native_auth(repo_root),
         *verify_guided_ux_and_audio_parity(repo_root),
         *verify_onnx_speech_compliance(repo_root),
+        *verify_hf_audio_ux_parity(repo_root),
     ]
 
 

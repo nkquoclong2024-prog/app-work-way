@@ -8,6 +8,7 @@ import android.os.StatFs
 import com.wordway.shared.core.packs.DeviceCapabilities
 import com.wordway.shared.core.packs.ModelPackArchiveFormat
 import com.wordway.shared.core.packs.ModelPackBenchmarkPort
+import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackDescriptor
 import com.wordway.shared.core.packs.ModelPackDiskScan
 import com.wordway.shared.core.packs.ModelPackStoragePort
@@ -18,6 +19,7 @@ import com.wordway.shared.core.packs.SingleHopHeaders
 import com.wordway.shared.core.packs.SingleHopOutcome
 import com.wordway.shared.core.packs.SingleHopRequest
 import com.wordway.shared.core.packs.TransferCancellationToken
+import com.wordway.shared.core.speech.OnnxSpeechPackManifest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -278,6 +280,9 @@ class AndroidModelPackStorageAdapter(
     }
 
     override fun partFileSize(descriptor: ModelPackDescriptor): Long {
+        if (descriptor.archiveFormat == ModelPackArchiveFormat.MULTI_FILE_MANIFEST) {
+            return sumStagedDirectoryBytes(descriptor)
+        }
         val part = partFile(descriptor)
         return if (part.isFile) part.length().coerceAtLeast(0L) else 0L
     }
@@ -288,17 +293,25 @@ class AndroidModelPackStorageAdapter(
                 val target = installedFile(descriptor)
                 if (target.isFile && target.length() > 0L) target.absolutePath else null
             }
-            ModelPackArchiveFormat.ZIP_ARCHIVE -> installedDirectoryPath(descriptor)
+            ModelPackArchiveFormat.ZIP_ARCHIVE,
+            ModelPackArchiveFormat.MULTI_FILE_MANIFEST,
+            -> installedDirectoryPath(descriptor)
         }
 
     override fun installedDirectoryPath(descriptor: ModelPackDescriptor): String? {
-        if (descriptor.archiveFormat != ModelPackArchiveFormat.ZIP_ARCHIVE) return null
+        if (!descriptor.isDirectoryPack) return null
         val dir = installedFile(descriptor)
         if (!dir.isDirectory) return null
         val markerSha = readVerifiedArchiveSha256(dir) ?: return null
         val expectedSha = descriptor.checksumSha256.trim()
         if (expectedSha.isEmpty() || !markerSha.equals(expectedSha, ignoreCase = true)) {
             return null
+        }
+        if (descriptor.archiveFormat == ModelPackArchiveFormat.MULTI_FILE_MANIFEST) {
+            val manifestFile = File(dir, OnnxSpeechPackManifest.MANIFEST_FILE_NAME)
+            if (!manifestFile.isFile || manifestFile.length() <= 0L) {
+                return null
+            }
         }
         return dir.absolutePath
     }
@@ -308,8 +321,187 @@ class AndroidModelPackStorageAdapter(
         startOffset: Long,
     ): PartFileWriter {
         storageDir.mkdirs()
+        return openRandomAccessWriter(targetFile = partFile(descriptor), startOffset = startOffset)
+    }
+
+    override fun computeSha256Hex(
+        descriptor: ModelPackDescriptor,
+        fromPartFile: Boolean,
+        cancellation: TransferCancellationToken,
+    ): String? {
+        if (cancellation.isCancelled) return null
+        if (!fromPartFile && descriptor.isDirectoryPack) {
+            val dir = installedFile(descriptor)
+            if (!dir.isDirectory) return null
+            return readVerifiedArchiveSha256(dir)
+        }
+        val target = if (fromPartFile) partFile(descriptor) else installedFile(descriptor)
+        return computeFileSha256Hex(target, cancellation)
+    }
+
+    override fun atomicCommitPart(descriptor: ModelPackDescriptor): String {
+        storageDir.mkdirs()
+        return when (descriptor.archiveFormat) {
+            ModelPackArchiveFormat.SINGLE_FILE -> {
+                val source = partFile(descriptor)
+                val target = installedFile(descriptor)
+                atomicMoveReplacing(source = source, target = target)
+                target.absolutePath
+            }
+            ModelPackArchiveFormat.ZIP_ARCHIVE -> commitZipArchivePart(descriptor)
+            ModelPackArchiveFormat.MULTI_FILE_MANIFEST ->
+                throw UnsupportedOperationException(
+                    "Use atomicCommitStagedDirectory for MULTI_FILE_MANIFEST packs",
+                )
+        }
+    }
+
+    override fun stagedFileSize(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+    ): Long {
+        val target = resolveSafeStagedFile(descriptor, relativePath)
+        return if (target.isFile && !Files.isSymbolicLink(target.toPath())) {
+            target.length().coerceAtLeast(0L)
+        } else {
+            0L
+        }
+    }
+
+    override fun openStagedFileWriter(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+        startOffset: Long,
+    ): PartFileWriter {
+        val stagingRoot = multiFileStagingDir(descriptor)
+        storageDir.mkdirs()
+        if (!stagingRoot.exists() && !stagingRoot.mkdirs()) {
+            throw IOException("Unable to create multi-file staging directory: ${stagingRoot.absolutePath}")
+        }
+        val target = resolveSafeStagedFile(descriptor, relativePath)
+        val parentDir = target.parentFile
+        if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs()) {
+            throw IOException("Unable to create staged parent directory: ${parentDir.absolutePath}")
+        }
+        if (Files.isSymbolicLink(target.toPath())) {
+            throw SecurityException("Refusing to write through symbolic link: $relativePath")
+        }
+        // Re-verify canonical containment after parent directory creation.
+        val stagingCanonical = stagingRoot.canonicalFile
+        val targetCanonical = target.canonicalFile
+        if (!targetCanonical.path.startsWith(stagingCanonical.path + File.separator)) {
+            throw SecurityException("Staged path escaped staging root: $relativePath")
+        }
+        return openRandomAccessWriter(targetFile = targetCanonical, startOffset = startOffset)
+    }
+
+    override fun computeStagedFileSha256Hex(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+        cancellation: TransferCancellationToken,
+    ): String? {
+        if (cancellation.isCancelled) return null
+        val target = resolveSafeStagedFile(descriptor, relativePath)
+        if (!target.isFile || Files.isSymbolicLink(target.toPath())) return null
+        return computeFileSha256Hex(target, cancellation)
+    }
+
+    override fun atomicCommitStagedDirectory(
+        descriptor: ModelPackDescriptor,
+        manifestJson: String,
+        verifiedBundleSha256: String,
+    ): String {
+        storageDir.mkdirs()
+        val normalizedSha = verifiedBundleSha256.trim().lowercase(Locale.US)
+        if (!isValidSha256Hex(normalizedSha)) {
+            throw IllegalArgumentException("Invalid verified bundle SHA-256 digest: $verifiedBundleSha256")
+        }
+        val staging = multiFileStagingDir(descriptor)
+        if (!staging.isDirectory) {
+            throw IOException("Missing multi-file staging directory: ${staging.absolutePath}")
+        }
+        if (descriptor.remoteFiles.isEmpty()) {
+            throw IllegalArgumentException("Descriptor ${descriptor.id} declares zero remoteFiles")
+        }
+        for (remoteFile in descriptor.remoteFiles) {
+            val stagedFile = resolveSafeStagedFile(descriptor, remoteFile.relativePath)
+            if (!stagedFile.isFile || Files.isSymbolicLink(stagedFile.toPath())) {
+                throw IOException("Missing staged file '${remoteFile.relativePath}' for pack ${descriptor.id}")
+            }
+            if (remoteFile.sizeBytes > 0L && stagedFile.length() != remoteFile.sizeBytes) {
+                throw IOException(
+                    "Staged file '${remoteFile.relativePath}' size mismatch: " +
+                        "${stagedFile.length()} != ${remoteFile.sizeBytes}",
+                )
+            }
+        }
+        val manifestFile = File(staging, OnnxSpeechPackManifest.MANIFEST_FILE_NAME)
+        val markerFile = File(staging, ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE)
+        val requiresManifest =
+            manifestJson.isNotBlank() ||
+                descriptor.speechManifest != null ||
+                ModelPackCatalog.isSpeechPack(descriptor)
+        if (requiresManifest && manifestJson.isBlank()) {
+            throw IllegalArgumentException("Missing manifest.json payload for pack ${descriptor.id}")
+        }
+        try {
+            if (manifestJson.isNotBlank()) {
+                FileOutputStream(manifestFile).use { out ->
+                    out.write(manifestJson.toByteArray(Charsets.UTF_8))
+                    out.fd.sync()
+                }
+            }
+            FileOutputStream(markerFile).use { out ->
+                out.write(normalizedSha.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            val target = installedFile(descriptor)
+            val backup = backupDir(descriptor)
+            swapDirectoryAtomically(staging = staging, target = target, backup = backup)
+            return target.absolutePath
+        } catch (error: Throwable) {
+            runCatching { markerFile.delete() }
+            runCatching { manifestFile.delete() }
+            throw error
+        }
+    }
+
+    override fun deletePackFiles(
+        descriptor: ModelPackDescriptor,
+        deleteInstalled: Boolean,
+        deletePart: Boolean,
+    ) {
+        if (deleteInstalled) {
+            runCatching { installedFile(descriptor).deleteRecursively() }
+            runCatching { stagingDir(descriptor).deleteRecursively() }
+            runCatching { backupDir(descriptor).deleteRecursively() }
+        }
+        if (deletePart) {
+            runCatching { partFile(descriptor).deleteRecursively() }
+            runCatching { stagingDir(descriptor).deleteRecursively() }
+            runCatching { multiFileStagingDir(descriptor).deleteRecursively() }
+        }
+    }
+
+    private fun installedFile(descriptor: ModelPackDescriptor): File = File(storageDir, descriptor.localFileName)
+
+    private fun partFile(descriptor: ModelPackDescriptor): File = File(storageDir, "${descriptor.localFileName}.part")
+
+    private fun stagingDir(descriptor: ModelPackDescriptor): File =
+        File(storageDir, "${descriptor.localFileName}.extracting")
+
+    private fun multiFileStagingDir(descriptor: ModelPackDescriptor): File =
+        File(storageDir, "${descriptor.localFileName}.staging")
+
+    private fun backupDir(descriptor: ModelPackDescriptor): File =
+        File(storageDir, "${descriptor.localFileName}.replacing")
+
+    private fun openRandomAccessWriter(
+        targetFile: File,
+        startOffset: Long,
+    ): PartFileWriter {
         val clampedStart = startOffset.coerceAtLeast(0L)
-        val raf = RandomAccessFile(partFile(descriptor), "rw")
+        val raf = RandomAccessFile(targetFile, "rw")
         try {
             raf.setLength(clampedStart)
             raf.seek(clampedStart)
@@ -336,59 +528,64 @@ class AndroidModelPackStorageAdapter(
         }
     }
 
-    override fun computeSha256Hex(
+    private fun resolveSafeStagedFile(
         descriptor: ModelPackDescriptor,
-        fromPartFile: Boolean,
-        cancellation: TransferCancellationToken,
-    ): String? {
-        if (cancellation.isCancelled) return null
-        if (!fromPartFile && descriptor.archiveFormat == ModelPackArchiveFormat.ZIP_ARCHIVE) {
-            val dir = installedFile(descriptor)
-            if (!dir.isDirectory) return null
-            return readVerifiedArchiveSha256(dir)
+        relativePath: String,
+    ): File {
+        if (relativePath.isEmpty() ||
+            relativePath.isBlank() ||
+            relativePath.startsWith("/") ||
+            relativePath.endsWith("/") ||
+            relativePath.contains('\\') ||
+            relativePath.contains('\u0000') ||
+            relativePath.contains(':')
+        ) {
+            throw SecurityException("Unsafe staged relativePath rejected: $relativePath")
         }
-        val target = if (fromPartFile) partFile(descriptor) else installedFile(descriptor)
-        return computeFileSha256Hex(target, cancellation)
-    }
-
-    override fun atomicCommitPart(descriptor: ModelPackDescriptor): String {
-        storageDir.mkdirs()
-        return when (descriptor.archiveFormat) {
-            ModelPackArchiveFormat.SINGLE_FILE -> {
-                val source = partFile(descriptor)
-                val target = installedFile(descriptor)
-                atomicMoveReplacing(source = source, target = target)
-                target.absolutePath
+        val segments = relativePath.split('/')
+        for (segment in segments) {
+            if (segment.isEmpty() ||
+                segment == "." ||
+                segment == ".." ||
+                segment == ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE ||
+                segment == OnnxSpeechPackManifest.MANIFEST_FILE_NAME
+            ) {
+                throw SecurityException("Unsafe staged path segment rejected: $relativePath")
             }
-            ModelPackArchiveFormat.ZIP_ARCHIVE -> commitZipArchivePart(descriptor)
         }
+        val stagingRoot = multiFileStagingDir(descriptor).canonicalFile
+        val stagingPrefix = stagingRoot.path + File.separator
+        val candidate = File(stagingRoot, relativePath).canonicalFile
+        if (!candidate.path.startsWith(stagingPrefix)) {
+            throw SecurityException("Staged canonical path escaped staging root: $relativePath")
+        }
+        if (candidate.name == ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE ||
+            candidate.name == OnnxSpeechPackManifest.MANIFEST_FILE_NAME
+        ) {
+            throw SecurityException("Reserved staged filename rejected: $relativePath")
+        }
+        return candidate
     }
 
-    override fun deletePackFiles(
-        descriptor: ModelPackDescriptor,
-        deleteInstalled: Boolean,
-        deletePart: Boolean,
-    ) {
-        if (deleteInstalled) {
-            runCatching { installedFile(descriptor).deleteRecursively() }
-            runCatching { stagingDir(descriptor).deleteRecursively() }
-            runCatching { backupDir(descriptor).deleteRecursively() }
+    private fun sumStagedDirectoryBytes(descriptor: ModelPackDescriptor): Long {
+        val staging = multiFileStagingDir(descriptor)
+        if (!staging.isDirectory) return 0L
+        var total = 0L
+        staging.walkTopDown().forEach { entry ->
+            if (entry.isFile &&
+                !Files.isSymbolicLink(entry.toPath()) &&
+                entry.name != ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE &&
+                entry.name != OnnxSpeechPackManifest.MANIFEST_FILE_NAME
+            ) {
+                total += entry.length().coerceAtLeast(0L)
+            }
         }
-        if (deletePart) {
-            runCatching { partFile(descriptor).deleteRecursively() }
-            runCatching { stagingDir(descriptor).deleteRecursively() }
+        return if (descriptor.sizeBytes > 0L) {
+            total.coerceIn(0L, descriptor.sizeBytes)
+        } else {
+            total.coerceAtLeast(0L)
         }
     }
-
-    private fun installedFile(descriptor: ModelPackDescriptor): File = File(storageDir, descriptor.localFileName)
-
-    private fun partFile(descriptor: ModelPackDescriptor): File = File(storageDir, "${descriptor.localFileName}.part")
-
-    private fun stagingDir(descriptor: ModelPackDescriptor): File =
-        File(storageDir, "${descriptor.localFileName}.extracting")
-
-    private fun backupDir(descriptor: ModelPackDescriptor): File =
-        File(storageDir, "${descriptor.localFileName}.replacing")
 
     private fun readVerifiedArchiveSha256(directory: File): String? {
         val marker = File(directory, ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE)

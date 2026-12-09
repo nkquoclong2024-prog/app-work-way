@@ -1988,12 +1988,14 @@ private final class IosPartFileWriter: NSObject, IosPartFileWriterBridge {
     }
 }
 
-/// Thin OS filesystem & CryptoKit SHA-256 adapter behind KMP `IosModelPackStorageBridge` (ADR-0008, ADR-0010).
-/// Marks `Application Support/model_packs`, `.part`/`.litertlm` files, and extracted ONNX archive
-/// directories with `isExcludedFromBackup = true` (Apple Guideline 2.23) and propagates every disk I/O error to KMP.
+/// Thin OS filesystem & CryptoKit SHA-256 adapter behind KMP `IosModelPackStorageBridge` (ADR-0008, ADR-0010, ADR-0011).
+/// Marks `Application Support/model_packs`, `.part`/`.litertlm` files, extracted ZIP directories, and
+/// direct multi-file staging/installed directories with `isExcludedFromBackup = true` (Apple Guideline 2.23)
+/// and propagates every disk I/O error to KMP.
 final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
     private let storageDir: URL
     private static let hashBufferBytes = 64 * 1024
+    private static let multiFileStagingSuffix = ".staging"
 
     init(storageDir: URL? = nil) {
         if let customDir = storageDir {
@@ -2022,7 +2024,7 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
         var partialBytes: [String: KotlinLong] = [:]
         for descriptor in descriptors {
             let installedPath: String? =
-                descriptor.archiveFormat == .zipArchive
+                descriptor.isDirectoryPack
                 ? installedDirectoryPath(descriptor: descriptor)
                 : installedFilePath(descriptor: descriptor)
             if installedPath != nil {
@@ -2041,13 +2043,25 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
     }
 
     func partFileSize(descriptor: ModelPackDescriptor) -> Int64 {
+        if descriptor.archiveFormat == .multiFileManifest {
+            let stagingRoot = multiFileStagingDirUrl(descriptor: descriptor)
+            guard isDirectory(at: stagingRoot) else { return 0 }
+            if !descriptor.remoteFiles.isEmpty {
+                var total: Int64 = 0
+                for remoteFile in descriptor.remoteFiles {
+                    total += stagedFileSize(descriptor: descriptor, relativePath: remoteFile.relativePath)
+                }
+                return total
+            }
+            return recursiveDirectoryFileBytes(at: stagingRoot)
+        }
         let partUrl = partFileUrl(descriptor: descriptor)
         guard isRegularFile(at: partUrl) else { return 0 }
         return fileSizeBytes(at: partUrl)
     }
 
     func installedFilePath(descriptor: ModelPackDescriptor) -> String? {
-        if descriptor.archiveFormat == .zipArchive {
+        if descriptor.isDirectoryPack {
             return installedDirectoryPath(descriptor: descriptor)
         }
         let target = installedFileUrl(descriptor: descriptor)
@@ -2058,14 +2072,36 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
     }
 
     func installedDirectoryPath(descriptor: ModelPackDescriptor) -> String? {
-        guard descriptor.archiveFormat == .zipArchive else {
+        guard descriptor.isDirectoryPack else {
             return nil
         }
         let target = installedFileUrl(descriptor: descriptor)
-        return IosZipArchiveExtractor.verifiedDirectoryPath(
+        guard let verifiedPath = IosZipArchiveExtractor.verifiedDirectoryPath(
             at: target,
             expectedSha256: descriptor.checksumSha256
-        )
+        ) else {
+            return nil
+        }
+        if descriptor.archiveFormat == .multiFileManifest {
+            let manifestUrl = target.appendingPathComponent(
+                IosOnnxSpeechPackManifest.manifestFileName,
+                isDirectory: false
+            )
+            guard isRegularFile(at: manifestUrl) else {
+                return nil
+            }
+            for remoteFile in descriptor.remoteFiles {
+                guard let fileUrl = resolveSafeStagedFileUrl(
+                    root: target,
+                    relativePath: remoteFile.relativePath,
+                    checkSymlinks: true
+                ),
+                isRegularFile(at: fileUrl) else {
+                    return nil
+                }
+            }
+        }
+        return verifiedPath
     }
 
     func openPartWriter(descriptor: ModelPackDescriptor, startOffset: Int64) -> IosPartFileOpenResult {
@@ -2089,7 +2125,7 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
         if cancellation.isCancelled {
             return nil
         }
-        if !fromPartFile && descriptor.archiveFormat == .zipArchive {
+        if !fromPartFile && descriptor.isDirectoryPack {
             return IosZipArchiveExtractor.readVerifiedMarkerSha256(
                 at: installedFileUrl(descriptor: descriptor)
             )
@@ -2146,6 +2182,202 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
         }
     }
 
+    func stagedFileSize(
+        descriptor: ModelPackDescriptor,
+        relativePath: String
+    ) -> Int64 {
+        let stagingRoot = multiFileStagingDirUrl(descriptor: descriptor)
+        guard isDirectory(at: stagingRoot),
+              let targetUrl = resolveSafeStagedFileUrl(
+                  root: stagingRoot,
+                  relativePath: relativePath,
+                  checkSymlinks: true
+              ),
+              isRegularFile(at: targetUrl) else {
+            return 0
+        }
+        return fileSizeBytes(at: targetUrl)
+    }
+
+    func openStagedFileWriter(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+        startOffset: Int64
+    ) -> IosPartFileOpenResult {
+        do {
+            try ensureStorageDirExcluded()
+            let stagingRoot = multiFileStagingDirUrl(descriptor: descriptor)
+            try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+            try IosMediaStorage.excludeFromBackup(stagingRoot)
+
+            guard let targetUrl = resolveSafeStagedFileUrl(
+                root: stagingRoot,
+                relativePath: relativePath,
+                checkSymlinks: true
+            ) else {
+                return IosPartFileOpenResult(
+                    writer: nil,
+                    errorMessage: "Đường dẫn tệp tạm không hợp lệ: \(relativePath)"
+                )
+            }
+
+            let parentDir = targetUrl.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            guard isWithinCanonicalRoot(target: parentDir, root: stagingRoot) else {
+                return IosPartFileOpenResult(
+                    writer: nil,
+                    errorMessage: "Thư mục đích vượt khỏi phạm vi lưu trữ an toàn: \(relativePath)"
+                )
+            }
+            try IosMediaStorage.excludeFromBackup(parentDir)
+
+            guard !isSymbolicLink(at: targetUrl) else {
+                return IosPartFileOpenResult(
+                    writer: nil,
+                    errorMessage: "Từ chối ghi vào liên kết tượng trưng: \(relativePath)"
+                )
+            }
+
+            let writer = try IosPartFileWriter(
+                fileUrl: targetUrl,
+                startOffset: startOffset
+            )
+            return IosPartFileOpenResult(writer: writer, errorMessage: nil)
+        } catch {
+            return IosPartFileOpenResult(writer: nil, errorMessage: error.localizedDescription)
+        }
+    }
+
+    func computeStagedFileSha256Hex(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+        cancellation: TransferCancellationToken
+    ) -> String? {
+        if cancellation.isCancelled {
+            return nil
+        }
+        let stagingRoot = multiFileStagingDirUrl(descriptor: descriptor)
+        guard isDirectory(at: stagingRoot),
+              let targetUrl = resolveSafeStagedFileUrl(
+                  root: stagingRoot,
+                  relativePath: relativePath,
+                  checkSymlinks: true
+              ),
+              isRegularFile(at: targetUrl) else {
+            return nil
+        }
+        return computeFileSha256Hex(at: targetUrl, cancellation: cancellation)
+    }
+
+    func atomicCommitStagedDirectory(
+        descriptor: ModelPackDescriptor,
+        manifestJson: String,
+        verifiedBundleSha256: String
+    ) -> IosAtomicCommitResult {
+        let normalizedSha256 = verifiedBundleSha256
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !normalizedSha256.isEmpty else {
+            return IosAtomicCommitResult(
+                installedPath: nil,
+                errorMessage: "Thiếu mã SHA-256 hợp lệ để hoàn tất thư mục gói mô hình."
+            )
+        }
+
+        let stagingRoot = multiFileStagingDirUrl(descriptor: descriptor)
+        let finalUrl = installedFileUrl(descriptor: descriptor)
+        let fm = FileManager.default
+        let backupUrl = storageDir.appendingPathComponent(
+            "\(descriptor.localFileName).commit-backup",
+            isDirectory: true
+        )
+        var movedFinalToBackup = false
+
+        do {
+            try ensureStorageDirExcluded()
+            guard isDirectory(at: stagingRoot) else {
+                return IosAtomicCommitResult(
+                    installedPath: nil,
+                    errorMessage: "Không tìm thấy thư mục tạm của gói mô hình."
+                )
+            }
+
+            for remoteFile in descriptor.remoteFiles {
+                guard let stagedUrl = resolveSafeStagedFileUrl(
+                    root: stagingRoot,
+                    relativePath: remoteFile.relativePath,
+                    checkSymlinks: true
+                ),
+                isRegularFile(at: stagedUrl) else {
+                    return IosAtomicCommitResult(
+                        installedPath: nil,
+                        errorMessage: "Thiếu tệp đã xác minh trong thư mục tạm: \(remoteFile.relativePath)"
+                    )
+                }
+            }
+
+            let trimmedManifest = manifestJson.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedManifest.isEmpty {
+                let manifestUrl = stagingRoot.appendingPathComponent(
+                    IosOnnxSpeechPackManifest.manifestFileName,
+                    isDirectory: false
+                )
+                guard let manifestData = trimmedManifest.data(using: .utf8) else {
+                    return IosAtomicCommitResult(
+                        installedPath: nil,
+                        errorMessage: "Không thể mã hóa tệp manifest.json."
+                    )
+                }
+                try manifestData.write(to: manifestUrl, options: [.atomic])
+            }
+
+            let markerUrl = stagingRoot.appendingPathComponent(
+                IosZipArchiveExtractor.verifiedMarkerFileName,
+                isDirectory: false
+            )
+            guard let markerData = "\(normalizedSha256)\n".data(using: .utf8) else {
+                return IosAtomicCommitResult(
+                    installedPath: nil,
+                    errorMessage: "Không thể mã hóa mã kiểm tra SHA-256."
+                )
+            }
+            try markerData.write(to: markerUrl, options: [.atomic])
+
+            try IosMediaStorage.excludeFromBackup(stagingRoot)
+
+            if fm.fileExists(atPath: backupUrl.path) {
+                try fm.removeItem(at: backupUrl)
+            }
+
+            if fm.fileExists(atPath: finalUrl.path) {
+                do {
+                    _ = try fm.replaceItemAt(
+                        finalUrl,
+                        withItemAt: stagingRoot,
+                        backupItemName: nil,
+                        options: [.usingNewMetadataOnly]
+                    )
+                } catch {
+                    try fm.moveItem(at: finalUrl, to: backupUrl)
+                    movedFinalToBackup = true
+                    try fm.moveItem(at: stagingRoot, to: finalUrl)
+                    try? fm.removeItem(at: backupUrl)
+                    movedFinalToBackup = false
+                }
+            } else {
+                try fm.moveItem(at: stagingRoot, to: finalUrl)
+            }
+
+            try IosMediaStorage.excludeFromBackup(finalUrl)
+            return IosAtomicCommitResult(installedPath: finalUrl.path, errorMessage: nil)
+        } catch {
+            if movedFinalToBackup && !fm.fileExists(atPath: finalUrl.path) && fm.fileExists(atPath: backupUrl.path) {
+                try? fm.moveItem(at: backupUrl, to: finalUrl)
+            }
+            return IosAtomicCommitResult(installedPath: nil, errorMessage: error.localizedDescription)
+        }
+    }
+
     func deletePackFiles(
         descriptor: ModelPackDescriptor,
         deleteInstalled: Bool,
@@ -2155,10 +2387,11 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
             try? FileManager.default.removeItem(at: installedFileUrl(descriptor: descriptor))
         }
         if deleteInstalled || deletePart {
-            try? FileManager.default.removeItem(at: stagingDirUrl(descriptor: descriptor))
+            try? FileManager.default.removeItem(at: extractingDirUrl(descriptor: descriptor))
         }
         if deletePart {
             try? FileManager.default.removeItem(at: partFileUrl(descriptor: descriptor))
+            try? FileManager.default.removeItem(at: multiFileStagingDirUrl(descriptor: descriptor))
         }
     }
 
@@ -2201,15 +2434,91 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
         storageDir.appendingPathComponent(descriptor.localFileName)
     }
 
-    private func stagingDirUrl(descriptor: ModelPackDescriptor) -> URL {
+    private func extractingDirUrl(descriptor: ModelPackDescriptor) -> URL {
         storageDir.appendingPathComponent(
             "\(descriptor.localFileName)\(IosZipArchiveExtractor.stagingSuffix)",
             isDirectory: true
         )
     }
 
+    private func multiFileStagingDirUrl(descriptor: ModelPackDescriptor) -> URL {
+        storageDir.appendingPathComponent(
+            "\(descriptor.localFileName)\(Self.multiFileStagingSuffix)",
+            isDirectory: true
+        )
+    }
+
     private func partFileUrl(descriptor: ModelPackDescriptor) -> URL {
         storageDir.appendingPathComponent("\(descriptor.localFileName).part")
+    }
+
+    private func validateStagedRelativePath(_ rawPath: String) -> String? {
+        guard !rawPath.isEmpty else { return nil }
+        if rawPath.utf8.contains(0) { return nil }
+        if rawPath.hasPrefix("/") || rawPath.hasSuffix("/") || rawPath.contains("\\") {
+            return nil
+        }
+        let components = rawPath.split(separator: "/", omittingEmptySubsequences: false)
+        guard !components.isEmpty else { return nil }
+        for segment in components {
+            if segment.isEmpty || segment == "." || segment == ".." || segment.contains(":") {
+                return nil
+            }
+            if segment == IosZipArchiveExtractor.verifiedMarkerFileName
+                || segment == IosOnnxSpeechPackManifest.manifestFileName {
+                return nil
+            }
+        }
+        return components.map(String.init).joined(separator: "/")
+    }
+
+    private func resolveSafeStagedFileUrl(
+        root: URL,
+        relativePath: String,
+        checkSymlinks: Bool
+    ) -> URL? {
+        guard let safePath = validateStagedRelativePath(relativePath) else {
+            return nil
+        }
+        let baseRoot = checkSymlinks
+            ? root.resolvingSymlinksInPath().standardizedFileURL
+            : root.standardizedFileURL
+        let rootPrefix = baseRoot.path.hasSuffix("/")
+            ? baseRoot.path
+            : baseRoot.path + "/"
+        let candidate = baseRoot
+            .appendingPathComponent(safePath, isDirectory: false)
+            .standardizedFileURL
+        guard candidate.path.hasPrefix(rootPrefix) else {
+            return nil
+        }
+        if checkSymlinks {
+            guard isWithinCanonicalRoot(target: candidate, root: baseRoot),
+                  !isSymbolicLink(at: candidate) else {
+                return nil
+            }
+        }
+        return candidate
+    }
+
+    private func isWithinCanonicalRoot(target: URL, root: URL) -> Bool {
+        let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        let resolvedTarget = target.resolvingSymlinksInPath().standardizedFileURL.path
+        return resolvedTarget == canonicalRoot || resolvedTarget.hasPrefix(canonicalPrefix)
+    }
+
+    private func isDirectory(at url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    private func isSymbolicLink(at url: URL) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let fileType = attrs[.type] as? FileAttributeType else {
+            return false
+        }
+        return fileType == .typeSymbolicLink
     }
 
     private func isRegularFile(at url: URL) -> Bool {
@@ -2226,6 +2535,27 @@ final class IosModelPackStorageAdapter: NSObject, IosModelPackStorageBridge {
             return 0
         }
         return max(0, size)
+    }
+
+    private func recursiveDirectoryFileBytes(at directoryUrl: URL) -> Int64 {
+        guard let enumerator = FileManager.default.enumerator(
+            at: directoryUrl,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let fileUrl as URL in enumerator {
+            guard let values = try? fileUrl.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true,
+                  let size = values.fileSize,
+                  size > 0 else {
+                continue
+            }
+            total += Int64(size)
+        }
+        return total
     }
 }
 

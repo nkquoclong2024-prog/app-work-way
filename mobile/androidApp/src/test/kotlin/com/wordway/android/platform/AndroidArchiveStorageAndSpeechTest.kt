@@ -5,10 +5,13 @@ import com.wordway.shared.core.ModelPackTier
 import com.wordway.shared.core.packs.ModelPackArchiveFormat
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackDescriptor
+import com.wordway.shared.core.packs.ModelPackRemoteFile
 import com.wordway.shared.core.packs.ModelPackRole
 import com.wordway.shared.core.packs.ModelPackStoragePort
+import com.wordway.shared.core.packs.TransferCancellationToken
 import com.wordway.shared.core.speech.CompositeNeuralSpeechRecognizerPort
 import com.wordway.shared.core.speech.CompositeNeuralTextToSpeechPort
+import com.wordway.shared.core.speech.OnnxSpeechPackManifest
 import com.wordway.shared.core.speech.ResolvedSpeechPack
 import com.wordway.shared.core.speech.SpeechMemoryGate
 import com.wordway.shared.core.speech.SpeechRecognitionResult
@@ -886,6 +889,248 @@ class AndroidArchiveStorageAndSpeechTest {
             )
         assertFalse(timedOut)
         assertEquals(10_600L, stalledClockMs)
+    }
+
+    @Test
+    fun `multi-file manifest handles staged resume, SHA-256, scan sum, commit, and path defense`() {
+        val tempDir = Files.createTempDirectory("wordway-multifile-storage").toFile()
+        try {
+            val storage = AndroidModelPackStorageAdapter(storageDir = tempDir)
+            val encoderBytes = "encoder-onnx-weights-0123456789".toByteArray()
+            val tokensBytes = "<blk> 0\nhello 1\n".toByteArray()
+            val encoderSha = computeSha256(encoderBytes)
+            val tokensSha = computeSha256(tokensBytes)
+            val bundleSha = computeSha256(encoderBytes + tokensBytes)
+            val totalBytes = (encoderBytes.size + tokensBytes.size).toLong()
+
+            val manifest =
+                OnnxSpeechPackManifest(
+                    packId = "asr-multifile-test-v1",
+                    onnxFiles = listOf("onnx/encoder.int8.onnx"),
+                    sampleRateHz = 16_000,
+                    tokensFile = "tokens.txt",
+                    entryModel = "onnx/encoder.int8.onnx",
+                )
+            val descriptor =
+                ModelPackDescriptor(
+                    id = "asr-multifile-test-v1",
+                    tier = ModelPackTier.TARGET_LANGUAGE,
+                    targetLanguage = null,
+                    displayName = "Multi-file ASR Test",
+                    version = "1.0.0",
+                    sizeBytes = totalBytes,
+                    checksumSha256 = bundleSha,
+                    fileName = "asr-multifile-test-v1",
+                    localFileName = "asr-multifile-test-v1",
+                    downloadUrl = "https://huggingface.co/example/resolve/main/onnx/encoder.int8.onnx",
+                    licenseSpdx = "Apache-2.0",
+                    requiresCustomMirror = false,
+                    packRole = ModelPackRole.SPEECH_ASR,
+                    archiveFormat = ModelPackArchiveFormat.MULTI_FILE_MANIFEST,
+                    extractedSizeBytes = totalBytes,
+                    supportedLanguages = setOf(LanguageCode.VI),
+                    remoteFiles =
+                        listOf(
+                            ModelPackRemoteFile(
+                                relativePath = "onnx/encoder.int8.onnx",
+                                downloadUrl = "https://huggingface.co/example/resolve/main/onnx/encoder.int8.onnx",
+                                sizeBytes = encoderBytes.size.toLong(),
+                                checksumSha256 = encoderSha,
+                            ),
+                            ModelPackRemoteFile(
+                                relativePath = "tokens.txt",
+                                downloadUrl = "https://huggingface.co/example/resolve/main/tokens.txt",
+                                sizeBytes = tokensBytes.size.toLong(),
+                                checksumSha256 = tokensSha,
+                            ),
+                        ),
+                    speechManifest = manifest,
+                )
+
+            // 1. Path-traversal & reserved-file rejections fail closed
+            val unsafePaths =
+                listOf(
+                    "",
+                    "   ",
+                    "/etc/passwd",
+                    "../evil.onnx",
+                    "onnx/../../evil.onnx",
+                    "onnx\\encoder.onnx",
+                    "C:encoder.onnx",
+                    "onnx/./encoder.onnx",
+                    "onnx/\u0000bad.onnx",
+                    ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE,
+                    "onnx/${ModelPackStoragePort.VERIFIED_ARCHIVE_MARKER_FILE}",
+                    OnnxSpeechPackManifest.MANIFEST_FILE_NAME,
+                    "sub/${OnnxSpeechPackManifest.MANIFEST_FILE_NAME}",
+                )
+            for (badPath in unsafePaths) {
+                assertFailsWith<SecurityException>("Expected SecurityException for '$badPath'") {
+                    storage.openStagedFileWriter(descriptor, badPath, 0L)
+                }
+                assertFailsWith<SecurityException>("Expected SecurityException on stagedFileSize('$badPath')") {
+                    storage.stagedFileSize(descriptor, badPath)
+                }
+                assertFailsWith<SecurityException>(
+                    "Expected SecurityException on computeStagedFileSha256Hex('$badPath')",
+                ) {
+                    storage.computeStagedFileSha256Hex(descriptor, badPath)
+                }
+            }
+
+            // 2. Partial write + Range resume at startOffset + scanFiles summation
+            val half = encoderBytes.size / 2
+            storage.openStagedFileWriter(descriptor, "onnx/encoder.int8.onnx", startOffset = 0L).use { writer ->
+                writer.write(encoderBytes, 0, half)
+                writer.sync()
+            }
+            assertEquals(half.toLong(), storage.stagedFileSize(descriptor, "onnx/encoder.int8.onnx"))
+            assertEquals(half.toLong(), storage.partFileSize(descriptor))
+            val partialScan = storage.scanFiles(listOf(descriptor))
+            assertTrue(partialScan.installedPackIds.isEmpty())
+            assertEquals(mapOf(descriptor.id to half.toLong()), partialScan.partialBytesByPackId)
+
+            // Resume remaining bytes of encoder.int8.onnx
+            storage
+                .openStagedFileWriter(
+                    descriptor = descriptor,
+                    relativePath = "onnx/encoder.int8.onnx",
+                    startOffset = half.toLong(),
+                ).use { writer ->
+                    writer.write(encoderBytes, half, encoderBytes.size - half)
+                    writer.sync()
+                }
+            assertEquals(encoderBytes.size.toLong(), storage.stagedFileSize(descriptor, "onnx/encoder.int8.onnx"))
+            assertEquals(encoderSha, storage.computeStagedFileSha256Hex(descriptor, "onnx/encoder.int8.onnx"))
+
+            // Cancellation check returns null without throwing
+            val cancelled = TransferCancellationToken().apply { cancel() }
+            assertNull(storage.computeStagedFileSha256Hex(descriptor, "onnx/encoder.int8.onnx", cancelled))
+
+            // Committing before all remoteFiles exist fails closed without leaving marker/manifest behind
+            assertFailsWith<Exception> {
+                storage.atomicCommitStagedDirectory(
+                    descriptor = descriptor,
+                    manifestJson = manifest.toJson(),
+                    verifiedBundleSha256 = bundleSha,
+                )
+            }
+            assertNull(storage.installedDirectoryPath(descriptor))
+            assertFalse(File(tempDir, "${descriptor.localFileName}.staging/manifest.json").exists())
+
+            // Stage second file, verify total partial scan matches exact sum
+            storage.openStagedFileWriter(descriptor, "tokens.txt", startOffset = 0L).use { writer ->
+                writer.write(tokensBytes, 0, tokensBytes.size)
+                writer.sync()
+            }
+            assertEquals(tokensSha, storage.computeStagedFileSha256Hex(descriptor, "tokens.txt"))
+            assertEquals(totalBytes, storage.partFileSize(descriptor))
+            assertEquals(mapOf(descriptor.id to totalBytes), storage.scanFiles(listOf(descriptor)).partialBytesByPackId)
+
+            // 3. Atomic commit publishes directory with manifest.json + .wordway-verified-sha256
+            val committedPath =
+                storage.atomicCommitStagedDirectory(
+                    descriptor = descriptor,
+                    manifestJson = manifest.toJson(),
+                    verifiedBundleSha256 = bundleSha,
+                )
+            val installedDir = File(tempDir, descriptor.localFileName)
+            assertEquals(installedDir.absolutePath, committedPath)
+            assertEquals(installedDir.absolutePath, storage.installedDirectoryPath(descriptor))
+            assertEquals(installedDir.absolutePath, storage.installedFilePath(descriptor))
+            assertFalse(File(tempDir, "${descriptor.localFileName}.staging").exists())
+            assertContentEquals(encoderBytes, File(installedDir, "onnx/encoder.int8.onnx").readBytes())
+            assertContentEquals(tokensBytes, File(installedDir, "tokens.txt").readBytes())
+            assertEquals(bundleSha, storage.computeSha256Hex(descriptor, fromPartFile = false))
+
+            val installedScan = storage.scanFiles(listOf(descriptor))
+            assertEquals(setOf(descriptor.id), installedScan.installedPackIds)
+            assertTrue(installedScan.partialBytesByPackId.isEmpty())
+
+            val parsedManifest =
+                assertNotNull(
+                    OnnxSpeechManifestLoader.loadAndValidate(
+                        packDirectory = installedDir,
+                        expectedPackId = descriptor.id,
+                    ),
+                )
+            assertEquals(16_000, parsedManifest.manifest.sampleRateHz)
+
+            // 3b. Failed commit during upgrade preserves previously installed v1 directory intact
+            val v2EncoderBytes = "encoder-onnx-weights-v2-upgraded".toByteArray()
+            val v2TokensBytes = "<blk> 0\nbonjour 1\n".toByteArray()
+            val v2BundleSha = computeSha256(v2EncoderBytes + v2TokensBytes)
+            val v2Descriptor =
+                descriptor.copy(
+                    version = "2.0.0",
+                    sizeBytes = (v2EncoderBytes.size + v2TokensBytes.size).toLong(),
+                    checksumSha256 = v2BundleSha,
+                    remoteFiles =
+                        listOf(
+                            ModelPackRemoteFile(
+                                relativePath = "onnx/encoder.int8.onnx",
+                                downloadUrl = "https://huggingface.co/example/resolve/main/onnx/encoder.int8.onnx",
+                                sizeBytes = v2EncoderBytes.size.toLong(),
+                                checksumSha256 = computeSha256(v2EncoderBytes),
+                            ),
+                            ModelPackRemoteFile(
+                                relativePath = "tokens.txt",
+                                downloadUrl = "https://huggingface.co/example/resolve/main/tokens.txt",
+                                sizeBytes = v2TokensBytes.size.toLong(),
+                                checksumSha256 = computeSha256(v2TokensBytes),
+                            ),
+                        ),
+                )
+            storage.openStagedFileWriter(v2Descriptor, "onnx/encoder.int8.onnx", 0L).use { writer ->
+                writer.write(v2EncoderBytes, 0, v2EncoderBytes.size)
+            }
+            // Missing tokens.txt -> fails closed while v1 installedDir remains valid
+            assertFailsWith<Exception> {
+                storage.atomicCommitStagedDirectory(
+                    descriptor = v2Descriptor,
+                    manifestJson = manifest.toJson(),
+                    verifiedBundleSha256 = v2BundleSha,
+                )
+            }
+            assertEquals(installedDir.absolutePath, storage.installedDirectoryPath(descriptor))
+            assertContentEquals(encoderBytes, File(installedDir, "onnx/encoder.int8.onnx").readBytes())
+
+            // Finish staging v2 -> atomic replacement upgrades cleanly without leftover .replacing/.staging dirs
+            storage.openStagedFileWriter(v2Descriptor, "tokens.txt", 0L).use { writer ->
+                writer.write(v2TokensBytes, 0, v2TokensBytes.size)
+            }
+            val upgradedPath =
+                storage.atomicCommitStagedDirectory(
+                    descriptor = v2Descriptor,
+                    manifestJson = manifest.toJson(),
+                    verifiedBundleSha256 = v2BundleSha,
+                )
+            assertEquals(installedDir.absolutePath, upgradedPath)
+            assertEquals(installedDir.absolutePath, storage.installedDirectoryPath(v2Descriptor))
+            assertContentEquals(v2EncoderBytes, File(installedDir, "onnx/encoder.int8.onnx").readBytes())
+            assertFalse(File(tempDir, "${v2Descriptor.localFileName}.replacing").exists())
+            assertFalse(File(tempDir, "${v2Descriptor.localFileName}.staging").exists())
+
+            // 4. Missing manifest.json fails closed on installedDirectoryPath
+            val manifestFile = File(installedDir, OnnxSpeechPackManifest.MANIFEST_FILE_NAME)
+            assertTrue(manifestFile.delete())
+            assertNull(storage.installedDirectoryPath(v2Descriptor))
+            assertNull(storage.installedFilePath(v2Descriptor))
+
+            // 5. deletePackFiles(deletePart = true) cleans .staging directory cleanly
+            storage.openStagedFileWriter(descriptor, "tokens.txt", 0L).use { writer ->
+                writer.write(tokensBytes, 0, tokensBytes.size)
+            }
+            assertTrue(File(tempDir, "${descriptor.localFileName}.staging").isDirectory)
+            storage.deletePackFiles(descriptor, deleteInstalled = false, deletePart = true)
+            assertFalse(File(tempDir, "${descriptor.localFileName}.staging").exists())
+            assertTrue(installedDir.isDirectory)
+
+            storage.deletePackFiles(descriptor, deleteInstalled = true, deletePart = true)
+            assertFalse(installedDir.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }
 

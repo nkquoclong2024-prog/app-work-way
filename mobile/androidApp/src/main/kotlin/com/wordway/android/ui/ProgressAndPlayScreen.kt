@@ -3,6 +3,11 @@ package com.wordway.android.ui
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -44,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.android.platform.AndroidAudioRecorder
@@ -56,6 +63,7 @@ import com.wordway.shared.core.PronunciationEvaluationOutcome
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.ask.AskInputStyle
 import com.wordway.shared.core.minigame.LetterScrambleEvaluation
 import com.wordway.shared.core.minigame.MinigameKind
 import com.wordway.shared.core.minigame.MinigameQuestion
@@ -96,17 +104,27 @@ private sealed interface SayWordEvalOutcome {
     data object FallbackToAsr : SayWordEvalOutcome
 }
 
+private data class PendingMinigameFeedback(
+    val isCorrect: Boolean,
+    val pointsAwarded: Int,
+    val targetTerm: String,
+    val targetSense: String,
+)
+
 @Composable
 fun ProgressAndPlayScreen(
     core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
     audioRecorder: AndroidAudioRecorder,
     onImmersiveChanged: (Boolean) -> Unit = {},
+    onOpenScenarioConversation: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
+    val askState by core.ask.state.collectAsState()
+    val curatedScenarios = remember(core) { core.ask.curatedScenarios() }
     val hapticsEnabled = learnerState.learner.hapticsEnabled
     var answerNonce by remember { mutableIntStateOf(0) }
     var activeRound by remember { mutableStateOf<MinigameRound?>(null) }
@@ -116,13 +134,15 @@ fun ProgressAndPlayScreen(
     var streakCount by remember { mutableIntStateOf(0) }
     var celebrationNonce by remember { mutableIntStateOf(0) }
     var roundNotice by remember { mutableStateOf<String?>(null) }
+    var pendingFeedback by remember { mutableStateOf<PendingMinigameFeedback?>(null) }
     var showHint by remember { mutableStateOf(false) }
     var showExitConfirm by remember { mutableStateOf(false) }
+    var showScenarioSheet by remember { mutableStateOf(false) }
     var completedSummary by remember { mutableStateOf<LearningSessionSummary?>(null) }
     var completedKind by remember { mutableStateOf<MinigameKind?>(null) }
     var completedWasDemo by remember { mutableStateOf(false) }
 
-    val immersive = activeRound != null || showExitConfirm || completedSummary != null
+    val immersive = activeRound != null || showExitConfirm || completedSummary != null || showScenarioSheet
     val isBgmActive = activeRound != null && completedSummary == null
     LaunchedEffect(immersive) { onImmersiveChanged(immersive) }
     LaunchedEffect(isBgmActive) { core.setBackgroundMusicActive(isBgmActive) }
@@ -153,6 +173,7 @@ fun ProgressAndPlayScreen(
         streakCount = 0
         showHint = false
         roundNotice = null
+        pendingFeedback = null
         completedSummary = null
         completedKind = kind
         completedWasDemo = useDemoCards
@@ -223,7 +244,13 @@ fun ProgressAndPlayScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 122.dp),
+            contentPadding =
+                PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 16.dp,
+                    bottom = if (pendingFeedback != null) 210.dp else 28.dp,
+                ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (currentRound != null) {
@@ -308,6 +335,7 @@ fun ProgressAndPlayScreen(
                             dailyPoints = dailyPoints,
                             showHint = showHint,
                             roundNotice = roundNotice,
+                            isQuestionLocked = pendingFeedback != null,
                             targetLanguage = targetLanguage,
                             pamAvailable = pamAvailable,
                             audioRecorder = audioRecorder,
@@ -355,6 +383,7 @@ fun ProgressAndPlayScreen(
                                 scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
                             },
                             onAnswer = { q, isCorrect ->
+                                if (pendingFeedback != null) return@MinigameArenaStage
                                 val outcome = core.cards.submitMinigameAnswer(q, isCorrect)
                                 val nextStreak = if (isCorrect) streakCount + 1 else 0
                                 streakCount = nextStreak
@@ -368,24 +397,19 @@ fun ProgressAndPlayScreen(
                                     WordwayAndroidHaptics.performError(view, hapticsEnabled)
                                 }
                                 showHint = false
-                                roundNotice =
-                                    if (isCorrect) {
-                                        "Đúng rồi! +${outcome.pointsAwarded} điểm."
-                                    } else {
-                                        "Chưa đúng. Đáp án là '${q.targetTerm}' (${q.targetSense})."
-                                    }
-                                val nextIndex = questionIndex + 1
-                                questionIndex = nextIndex
+                                roundNotice = null
                                 answerNonce += 1
-                                if (nextIndex >= currentRound.questions.size) {
-                                    completeMinigameRound(
-                                        kind = currentRound.kind,
-                                        totalQuestions = currentRound.questions.size,
-                                        correctCount = roundCorrectCount,
+                                // Duolingo-style sticky bottom feedback tray: hold on round until learner taps "Tiếp tục"
+                                pendingFeedback =
+                                    PendingMinigameFeedback(
+                                        isCorrect = isCorrect,
+                                        pointsAwarded = outcome.pointsAwarded,
+                                        targetTerm = q.targetTerm,
+                                        targetSense = q.targetSense,
                                     )
-                                }
                             },
                             onSkip = {
+                                if (pendingFeedback != null) return@MinigameArenaStage
                                 streakCount = 0
                                 showHint = false
                                 val nextIndex = questionIndex + 1
@@ -446,6 +470,90 @@ fun ProgressAndPlayScreen(
                             launchGame(kind = MinigameKind.ARCADE_BLITZ, useDemoCards = false)
                         },
                     )
+                }
+
+                // Curated Scenarios entry card (moved cleanly out of Camera into Chơi per ADR-0011)
+                item {
+                    val activeScenario = askState.activeScenario
+                    WordwayCard(
+                        cornerRadius = 22.dp,
+                        containerColor = WordwayColors.HeroMintBg,
+                        borderColor = WordwayColors.ActionGreenPrimary.copy(alpha = 0.32f),
+                        lipColor = WordwayColors.BlobSage,
+                        contentPadding = PaddingValues(16.dp),
+                        showBottomLip = true,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(54.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(WordwayColors.ActionGreenSoft)
+                                        .border(
+                                            1.5.dp,
+                                            WordwayColors.ActionGreenPrimary.copy(alpha = 0.25f),
+                                            RoundedCornerShape(16.dp),
+                                        ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WordwayIcon(
+                                    glyph = WordwayIconGlyph.SCENARIOS,
+                                    tint = WordwayColors.ActionGreenPrimary,
+                                    modifier = Modifier.size(26.dp),
+                                    strokeWidth = 2.4.dp,
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    WordwayText(
+                                        text = "Hội thoại tình huống",
+                                        style = WordwayDesign.typography.titleMedium,
+                                    )
+                                }
+                                WordwayText(
+                                    text =
+                                        if (activeScenario != null) {
+                                            "Đang mở: ${activeScenario.titleVi}"
+                                        } else {
+                                            "${curatedScenarios.size} kịch bản giao tiếp thực tế không cần ảnh"
+                                        },
+                                    style = WordwayDesign.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    color = WordwayColors.InkSecondary,
+                                )
+                            }
+                            WordwayMascotView(
+                                pose = WordwayMascotPose.MIC,
+                                height = 54.dp,
+                                animated = false,
+                                showShadow = false,
+                            )
+                        }
+                        WordwayPrimaryButton(
+                            text = if (activeScenario != null) "Tiếp tục tình huống" else "Chọn tình huống",
+                            icon = WordwayIconGlyph.SCENARIOS,
+                            tone = WordwayButtonTone.SUCCESS,
+                            compact = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (activeScenario != null) {
+                                    onOpenScenarioConversation()
+                                } else {
+                                    showScenarioSheet = true
+                                }
+                            },
+                        )
+                    }
                 }
 
                 val classicGames = availability.filter { it.kind != MinigameKind.ARCADE_BLITZ }
@@ -546,7 +654,110 @@ fun ProgressAndPlayScreen(
             }
         }
 
+        // Duolingo-style sticky bottom feedback tray for standard Minigames (never shown in timed Arcade Blitz)
+        AnimatedVisibility(
+            visible =
+                pendingFeedback != null &&
+                    currentRound != null &&
+                    currentRound.kind != MinigameKind.ARCADE_BLITZ,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            val feedback = pendingFeedback
+            val activeStandardRound = currentRound
+            if (feedback != null && activeStandardRound != null) {
+                MinigameStickyFeedbackTray(
+                    feedback = feedback,
+                    onContinue = {
+                        core.playSoundEffect(SoundCue.TAP)
+                        WordwayAndroidHaptics.performTap(view, hapticsEnabled)
+                        pendingFeedback = null
+                        showHint = false
+                        val nextIndex = questionIndex + 1
+                        questionIndex = nextIndex
+                        if (nextIndex >= activeStandardRound.questions.size) {
+                            completeMinigameRound(
+                                kind = activeStandardRound.kind,
+                                totalQuestions = activeStandardRound.questions.size,
+                                correctCount = roundCorrectCount,
+                            )
+                        }
+                    },
+                )
+            }
+        }
+
         WordwayCelebrationBurst(triggerKey = celebrationNonce)
+    }
+
+    if (showScenarioSheet) {
+        val activeScenario = askState.activeScenario
+        WordwayBottomSheet(
+            title = "Hội thoại tình huống",
+            subtitle = "${curatedScenarios.size} kịch bản giao tiếp thực tế không cần ảnh",
+            onDismissRequest = { showScenarioSheet = false },
+            badgePose = WordwayMascotPose.MIC,
+            headerTint = WordwayColors.HeroPeachBg,
+            footer =
+                if (activeScenario != null) {
+                    {
+                        WordwaySecondaryButton(
+                            text = "Kết thúc tình huống hiện tại",
+                            onClick = {
+                                core.ask.endScenario()
+                                showScenarioSheet = false
+                            },
+                            compact = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                } else {
+                    null
+                },
+        ) {
+            curatedScenarios.forEach { scenario ->
+                val isCurrent = activeScenario?.code == scenario.code
+                val cardBg = if (isCurrent) WordwayColors.HeroPeachBg else WordwayColors.CanvasCream
+                val cardBorder = if (isCurrent) WordwayColors.ActionOrangePrimary else WordwayColors.BorderCrisp
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(cardBg)
+                            .border(if (isCurrent) 2.dp else 1.5.dp, cardBorder, RoundedCornerShape(18.dp))
+                            .clickable {
+                                core.ask.startScenario(scenario.code)
+                                core.ask.setInputStyle(AskInputStyle.VOICE)
+                                showScenarioSheet = false
+                                onOpenScenarioConversation()
+                            }.padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        WordwayText(
+                            text = scenario.titleVi,
+                            style = WordwayDesign.typography.titleSmall,
+                            color = WordwayColors.InkPrimary,
+                        )
+                        WordwayText(
+                            text = scenario.objectiveVi,
+                            style = WordwayDesign.typography.bodySmall,
+                            color = WordwayColors.InkSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    WordwayPillTag(
+                        text = "${scenario.maxTurns} lượt",
+                        background = WordwayColors.SurfaceElevated,
+                        contentColor = WordwayColors.InkSecondary,
+                    )
+                }
+            }
+        }
     }
 
     if (showExitConfirm && currentRound != null) {
@@ -558,6 +769,7 @@ fun ProgressAndPlayScreen(
             onConfirm = {
                 showExitConfirm = false
                 activeRound = null
+                pendingFeedback = null
                 streakCount = 0
                 showHint = false
             },
@@ -583,6 +795,7 @@ private fun MinigameArenaStage(
     dailyPoints: Int,
     showHint: Boolean,
     roundNotice: String?,
+    isQuestionLocked: Boolean,
     targetLanguage: TargetLanguage,
     pamAvailable: Boolean,
     audioRecorder: AndroidAudioRecorder,
@@ -705,6 +918,7 @@ private fun MinigameArenaStage(
                         question = question,
                         targetLanguage = targetLanguage,
                         pamAvailable = pamAvailable,
+                        isQuestionLocked = isQuestionLocked,
                         audioRecorder = audioRecorder,
                         speechRecognizer = speechRecognizer,
                         onMicrophoneActiveChanged = onMicrophoneActiveChanged,
@@ -986,6 +1200,7 @@ private fun SayTheWordArena(
     question: MinigameQuestion,
     targetLanguage: TargetLanguage,
     pamAvailable: Boolean,
+    isQuestionLocked: Boolean,
     audioRecorder: AndroidAudioRecorder,
     speechRecognizer: SpeechRecognizerPort,
     onMicrophoneActiveChanged: (Boolean) -> Unit,
@@ -1247,8 +1462,10 @@ private fun SayTheWordArena(
             )
         }
 
-        feedbackNotice?.let { msg ->
-            WordwayNoticeBanner(text = msg, isError = feedbackIsError)
+        if (!isQuestionLocked) {
+            feedbackNotice?.let { msg ->
+                WordwayNoticeBanner(text = msg, isError = feedbackIsError)
+            }
         }
 
         Row(
@@ -1263,8 +1480,10 @@ private fun SayTheWordArena(
             ) {
                 WordwayPulsingOrb(
                     glyph = WordwayIconGlyph.MIC,
-                    isPulsing = true,
+                    isPulsing = !isQuestionLocked,
+                    enabled = !isQuestionLocked,
                     onClick = {
+                        if (isQuestionLocked) return@WordwayPulsingOrb
                         if (isListeningAny) {
                             startOrFinishSpeech()
                         } else if (
@@ -1284,21 +1503,27 @@ private fun SayTheWordArena(
                 text = "Bỏ qua",
                 selected = false,
                 unselectedBg = WordwayColors.SunGoldSoft,
-                onClick = {
-                    recordingTimerJob?.cancel()
-                    recordingTimerJob = null
-                    asrListenJob?.cancel()
-                    asrListenJob = null
-                    audioRecorder.cancelAndRelease()
-                    speechRecognizer.cancel()
-                    isRecordingAudio = false
-                    isAsrListening = false
-                    onSkip()
-                },
+                modifier = Modifier.alpha(if (isQuestionLocked) 0.5f else 1f),
+                onClick =
+                    if (isQuestionLocked) {
+                        null
+                    } else {
+                        {
+                            recordingTimerJob?.cancel()
+                            recordingTimerJob = null
+                            asrListenJob?.cancel()
+                            asrListenJob = null
+                            audioRecorder.cancelAndRelease()
+                            speechRecognizer.cancel()
+                            isRecordingAudio = false
+                            isAsrListening = false
+                            onSkip()
+                        }
+                    },
             )
         }
 
-        if (feedbackIsError) {
+        if (feedbackIsError && !isQuestionLocked) {
             WordwayGhostButton(
                 text = "Đánh dấu cần ôn thêm & sang từ tiếp",
                 onClick = { onAnswer(question, false) },
@@ -1741,3 +1966,113 @@ private fun minigameSubtitleVi(kind: MinigameKind): String =
         MinigameKind.FILL_IN_THE_BLANK -> "Điền từ còn thiếu trong câu ví dụ."
         MinigameKind.OBJECT_HUNT -> "Hướng camera tìm đúng vật thật ngoài đời."
     }
+
+@Composable
+private fun MinigameStickyFeedbackTray(
+    feedback: PendingMinigameFeedback,
+    onContinue: () -> Unit,
+) {
+    val trayBg = if (feedback.isCorrect) WordwayColors.ActionGreenSoft else WordwayColors.DangerSoft
+    val topBorder =
+        if (feedback.isCorrect) {
+            WordwayColors.ActionGreenPrimary.copy(alpha = 0.35f)
+        } else {
+            WordwayColors.DangerPrimary.copy(alpha = 0.35f)
+        }
+    val headlineInk = if (feedback.isCorrect) WordwayColors.PamGoodInk else WordwayColors.DangerInk
+    val badgeBg = if (feedback.isCorrect) WordwayColors.ActionGreenPrimary else WordwayColors.DangerPrimary
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .background(trayBg),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(topBorder),
+        )
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(badgeBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WordwayIcon(
+                            glyph = if (feedback.isCorrect) WordwayIconGlyph.CHECK else WordwayIconGlyph.CLOSE,
+                            tint = WordwayColors.InkOnDark,
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.6.dp,
+                        )
+                    }
+                    WordwayText(
+                        text = if (feedback.isCorrect) "Đúng rồi!" else "Chưa chính xác",
+                        style = WordwayDesign.typography.headlineSmall,
+                        color = headlineInk,
+                    )
+                }
+                if (feedback.isCorrect && feedback.pointsAwarded > 0) {
+                    WordwayPillTag(
+                        text = "+${feedback.pointsAwarded} XP",
+                        icon = WordwayIconGlyph.STAR,
+                        background = WordwayColors.SurfaceElevated,
+                        contentColor = WordwayColors.PamGoodInk,
+                        borderColor = WordwayColors.ActionGreenPrimary.copy(alpha = 0.30f),
+                        tabularNums = true,
+                    )
+                }
+            }
+
+            if (feedback.isCorrect) {
+                if (feedback.targetTerm.isNotBlank()) {
+                    val confirmedLabel =
+                        if (feedback.targetSense.isNotBlank()) {
+                            "${feedback.targetTerm} · ${feedback.targetSense}"
+                        } else {
+                            feedback.targetTerm
+                        }
+                    WordwayText(
+                        text = confirmedLabel,
+                        style = WordwayDesign.typography.titleSmall,
+                        color = WordwayColors.PamGoodInk,
+                    )
+                }
+            } else {
+                WordwayText(
+                    text = "Đáp án đúng: ${feedback.targetTerm} (${feedback.targetSense})",
+                    style = WordwayDesign.typography.titleSmall,
+                    color = WordwayColors.InkPrimary,
+                )
+            }
+
+            WordwayPrimaryButton(
+                text = "Tiếp tục",
+                icon = WordwayIconGlyph.FORWARD,
+                tone = if (feedback.isCorrect) WordwayButtonTone.SUCCESS else WordwayButtonTone.DANGER,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onContinue,
+            )
+        }
+    }
+}

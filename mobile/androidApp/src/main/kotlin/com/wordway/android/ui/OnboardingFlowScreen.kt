@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -63,15 +64,15 @@ import com.wordway.shared.core.packs.PackDownloadOutcome
 import com.wordway.shared.core.packs.PackStage
 import com.wordway.shared.core.speech.SoundCue
 
-enum class OnboardingStep(
-    val stepNumber: Int,
-) {
-    WELCOME(1),
-    LANGUAGE(2),
-    LEVEL_AND_PERSONA(3),
-    DAILY_GOAL(4),
-    PERMISSIONS(5),
-    AI_SETUP(6),
+enum class OnboardingStep {
+    WELCOME,
+    LANGUAGE,
+    LEVEL,
+    PERSONA,
+    DAILY_GOAL,
+    PERMISSIONS,
+    AI_SETUP,
+    ACCOUNT_CHOICE,
 }
 
 data class OnboardingDraftState(
@@ -83,27 +84,42 @@ data class OnboardingDraftState(
     val cameraPermissionGranted: Boolean = false,
     val micPermissionGranted: Boolean = false,
     val permissionsSkipped: Boolean = false,
+    val enableMoments: Boolean = true,
     val errorMessageVi: String? = null,
 ) {
+    val activeSteps: List<OnboardingStep>
+        get() =
+            if (enableMoments) {
+                OnboardingStep.entries
+            } else {
+                OnboardingStep.entries.filter { it != OnboardingStep.ACCOUNT_CHOICE }
+            }
+
+    val stepNumber: Int
+        get() = activeSteps.indexOf(currentStep).coerceAtLeast(0) + 1
+
+    val totalSteps: Int
+        get() = activeSteps.size
+
     val progressFraction: Float
-        get() = currentStep.stepNumber.toFloat() / OnboardingStep.entries.size.toFloat()
+        get() = stepNumber.toFloat() / totalSteps.toFloat()
 
     val canGoBack: Boolean
         get() = currentStep != OnboardingStep.WELCOME
 
     val isFinalStep: Boolean
-        get() = currentStep == OnboardingStep.AI_SETUP
+        get() = currentStep == activeSteps.last()
 }
 
 object OnboardingFlowReducer {
     fun nextStep(state: OnboardingDraftState): OnboardingDraftState {
-        val entries = OnboardingStep.entries
+        val entries = state.activeSteps
         val nextIndex = (entries.indexOf(state.currentStep) + 1).coerceAtMost(entries.lastIndex)
         return state.copy(currentStep = entries[nextIndex], errorMessageVi = null)
     }
 
     fun previousStep(state: OnboardingDraftState): OnboardingDraftState {
-        val entries = OnboardingStep.entries
+        val entries = state.activeSteps
         val prevIndex = (entries.indexOf(state.currentStep) - 1).coerceAtLeast(0)
         return state.copy(currentStep = entries[prevIndex], errorMessageVi = null)
     }
@@ -176,18 +192,21 @@ fun OnboardingFlowScreen(
     cameraController: AndroidCameraController,
     speechRecognizer: AndroidSpeechRecognizerAdapter,
     isCloudConfigured: Boolean,
+    enableMoments: Boolean = true,
     onCompleted: () -> Unit = {},
+    onFinishToMomentsAuth: (MomentsAuthTab) -> Unit = { onCompleted() },
 ) {
     val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val modelPacksState by core.modelPacks.state.collectAsState()
     val hapticsEnabled = learnerState.learner.hapticsEnabled
 
-    var draft by remember {
+    var draft by remember(enableMoments) {
         mutableStateOf(
             OnboardingDraftState(
                 cameraPermissionGranted = cameraController.hasCameraPermission(),
                 micPermissionGranted = speechRecognizer.hasRecordAudioPermission(),
+                enableMoments = enableMoments,
             ),
         )
     }
@@ -238,11 +257,15 @@ fun OnboardingFlowScreen(
         WordwayAndroidHaptics.performTap(view, hapticsEnabled)
     }
 
-    fun finishOnboarding() {
+    fun finishOnboarding(targetMomentsAuthTab: MomentsAuthTab? = null) {
         when (val outcome = OnboardingFlowReducer.complete(core = core, draft = draft)) {
             is OnboardingCompletionOutcome.Completed -> {
                 WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
-                onCompleted()
+                if (targetMomentsAuthTab != null && enableMoments) {
+                    onFinishToMomentsAuth(targetMomentsAuthTab)
+                } else {
+                    onCompleted()
+                }
             }
             is OnboardingCompletionOutcome.Failed -> {
                 WordwayAndroidHaptics.performError(view, hapticsEnabled)
@@ -291,7 +314,7 @@ fun OnboardingFlowScreen(
                         modifier = Modifier.weight(1f),
                     )
                     WordwayText(
-                        text = "${draft.currentStep.stepNumber}/${OnboardingStep.entries.size}",
+                        text = "${draft.stepNumber}/${draft.totalSteps}",
                         style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                         color = WordwayColors.InkSecondary,
                     )
@@ -330,15 +353,18 @@ fun OnboardingFlowScreen(
                                 draft = OnboardingFlowReducer.selectLanguage(draft, lang)
                             },
                         )
-                    OnboardingStep.LEVEL_AND_PERSONA ->
-                        OnboardingLevelAndPersonaStep(
+                    OnboardingStep.LEVEL ->
+                        OnboardingLevelStep(
                             selectedLanguage = draft.selectedLanguage,
                             selectedLevel = draft.selectedLevel,
-                            selectedPersona = draft.selectedPersona,
                             onSelectLevel = { level ->
                                 playSelectionFeedback()
                                 draft = OnboardingFlowReducer.selectLevel(draft, level)
                             },
+                        )
+                    OnboardingStep.PERSONA ->
+                        OnboardingPersonaStep(
+                            selectedPersona = draft.selectedPersona,
                             onSelectPersona = { persona ->
                                 playSelectionFeedback()
                                 draft = OnboardingFlowReducer.selectPersona(draft, persona)
@@ -387,46 +413,65 @@ fun OnboardingFlowScreen(
                             },
                             onShowError = { msg -> draft = draft.copy(errorMessageVi = msg) },
                         )
+                    OnboardingStep.ACCOUNT_CHOICE ->
+                        OnboardingAccountChoiceStep(
+                            onChooseOffline = { finishOnboarding(targetMomentsAuthTab = null) },
+                            onChooseMomentsSignUp = {
+                                finishOnboarding(targetMomentsAuthTab = MomentsAuthTab.SIGN_UP)
+                            },
+                        )
                 }
                 Spacer(Modifier.height(12.dp))
             }
 
             // Pinned bottom 3D tactile CTA footer
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .background(WordwayColors.CanvasCream)
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val primaryText =
-                    when (draft.currentStep) {
-                        OnboardingStep.WELCOME -> "Tiếp tục"
-                        OnboardingStep.DAILY_GOAL -> "Mình cam kết!"
-                        OnboardingStep.AI_SETUP -> "Bắt đầu học ngay"
-                        else -> "Tiếp tục"
-                    }
-                val primaryTone =
-                    when (draft.currentStep) {
-                        OnboardingStep.AI_SETUP -> WordwayButtonTone.SUCCESS
-                        OnboardingStep.WELCOME -> WordwayButtonTone.TANGERINE
-                        else -> WordwayButtonTone.BURNT_ORANGE
-                    }
-                WordwayPrimaryButton(
-                    text = primaryText,
-                    icon = if (draft.isFinalStep) WordwayIconGlyph.CHECK else WordwayIconGlyph.FORWARD,
-                    tone = primaryTone,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        if (draft.isFinalStep) {
-                            finishOnboarding()
-                        } else {
-                            playSelectionFeedback()
-                            draft = OnboardingFlowReducer.nextStep(draft)
+            if (draft.currentStep != OnboardingStep.ACCOUNT_CHOICE) {
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .background(WordwayColors.CanvasCream)
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val primaryText =
+                        when (draft.currentStep) {
+                            OnboardingStep.WELCOME -> "Bắt đầu"
+                            OnboardingStep.DAILY_GOAL -> "Mình cam kết!"
+                            OnboardingStep.AI_SETUP -> if (draft.isFinalStep) "Bắt đầu học ngay" else "Tiếp tục"
+                            else -> "Tiếp tục"
                         }
-                    },
-                )
+                    val primaryTone =
+                        when {
+                            draft.isFinalStep -> WordwayButtonTone.SUCCESS
+                            draft.currentStep == OnboardingStep.WELCOME -> WordwayButtonTone.TANGERINE
+                            else -> WordwayButtonTone.BURNT_ORANGE
+                        }
+                    WordwayPrimaryButton(
+                        text = primaryText,
+                        icon = if (draft.isFinalStep) WordwayIconGlyph.CHECK else WordwayIconGlyph.FORWARD,
+                        tone = primaryTone,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (draft.isFinalStep) {
+                                finishOnboarding()
+                            } else {
+                                playSelectionFeedback()
+                                draft = OnboardingFlowReducer.nextStep(draft)
+                            }
+                        },
+                    )
+                    if (draft.currentStep == OnboardingStep.WELCOME && enableMoments) {
+                        WordwayGhostButton(
+                            text = "Đã có tài khoản? Đăng nhập",
+                            onClick = {
+                                playSelectionFeedback()
+                                finishOnboarding(targetMomentsAuthTab = MomentsAuthTab.SIGN_IN)
+                            },
+                        )
+                    }
+                }
             }
         }
     }
@@ -570,24 +615,17 @@ private fun OnboardingLanguageStep(
 }
 
 @Composable
-private fun OnboardingLevelAndPersonaStep(
+private fun OnboardingLevelStep(
     selectedLanguage: TargetLanguage,
     selectedLevel: Level,
-    selectedPersona: Persona,
     onSelectLevel: (Level) -> Unit,
-    onSelectPersona: (Persona) -> Unit,
 ) {
     val langName = WordwayDisplayLabels.targetLanguageNameVi(selectedLanguage)
     OnboardingMascotSpeechRow(
         pose = WordwayMascotPose.BOOK,
-        messageVi = "Trình độ $langName hiện tại và phong cách gia sư bạn thích?",
+        messageVi = "Trình độ $langName hiện tại của bạn đang ở mức nào?",
     )
 
-    WordwayText(
-        text = "Trình độ hiện tại",
-        style = WordwayDesign.typography.titleMedium,
-        color = WordwayColors.InkPrimary,
-    )
     Level.entries.forEachIndexed { idx, level ->
         val selected = level == selectedLevel
         val description =
@@ -610,9 +648,14 @@ private fun OnboardingLevelAndPersonaStep(
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 WordwayText(
-                    text = "${level.name} · $description",
-                    style = WordwayDesign.typography.titleSmall,
-                    color = WordwayColors.InkPrimary,
+                    text = level.name,
+                    style = WordwayDesign.typography.titleMedium,
+                    color = if (selected) WordwayColors.ActionOrangePrimary else WordwayColors.InkPrimary,
+                )
+                WordwayText(
+                    text = description,
+                    style = WordwayDesign.typography.bodySmall,
+                    color = WordwayColors.InkSecondary,
                 )
             }
             if (selected) {
@@ -624,13 +667,18 @@ private fun OnboardingLevelAndPersonaStep(
             }
         }
     }
+}
 
-    Spacer(Modifier.height(4.dp))
-    WordwayText(
-        text = "Phong cách gia sư",
-        style = WordwayDesign.typography.titleMedium,
-        color = WordwayColors.InkPrimary,
+@Composable
+private fun OnboardingPersonaStep(
+    selectedPersona: Persona,
+    onSelectPersona: (Persona) -> Unit,
+) {
+    OnboardingMascotSpeechRow(
+        pose = WordwayMascotPose.FRIENDS,
+        messageVi = "Bạn thích gia sư Bé Cam trò chuyện theo phong cách nào?",
     )
+
     Persona.entries.forEach { persona ->
         val selected = persona == selectedPersona
         val glyph =
@@ -646,7 +694,7 @@ private fun OnboardingLevelAndPersonaStep(
             Box(
                 modifier =
                     Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(if (selected) WordwayColors.ActionOrangePrimary else WordwayColors.SurfaceTonal),
                 contentAlignment = Alignment.Center,
@@ -654,14 +702,14 @@ private fun OnboardingLevelAndPersonaStep(
                 WordwayIcon(
                     glyph = glyph,
                     tint = if (selected) WordwayColors.InkOnDark else WordwayColors.ActionOrangeInk,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 WordwayText(
                     text = persona.displayNameVi,
-                    style = WordwayDesign.typography.titleSmall,
-                    color = WordwayColors.InkPrimary,
+                    style = WordwayDesign.typography.titleMedium,
+                    color = if (selected) WordwayColors.ActionOrangePrimary else WordwayColors.InkPrimary,
                 )
                 WordwayText(
                     text = persona.descriptionVi,
@@ -673,6 +721,161 @@ private fun OnboardingLevelAndPersonaStep(
                 WordwayIcon(
                     glyph = WordwayIconGlyph.CHECK,
                     tint = WordwayColors.ActionOrangePrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingAccountChoiceStep(
+    onChooseOffline: () -> Unit,
+    onChooseMomentsSignUp: () -> Unit,
+) {
+    OnboardingMascotSpeechRow(
+        pose = WordwayMascotPose.CELEBRATE,
+        messageVi = "Mọi thứ đã sẵn sàng! Bạn muốn học ngoại tuyến ngay hay kết nối Moments với bạn bè?",
+    )
+
+    // Choice 1: Recommended Offline-first entry (zero account required)
+    OnboardingChoiceActionCard(
+        badgeText = "Khuyên dùng · Riêng tư",
+        title = "Chạy ngoại tuyến ngay",
+        subtitle = "Học hoàn toàn trên thiết bị, không cần tài khoản. Dữ liệu chỉ lưu cục bộ.",
+        icon = WordwayIconGlyph.CAMERA,
+        palette =
+            OnboardingChoicePalette(
+                badgeBg = WordwayColors.ActionGreenSoft,
+                badgeInk = WordwayColors.PamGoodInk,
+                accentBg = WordwayColors.HeroMintBg,
+                borderColor = WordwayColors.ActionGreenPrimary,
+                lipColor = WordwayColors.ActionGreenLip,
+                iconBg = WordwayColors.ActionGreenPrimary,
+            ),
+        onClick = onChooseOffline,
+    )
+
+    // Choice 2: Optional 16+ Moments account creation (ADR-0004 age gate enforced in Moments)
+    OnboardingChoiceActionCard(
+        badgeText = "Tùy chọn · 16+",
+        title = "Tạo tài khoản Moments (16+)",
+        subtitle = "Chia sẻ thẻ từ vựng với vòng tròn bạn bè (chỉ dành cho người từ 16 tuổi trở lên).",
+        icon = WordwayIconGlyph.HEART,
+        palette =
+            OnboardingChoicePalette(
+                badgeBg = WordwayColors.HeroPeachBg,
+                badgeInk = WordwayColors.ActionOrangeInk,
+                accentBg = WordwayColors.SurfaceElevated,
+                borderColor = WordwayColors.BorderCrisp,
+                lipColor = WordwayColors.LipNeutral,
+                iconBg = WordwayColors.ActionOrangePrimary,
+            ),
+        onClick = onChooseMomentsSignUp,
+    )
+
+    WordwayText(
+        text = "Bạn luôn có thể tạo tài khoản Moments sau trong tab Moments bất cứ lúc nào.",
+        style = WordwayDesign.typography.bodySmall,
+        color = WordwayColors.InkSecondary,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+    )
+}
+
+private data class OnboardingChoicePalette(
+    val badgeBg: Color,
+    val badgeInk: Color,
+    val accentBg: Color,
+    val borderColor: Color,
+    val lipColor: Color,
+    val iconBg: Color,
+)
+
+@Composable
+private fun OnboardingChoiceActionCard(
+    badgeText: String,
+    title: String,
+    subtitle: String,
+    icon: WordwayIconGlyph,
+    palette: OnboardingChoicePalette,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val shape = RoundedCornerShape(22.dp)
+
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick,
+                ),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .matchParentSize()
+                    .padding(top = 4.dp)
+                    .clip(shape)
+                    .background(palette.lipColor),
+        )
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 4.dp)
+                    .offset(y = if (pressed) 2.5.dp else 0.dp)
+                    .clip(shape)
+                    .background(palette.accentBg)
+                    .border(2.dp, palette.borderColor, shape)
+                    .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            WordwayPillTag(
+                text = badgeText,
+                background = palette.badgeBg,
+                contentColor = palette.badgeInk,
+                borderColor = null,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.iconBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WordwayIcon(
+                        glyph = icon,
+                        tint = WordwayColors.InkOnDark,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    WordwayText(
+                        text = title,
+                        style = WordwayDesign.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = WordwayColors.InkPrimary,
+                    )
+                    WordwayText(
+                        text = subtitle,
+                        style = WordwayDesign.typography.bodySmall,
+                        color = WordwayColors.InkSecondary,
+                    )
+                }
+                WordwayIcon(
+                    glyph = WordwayIconGlyph.FORWARD,
+                    tint = WordwayColors.InkSecondary,
                     modifier = Modifier.size(18.dp),
                 )
             }

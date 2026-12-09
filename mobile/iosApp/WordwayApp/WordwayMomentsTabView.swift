@@ -33,7 +33,7 @@ private enum MomentsAuthTab: Int, CaseIterable {
 
     var titleVi: String {
         switch self {
-        case .signUp: return "Tạo tài khoản Moments (16+)"
+        case .signUp: return "Đăng ký (16+)"
         case .signIn: return "Đăng nhập"
         }
     }
@@ -42,15 +42,18 @@ private enum MomentsAuthTab: Int, CaseIterable {
 private enum MomentsAuthProviderBadgeKind {
     case apple
     case google
-    case emailOtp
 }
 
 /// Photo-first, minimal-chrome Moments experience mirroring Android `MomentsScreen.kt`:
 /// - Main screen focuses purely on visual vocabulary Moments & Discover card stack.
+/// - Clean canvas-first auth screen with always-visible Email OTP + `Ngày / Tháng / Năm` input
+///   and equal-prominence white Google (4-color "G") + dark Apple buttons (Apple Guideline 4.8).
 /// - All composer, friend-invite, sent-history, Discover-toggle, and delete-account controls
 ///   live inside 3 clean on-demand bottom sheets (`Gửi thẻ`, `Vòng bạn bè`, `Cài đặt Moments`).
 struct MomentsTabView: View {
     var store: WordwayStore
+    var initialOpenSignIn: Bool = false
+    var onConsumedInitialAuthTab: () -> Void = {}
     var onOpenCamera: () -> Void = {}
     var onOpenPlay: () -> Void = {}
     var onSheetPresentedChanged: (Bool) -> Void = { _ in }
@@ -61,19 +64,28 @@ struct MomentsTabView: View {
     // Native OAuth & Email OTP Onboarding
     @State private var authTab: MomentsAuthTab = .signUp
     @State private var displayName: String = ""
-    @State private var dateOfBirth: String = ""
+    @State private var dobDay: String = ""
+    @State private var dobMonth: String = ""
+    @State private var dobYear: String = ""
     @State private var attested16Plus: Bool = false
     @State private var emailInput: String = ""
     @State private var otpCodeInput: String = ""
     @State private var activeOtpChallengeId: String? = nil
     @State private var otpEmailSentTo: String? = nil
-    @State private var showEmailOtpSection: Bool = false
     @State private var otpCooldownSeconds: Int = 0
     @State private var otpCooldownTask: Task<Void, Never>? = nil
     @State private var otpStatusNotice: String? = nil
     @State private var isAuthBusy: Bool = false
     @State private var authErrorMessage: String? = nil
     @State private var suggestedSwitchTab: MomentsAuthTab? = nil
+
+    private var formattedDateOfBirthIso: String {
+        IosMomentsDateOfBirthFormatter.formatIso(
+            day: dobDay,
+            month: dobMonth,
+            year: dobYear
+        ) ?? ""
+    }
 
     // Filter + Composer + Safety
     @State private var filterFriendId: String? = nil
@@ -101,46 +113,48 @@ struct MomentsTabView: View {
         }()
 
         ZStack {
-            WordwayColors.sunlitCream.ignoresSafeArea()
+            (account.isSignedIn ? WordwayColors.sunlitCream : WordwayColors.canvasCream).ignoresSafeArea()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    // 1. Compact Header
-                    HStack {
-                        Text("Moments")
-                            .font(WordwayFonts.headlineLarge)
-                            .foregroundColor(WordwayColors.inkPrimary)
-                        Spacer()
-                        if account.isSignedIn {
-                            HStack(spacing: 8) {
-                                Button {
-                                    WordwayHaptics.selection()
-                                    activeSheet = .friends
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        WordwayIcon(glyph: .plus, tint: WordwayColors.actionOrangePrimary, size: 14)
-                                        Text("\(account.circleCount)/\(account.circleLimit) bạn")
-                                            .font(WordwayFonts.labelChip)
-                                            .monospacedDigit()
-                                            .foregroundColor(WordwayColors.inkPrimary)
+                    // 1. Compact Header (signed-in or under-16; auth canvas brings its own hero header)
+                    if account.isSignedIn || account.ageGateLockedUnder16 {
+                        HStack {
+                            Text("Moments")
+                                .font(WordwayFonts.headlineLarge)
+                                .foregroundColor(WordwayColors.inkPrimary)
+                            Spacer()
+                            if account.isSignedIn {
+                                HStack(spacing: 8) {
+                                    Button {
+                                        WordwayHaptics.selection()
+                                        activeSheet = .friends
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            WordwayIcon(glyph: .plus, tint: WordwayColors.actionOrangePrimary, size: 14)
+                                            Text("\(account.circleCount)/\(account.circleLimit) bạn")
+                                                .font(WordwayFonts.labelChip)
+                                                .monospacedDigit()
+                                                .foregroundColor(WordwayColors.inkPrimary)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .frame(minHeight: 44)
+                                        .background(WordwayColors.surfaceElevated)
+                                        .clipShape(Capsule())
+                                        .overlay(Capsule().stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
                                     }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .frame(minHeight: 44)
-                                    .background(WordwayColors.surfaceElevated)
-                                    .clipShape(Capsule())
-                                    .overlay(Capsule().stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Quản lý vòng bạn bè, \(account.circleCount) trên \(account.circleLimit) bạn")
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Quản lý vòng bạn bè, \(account.circleCount) trên \(account.circleLimit) bạn")
 
-                                WordwayIconButton(
-                                    glyph: .settings,
-                                    size: 44,
-                                    cornerRadius: 14,
-                                    accessibilityLabelText: "Cài đặt Moments"
-                                ) {
-                                    activeSheet = .settings
+                                    WordwayIconButton(
+                                        glyph: .settings,
+                                        size: 44,
+                                        cornerRadius: 14,
+                                        accessibilityLabelText: "Cài đặt Moments"
+                                    ) {
+                                        activeSheet = .settings
+                                    }
                                 }
                             }
                         }
@@ -248,7 +262,7 @@ struct MomentsTabView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
-                .padding(.bottom, account.isSignedIn && section == .circle ? 182 : 118)
+                .padding(.bottom, account.isSignedIn && section == .circle ? 154 : 92)
             }
 
             // Floating compact "+ Gửi thẻ" CTA shown when browsing received moments
@@ -268,7 +282,7 @@ struct MomentsTabView: View {
                         }
                         .frame(width: 152)
                         .padding(.trailing, 18)
-                        .padding(.bottom, 112)
+                        .padding(.bottom, 82)
                     }
                 }
             }
@@ -315,6 +329,18 @@ struct MomentsTabView: View {
                     onConfirm: { store.saveReceivedMoment(momentId: missingReq.momentId, createMissingTrack: true) },
                     onDismiss: { store.core.moments.dismissMissingTrackRequirement() }
                 )
+            }
+        }
+        .onAppear {
+            if initialOpenSignIn {
+                authTab = .signIn
+                onConsumedInitialAuthTab()
+            }
+        }
+        .onChange(of: initialOpenSignIn) { _, openSignIn in
+            if openSignIn {
+                authTab = .signIn
+                onConsumedInitialAuthTab()
             }
         }
         .onChange(of: anySheetOpen) { _, open in
@@ -814,27 +840,40 @@ struct MomentsTabView: View {
 
     @ViewBuilder
     private func onboardingCard() -> some View {
-        WordwayCard(cornerRadius: 24, padding: 20, showBottomLip: true) {
-            HStack(spacing: 12) {
-                WordwayMascotView(pose: .friends, height: 72, animated: false, showShadow: false)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(authTab == .signUp ? "Tạo tài khoản Moments (16+)" : "Đăng nhập Moments")
-                        .font(WordwayFonts.titleLarge)
-                        .foregroundColor(WordwayColors.inkPrimary)
-                    Text(
-                        authTab == .signUp
-                            ? "Gửi ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn). Bộ thẻ cá nhân luôn ở trên máy."
-                            : "Khôi phục Vòng bạn bè và hộp thư Moments trên thiết bị này."
-                    )
-                    .font(WordwayFonts.bodySmall)
-                    .foregroundColor(WordwayColors.inkSecondary)
-                }
-            }
+        let trimmedEmail = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedCode = otpCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSixDigitCode = cleanedCode.count == 6 && cleanedCode.allSatisfy(\.isNumber)
+        let hasCompleteDobInput = !dobDay.isEmpty && !dobMonth.isEmpty && dobYear.count == 4
+        let dobAgeCheck = hasCompleteDobInput
+            ? IosMomentsDateOfBirthFormatter.isAtLeastAge(day: dobDay, month: dobMonth, year: dobYear)
+            : nil
 
+        VStack(alignment: .leading, spacing: 16) {
+            // 1. Clean full-canvas Hero (zero nested card frame)
+            VStack(spacing: 8) {
+                WordwayMascotView(pose: .friends, height: 92, animated: false, showShadow: false)
+                Text(authTab == .signUp ? "Tạo tài khoản Moments (16+)" : "Chào mừng trở lại")
+                    .font(WordwayFonts.headlineLarge)
+                    .foregroundColor(WordwayColors.inkPrimary)
+                    .multilineTextAlignment(.center)
+                Text(
+                    authTab == .signUp
+                        ? "Chia sẻ ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn). Bộ thẻ cá nhân luôn ở trên máy."
+                        : "Đăng nhập để khôi phục Vòng bạn bè và hộp thư Moments trên thiết bị này."
+                )
+                .font(WordwayFonts.bodySmall)
+                .foregroundColor(WordwayColors.inkSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 8)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 4)
+
+            // 2. Compact single-line segmented toggle ("Đăng ký (16+)" | "Đăng nhập")
             WordwaySegmentedBar(
                 options: MomentsAuthTab.allCases.map(\.titleVi),
                 selectedIndex: authTab.rawValue,
-                multiline: true
+                multiline: false
             ) { idx in
                 guard let nextTab = MomentsAuthTab(rawValue: idx) else { return }
                 authTab = nextTab
@@ -847,7 +886,7 @@ struct MomentsTabView: View {
                     WordwayNoticeBanner(text: authError, isError: true)
                     if let targetTab = suggestedSwitchTab {
                         let switchLabel = targetTab == .signUp
-                            ? "Chuyển sang Tạo tài khoản (16+)"
+                            ? "Chuyển sang Đăng ký (16+)"
                             : "Chuyển sang Đăng nhập"
                         WordwaySecondaryButton(text: switchLabel, icon: .forward, compact: true) {
                             authTab = targetTab
@@ -858,16 +897,162 @@ struct MomentsTabView: View {
                 }
             }
 
+            // 3. Sign-Up profile & 3-field Ngày / Tháng / Năm numeric date input
             if authTab == .signUp {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 12) {
                     WordwayTextField(label: "Tên hiển thị", placeholder: "Minh", text: $displayName)
-                    WordwayTextField(label: "Ngày sinh (YYYY-MM-DD)", placeholder: "VD: 2004-08-15", text: $dateOfBirth)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Ngày sinh (từ đủ 16 tuổi)")
+                            .font(WordwayFonts.labelChip)
+                            .foregroundColor(WordwayColors.inkSecondary)
+
+                        HStack(spacing: 10) {
+                            WordwayTextField(
+                                label: "",
+                                placeholder: "Ngày",
+                                text: $dobDay,
+                                numericOnly: true,
+                                monospacedDigits: true,
+                                maxLength: 2,
+                                centered: true
+                            )
+                            WordwayTextField(
+                                label: "",
+                                placeholder: "Tháng",
+                                text: $dobMonth,
+                                numericOnly: true,
+                                monospacedDigits: true,
+                                maxLength: 2,
+                                centered: true
+                            )
+                            WordwayTextField(
+                                label: "",
+                                placeholder: "Năm",
+                                text: $dobYear,
+                                numericOnly: true,
+                                monospacedDigits: true,
+                                maxLength: 4,
+                                centered: true
+                            )
+                            .frame(minWidth: 112)
+                        }
+
+                        if hasCompleteDobInput && formattedDateOfBirthIso.isEmpty {
+                            Text("Ngày sinh chưa hợp lệ. Hãy kiểm tra lại Ngày / Tháng / Năm.")
+                                .font(WordwayFonts.labelNav)
+                                .foregroundColor(WordwayColors.dangerInk)
+                        } else if dobAgeCheck == false {
+                            Text("Moments chỉ dành cho người học từ đủ 16 tuổi trở lên.")
+                                .font(WordwayFonts.labelNav)
+                                .foregroundColor(WordwayColors.dangerInk)
+                        }
+                    }
+
                     WordwayCheckboxRow(label: "Tôi xác nhận mình từ đủ 16 tuổi trở lên.", checked: $attested16Plus)
                 }
-                WordwayDivider()
             }
 
+            // 4. Email OTP immediately visible at top (zero hidden toggle)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Tiếp tục bằng Email OTP")
+                    .font(WordwayFonts.labelChip)
+                    .foregroundColor(WordwayColors.inkSecondary)
+
+                HStack(alignment: .bottom, spacing: 8) {
+                    WordwayTextField(
+                        label: "Địa chỉ email",
+                        placeholder: "ban@example.com",
+                        text: $emailInput,
+                        clearable: true,
+                        emailInput: true
+                    )
+                    .onChange(of: emailInput) { _, newValue in
+                        let normalized = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let sentTo = otpEmailSentTo, sentTo != normalized {
+                            activeOtpChallengeId = nil
+                            otpEmailSentTo = nil
+                            otpStatusNotice = nil
+                        }
+                    }
+
+                    if otpCooldownSeconds > 0 {
+                        WordwaySecondaryButton(
+                            text: "\(otpCooldownSeconds)s",
+                            compact: true,
+                            enabled: false
+                        ) {}
+                        .monospacedDigit()
+                        .frame(width: 104)
+                    } else {
+                        WordwaySecondaryButton(
+                            text: activeOtpChallengeId == nil ? "Gửi mã" : "Gửi lại",
+                            compact: true,
+                            enabled: !isAuthBusy && !trimmedEmail.isEmpty
+                        ) {
+                            Task { await runRequestEmailOtp() }
+                        }
+                        .frame(width: 104)
+                    }
+                }
+
+                if let otpStatusNotice {
+                    Text(otpStatusNotice)
+                        .font(WordwayFonts.labelNav)
+                        .foregroundColor(WordwayColors.pamGoodInk)
+                        .monospacedDigit()
+                }
+
+                #if DEBUG
+                if store.endpointConfig.momentsBaseUrl == nil {
+                    Text("Bản thử nghiệm cục bộ: mã OTP mặc định là 123456.")
+                        .font(WordwayFonts.labelNav)
+                        .foregroundColor(WordwayColors.inkSecondary)
+                        .monospacedDigit()
+                }
+                #endif
+
+                WordwayTextField(
+                    label: "Mã xác thực 6 số",
+                    placeholder: "123456",
+                    text: $otpCodeInput,
+                    clearable: true,
+                    numericOnly: true,
+                    monospacedDigits: true,
+                    maxLength: 6
+                )
+
+                WordwayPrimaryButton(
+                    text: authTab == .signUp ? "Đăng ký" : "Đăng nhập",
+                    icon: .check,
+                    tone: .burntOrange,
+                    enabled: !isAuthBusy && !trimmedEmail.isEmpty && isSixDigitCode
+                ) {
+                    Task { await runSubmitEmailOtp() }
+                }
+            }
+
+            // 5. Clean divider
+            Text("— hoặc —")
+                .font(WordwayFonts.labelChip)
+                .foregroundColor(WordwayColors.inkTertiary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 2)
+
+            // 6. Separated equal-prominence Social Sign-In buttons (Apple Guideline 4.8)
             VStack(spacing: 10) {
+                MomentsAuthProviderButton(
+                    title: "Tiếp tục với Google",
+                    badge: .google,
+                    faceColor: Color.white,
+                    lipColor: WordwayColors.lipNeutral,
+                    borderColor: WordwayColors.borderCrisp,
+                    inkColor: WordwayColors.inkPrimary,
+                    enabled: !isAuthBusy
+                ) {
+                    Task { await runGoogleAuth() }
+                }
+
                 MomentsAuthProviderButton(
                     title: "Tiếp tục với Apple",
                     badge: .apple,
@@ -879,34 +1064,6 @@ struct MomentsTabView: View {
                 ) {
                     Task { await runAppleAuth() }
                 }
-
-                MomentsAuthProviderButton(
-                    title: "Tiếp tục với Google",
-                    badge: .google,
-                    faceColor: WordwayColors.surfaceElevated,
-                    lipColor: WordwayColors.lipNeutral,
-                    borderColor: WordwayColors.borderCrisp,
-                    inkColor: WordwayColors.inkPrimary,
-                    enabled: !isAuthBusy
-                ) {
-                    Task { await runGoogleAuth() }
-                }
-
-                MomentsAuthProviderButton(
-                    title: "Tiếp tục bằng Email OTP",
-                    badge: .emailOtp,
-                    faceColor: showEmailOtpSection ? WordwayColors.surfaceTonal : WordwayColors.surfaceElevated,
-                    lipColor: showEmailOtpSection ? WordwayColors.borderTonal : WordwayColors.lipNeutral,
-                    borderColor: showEmailOtpSection ? WordwayColors.actionOrangePrimary : WordwayColors.borderCrisp,
-                    inkColor: WordwayColors.inkPrimary,
-                    enabled: !isAuthBusy
-                ) {
-                    Task { await toggleEmailOtpSection() }
-                }
-            }
-
-            if showEmailOtpSection {
-                emailOtpInlineSection()
             }
 
             if isAuthBusy {
@@ -916,104 +1073,22 @@ struct MomentsTabView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
             }
         }
-    }
-
-    @ViewBuilder
-    private func emailOtpInlineSection() -> some View {
-        let trimmedEmail = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanedCode = otpCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isSixDigitCode = cleanedCode.count == 6 && cleanedCode.allSatisfy(\.isNumber)
-
-        VStack(alignment: .leading, spacing: 10) {
-            WordwayTextField(
-                label: "Địa chỉ email",
-                placeholder: "ban@example.com",
-                text: $emailInput,
-                clearable: true
-            )
-            .onChange(of: emailInput) { _, newValue in
-                let normalized = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let sentTo = otpEmailSentTo, sentTo != normalized {
-                    activeOtpChallengeId = nil
-                    otpEmailSentTo = nil
-                    otpStatusNotice = nil
-                }
-            }
-
-            if otpCooldownSeconds > 0 {
-                WordwaySecondaryButton(
-                    text: "Gửi lại mã sau \(otpCooldownSeconds)s",
-                    compact: true,
-                    enabled: false
-                ) {}
-                .monospacedDigit()
-            } else {
-                WordwaySecondaryButton(
-                    text: activeOtpChallengeId == nil ? "Gửi mã 6 số" : "Gửi lại mã 6 số",
-                    compact: true,
-                    enabled: !isAuthBusy && !trimmedEmail.isEmpty
-                ) {
-                    Task { await runRequestEmailOtp() }
-                }
-            }
-
-            if let otpStatusNotice {
-                Text(otpStatusNotice)
-                    .font(WordwayFonts.labelNav)
-                    .foregroundColor(WordwayColors.pamGoodInk)
-                    .monospacedDigit()
-            }
-
-            #if DEBUG
-            if store.endpointConfig.momentsBaseUrl == nil {
-                Text("Bản thử nghiệm cục bộ: mã OTP mặc định là 123456.")
-                    .font(WordwayFonts.labelNav)
-                    .foregroundColor(WordwayColors.inkSecondary)
-                    .monospacedDigit()
-            }
-            #endif
-
-            if activeOtpChallengeId != nil {
-                WordwayTextField(
-                    label: "Mã xác thực 6 số",
-                    placeholder: "123456",
-                    text: $otpCodeInput,
-                    clearable: true
-                )
-
-                if otpCooldownSeconds > 0 {
-                    Text("Bạn có thể yêu cầu mã mới sau \(otpCooldownSeconds)s.")
-                        .font(WordwayFonts.labelNav)
-                        .foregroundColor(WordwayColors.inkSecondary)
-                        .monospacedDigit()
-                }
-
-                WordwayPrimaryButton(
-                    text: authTab == .signUp ? "Xác nhận mã & tạo tài khoản" : "Xác nhận mã & đăng nhập",
-                    icon: .check,
-                    tone: .burntOrange,
-                    enabled: !isAuthBusy && isSixDigitCode
-                ) {
-                    Task { await runSubmitEmailOtp() }
-                }
-            }
-        }
-        .padding(14)
-        .background(WordwayColors.canvasCream)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
-        )
+        .padding(.horizontal, 4)
     }
 
     @MainActor
     private func verifySignUpEligibilityIfNeeded() async -> Bool {
         guard authTab == .signUp else { return true }
+        let resolvedDob = formattedDateOfBirthIso
+        guard !resolvedDob.isEmpty else {
+            authErrorMessage = "Vui lòng nhập đầy đủ Ngày, Tháng, Năm sinh hợp lệ (VD: 15 / 08 / 2004)."
+            suggestedSwitchTab = nil
+            return false
+        }
         do {
             let eligibility = try await store.validateMomentsSignUpEligibility(
                 displayName: displayName,
-                dateOfBirth: dateOfBirth,
+                dateOfBirth: resolvedDob,
                 ageAttested16Plus: attested16Plus
             )
             switch onEnum(of: eligibility) {
@@ -1033,21 +1108,6 @@ struct MomentsTabView: View {
             suggestedSwitchTab = nil
             return false
         }
-    }
-
-    @MainActor
-    private func toggleEmailOtpSection() async {
-        guard !isAuthBusy else { return }
-        authErrorMessage = nil
-        suggestedSwitchTab = nil
-        if showEmailOtpSection {
-            showEmailOtpSection = false
-            return
-        }
-        if authTab == .signUp {
-            guard await verifySignUpEligibilityIfNeeded() else { return }
-        }
-        showEmailOtpSection = true
     }
 
     @MainActor
@@ -1092,7 +1152,7 @@ struct MomentsTabView: View {
                         provider: provider,
                         providerToken: idToken,
                         displayName: displayName,
-                        dateOfBirth: dateOfBirth,
+                        dateOfBirth: formattedDateOfBirthIso,
                         ageAttested16Plus: attested16Plus,
                         providerNonce: rawNonce
                     )
@@ -1178,7 +1238,7 @@ struct MomentsTabView: View {
                     provider: .emailOtp,
                     providerToken: encodedOtpToken,
                     displayName: displayName,
-                    dateOfBirth: dateOfBirth,
+                    dateOfBirth: formattedDateOfBirthIso,
                     ageAttested16Plus: attested16Plus,
                     providerNonce: nil
                 )
@@ -1208,7 +1268,6 @@ struct MomentsTabView: View {
             otpCodeInput = ""
             activeOtpChallengeId = nil
             otpEmailSentTo = nil
-            showEmailOtpSection = false
             otpCooldownTask?.cancel()
             otpCooldownTask = nil
             otpCooldownSeconds = 0
@@ -1308,46 +1367,13 @@ private struct MomentsAuthProviderBadge: View {
             case .apple:
                 // Official Apple trademark SF Symbol for Sign in with Apple HIG compliance.
                 Image(systemName: "apple.logo")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundColor(tint)
             case .google:
-                Canvas { ctx, size in
-                    let w = size.width
-                    let h = size.height
-                    let stroke = StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
-                    var arc = Path()
-                    arc.addArc(
-                        center: CGPoint(x: w * 0.50, y: h * 0.50),
-                        radius: w * 0.34,
-                        startAngle: .degrees(320),
-                        endAngle: .degrees(0),
-                        clockwise: true
-                    )
-                    ctx.stroke(arc, with: .color(tint), style: stroke)
-                    var bar = Path()
-                    bar.move(to: CGPoint(x: w * 0.52, y: h * 0.50))
-                    bar.addLine(to: CGPoint(x: w * 0.84, y: h * 0.50))
-                    ctx.stroke(bar, with: .color(tint), style: stroke)
-                }
-            case .emailOtp:
-                Canvas { ctx, size in
-                    let w = size.width
-                    let h = size.height
-                    let stroke = StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
-                    let box = Path(
-                        roundedRect: CGRect(x: w * 0.12, y: h * 0.22, width: w * 0.76, height: h * 0.56),
-                        cornerRadius: w * 0.12
-                    )
-                    ctx.stroke(box, with: .color(tint), style: stroke)
-                    var flap = Path()
-                    flap.move(to: CGPoint(x: w * 0.16, y: h * 0.28))
-                    flap.addLine(to: CGPoint(x: w * 0.50, y: h * 0.54))
-                    flap.addLine(to: CGPoint(x: w * 0.84, y: h * 0.28))
-                    ctx.stroke(flap, with: .color(tint), style: stroke)
-                }
+                WordwayGoogleLogoIcon(size: 20)
             }
         }
-        .frame(width: 18, height: 18)
+        .frame(width: 20, height: 20)
     }
 }
 

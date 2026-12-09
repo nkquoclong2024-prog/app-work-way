@@ -378,8 +378,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        core?.setAppForeground(true)
+    }
+
     override fun onStop() {
-        core?.setBackgroundMusicActive(false)
+        core?.setAppForeground(false)
         super.onStop()
     }
 

@@ -64,11 +64,14 @@ class AskInputFlowCoordinatorTest {
     }
 
     private class RecordingSoundPort : SoundEffectsPort {
+        val bgmTransitions = mutableListOf<Boolean>()
         val duckTransitions = mutableListOf<Boolean>()
 
         override fun playEffect(cue: SoundCue) = Unit
 
-        override fun setBackgroundMusicPlaying(playing: Boolean) = Unit
+        override fun setBackgroundMusicPlaying(playing: Boolean) {
+            bgmTransitions += playing
+        }
 
         override fun duckBackgroundMusic(ducked: Boolean) {
             duckTransitions += ducked
@@ -214,8 +217,8 @@ class AskInputFlowCoordinatorTest {
             assertEquals(listOf("captureLiveFrame", "asrListenOnce"), timeline)
             assertEquals("file:///live_1_crop.jpg", engine.requests[0].photoUri)
             assertEquals("Cái tách này tiếng Anh là gì?", engine.requests[0].questionText)
-            // BGM ducked during ASR listenOnce and unducked after
-            assertEquals(listOf(true, false), soundPort.duckTransitions)
+            // BGM pauses during Mic ASR listenOnce and resumes cleanly after (ADR-0011)
+            assertEquals(listOf(true, false, true), soundPort.bgmTransitions)
 
             // "Sửa câu hỏi" chip resubmits edited text keeping the exact same anchored photo
             assertTrue(coordinator.resubmitEditedVoiceQuestion("Cái cốc sứ này tiếng Anh là gì?"))
@@ -335,41 +338,45 @@ class AskInputFlowCoordinatorTest {
             ),
         )
 
-        // Bottom nav pill hides during results, crop/scenario/persona sheets, or TEXT inline composer
+        // Bottom nav bar stays visible on idle camera & unfocused Nhập; hides on results, sheets, or IME (ADR-0011)
         assertFalse(
             AskInputFlowPolicy.shouldHideBottomNavBar(
                 showResultOverlay = false,
                 showCropSheet = false,
-                showScenarioSheet = false,
                 showPersonaSheet = false,
-                inputStyle = AskInputStyle.PHOTO,
+                isImeVisible = false,
+            ),
+        )
+        assertTrue(
+            AskInputFlowPolicy.shouldHideBottomNavBar(
+                showResultOverlay = false,
+                showCropSheet = false,
+                showPersonaSheet = false,
+                isImeVisible = true,
             ),
         )
         assertTrue(
             AskInputFlowPolicy.shouldHideBottomNavBar(
                 showResultOverlay = true,
                 showCropSheet = false,
-                showScenarioSheet = false,
                 showPersonaSheet = false,
-                inputStyle = AskInputStyle.PHOTO,
-            ),
-        )
-        assertTrue(
-            AskInputFlowPolicy.shouldHideBottomNavBar(
-                showResultOverlay = false,
-                showCropSheet = false,
-                showScenarioSheet = false,
-                showPersonaSheet = false,
-                inputStyle = AskInputStyle.TEXT,
+                isImeVisible = false,
             ),
         )
         assertTrue(
             AskInputFlowPolicy.shouldHideBottomNavBar(
                 showResultOverlay = false,
                 showCropSheet = true,
-                showScenarioSheet = false,
                 showPersonaSheet = false,
-                inputStyle = AskInputStyle.VOICE,
+                isImeVisible = false,
+            ),
+        )
+        assertTrue(
+            AskInputFlowPolicy.shouldHideBottomNavBar(
+                showResultOverlay = false,
+                showCropSheet = false,
+                showPersonaSheet = true,
+                isImeVisible = false,
             ),
         )
     }

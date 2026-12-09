@@ -41,8 +41,9 @@ object NoOpSoundEffectsPort : SoundEffectsPort {
 }
 
 /**
- * Coordinates learner sound/BGM preferences with automatic background-music ducking and pausing
- * whenever TTS pronunciation or Microphone speech capture is active.
+ * Coordinates learner sound/BGM preferences with soft BGM ducking during TTS playback,
+ * full BGM pausing during Microphone ASR capture, and clean background/foreground restoration
+ * without losing the active screen's BGM intent (ADR-0010, ADR-0011).
  */
 internal class AudioFeedbackCoordinator(
     private val port: SoundEffectsPort,
@@ -50,7 +51,8 @@ internal class AudioFeedbackCoordinator(
     private val isBackgroundMusicEnabled: () -> Boolean,
 ) {
     private val lock = SessionLock()
-    private var bgmWanted: Boolean = false
+    private var bgmDesired: Boolean = false
+    private var appInForeground: Boolean = true
     private var ttsSpeaking: Boolean = false
     private var manualMicActive: Boolean = false
     private var asrMicActive: Boolean = false
@@ -72,7 +74,9 @@ internal class AudioFeedbackCoordinator(
         playEffect(cue)
     }
 
-    fun setBackgroundMusicWanted(wanted: Boolean) = updateBgmState { bgmWanted = wanted }
+    fun setBackgroundMusicWanted(wanted: Boolean) = updateBgmState { bgmDesired = wanted }
+
+    fun setAppForeground(inForeground: Boolean) = updateBgmState { appInForeground = inForeground }
 
     fun setTtsSpeaking(speaking: Boolean) = updateBgmState { ttsSpeaking = speaking }
 
@@ -84,7 +88,8 @@ internal class AudioFeedbackCoordinator(
 
     fun stopAll() {
         lock.withLock {
-            bgmWanted = false
+            bgmDesired = false
+            appInForeground = true
             ttsSpeaking = false
             manualMicActive = false
             asrMicActive = false
@@ -107,9 +112,9 @@ internal class AudioFeedbackCoordinator(
     }
 
     private fun computeTransitionLocked(bgmEnabled: Boolean): BgmTransition {
-        val isInterrupted = ttsSpeaking || manualMicActive || asrMicActive
-        val shouldPlay = bgmWanted && bgmEnabled && !isInterrupted
-        val shouldDuck = bgmWanted && bgmEnabled && isInterrupted
+        val micActive = manualMicActive || asrMicActive
+        val shouldPlay = bgmDesired && appInForeground && bgmEnabled && !micActive
+        val shouldDuck = shouldPlay && ttsSpeaking
 
         val playingChanged = shouldPlay != portBgmPlaying
         val duckChanged = shouldDuck != portBgmDucked

@@ -1,14 +1,31 @@
 import SwiftUI
 import WordwayShared
 
-/// 6-step Duolingo-inspired first-run onboarding wizard (CanvasCream, glossy 3D progress bar,
-/// Bé Cam poses + pointed speech bubbles, Camera/Mic permission pre-primers, non-blocking AI setup).
+/// Duolingo-inspired single-decision first-run onboarding wizard (CanvasCream, glossy 3D progress bar,
+/// Bé Cam poses + speech bubbles, split Level/Persona steps, Camera/Mic permission pre-primers,
+/// non-blocking AI setup, and optional Moments 16+ vs. Offline choice gated by `enableMoments`).
 struct WordwayOnboardingView: View {
     var store: WordwayStore
+    var enableMoments: Bool
     var onFinished: () -> Void
+    var onFinishToMomentsAuth: (Bool) -> Void
 
-    @State private var draft = IosOnboardingDraft()
+    @State private var draft: IosOnboardingDraft
     @State private var didPlayWelcomeAudio: Bool = false
+    @State private var showCloudConsentDialog: Bool = false
+
+    init(
+        store: WordwayStore,
+        enableMoments: Bool = false,
+        onFinished: @escaping () -> Void,
+        onFinishToMomentsAuth: @escaping (Bool) -> Void = { _ in }
+    ) {
+        self.store = store
+        self.enableMoments = enableMoments
+        self.onFinished = onFinished
+        self.onFinishToMomentsAuth = onFinishToMomentsAuth
+        _draft = State(initialValue: IosOnboardingDraft(enableMoments: enableMoments))
+    }
 
     private var hapticsEnabled: Bool {
         store.learnerState.learner.hapticsEnabled
@@ -90,6 +107,20 @@ struct WordwayOnboardingView: View {
         onFinished()
     }
 
+    private func finishOnboardingToMoments(openSignIn: Bool) {
+        store.setBackgroundMusicActive(false)
+        let ok = store.completeOnboarding(
+            targetLanguage: selectedTargetLanguage,
+            level: selectedLevel,
+            persona: selectedPersona,
+            dailyGoalMinutes: draft.dailyGoalMinutes
+        )
+        guard ok else { return }
+        store.playSoundEffect(.tap)
+        WordwayHaptics.selection(enabled: hapticsEnabled)
+        onFinishToMomentsAuth(openSignIn)
+    }
+
     var body: some View {
         ZStack {
             WordwayColors.canvasCream.ignoresSafeArea()
@@ -120,7 +151,7 @@ struct WordwayOnboardingView: View {
                         height: 14
                     )
 
-                    Text("\(draft.step.stepNumber)/\(IosOnboardingStep.totalSteps)")
+                    Text("\(draft.step.stepNumber)/\(draft.totalSteps)")
                         .font(WordwayFonts.labelChip)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.inkSecondary)
@@ -137,14 +168,18 @@ struct WordwayOnboardingView: View {
                             welcomeStepContent()
                         case .language:
                             languageStepContent()
-                        case .levelAndPersona:
-                            levelAndPersonaStepContent()
+                        case .level:
+                            levelStepContent()
+                        case .persona:
+                            personaStepContent()
                         case .dailyGoal:
                             dailyGoalStepContent()
                         case .permissions:
                             permissionsStepContent()
                         case .aiSetup:
                             aiSetupStepContent()
+                        case .accountChoice:
+                            accountChoiceStepContent()
                         }
                     }
                     .padding(.horizontal, 20)
@@ -153,6 +188,16 @@ struct WordwayOnboardingView: View {
                 }
 
                 bottomActionFooter()
+            }
+
+            if showCloudConsentDialog {
+                WordwayCloudConsentDialog(
+                    onConfirm: {
+                        store.confirmCloudProcessingConsent()
+                        showCloudConsentDialog = false
+                    },
+                    onDismiss: { showCloudConsentDialog = false }
+                )
             }
 
             if let prompt = store.modelPacksState.activePrompt {
@@ -294,20 +339,16 @@ struct WordwayOnboardingView: View {
         }
     }
 
-    // MARK: - Step 3: Level & Tutor Persona
+    // MARK: - Step 3: Level
 
     @ViewBuilder
-    private func levelAndPersonaStepContent() -> some View {
+    private func levelStepContent() -> some View {
         mascotSpeechHeader(
             pose: .book,
-            message: "Trình độ hiện tại của bạn đang ở mức nào và bạn thích phong cách gia sư ra sao?"
+            message: "Trình độ hiện tại của bạn đang ở mức nào? Bé Cam sẽ điều chỉnh độ khó lời giải thích vừa vặn nhất."
         )
 
-        Text("Trình độ hiện tại")
-            .font(WordwayFonts.titleMedium)
-            .foregroundColor(WordwayColors.inkPrimary)
-
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             ForEach(IosOnboardingLevel.allCases) { item in
                 let selected = draft.level == item
                 OnboardingSelectionCard(selected: selected) {
@@ -330,13 +371,18 @@ struct WordwayOnboardingView: View {
                 }
             }
         }
+    }
 
-        Text("Phong cách gia sư")
-            .font(WordwayFonts.titleMedium)
-            .foregroundColor(WordwayColors.inkPrimary)
-            .padding(.top, 6)
+    // MARK: - Step 4: Tutor Persona
 
-        VStack(spacing: 8) {
+    @ViewBuilder
+    private func personaStepContent() -> some View {
+        mascotSpeechHeader(
+            pose: .thinking,
+            message: "Bạn thích phong cách gia sư nào đồng hành cùng mình? Bạn luôn có thể đổi lại sau."
+        )
+
+        VStack(spacing: 10) {
             ForEach(IosOnboardingPersona.allCases) { item in
                 let persona = domainPersona(for: item)
                 let selected = draft.persona == item
@@ -345,9 +391,9 @@ struct WordwayOnboardingView: View {
                     WordwayHaptics.selection(enabled: hapticsEnabled)
                     draft = draft.selectingPersona(item)
                 } content: {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(persona.displayNameVi)
-                            .font(WordwayFonts.titleSmall)
+                            .font(WordwayFonts.titleMedium)
                             .foregroundColor(WordwayColors.inkPrimary)
                         Text(persona.descriptionVi)
                             .font(WordwayFonts.bodySmall)
@@ -603,6 +649,92 @@ struct WordwayOnboardingView: View {
                 .font(WordwayFonts.labelNav)
                 .foregroundColor(WordwayColors.inkTertiary)
         }
+
+        if store.endpointConfig.isCloudEnabled {
+            let isCloudSelected = store.learnerState.processingMode == ProcessingMode.cloud
+            WordwayCard(cornerRadius: 20, padding: 14) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Muốn dùng ngay không cần tải gói nặng?")
+                            .font(WordwayFonts.titleSmall)
+                            .foregroundColor(WordwayColors.inkPrimary)
+                        Text("Bạn có thể bật AI đám mây (không lưu ảnh) rồi tải gói ngoại tuyến sau.")
+                            .font(WordwayFonts.bodySmall)
+                            .foregroundColor(WordwayColors.inkSecondary)
+                    }
+                    Spacer()
+                }
+                if isCloudSelected {
+                    WordwayPillTag(
+                        text: "Đang bật AI đám mây",
+                        icon: .check,
+                        background: WordwayColors.actionGreenSoft,
+                        foreground: WordwayColors.pamGoodInk,
+                        borderColor: nil
+                    )
+                } else {
+                    WordwaySecondaryButton(text: "Dùng ngay bằng AI đám mây", compact: true) {
+                        store.playSoundEffect(.tap)
+                        if store.learnerState.isCloudConsentActive {
+                            switch onEnum(of: store.core.learner.setProcessingMode(mode: ProcessingMode.cloud)) {
+                            case .succeeded:
+                                break
+                            case .failed(let failed):
+                                store.lastErrorMessage = failed.messageVi
+                            }
+                        } else {
+                            showCloudConsentDialog = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Step 8: Offline vs. Moments Account Choice (only when enableMoments == true)
+
+    @ViewBuilder
+    private func accountChoiceStepContent() -> some View {
+        mascotSpeechHeader(
+            pose: .friends,
+            message: "Gần xong rồi! Bạn muốn học ngoại tuyến ngay hay tạo tài khoản Moments (16+) để chia sẻ thẻ với bạn thân?"
+        )
+
+        VStack(spacing: 12) {
+            OnboardingChoiceActionCard(
+                badgeText: "Khuyên dùng · Riêng tư",
+                title: "Chạy ngoại tuyến ngay",
+                subtitle: "Không cần tài khoản. Toàn bộ Camera hỏi đáp, Bộ sưu tập, Ôn tập và Trò chơi hoạt động riêng tư ngay trên máy.",
+                icon: .camera,
+                palette: OnboardingChoicePalette(
+                    badgeBg: WordwayColors.actionGreenSoft,
+                    badgeInk: WordwayColors.pamGoodInk,
+                    accentBg: WordwayColors.heroMintBg,
+                    accentBorder: WordwayColors.actionGreenPrimary,
+                    accentLip: WordwayColors.actionGreenLip,
+                    iconTint: WordwayColors.actionGreenPrimary
+                )
+            ) {
+                finishOnboarding()
+            }
+
+            OnboardingChoiceActionCard(
+                badgeText: "Tùy chọn · Từ 16 tuổi",
+                title: "Tạo tài khoản Moments (16+)",
+                subtitle: "Chia sẻ ảnh từ vựng lên widget của nhóm bạn thân (tối đa 20 bạn). Hoàn toàn tách biệt với bộ thẻ ngoại tuyến.",
+                icon: .heart,
+                palette: OnboardingChoicePalette(
+                    badgeBg: WordwayColors.surfaceWarmActive,
+                    badgeInk: WordwayColors.actionOrangeInk,
+                    accentBg: WordwayColors.heroPeachBg,
+                    accentBorder: WordwayColors.actionOrangePrimary,
+                    accentLip: WordwayColors.brandTangerineLip,
+                    iconTint: WordwayColors.actionOrangePrimary
+                )
+            ) {
+                finishOnboardingToMoments(openSignIn: false)
+            }
+        }
     }
 
     // MARK: - Shared Onboarding Building Blocks
@@ -622,18 +754,45 @@ struct WordwayOnboardingView: View {
             VStack(spacing: 8) {
                 switch draft.step {
                 case .welcome:
-                    WordwayPrimaryButton(text: "Bắt đầu ngay", icon: .forward, tone: .tangerine, action: goNext)
+                    WordwayPrimaryButton(text: "Bắt đầu", icon: .forward, tone: .tangerine, action: goNext)
+                    if enableMoments {
+                        WordwayGhostButton(text: "Đã có tài khoản? Đăng nhập") {
+                            finishOnboardingToMoments(openSignIn: true)
+                        }
+                    }
+                case .dailyGoal:
+                    WordwayPrimaryButton(
+                        text: "Mình cam kết!",
+                        icon: .check,
+                        tone: .tangerine,
+                        enabled: draft.canAdvance,
+                        action: goNext
+                    )
                 case .permissions:
                     WordwayPrimaryButton(text: "Tiếp tục", icon: .forward, tone: .tangerine, action: goNext)
                     WordwayGhostButton(text: "Để sau", action: goNext)
                 case .aiSetup:
-                    WordwayPrimaryButton(
-                        text: "Bắt đầu học ngay",
-                        icon: .check,
-                        tone: .success,
-                        enabled: draft.canAdvance,
-                        action: finishOnboarding
-                    )
+                    if enableMoments {
+                        WordwayPrimaryButton(
+                            text: "Tiếp tục",
+                            icon: .forward,
+                            tone: .tangerine,
+                            enabled: draft.canAdvance,
+                            action: goNext
+                        )
+                    } else {
+                        WordwayPrimaryButton(
+                            text: "Bắt đầu học ngay",
+                            icon: .check,
+                            tone: .success,
+                            enabled: draft.canAdvance,
+                            action: finishOnboarding
+                        )
+                    }
+                case .accountChoice:
+                    WordwayGhostButton(text: "Đã có tài khoản? Đăng nhập") {
+                        finishOnboardingToMoments(openSignIn: true)
+                    }
                 default:
                     WordwayPrimaryButton(
                         text: "Tiếp tục",
@@ -649,6 +808,75 @@ struct WordwayOnboardingView: View {
             .padding(.bottom, 16)
         }
         .background(WordwayColors.canvasCream)
+    }
+}
+
+private struct OnboardingChoicePalette {
+    let badgeBg: Color
+    let badgeInk: Color
+    let accentBg: Color
+    let accentBorder: Color
+    let accentLip: Color
+    let iconTint: Color
+}
+
+private struct OnboardingChoiceActionCard: View {
+    let badgeText: String
+    let title: String
+    let subtitle: String
+    let icon: WordwayIconGlyph
+    let palette: OnboardingChoicePalette
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(WordwayColors.surfaceElevated)
+                            .frame(width: 44, height: 44)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(palette.accentBorder.opacity(0.35), lineWidth: 1.5)
+                            )
+                        WordwayIcon(glyph: icon, tint: palette.iconTint, size: 22, filled: true)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        WordwayPillTag(
+                            text: badgeText,
+                            background: palette.badgeBg,
+                            foreground: palette.badgeInk,
+                            borderColor: nil
+                        )
+                        Text(title)
+                            .font(WordwayFonts.titleLarge)
+                            .foregroundColor(WordwayColors.inkPrimary)
+                    }
+                    Spacer()
+                    WordwayIcon(glyph: .forward, tint: palette.iconTint, size: 18)
+                }
+                Text(subtitle)
+                    .font(WordwayFonts.bodySmall)
+                    .foregroundColor(WordwayColors.inkSecondary)
+                    .multilineTextAlignment(.leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(palette.accentBg)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .stroke(palette.accentBorder, lineWidth: 2)
+            )
+            .background(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(palette.accentLip)
+                    .offset(y: 4)
+            )
+            .padding(.bottom, 4)
+        }
+        .buttonStyle(.plain)
     }
 }
 

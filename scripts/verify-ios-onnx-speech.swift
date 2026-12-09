@@ -261,8 +261,9 @@ struct VerifyIosOnnxSpeech {
         verifyValidStoredAndDeflateExtraction(in: tempRoot)
         verifyFailClosedZipSecurityAndCorruption(in: tempRoot)
         verifyManifestValidation(in: tempRoot, repoRootUrl: repoRootUrl)
+        verifyMultiFileManifestParity(in: tempRoot)
         verifySessionRegistry(in: tempRoot)
-        print("iOS ONNX speech streaming ZIP extraction, ZIP-bomb guards, shared manifest & session eviction checks passed.")
+        print("iOS ONNX speech streaming ZIP extraction, ZIP-bomb guards, multi-file & shared manifest & session eviction checks passed.")
     }
 
     private static func verifyValidStoredAndDeflateExtraction(in root: URL) {
@@ -889,6 +890,118 @@ struct VerifyIosOnnxSpeech {
             return false
         }) {
             _ = try IosOnnxSpeechPackManifest.loadAndValidate(in: nonOnnxDir)
+        }
+    }
+
+    private static func verifyMultiFileManifestParity(in root: URL) {
+        let fm = FileManager.default
+        let multiRoot = root.appendingPathComponent("multi-file-manifests", isDirectory: true)
+
+        // Supertonic 3 direct-HF MULTI_FILE_MANIFEST layout (44.1 kHz, nested onnx/ + entry_model ordering).
+        let supertonicDir = multiRoot.appendingPathComponent(ttsSupertonic3PackId, isDirectory: true)
+        let supertonicSha = "005fca38c92c25b22678a3ad2ddd8228596c0c0d39490d1df97317f3bb9812f4"
+        do {
+            try fm.createDirectory(
+                at: supertonicDir.appendingPathComponent("onnx", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+            for relFile in [
+                "onnx/duration_predictor.onnx",
+                "onnx/text_encoder.onnx",
+                "onnx/vector_estimator.onnx",
+                "onnx/vocoder.onnx",
+            ] {
+                try Data("onnx-bytes".utf8).write(to: supertonicDir.appendingPathComponent(relFile))
+            }
+            try Data("{}".utf8).write(to: supertonicDir.appendingPathComponent("onnx/unicode_indexer.json"))
+            try Data("\(supertonicSha)\n".utf8).write(
+                to: supertonicDir.appendingPathComponent(IosZipArchiveExtractor.verifiedMarkerFileName)
+            )
+            try Data(
+                """
+                {
+                  "pack_id": "tts-supertonic3-multilang-v1",
+                  "onnx_files": [
+                    "onnx/duration_predictor.onnx",
+                    "onnx/text_encoder.onnx",
+                    "onnx/vector_estimator.onnx",
+                    "onnx/vocoder.onnx"
+                  ],
+                  "sample_rate_hz": 44100,
+                  "tokens_file": "onnx/unicode_indexer.json",
+                  "entry_model": "onnx/text_encoder.onnx"
+                }
+                """.utf8
+            ).write(to: supertonicDir.appendingPathComponent("manifest.json"))
+
+            assertEqual(
+                IosZipArchiveExtractor.verifiedDirectoryPath(
+                    at: supertonicDir,
+                    expectedSha256: supertonicSha
+                ),
+                supertonicDir.path,
+                "MULTI_FILE_MANIFEST directory verified via .wordway-verified-sha256"
+            )
+            let parsed = try IosOnnxSpeechPackManifest.loadAndValidate(
+                in: supertonicDir,
+                expectedPackId: ttsSupertonic3PackId
+            )
+            assertEqual(parsed.sampleRateHz, 44_100, "Supertonic 3 sample_rate_hz == 44100")
+            assertEqual(
+                parsed.orderedOnnxFiles.first,
+                "onnx/text_encoder.onnx",
+                "Supertonic 3 entry_model leads orderedOnnxFiles"
+            )
+            assertEqual(parsed.orderedOnnxFiles.count, 4, "Supertonic 3 has 4 distinct ONNX models")
+            assertTrue(
+                parsed.resolvedTokensFileUrl(in: supertonicDir)?.path.hasSuffix("onnx/unicode_indexer.json") == true,
+                "Supertonic 3 tokens_file resolves to onnx/unicode_indexer.json"
+            )
+        } catch {
+            fail("Supertonic 3 MULTI_FILE_MANIFEST validation failed: \(error)")
+        }
+
+        // VieNeu-TTS Nano direct-HF MULTI_FILE_MANIFEST layout (24 kHz, nested onnx_int8/).
+        let vieneuPackId = "tts-vieneu-v3-nano-vi-v1"
+        let vieneuDir = multiRoot.appendingPathComponent(vieneuPackId, isDirectory: true)
+        do {
+            try fm.createDirectory(
+                at: vieneuDir.appendingPathComponent("onnx_int8", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+            for relFile in [
+                "onnx_int8/vieneu_prefill.onnx",
+                "onnx_int8/vieneu_decode_step.onnx",
+                "onnx_int8/vieneu_acoustic_cached.onnx",
+            ] {
+                try Data("onnx-bytes".utf8).write(to: vieneuDir.appendingPathComponent(relFile))
+            }
+            try Data("{}".utf8).write(to: vieneuDir.appendingPathComponent("onnx_int8/tokenizer.json"))
+            try Data(
+                """
+                {
+                  "pack_id": "tts-vieneu-v3-nano-vi-v1",
+                  "onnx_files": [
+                    "onnx_int8/vieneu_prefill.onnx",
+                    "onnx_int8/vieneu_decode_step.onnx",
+                    "onnx_int8/vieneu_acoustic_cached.onnx"
+                  ],
+                  "sample_rate_hz": 24000,
+                  "tokens_file": "onnx_int8/tokenizer.json",
+                  "entry_model": "onnx_int8/vieneu_prefill.onnx"
+                }
+                """.utf8
+            ).write(to: vieneuDir.appendingPathComponent("manifest.json"))
+
+            let parsed = try IosOnnxSpeechPackManifest.loadAndValidate(
+                in: vieneuDir,
+                expectedPackId: vieneuPackId
+            )
+            assertEqual(parsed.sampleRateHz, 24_000, "VieNeu Nano sample_rate_hz == 24000")
+            assertEqual(parsed.orderedOnnxFiles.first, "onnx_int8/vieneu_prefill.onnx", "VieNeu entry_model")
+            assertEqual(parsed.orderedOnnxFiles.count, 3, "VieNeu Nano has 3 ONNX models")
+        } catch {
+            fail("VieNeu Nano MULTI_FILE_MANIFEST validation failed: \(error)")
         }
     }
 

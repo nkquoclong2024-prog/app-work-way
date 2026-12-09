@@ -98,13 +98,13 @@ object WordwayDisplayLabels {
             ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID ->
                 "Giải thích sâu sắc hơn, phù hợp thiết bị từ 8 GB RAM"
             ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID ->
-                "Phát âm ngoại tuyến 6 ngôn ngữ (Việt, Anh, Nhật, Hàn, Trung, Pháp) · ~240 MB · OpenRAIL-M"
+                "Phát âm ngoại tuyến 6 ngôn ngữ (Việt, Anh, Nhật, Hàn, Trung, Pháp) · ~380 MB · OpenRAIL-M"
             ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID ->
-                "Giọng Việt–Anh tự nhiên chất lượng cao ngay trên máy · ~280 MB · Apache-2.0"
+                "Giọng Việt–Anh tự nhiên chất lượng cao ngay trên máy · ~158 MB · Apache-2.0"
             ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID ->
-                "Nhận dạng câu hỏi tiếng Việt nhanh và nhẹ khi ngoại tuyến · ~72 MB · Apache-2.0"
+                "Nhận dạng câu hỏi tiếng Việt nhanh và nhẹ khi ngoại tuyến · ~74 MB · Apache-2.0"
             ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID ->
-                "Nhận dạng phát âm 6 ngôn ngữ cho Lượt hỏi và Kiểm tra nhận từ · ~105 MB · MIT"
+                "Nhận dạng phát âm 6 ngôn ngữ cho Lượt hỏi và Kiểm tra nhận từ · ~153 MB · MIT"
             else -> "Hỗ trợ học ngoại tuyến riêng tư ngay trên thiết bị"
         }
 

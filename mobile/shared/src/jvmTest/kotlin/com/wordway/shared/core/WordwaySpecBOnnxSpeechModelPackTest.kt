@@ -12,6 +12,7 @@ import com.wordway.shared.core.packs.InMemoryModelPackStoragePort
 import com.wordway.shared.core.packs.ModelPackArchiveFormat
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.ModelPackDescriptor
+import com.wordway.shared.core.packs.ModelPackRemoteFile
 import com.wordway.shared.core.packs.ModelPackRole
 import com.wordway.shared.core.packs.ModelPackTransferPort
 import com.wordway.shared.core.packs.PackDownloadOutcome
@@ -145,49 +146,75 @@ class WordwaySpecBOnnxSpeechModelPackTest {
             speechDescriptors.map { it.id },
         )
 
+        val sha256HexRegex = Regex("^[0-9a-f]{64}$")
+
         val supertonic = requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID))
         assertEquals(ModelPackTier.TARGET_LANGUAGE, supertonic.tier)
         assertNull(supertonic.targetLanguage)
         assertEquals(ModelPackRole.SPEECH_TTS, supertonic.packRole)
-        assertEquals(ModelPackArchiveFormat.ZIP_ARCHIVE, supertonic.archiveFormat)
+        assertEquals(ModelPackArchiveFormat.MULTI_FILE_MANIFEST, supertonic.archiveFormat)
         assertEquals(LanguageCode.entries.toSet(), supertonic.supportedLanguages)
         assertEquals("OpenRAIL-M", supertonic.licenseSpdx)
-        assertEquals("tts-supertonic3-multilang-v1.zip", supertonic.fileName)
         assertEquals("tts-supertonic3-multilang-v1", supertonic.localFileName)
-        assertEquals(240_000_000L, supertonic.sizeBytes)
-        assertEquals(280_000_000L, supertonic.extractedSizeBytes)
-        assertEquals(520_000_000L, supertonic.requiredFreeBytesForInstall)
-        assertTrue(supertonic.requiresCustomMirror)
+        assertEquals(398_944_996L, supertonic.sizeBytes)
+        assertEquals(398_944_996L, supertonic.extractedSizeBytes)
+        assertEquals(
+            398_944_996L + ModelPackDescriptor.MULTI_FILE_HEADROOM_BYTES,
+            supertonic.requiredFreeBytesForInstall,
+        )
+        assertEquals(
+            "005fca38c92c25b22678a3ad2ddd8228596c0c0d39490d1df97317f3bb9812f4",
+            supertonic.checksumSha256,
+        )
+        assertEquals(8, supertonic.remoteFiles.size)
+        assertFalse(supertonic.requiresCustomMirror)
+        assertNull(supertonic.customMirrorNoticeVi)
         assertTrue(ModelPackCatalog.isSpeechPack(supertonic))
 
         val vieneu = requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID))
         assertEquals(ModelPackTier.TARGET_LANGUAGE, vieneu.tier)
         assertNull(vieneu.targetLanguage)
         assertEquals(ModelPackRole.SPEECH_TTS, vieneu.packRole)
-        assertEquals(ModelPackArchiveFormat.ZIP_ARCHIVE, vieneu.archiveFormat)
+        assertEquals(ModelPackArchiveFormat.MULTI_FILE_MANIFEST, vieneu.archiveFormat)
         assertEquals(setOf(LanguageCode.VI, LanguageCode.EN), vieneu.supportedLanguages)
         assertEquals("Apache-2.0", vieneu.licenseSpdx)
-        assertEquals("tts-vieneu-v3-nano-vi-v1.zip", vieneu.fileName)
         assertEquals("tts-vieneu-v3-nano-vi-v1", vieneu.localFileName)
-        assertEquals(280_000_000L, vieneu.sizeBytes)
-        assertEquals(320_000_000L, vieneu.extractedSizeBytes)
-        assertEquals(600_000_000L, vieneu.requiredFreeBytesForInstall)
-        assertTrue(vieneu.requiresCustomMirror)
+        assertEquals(165_496_148L, vieneu.sizeBytes)
+        assertEquals(165_496_148L, vieneu.extractedSizeBytes)
+        assertEquals(
+            165_496_148L + ModelPackDescriptor.MULTI_FILE_HEADROOM_BYTES,
+            vieneu.requiredFreeBytesForInstall,
+        )
+        assertEquals(
+            "c73e7f2b770a3d27fdb29378716d66fcf05917fd9409e298c176f25bde3c3559",
+            vieneu.checksumSha256,
+        )
+        assertEquals(7, vieneu.remoteFiles.size)
+        assertFalse(vieneu.requiresCustomMirror)
+        assertNull(vieneu.customMirrorNoticeVi)
         assertTrue(ModelPackCatalog.isSpeechPack(vieneu))
 
         val zipformer = requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID))
         assertEquals(ModelPackTier.TARGET_LANGUAGE, zipformer.tier)
         assertNull(zipformer.targetLanguage)
         assertEquals(ModelPackRole.SPEECH_ASR, zipformer.packRole)
-        assertEquals(ModelPackArchiveFormat.ZIP_ARCHIVE, zipformer.archiveFormat)
+        assertEquals(ModelPackArchiveFormat.MULTI_FILE_MANIFEST, zipformer.archiveFormat)
         assertEquals(setOf(LanguageCode.VI), zipformer.supportedLanguages)
         assertEquals("Apache-2.0", zipformer.licenseSpdx)
-        assertEquals("asr-zipformer-vi-30m-v1.zip", zipformer.fileName)
         assertEquals("asr-zipformer-vi-30m-v1", zipformer.localFileName)
-        assertEquals(72_000_000L, zipformer.sizeBytes)
-        assertEquals(85_000_000L, zipformer.extractedSizeBytes)
-        assertEquals(157_000_000L, zipformer.requiredFreeBytesForInstall)
-        assertTrue(zipformer.requiresCustomMirror)
+        assertEquals(77_371_172L, zipformer.sizeBytes)
+        assertEquals(77_371_172L, zipformer.extractedSizeBytes)
+        assertEquals(
+            77_371_172L + ModelPackDescriptor.MULTI_FILE_HEADROOM_BYTES,
+            zipformer.requiredFreeBytesForInstall,
+        )
+        assertEquals(
+            "ec1df0ccc9265b95bdbe32026cd15c684cf40ec8eeb201e0ba7867b320615ab0",
+            zipformer.checksumSha256,
+        )
+        assertEquals(5, zipformer.remoteFiles.size)
+        assertFalse(zipformer.requiresCustomMirror)
+        assertNull(zipformer.customMirrorNoticeVi)
         assertTrue(ModelPackCatalog.isSpeechPack(zipformer))
 
         val whisper =
@@ -195,22 +222,63 @@ class WordwaySpecBOnnxSpeechModelPackTest {
         assertEquals(ModelPackTier.TARGET_LANGUAGE, whisper.tier)
         assertNull(whisper.targetLanguage)
         assertEquals(ModelPackRole.SPEECH_ASR, whisper.packRole)
-        assertEquals(ModelPackArchiveFormat.ZIP_ARCHIVE, whisper.archiveFormat)
+        assertEquals(ModelPackArchiveFormat.MULTI_FILE_MANIFEST, whisper.archiveFormat)
         assertEquals(LanguageCode.entries.toSet(), whisper.supportedLanguages)
         assertEquals("MIT", whisper.licenseSpdx)
-        assertEquals("asr-whisper-base-multilang-v1.zip", whisper.fileName)
         assertEquals("asr-whisper-base-multilang-v1", whisper.localFileName)
-        assertEquals(105_000_000L, whisper.sizeBytes)
-        assertEquals(125_000_000L, whisper.extractedSizeBytes)
-        assertEquals(230_000_000L, whisper.requiredFreeBytesForInstall)
-        assertTrue(whisper.requiresCustomMirror)
+        assertEquals(160_609_290L, whisper.sizeBytes)
+        assertEquals(160_609_290L, whisper.extractedSizeBytes)
+        assertEquals(
+            160_609_290L + ModelPackDescriptor.MULTI_FILE_HEADROOM_BYTES,
+            whisper.requiredFreeBytesForInstall,
+        )
+        assertEquals(
+            "c60da1c9c86b520adaafdf1788c05998c97d10e7c1355fcb41dbba5f2422c1dc",
+            whisper.checksumSha256,
+        )
+        assertEquals(3, whisper.remoteFiles.size)
+        assertFalse(whisper.requiresCustomMirror)
+        assertNull(whisper.customMirrorNoticeVi)
         assertTrue(ModelPackCatalog.isSpeechPack(whisper))
 
         val allowedLicenses = setOf("OpenRAIL-M", "Apache-2.0", "MIT")
         speechDescriptors.forEach { desc ->
             assertTrue(desc.licenseSpdx in allowedLicenses, "Unexpected license for ${desc.id}: ${desc.licenseSpdx}")
             assertFalse(desc.displayName.contains("espeak", ignoreCase = true))
-            assertNotNull(desc.customMirrorNoticeVi)
+            assertFalse(desc.requiresCustomMirror)
+            assertNull(desc.customMirrorNoticeVi)
+            assertTrue(desc.downloadUrl.startsWith("https://huggingface.co/"), "Expected HF URL for ${desc.id}")
+            assertTrue(desc.remoteFiles.isNotEmpty(), "Expected remoteFiles for ${desc.id}")
+            assertEquals(
+                desc.sizeBytes,
+                desc.remoteFiles.sumOf { it.sizeBytes },
+                "Sum of remoteFiles sizes must equal total sizeBytes for ${desc.id}",
+            )
+            val remotePaths = desc.remoteFiles.map { it.relativePath }.toSet()
+            desc.remoteFiles.forEach { rf ->
+                assertTrue(
+                    rf.downloadUrl.startsWith("https://huggingface.co/"),
+                    "Expected HF URL for ${rf.relativePath}",
+                )
+                assertTrue(
+                    sha256HexRegex.matches(rf.checksumSha256),
+                    "Expected 64-char SHA-256 for ${rf.relativePath}",
+                )
+                assertEquals(
+                    rf.relativePath,
+                    OnnxSpeechPackManifest.normalizeRelativePath(rf.relativePath, requireOnnxExtension = false),
+                )
+            }
+            val manifest = assertNotNull(desc.speechManifest, "Missing speechManifest for ${desc.id}")
+            assertEquals(desc.id, manifest.packId)
+            manifest.onnxFiles.forEach { onnx -> assertTrue(onnx in remotePaths, "$onnx missing from ${desc.id}") }
+            manifest.tokensFile?.let { tok -> assertTrue(tok in remotePaths, "$tok missing from ${desc.id}") }
+            manifest.entryModel?.let { entry -> assertTrue(entry in remotePaths, "$entry missing from ${desc.id}") }
+            assertEquals(
+                manifest,
+                OnnxSpeechPackManifest.parseJson(manifest.toJson(), expectedPackId = desc.id),
+                "speechManifest toJson -> parseJson round-trip failed for ${desc.id}",
+            )
             val title = WordwayDisplayLabels.offlinePackFriendlyTitleVi(desc.id)
             val subtitle = WordwayDisplayLabels.offlinePackFriendlySubtitleVi(desc.id)
             assertTrue(title.isNotBlank() && title != "Gói AI ngoại tuyến", "Missing title for ${desc.id}")
@@ -236,6 +304,10 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     speechDescriptors.map { it.id },
                     uiState.speechPackItems.map { it.descriptor.id },
                 )
+                // Direct HuggingFace packs are immediately downloadable (NotDownloaded, never MirrorUnavailable)
+                uiState.speechPackItems.forEach { item ->
+                    assertIs<PackStage.NotDownloaded>(item.stage)
+                }
             }
         }
     }
@@ -1213,6 +1285,483 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                             .first { it.descriptor.id == supertonicDesc.id }
                             .status,
                     )
+                }
+            }
+        }
+
+    private fun multiFileSpeechDescriptor(
+        id: String,
+        role: ModelPackRole,
+        filesByPath: Map<String, ByteArray>,
+        baseUrl: String = "https://huggingface.co/wordway-test/$id/resolve/main",
+        manifest: OnnxSpeechPackManifest? =
+            OnnxSpeechPackManifest(
+                packId = id,
+                onnxFiles = filesByPath.keys.filter { it.endsWith(".onnx") },
+                sampleRateHz = 24_000,
+                tokensFile = filesByPath.keys.firstOrNull { !it.endsWith(".onnx") },
+                entryModel = filesByPath.keys.firstOrNull { it.endsWith(".onnx") },
+            ),
+    ): ModelPackDescriptor {
+        val remoteFiles =
+            filesByPath.map { (path, bytes) ->
+                ModelPackRemoteFile(
+                    relativePath = path,
+                    downloadUrl = "$baseUrl/$path",
+                    sizeBytes = bytes.size.toLong(),
+                    checksumSha256 = sha256Hex(bytes),
+                )
+            }
+        val totalBytes = remoteFiles.sumOf { it.sizeBytes }
+        val bundleDigestInput =
+            remoteFiles
+                .sortedBy { it.relativePath }
+                .joinToString("\n") { "${it.relativePath}:${it.checksumSha256}" }
+                .encodeToByteArray()
+        return ModelPackDescriptor(
+            id = id,
+            tier = ModelPackTier.TARGET_LANGUAGE,
+            targetLanguage = null,
+            displayName = "Multi-file Speech Pack $id",
+            version = "1.0.0",
+            sizeBytes = totalBytes,
+            checksumSha256 = sha256Hex(bundleDigestInput),
+            fileName = id,
+            localFileName = id,
+            downloadUrl = remoteFiles.firstOrNull()?.downloadUrl.orEmpty(),
+            licenseSpdx = "Apache-2.0",
+            requiresCustomMirror = false,
+            customMirrorNoticeVi = null,
+            packRole = role,
+            archiveFormat = ModelPackArchiveFormat.MULTI_FILE_MANIFEST,
+            extractedSizeBytes = totalBytes,
+            supportedLanguages = setOf(LanguageCode.VI, LanguageCode.EN),
+            remoteFiles = remoteFiles,
+            speechManifest = manifest,
+        )
+    }
+
+    @Test
+    fun `MULTI_FILE_MANIFEST downloads nested HF files verifies SHA-256 commits manifest and reconciles`() =
+        runTest(StandardTestDispatcher()) {
+            val file1 = ByteArray(1536) { (it % 251).toByte() }
+            val file2 = ByteArray(2048) { ((it * 7) % 251).toByte() }
+            val file3 = """{"vocab": 42}""".encodeToByteArray()
+            val files =
+                linkedMapOf(
+                    "onnx_int8/vieneu_prefill.onnx" to file1,
+                    "onnx_int8/vieneu_decode_step.onnx" to file2,
+                    "onnx_int8/tokenizer.json" to file3,
+                )
+            val desc =
+                multiFileSpeechDescriptor(
+                    id = ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID,
+                    role = ModelPackRole.SPEECH_TTS,
+                    filesByPath = files,
+                )
+            val storage = InMemoryModelPackStoragePort()
+            val seenUrls = mutableListOf<String>()
+            val transfer =
+                object : ModelPackTransferPort {
+                    override fun isOnWifi(): Boolean = true
+
+                    override suspend fun executeSingleHop(
+                        request: SingleHopRequest,
+                        cancellation: TransferCancellationToken,
+                        onHeaders: (SingleHopHeaders) -> Boolean,
+                        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+                    ): SingleHopOutcome {
+                        seenUrls.add(request.url)
+                        // Simulate HF 302 CDN redirect on the first file
+                        if (request.url.endsWith("onnx_int8/vieneu_prefill.onnx") &&
+                            request.url.startsWith("https://huggingface.co/")
+                        ) {
+                            val redirect =
+                                SingleHopHeaders(
+                                    statusCode = 302,
+                                    location = "https://cdn-lfs.hf.co/blob/vieneu_prefill.onnx?sig=ok",
+                                )
+                            assertFalse(onHeaders(redirect))
+                            return SingleHopOutcome.Completed(redirect, 0L)
+                        }
+                        val payload =
+                            when {
+                                request.url == "https://cdn-lfs.hf.co/blob/vieneu_prefill.onnx?sig=ok" -> file1
+                                else ->
+                                    files.entries
+                                        .firstOrNull { (path, _) -> request.url.endsWith("/$path") }
+                                        ?.value
+                            } ?: return SingleHopOutcome.TransportError("Unexpected URL: ${request.url}")
+                        val headers = SingleHopHeaders(statusCode = 200, contentLength = payload.size.toLong())
+                        if (onHeaders(headers)) {
+                            onChunk(payload, payload.size)
+                        }
+                        return SingleHopOutcome.Completed(headers, payload.size.toLong())
+                    }
+                }
+
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(
+                    driver = driver,
+                    clock = FakeClock(utcMs = baseUtcMs),
+                    modelPackTransferPort = transfer,
+                    modelPackStoragePort = storage,
+                    modelPackCatalogDescriptors = listOf(desc),
+                    sessionScope = this,
+                ).use { core ->
+                    assertIs<PackDownloadOutcome.Started>(core.modelPacks.downloadPack(desc.id))
+                    advanceUntilIdle()
+
+                    val installedDir = assertNotNull(core.modelPacks.installedDirectoryPath(desc.id))
+                    assertTrue(installedDir.endsWith(desc.localFileName))
+                    assertNull(storage.stagedFiles[desc.localFileName])
+
+                    val committed = assertNotNull(storage.installedDirectories[desc.localFileName])
+                    assertTrue(file1.contentEquals(committed["onnx_int8/vieneu_prefill.onnx"]))
+                    assertTrue(file2.contentEquals(committed["onnx_int8/vieneu_decode_step.onnx"]))
+                    assertTrue(file3.contentEquals(committed["onnx_int8/tokenizer.json"]))
+                    assertEquals(
+                        desc.checksumSha256,
+                        committed[VERIFIED_ARCHIVE_MARKER_FILE]?.decodeToString(),
+                    )
+                    val writtenManifestRaw =
+                        assertNotNull(
+                            committed[OnnxSpeechPackManifest.MANIFEST_FILE_NAME],
+                        ).decodeToString()
+                    assertEquals(
+                        desc.speechManifest,
+                        OnnxSpeechPackManifest.parseJson(writtenManifestRaw, expectedPackId = desc.id),
+                    )
+                    assertEquals(4, seenUrls.size) // 1 redirect + 3 file downloads
+                    assertIs<PackDownloadOutcome.AlreadyInstalled>(core.modelPacks.downloadPack(desc.id))
+                }
+
+                // Cold restart reconciliation preserves MULTI_FILE_MANIFEST via marker and resets if removed
+                WordwayCore(
+                    driver = driver,
+                    clock = FakeClock(utcMs = baseUtcMs + 60_000L),
+                    modelPackTransferPort = transfer,
+                    modelPackStoragePort = storage,
+                    modelPackCatalogDescriptors = listOf(desc),
+                    sessionScope = this,
+                ).use { restarted ->
+                    restarted.modelPacks.reconcileOnStartup()
+                    assertNotNull(restarted.modelPacks.installedDirectoryPath(desc.id))
+                    assertEquals(
+                        ModelPackStatus.INSTALLED,
+                        restarted.modelPacks.state.value.speechPackItems
+                            .single()
+                            .status,
+                    )
+
+                    storage.installedDirectories.remove(desc.localFileName)
+                    restarted.modelPacks.reconcileOnStartup()
+                    assertNull(restarted.modelPacks.installedDirectoryPath(desc.id))
+                    assertEquals(
+                        ModelPackStatus.NOT_DOWNLOADED,
+                        restarted.modelPacks.state.value.speechPackItems
+                            .single()
+                            .status,
+                    )
+                }
+            }
+        }
+
+    @Test
+    fun `MULTI_FILE_MANIFEST resumes skipping verified files Range-resuming partial and resetting corrupt files`() =
+        runTest(StandardTestDispatcher()) {
+            val file1 = ByteArray(1024) { 11 }
+            val file2 = ByteArray(2048) { (it % 199).toByte() }
+            val file3 = ByteArray(1024) { 33 }
+            val files =
+                linkedMapOf(
+                    "encoder.onnx" to file1,
+                    "decoder.onnx" to file2,
+                    "tokens.txt" to file3,
+                )
+            val desc =
+                multiFileSpeechDescriptor(
+                    id = ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
+                    role = ModelPackRole.SPEECH_ASR,
+                    filesByPath = files,
+                )
+            val storage = InMemoryModelPackStoragePort()
+            // Pre-stage:
+            // - file1: already 100% downloaded & valid SHA-256 -> MUST skip without HTTP request
+            // - file2: partially staged (768 bytes) -> MUST send Range: bytes=768- & resume with HTTP 206
+            // - file3: full size but corrupted bytes -> MUST restart cleanly from offset 0 (no Range header)
+            val file2Partial = 768
+            storage.stagedFiles[desc.localFileName] =
+                mutableMapOf(
+                    "encoder.onnx" to file1.copyOf(),
+                    "decoder.onnx" to file2.copyOfRange(0, file2Partial),
+                    "tokens.txt" to ByteArray(file3.size) { 99 },
+                )
+
+            val seenRequests = mutableListOf<SingleHopRequest>()
+            val transfer =
+                object : ModelPackTransferPort {
+                    override fun isOnWifi(): Boolean = true
+
+                    override suspend fun executeSingleHop(
+                        request: SingleHopRequest,
+                        cancellation: TransferCancellationToken,
+                        onHeaders: (SingleHopHeaders) -> Boolean,
+                        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+                    ): SingleHopOutcome {
+                        seenRequests.add(request)
+                        return when {
+                            request.url.endsWith("/decoder.onnx") -> {
+                                assertEquals("bytes=$file2Partial-", request.rangeHeader)
+                                val tail = file2.copyOfRange(file2Partial, file2.size)
+                                val headers =
+                                    SingleHopHeaders(
+                                        statusCode = 206,
+                                        contentRange = "bytes $file2Partial-${file2.size - 1}/${file2.size}",
+                                        contentLength = tail.size.toLong(),
+                                    )
+                                assertTrue(onHeaders(headers))
+                                onChunk(tail, tail.size)
+                                SingleHopOutcome.Completed(headers, tail.size.toLong())
+                            }
+                            request.url.endsWith("/tokens.txt") -> {
+                                assertNull(request.rangeHeader)
+                                val headers = SingleHopHeaders(statusCode = 200, contentLength = file3.size.toLong())
+                                assertTrue(onHeaders(headers))
+                                onChunk(file3, file3.size)
+                                SingleHopOutcome.Completed(headers, file3.size.toLong())
+                            }
+                            else -> SingleHopOutcome.TransportError("Unexpected request: ${request.url}")
+                        }
+                    }
+                }
+
+            // Storage guard subtracts already-staged bytes (file1 + file2Partial + file3 = 2816 bytes)
+            val alreadyStagedBytes = (file1.size + file2Partial + file3.size).toLong()
+            val requiredToResume = desc.requiredFreeBytesForResume(alreadyStagedBytes)
+            storage.freeBytes = requiredToResume - 1L
+
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(
+                    driver = driver,
+                    clock = FakeClock(utcMs = baseUtcMs),
+                    modelPackTransferPort = transfer,
+                    modelPackStoragePort = storage,
+                    modelPackCatalogDescriptors = listOf(desc),
+                    sessionScope = this,
+                ).use { core ->
+                    val storagePrompt =
+                        assertIs<PackDownloadOutcome.PromptRequired>(core.modelPacks.downloadPack(desc.id))
+                    assertIs<PackPrompt.InsufficientStorage>(storagePrompt.prompt)
+
+                    storage.freeBytes = requiredToResume
+                    val started = assertIs<PackDownloadOutcome.Started>(core.modelPacks.downloadPack(desc.id))
+                    assertEquals(alreadyStagedBytes, started.resumeOffsetBytes)
+                    advanceUntilIdle()
+
+                    assertNotNull(core.modelPacks.installedDirectoryPath(desc.id))
+                    assertEquals(2, seenRequests.size)
+                    assertTrue(seenRequests.none { it.url.endsWith("/encoder.onnx") })
+                    val committed = assertNotNull(storage.installedDirectories[desc.localFileName])
+                    assertTrue(file1.contentEquals(committed["encoder.onnx"]))
+                    assertTrue(file2.contentEquals(committed["decoder.onnx"]))
+                    assertTrue(file3.contentEquals(committed["tokens.txt"]))
+                }
+            }
+        }
+
+    @Test
+    fun `MULTI_FILE_MANIFEST supports mirror rewrite and fails closed on mismatch or bad manifest`() =
+        runTest(StandardTestDispatcher()) {
+            val goodEncoder = ByteArray(1024) { 4 }
+            val goodTokens = "a 1\n".encodeToByteArray()
+            val desc =
+                multiFileSpeechDescriptor(
+                    id = ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID,
+                    role = ModelPackRole.SPEECH_ASR,
+                    filesByPath =
+                        linkedMapOf(
+                            "base-encoder.int8.onnx" to goodEncoder,
+                            "base-tokens.txt" to goodTokens,
+                        ),
+                )
+
+            // 1. Custom mirror rewrites each remote file to <mirrorBase>/<packId>/<relativePath>
+            val mirrorStorage = InMemoryModelPackStoragePort()
+            val mirroredUrls = mutableListOf<String>()
+            val mirrorTransfer =
+                object : ModelPackTransferPort {
+                    override fun isOnWifi(): Boolean = true
+
+                    override suspend fun executeSingleHop(
+                        request: SingleHopRequest,
+                        cancellation: TransferCancellationToken,
+                        onHeaders: (SingleHopHeaders) -> Boolean,
+                        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+                    ): SingleHopOutcome {
+                        mirroredUrls.add(request.url)
+                        val payload =
+                            when (request.url) {
+                                "https://mirror.wordway.test/onnx/${desc.id}/base-encoder.int8.onnx" -> goodEncoder
+                                "https://mirror.wordway.test/onnx/${desc.id}/base-tokens.txt" -> goodTokens
+                                else -> return SingleHopOutcome.TransportError("Unexpected URL: ${request.url}")
+                            }
+                        val headers = SingleHopHeaders(statusCode = 200, contentLength = payload.size.toLong())
+                        if (onHeaders(headers)) onChunk(payload, payload.size)
+                        return SingleHopOutcome.Completed(headers, payload.size.toLong())
+                    }
+                }
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(
+                    driver = driver,
+                    clock = FakeClock(utcMs = baseUtcMs),
+                    modelPackTransferPort = mirrorTransfer,
+                    modelPackStoragePort = mirrorStorage,
+                    modelPackMirrorBaseUrl = "https://mirror.wordway.test/onnx/",
+                    modelPackCatalogDescriptors = listOf(desc),
+                    sessionScope = this,
+                ).use { core ->
+                    assertIs<PackDownloadOutcome.Started>(core.modelPacks.downloadPack(desc.id))
+                    advanceUntilIdle()
+                    assertNotNull(core.modelPacks.installedDirectoryPath(desc.id))
+                    assertEquals(
+                        listOf(
+                            "https://mirror.wordway.test/onnx/${desc.id}/base-encoder.int8.onnx",
+                            "https://mirror.wordway.test/onnx/${desc.id}/base-tokens.txt",
+                        ),
+                        mirroredUrls,
+                    )
+                }
+            }
+
+            // 2. Per-file SHA-256 mismatch marks FAILED, deletes staging files, resets progress to 0
+            val corruptStorage = InMemoryModelPackStoragePort()
+            val corruptTransfer =
+                staticTransferPort(
+                    mapOf(
+                        "base-encoder.int8.onnx" to goodEncoder,
+                        "base-tokens.txt" to "CORRUPTED".encodeToByteArray().copyOf(goodTokens.size),
+                    ),
+                )
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(
+                    driver = driver,
+                    clock = FakeClock(utcMs = baseUtcMs),
+                    modelPackTransferPort = corruptTransfer,
+                    modelPackStoragePort = corruptStorage,
+                    modelPackCatalogDescriptors = listOf(desc),
+                    sessionScope = this,
+                ).use { core ->
+                    assertIs<PackDownloadOutcome.Started>(core.modelPacks.downloadPack(desc.id))
+                    advanceUntilIdle()
+                    assertNull(core.modelPacks.installedDirectoryPath(desc.id))
+                    assertNull(corruptStorage.stagedFiles[desc.localFileName])
+                    val failedStage =
+                        assertIs<PackStage.Failed>(
+                            core.modelPacks.state.value.speechPackItems
+                                .single()
+                                .stage,
+                        )
+                    assertEquals(0L, failedStage.downloadedBytes)
+                    assertTrue(failedStage.messageVi.contains("SHA-256"))
+                }
+            }
+
+            // 3. Missing speechManifest fails closed before starting network I/O
+            val missingManifestDesc = desc.copy(speechManifest = null)
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(
+                    driver = driver,
+                    clock = FakeClock(utcMs = baseUtcMs),
+                    modelPackTransferPort = corruptTransfer,
+                    modelPackStoragePort = InMemoryModelPackStoragePort(),
+                    modelPackCatalogDescriptors = listOf(missingManifestDesc),
+                    sessionScope = this,
+                ).use { core ->
+                    val outcome =
+                        assertIs<PackDownloadOutcome.Failed>(
+                            core.modelPacks.downloadPack(missingManifestDesc.id),
+                        )
+                    assertTrue(outcome.messageVi.contains("manifest"))
+                }
+            }
+
+            // 4. Path-traversal remoteFiles entry fails closed before any network I/O
+            val traversalDesc =
+                desc.copy(
+                    remoteFiles =
+                        listOf(
+                            ModelPackRemoteFile(
+                                relativePath = "../escape.onnx",
+                                downloadUrl = "https://huggingface.co/wordway-test/escape.onnx",
+                                sizeBytes = 128L,
+                                checksumSha256 = "a".repeat(64),
+                            ),
+                        ),
+                )
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(
+                    driver = driver,
+                    clock = FakeClock(utcMs = baseUtcMs),
+                    modelPackTransferPort = corruptTransfer,
+                    modelPackStoragePort = InMemoryModelPackStoragePort(),
+                    modelPackCatalogDescriptors = listOf(traversalDesc),
+                    sessionScope = this,
+                ).use { core ->
+                    val outcome =
+                        assertIs<PackDownloadOutcome.Failed>(
+                            core.modelPacks.downloadPack(traversalDesc.id),
+                        )
+                    assertTrue(outcome.messageVi.contains("Đường dẫn"))
+                }
+            }
+
+            // 5. HTTP 416 on file 2 retries only file 2 from offset 0 while keeping verified file 1 intact
+            val storage416 = InMemoryModelPackStoragePort()
+            storage416.stagedFiles[desc.localFileName] =
+                mutableMapOf(
+                    "base-encoder.int8.onnx" to goodEncoder.copyOf(),
+                    "base-tokens.txt" to byteArrayOf(1, 2),
+                )
+            val seen416Requests = mutableListOf<SingleHopRequest>()
+            val transfer416 =
+                object : ModelPackTransferPort {
+                    override fun isOnWifi(): Boolean = true
+
+                    override suspend fun executeSingleHop(
+                        request: SingleHopRequest,
+                        cancellation: TransferCancellationToken,
+                        onHeaders: (SingleHopHeaders) -> Boolean,
+                        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+                    ): SingleHopOutcome {
+                        seen416Requests.add(request)
+                        return if (request.rangeHeader != null) {
+                            val h = SingleHopHeaders(statusCode = 416)
+                            onHeaders(h)
+                            SingleHopOutcome.Completed(h, 0L)
+                        } else {
+                            val h = SingleHopHeaders(statusCode = 200, contentLength = goodTokens.size.toLong())
+                            if (onHeaders(h)) onChunk(goodTokens, goodTokens.size)
+                            SingleHopOutcome.Completed(h, goodTokens.size.toLong())
+                        }
+                    }
+                }
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(
+                    driver = driver,
+                    clock = FakeClock(utcMs = baseUtcMs),
+                    modelPackTransferPort = transfer416,
+                    modelPackStoragePort = storage416,
+                    modelPackCatalogDescriptors = listOf(desc),
+                    sessionScope = this,
+                ).use { core ->
+                    assertIs<PackDownloadOutcome.Started>(core.modelPacks.downloadPack(desc.id))
+                    advanceUntilIdle()
+                    assertNotNull(core.modelPacks.installedDirectoryPath(desc.id))
+                    assertEquals(2, seen416Requests.size)
+                    assertEquals("bytes=2-", seen416Requests[0].rangeHeader)
+                    assertNull(seen416Requests[1].rangeHeader)
+                    assertTrue(seen416Requests.all { it.url.endsWith("/base-tokens.txt") })
                 }
             }
         }

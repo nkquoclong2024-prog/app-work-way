@@ -1,7 +1,8 @@
 import Foundation
 
 /// Pure Foundation state and sequencing core for iOS guided onboarding,
-/// 3-style camera capture planning (`AskInputStyle`), and bundled sound resource mapping (ADR-0010).
+/// 3-style camera capture planning (`AskInputStyle`), Moments date-of-birth formatting,
+/// and bundled sound resource mapping (ADR-0010, ADR-0011).
 ///
 /// Kept strictly free of UIKit, SwiftUI, and WordwayShared imports so macOS CI
 /// can run `swiftc -typecheck` plus standalone runtime assertions in `scripts/verify-ios-guided-ux.swift`.
@@ -9,21 +10,37 @@ import Foundation
 enum IosOnboardingStep: Int, CaseIterable, Equatable, Sendable {
     case welcome = 0
     case language = 1
-    case levelAndPersona = 2
-    case dailyGoal = 3
-    case permissions = 4
-    case aiSetup = 5
+    case level = 2
+    case persona = 3
+    case dailyGoal = 4
+    case permissions = 5
+    case aiSetup = 6
+    case accountChoice = 7
 
-    static let totalSteps: Int = 6
+    static func steps(enableMoments: Bool) -> [IosOnboardingStep] {
+        if enableMoments {
+            return allCases
+        }
+        return [.welcome, .language, .level, .persona, .dailyGoal, .permissions, .aiSetup]
+    }
+
+    static func totalSteps(enableMoments: Bool) -> Int {
+        steps(enableMoments: enableMoments).count
+    }
 
     var stepNumber: Int { rawValue + 1 }
 
-    var progressFraction: Double {
-        Double(stepNumber) / Double(Self.totalSteps)
+    func progressFraction(enableMoments: Bool) -> Double {
+        let total = Self.totalSteps(enableMoments: enableMoments)
+        return min(1.0, Double(stepNumber) / Double(max(1, total)))
     }
 
-    var next: IosOnboardingStep? {
-        IosOnboardingStep(rawValue: rawValue + 1)
+    func next(enableMoments: Bool) -> IosOnboardingStep? {
+        let ordered = Self.steps(enableMoments: enableMoments)
+        guard let idx = ordered.firstIndex(of: self), idx + 1 < ordered.count else {
+            return nil
+        }
+        return ordered[idx + 1]
     }
 
     var previous: IosOnboardingStep? {
@@ -119,31 +136,40 @@ struct IosOnboardingDraft: Equatable, Sendable {
     var level: IosOnboardingLevel
     var persona: IosOnboardingPersona
     var dailyGoalMinutes: Int
+    var enableMoments: Bool
 
     init(
         step: IosOnboardingStep = .welcome,
         targetLanguage: IosOnboardingLanguage = .en,
         level: IosOnboardingLevel = .a1,
         persona: IosOnboardingPersona = .buddy,
-        dailyGoalMinutes: Int = 10
+        dailyGoalMinutes: Int = 10,
+        enableMoments: Bool = false
     ) {
         self.step = step
         self.targetLanguage = targetLanguage
         self.level = level
         self.persona = persona
         self.dailyGoalMinutes = dailyGoalMinutes
+        self.enableMoments = enableMoments
     }
 
     var stepIndex: Int { step.rawValue }
 
-    var progressFraction: Double { step.progressFraction }
+    var totalSteps: Int {
+        IosOnboardingStep.totalSteps(enableMoments: enableMoments)
+    }
+
+    var progressFraction: Double {
+        step.progressFraction(enableMoments: enableMoments)
+    }
 
     var isValidDailyGoal: Bool {
         Self.validDailyGoalMinutes.contains(dailyGoalMinutes)
     }
 
     var isFinalStep: Bool {
-        step == .aiSetup
+        step.next(enableMoments: enableMoments) == nil
     }
 
     var canGoBack: Bool {
@@ -152,15 +178,15 @@ struct IosOnboardingDraft: Equatable, Sendable {
 
     var canAdvance: Bool {
         switch step {
-        case .welcome, .language, .levelAndPersona, .permissions:
+        case .welcome, .language, .level, .persona, .permissions:
             return true
-        case .dailyGoal, .aiSetup:
+        case .dailyGoal, .aiSetup, .accountChoice:
             return isValidDailyGoal
         }
     }
 
     func advance() -> IosOnboardingDraft {
-        guard canAdvance, let nextStep = step.next else { return self }
+        guard canAdvance, let nextStep = step.next(enableMoments: enableMoments) else { return self }
         var copy = self
         copy.step = nextStep
         return copy
@@ -267,18 +293,92 @@ enum IosCameraCapturePlanner {
 
     static func shouldHideBottomNavBar(
         isResultVisible: Bool,
-        isTextComposerActive: Bool,
+        isKeyboardVisible: Bool = false,
         isSheetOpen: Bool
     ) -> Bool {
-        isResultVisible || isTextComposerActive || isSheetOpen
+        isResultVisible || isKeyboardVisible || isSheetOpen
     }
 
     static func shouldShowOfflineModelSetupCard(
         isOfflineCoreReady: Bool,
         isOfflineProcessing: Bool,
-        isCameraPermissionBlocked: Bool
+        isCameraPermissionBlocked: Bool,
+        isTextInputStyle: Bool = false
     ) -> Bool {
-        !isOfflineCoreReady && isOfflineProcessing && !isCameraPermissionBlocked
+        !isOfflineCoreReady && isOfflineProcessing && !isCameraPermissionBlocked && !isTextInputStyle
+    }
+}
+
+/// Pure Foundation formatter & age-gate helper for the 3-field `Ngày / Tháng / Năm`
+/// Moments sign-up date-of-birth row (ADR-0011).
+enum IosMomentsDateOfBirthFormatter {
+    static func formatIso(day: String, month: String, year: String) -> String? {
+        let dTrim = day.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mTrim = month.trimmingCharacters(in: .whitespacesAndNewlines)
+        let yTrim = year.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !dTrim.isEmpty,
+              !mTrim.isEmpty,
+              yTrim.count == 4,
+              dTrim.allSatisfy(\.isASCII),
+              mTrim.allSatisfy(\.isASCII),
+              yTrim.allSatisfy(\.isASCII),
+              dTrim.allSatisfy(\.isNumber),
+              mTrim.allSatisfy(\.isNumber),
+              yTrim.allSatisfy(\.isNumber),
+              let d = Int(dTrim),
+              let m = Int(mTrim),
+              let y = Int(yTrim),
+              (1900...2100).contains(y),
+              (1...12).contains(m),
+              (1...31).contains(d) else {
+            return nil
+        }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        var components = DateComponents()
+        components.year = y
+        components.month = m
+        components.day = d
+        guard let date = calendar.date(from: components) else {
+            return nil
+        }
+        let verified = calendar.dateComponents([.year, .month, .day], from: date)
+        guard verified.year == y, verified.month == m, verified.day == d else {
+            return nil
+        }
+        return String(format: "%04d-%02d-%02d", y, m, d)
+    }
+
+    static func isAtLeastAge(
+        day: String,
+        month: String,
+        year: String,
+        minimumAgeYears: Int = 16,
+        referenceDate: Date = Date(),
+        timeZone: TimeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh") ?? .current
+    ) -> Bool? {
+        guard let iso = formatIso(day: day, month: month, year: year) else {
+            return nil
+        }
+        let parts = iso.split(separator: "-")
+        guard parts.count == 3,
+              let birthYear = Int(parts[0]),
+              let birthMonth = Int(parts[1]),
+              let birthDay = Int(parts[2]) else {
+            return nil
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let now = calendar.dateComponents([.year, .month, .day], from: referenceDate)
+        guard let nowYear = now.year, let nowMonth = now.month, let nowDay = now.day else {
+            return nil
+        }
+        var age = nowYear - birthYear
+        if nowMonth < birthMonth || (nowMonth == birthMonth && nowDay < birthDay) {
+            age -= 1
+        }
+        return age >= minimumAgeYears
     }
 }
 
@@ -297,8 +397,9 @@ enum IosSoundResourceCatalog {
     static let bgmResourceName: String = "ww_upbeat_bgm_loop"
     static let audioFileExtension: String = "wav"
     static let resourceSubdirectory: String = "Sounds"
-    static let activeBgmVolume: Float = 0.24
-    static let silencedBgmVolume: Float = 0.0
+    static let activeBgmVolume: Float = 0.25
+    static let duckedBgmVolume: Float = 0.05
+    static let bgmDuckFadeDurationSeconds: TimeInterval = 0.12
 
     static let expectedFilenames: [String] = [
         "ww_tap.wav",

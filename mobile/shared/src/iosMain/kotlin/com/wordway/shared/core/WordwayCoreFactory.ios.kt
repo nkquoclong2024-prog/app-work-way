@@ -337,6 +337,37 @@ interface IosModelPackStorageBridge {
 
     fun atomicCommitPart(descriptor: ModelPackDescriptor): IosAtomicCommitResult
 
+    fun stagedFileSize(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+    ): Long = 0L
+
+    fun openStagedFileWriter(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+        startOffset: Long,
+    ): IosPartFileOpenResult =
+        IosPartFileOpenResult(
+            writer = null,
+            errorMessage = "staged multi-file writer not implemented",
+        )
+
+    fun computeStagedFileSha256Hex(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+        cancellation: TransferCancellationToken,
+    ): String? = null
+
+    fun atomicCommitStagedDirectory(
+        descriptor: ModelPackDescriptor,
+        manifestJson: String,
+        verifiedBundleSha256: String,
+    ): IosAtomicCommitResult =
+        IosAtomicCommitResult(
+            installedPath = null,
+            errorMessage = "staged multi-file commit not implemented",
+        )
+
     fun deletePackFiles(
         descriptor: ModelPackDescriptor,
         deleteInstalled: Boolean,
@@ -918,6 +949,62 @@ private class BridgedIosModelPackStoragePort(
         if (installedPath.isNullOrBlank() || !result.errorMessage.isNullOrBlank()) {
             throw IllegalStateException(
                 "iOS atomicCommitPart failed: ${result.errorMessage ?: "missing committed file path"}",
+            )
+        }
+        return installedPath
+    }
+
+    override fun stagedFileSize(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+    ): Long = bridge.stagedFileSize(descriptor = descriptor, relativePath = relativePath)
+
+    override fun openStagedFileWriter(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+        startOffset: Long,
+    ): PartFileWriter {
+        val result =
+            bridge.openStagedFileWriter(
+                descriptor = descriptor,
+                relativePath = relativePath,
+                startOffset = startOffset,
+            )
+        val writer = result.writer
+        if (writer == null || !result.errorMessage.isNullOrBlank()) {
+            throw IllegalStateException(
+                "iOS openStagedFileWriter failed: ${result.errorMessage ?: "unable to open file handle"}",
+            )
+        }
+        return BridgedIosPartFileWriter(writer)
+    }
+
+    override fun computeStagedFileSha256Hex(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+        cancellation: TransferCancellationToken,
+    ): String? =
+        bridge.computeStagedFileSha256Hex(
+            descriptor = descriptor,
+            relativePath = relativePath,
+            cancellation = cancellation,
+        )
+
+    override fun atomicCommitStagedDirectory(
+        descriptor: ModelPackDescriptor,
+        manifestJson: String,
+        verifiedBundleSha256: String,
+    ): String {
+        val result =
+            bridge.atomicCommitStagedDirectory(
+                descriptor = descriptor,
+                manifestJson = manifestJson,
+                verifiedBundleSha256 = verifiedBundleSha256,
+            )
+        val installedPath = result.installedPath
+        if (installedPath.isNullOrBlank() || !result.errorMessage.isNullOrBlank()) {
+            throw IllegalStateException(
+                "iOS atomicCommitStagedDirectory failed: ${result.errorMessage ?: "missing committed directory path"}",
             )
         }
         return installedPath

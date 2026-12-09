@@ -27,16 +27,14 @@ object AskInputFlowPolicy {
 
     fun shouldHideBottomNavBar(
         showResultOverlay: Boolean,
-        showCropSheet: Boolean,
-        showScenarioSheet: Boolean,
-        showPersonaSheet: Boolean,
-        inputStyle: AskInputStyle,
+        showCropSheet: Boolean = false,
+        showPersonaSheet: Boolean = false,
+        isImeVisible: Boolean = false,
     ): Boolean =
         showResultOverlay ||
             showCropSheet ||
-            showScenarioSheet ||
             showPersonaSheet ||
-            inputStyle == AskInputStyle.TEXT
+            isImeVisible
 }
 
 /**

@@ -21,7 +21,7 @@ Wordway uses a single, self-contained visual material across Android and iOS so 
   - Modal dialog: `28` outer / `16` buttons
   - Hero / Review card: `24–28` outer / `12–16` inner photo & wells
   - Standard card / input: `16–20` outer / `12` inner items
-  - Floating bottom nav capsule: `34` outer capsule (`68` height), `6` inset → `28` inner active capsule
+  - Docked bottom nav bar (`WordwayBottomNavBar` / `WordwayBottomTabBar`): edge-to-edge flat bar (`62dp/pt` height above safe area, `2dp/pt` top border), `14dp/pt` rounded-square active tile (`2dp/pt` border)
 
 ---
 
@@ -31,9 +31,9 @@ Wordway uses a single, self-contained visual material across Android and iOS so 
 | Token | Hex | Lip / Companion | Role |
 | :--- | :---: | :---: | :--- |
 | `CanvasCream` | `#FBF8F3` | — | Primary warm screen canvas |
-| `SurfaceElevated` | `#FFFDF9` | `BorderCrisp #E5DDD2` / `LipNeutral #DDD2C5` | Crisp elevated cards, inputs, sheets, floating nav |
+| `SurfaceElevated` | `#FFFDF9` | `BorderCrisp #E5DDD2` / `LipNeutral #DDD2C5` | Crisp elevated cards, inputs, sheets, docked nav |
 | `SurfaceTonal` | `#FFF4E8` | `BorderTonal #F2DFC8` | Tonal wells, progress tracks, soft chips |
-| `SurfaceWarmActive` | `#FFE6CF` | `ActionOrangeInk #B34700` (`4.58:1`) | Active nav capsule, selected chips |
+| `SurfaceWarmActive` | `#FFE6CF` | `ActionOrangeInk #B34700` (`4.58:1`) | Active nav tile, selected chips |
 | `SurfaceMuted` | `#F4ECE2` | — | Disabled faces, quiet ghost hover |
 | `StackPeekMid / Back` | `#F5EDE3 / #EDE3D6` | `#E5DDD2` | Neutral Discover deck layers |
 | `InkPrimary / Secondary / Tertiary` | `#211B18 / #524A44 / #6E655E` | — | `16.74:1` / `8.54:1` / `5.61:1` on `#FFFDF9` |
@@ -61,13 +61,15 @@ Wordway uses a single, self-contained visual material across Android and iOS so 
 | **`WordwayDialog`** | M3 `AlertDialog` / iOS `.alert` | Full-screen `#14110F @ 52%` scrim + centered `#FFFDF9` modal (`28dp` radius, `2dp` `#E5DDD2` border, `5dp` `#DDD2C5` bottom lip, `22dp` padding), bold `Nunito` title, `Be Vietnam Pro` body, and tactile `WordwayPrimaryButton` + `WordwaySecondaryButton` / `WordwayGhostButton` footer. |
 | **`WordwaySegmentedBar`** | iOS `.segmented` `Picker` | `48dp` `#F2E9DF` outer pill (`18dp` radius, `1.5dp` `#E5DDD2` border, `4dp` padding) holding crisp `#FFFDF9` active tab (`14dp` concentric radius, `2dp` `#DDD2C5` bottom lip) with `#C24E00` bold ink vs `#524A44` inactive ink. |
 | **`WordwayPrimaryButton` / `Secondary` / `TonalChip` / `Ghost`** | M3 `Button` / `OutlinedButton` / `TextButton` | 4-tier hierarchy: `50dp + 4dp` 3D lip (`+3dp` press depression), `46dp + 3dp` secondary lip, `38dp+` bordered tonal pill chip, `44dp+` ghost touch target. |
-| **`WordwayIcon`** | Unicode `♪ ★ ✓ ←` & mixed SF/Canvas icons | Single unified geometric vector icon vocabulary (`2.2dp` rounded stroke, `Round` cap & join) covering `Home`, `Library`, `Camera`, `Gamepad`, `Sparkle`, `Settings`, `Speaker`, `Mic`, `Photo`, `Star`, `Check`, `Back`, `Forward`, `Plus`, `Trash`, `Share`, `Flag`, `Refresh`, `Hint`, `Close`, `Scenarios`. |
+| **`WordwayIcon` & Multi-Tone Vectors** | Unicode `♪ ★ ✓ ←` & mixed SF/Canvas icons | Unified geometric vector icon set (`2.2dp` rounded stroke, `Round` cap & join) covering `Home`, `Library`, `Camera`, `Gamepad`, `Sparkle`, `Settings`, `Speaker`, `Mic`, `Photo`, `Star`, `Check`, `Back`, `Forward`, `Plus`, `Trash`, `Share`, `Flag`, `Refresh`, `Hint`, `Close`, `Scenarios`, `Edit`, `Keyboard`, `Heart`, `Search`; plus 5 chunky multi-tone `26dp/pt` bottom-bar icons (`WordwayTabHomeIcon`, `WordwayTabReviewIcon`, `WordwayTabCameraIcon`, `WordwayTabPlayIcon`, `WordwayTabMomentsIcon`, and `WordwayTabSettingsIcon` fallback) and authentic 4-color `WordwayGoogleLogoIcon` (`#4285F4`, `#34A853`, `#FBBC05`, `#EA4335`). |
+| **`WordwayBottomNavBar` / `WordwayBottomTabBar`** | M3 `NavigationBar` / stock iOS `TabView` bar | Duolingo-inspired edge-to-edge docked bottom bar (`2dp/pt` top divider border, `62dp/pt` content height above safe area, `SurfaceElevated` on light tabs / translucent dark-glass `#14100D @ 90–92%` on Camera), 5 equal columns with chunky multi-tone icons and `14dp/pt` rounded-square active tiles (`2dp/pt` border + `1.08×` spring pop). |
 
 ---
 
-## 4. Edge-to-Edge Window Hygiene
-- **Android**: `MainActivity` invokes `enableEdgeToEdge()` with transparent status and navigation bars; system bar icon polarity adapts cleanly to `CanvasCream` (light bars) vs `CameraDark` (dark bars).
-- **iOS**: Root `ZStack` fills full safe-area background (`CanvasCream` / `CameraDark`) and floats `WordwayPillBottomBar` over scrolling content with matching bottom content padding (`112pt`).
+## 4. Edge-to-Edge Window Hygiene & Docked Bottom Navigation Bar
+- **Android**: `MainActivity` invokes `enableEdgeToEdge()` with transparent status and navigation bars; system bar icon polarity adapts cleanly to `CanvasCream` (light bars) vs `CameraDark` (dark bars). `WordwayBottomNavBar` docks edge-to-edge with `navigationBarsPadding()` inside the `62dp` bar container and adapts to translucent dark glass (`#14100D @ 90%`, `White @ 14%` `2dp` top border) on the live Camera stage.
+- **iOS**: Root `ZStack` fills full safe-area background (`CanvasCream` / `CameraDark`) and docks `WordwayBottomTabBar` edge-to-edge (`62pt` content height + `.ignoresSafeArea(edges: .bottom)`, `2pt` top border, dark-glass Camera adaptation) across all 5 tabs (`Trang chủ`, `Ôn tập`, `Chụp`, `Chơi`, and `Moments` or `Cài đặt` when `enableMoments == false`).
+- **Focus Hiding Rules**: The docked bottom bar stays visible on idle Camera and unfocused `Nhập` (`AskInputStyle.TEXT`), and hides automatically on active Camera results, open IME/keyboard, modal sheets, focused Review sessions, active Minigame rounds, and full-screen Settings.
 
 
 ## 5. Storybook Living Layer (Figma-Inspired Delight & Motion)
@@ -87,27 +89,29 @@ Implemented symmetrically in `WordwayLivingKit.kt` (Android) and `WordwayLivingK
 
 ---
 
-## 6. Guided UX Flows, 3-Style Camera `AskInputStyle` & Storybook Modals
+## 6. Guided UX Flows, 3-Style Camera `AskInputStyle`, Moments Auth & Learning Loops
 
 ### 6.1 Camera 3-Style `AskInputStyle` (`Chụp` · `Nói` · `Nhập`)
-- **Unified Full-Bleed Dark Stage (`AskScreen` / `AskTabView`)**:
-  - Single edge-to-edge `CameraDark` viewfinder stage anchored by a fixed top glass bar displaying `ProcessingMode` (`Chế độ xử lý`: `Ngoại tuyến` / `Đám mây`), `Persona` chip, active `Track` pill (`EN · A2`), `QueuedAsk` drain badge (on both Android and iOS when offline Cloud asks are queued), active `Scenario` pill, and quick static-photo actions (`"Cắt lại vật thể"`, `"Quay lại camera"`).
-  - **Z-Order Permission Guard**: When camera permission is missing or denied, the viewfinder permission CTA takes strict priority; the offline `ModelPack` download prompt card is suppressed while camera permission is blocked so it never occludes the permission button.
-  - **3-Style Selector (`AskInputStyle`: `PHOTO` · `VOICE` · `TEXT` — `Chụp` · `Nói` · `Nhập`)**: Sits cleanly in the lower camera dock above the primary action controls (preserving `ProcessingMode` / `Chế độ xử lý` as the sole `*Mode` concept per `GLOSSARY.md`):
-    - **`Chụp` (`PHOTO`)**: `[Thư viện] [78–80dp Double-Ring Shutter] [Tình huống]`. Tapping Shutter or picking a gallery `Photo` triggers immediate visual inference and displays `"Cắt lại vật thể"` + `"Quay lại camera"` on both OSes.
-    - **`Nói` (`VOICE`)**: `[Thư viện] [78–80dp Mic CTA] [Tình huống]`. Captures and anchors the live camera frame *before* starting ASR (or reuses an anchored gallery `Photo`) so phone movement cannot blur the capture; shows a live transcript pill during listening, auto-submits `(Photo + transcript)` on stop/silence, and exposes a `"Sửa câu hỏi"` chip on the submitted bubble.
-    - **`Nhập` (`TEXT`)**: Replaces the old full-screen chat log with a **compact floating inline composer** over the camera stage containing a `56dp/pt` photo thumbnail preview (attaching the anchored `Photo` or capturing the live frame on Android and iOS on submit) with a `×` detach button for text-only questions, quick gallery picker, and tappable Vietnamese prompt chips.
-  - **Unified Tactile Crisp Result Overlay & Bottom-Bar Hiding**: Bilingual `Response` bubbles and `CardCandidate` save cards render on light Tactile Crisp `SurfaceElevated` surfaces (`BorderCrisp` + `LipNeutral`) across both Android and iOS. The floating bottom navigation capsule automatically hides while focused on Camera results, active `Nhập` / follow-up text composers, or modal sheets.
+- **Unified Full-Bleed Dark Stage (`AskScreen` / `WordwayAskTabView`)**:
+  - Single edge-to-edge `CameraDark` viewfinder stage anchored by a fixed top glass bar displaying `ProcessingMode` (`Chế độ xử lý`: `Ngoại tuyến` / `Đám mây`), `Persona` chip, active `Track` pill (`EN · A2`), `QueuedAsk` drain badge (on both Android and iOS when offline Cloud asks are queued), active `Scenario` exit chip (when a conversation session was launched from `Chơi`), and quick static-photo actions (`"Cắt lại vật thể"`, `"Quay lại camera"`).
+  - **Z-Order Permission Guard & Retained Reticle**: When camera permission is missing or denied, the viewfinder permission CTA takes strict priority and suppresses the offline `ModelPack` download card so it never occludes the permission button. The dashed live viewfinder reticle stays visible across `Chụp`, `Nói`, and `Nhập` while no result overlay covers the frame.
+  - **Stationary 3-Style Selector (`AskInputStyle`: `PHOTO` · `VOICE` · `TEXT` — `Chụp` · `Nói` · `Nhập`)**: Anchored at a consistent vertical dock position across all 3 styles (preserving `ProcessingMode` / `Chế độ xử lý` as the sole `*Mode` concept per `GLOSSARY.md`), with the legacy Camera `Tình huống` (`Scenario`) picker removed from the dock and relocated into `Chơi` (`"Hội thoại tình huống"`):
+    - **`Chụp` (`PHOTO`)**: `[Thư viện] [78–80dp Double-Ring Shutter] [symmetric spacer]`. Tapping Shutter or picking a gallery `Photo` triggers immediate visual inference and displays `"Cắt lại vật thể"` + `"Quay lại camera"` on both OSes.
+    - **`Nói` (`VOICE`)**: `[Thư viện] [78–80dp Mic CTA] [symmetric spacer]`. Captures and anchors the live camera frame *before* starting ASR (or reuses an anchored gallery `Photo`) so phone movement cannot blur the capture; shows a live transcript pill during listening, auto-submits `(Photo + transcript)` on stop/silence, and exposes a `"Sửa câu hỏi"` chip on the submitted bubble.
+    - **`Nhập` (`TEXT`)**: Renders a **dark-glass unified inline composer** (`#1A1512 @ 85–86%`, `White @ 16%` border, `#FBF8F3` cream ink) matching the dark-glass chrome of `Chụp` and `Nói`, containing a `48dp/pt` photo thumbnail preview (attaching the anchored `Photo` or capturing the live frame on submit) with a `×` detach button for text-only questions, quick gallery picker, and dark-glass Vietnamese prompt chips.
+  - **Unified Tactile Crisp Result Overlay & Bottom-Bar Visibility**: Bilingual `Response` bubbles and `CardCandidate` save cards render on light Tactile Crisp `SurfaceElevated` surfaces (`BorderCrisp` + `LipNeutral`) across both Android and iOS. The docked bottom navigation bar remains visible when selecting `Nhập` (hiding only when the keyboard/IME opens, results appear, or a modal sheet opens).
 
-### 6.2 6-Step First-Run Onboarding (`OnboardingFlowScreen` / `WordwayOnboardingView`)
+### 6.2 7/8-Step First-Run Onboarding (`OnboardingFlowScreen` / `WordwayOnboardingView`)
 - Driven by `onboarding_completed` (`3.sqm` backfills existing devices with an active `Track` to `1` so upgrades skip re-onboarding while fresh installs start at `0`), replacing silent default `EN / A2` creation.
-- One-decision-per-screen `CanvasCream` wizard (< 60s) featuring a glossy 3D top progress bar (`1/6`–`6/6`), Bé Cam poses with speech bubbles, and full-width 3D tactile selection cards:
-  1. **Welcome**: Bé Cam greeting + `ww_onboarding_welcome.wav` jingle + optional upbeat BGM.
+- One-decision-per-screen `CanvasCream` wizard (< 60s) featuring a glossy 3D top progress bar (`1/7`–`7/7` when `enableMoments == false`, or `1/8`–`8/8` when `enableMoments == true`), Bé Cam poses with speech bubbles, and full-width 3D tactile selection cards:
+  1. **Welcome**: Bé Cam greeting + `ww_onboarding_welcome.wav` jingle + optional upbeat BGM; when `enableMoments == true`, adds a returning-user ghost shortcut `"Đã có tài khoản? Đăng nhập"` routing to Moments sign-in upon completion.
   2. **Target Language**: `Ngôn ngữ gốc: Tiếng Việt` badge + 5 selectable target languages (`EN`, `JA`, `KO`, `ZH`, `FR`).
-  3. **Level & Tutor Persona**: `A1`–`C1` cards with 5-bar signal strength icons + `Persona` cards (`Bạn học` / `Huấn luyện viên` / `Du lịch`).
-  4. **Daily Goal**: `5`, `10` (recommended), `15`, `20 phút / ngày` tactile cards.
-  5. **Permission Pre-Primers**: Clear Vietnamese explanations and direct grant triggers for Camera and Microphone/Speech before OS prompts, with a non-blocking skip path.
-  6. **Non-Blocking AI Setup**: Device-tier recommended offline `ModelPack` card badged `"Khuyên dùng cho máy này"` with background Wi-Fi download and immediate `"Bắt đầu học ngay"` entry.
+  3. **Level**: Dedicated single-decision `A1`–`C1` cards with 5-bar signal strength icons.
+  4. **Tutor Persona**: Dedicated single-decision `Persona` cards (`Bạn học` / `Huấn luyện viên` / `Du lịch`).
+  5. **Daily Goal**: `5`, `10` (recommended), `15`, `20 phút / ngày` tactile cards.
+  6. **Permission Pre-Primers**: Clear Vietnamese explanations and direct grant triggers for Camera and Microphone/Speech before OS prompts, with a non-blocking skip path.
+  7. **Non-Blocking AI Setup**: Device-tier recommended offline `ModelPack` card badged `"Khuyên dùng cho máy này"` with background Wi-Fi download (terminal `"Bắt đầu học ngay"` when `enableMoments == false`, or `"Tiếp tục"` when `enableMoments == true`).
+  8. **Optional Account Fork (`AccountChoice`, gated on `enableMoments == true`, preserving `ADR-0004`)**: Clean 2-card choice presenting **"Chạy ngoại tuyến ngay"** (full local offline learning without sign-up) vs. **"Tạo tài khoản Moments (16+)"** (friend widget & social circle), paired with `"Đã có tài khoản? Đăng nhập"`.
 
 ### 6.3 Duolingo-Style Completion Celebration (`CompletionCelebrationScreen` / `WordwayCompletionCelebrationView`)
 - Grounded in `docs/design/references/duolingo/language-lesson/16.png` and shared `LearningSessionSummary`, displayed at the end of Review sessions and Minigame rounds:
@@ -115,19 +119,34 @@ Implemented symmetrically in `WordwayLivingKit.kt` (Android) and `WordwayLivingK
   - Streak pill (`Chuỗi N ngày học`) + 3 colored-cap stat cards (`XP`, `Thời gian`, `Chính xác`) with tabular numerals (`tnum` / `.monospacedDigit()`).
   - Plays `ww_lesson_fanfare.wav` (2–3s) + success haptic while pausing BGM, anchored by a full-width 3D green `"Tiếp tục"` CTA.
 
-### 6.4 Celebratory Audio & Causal Haptics
-- **9 Royalty-Free Bundled WAV Assets (`< 500 KiB` per platform)**: Generated deterministically by `scripts/generate-sound-assets.py` into `mobile/androidApp/src/main/res/raw/` and `mobile/iosApp/WordwayApp/Resources/Sounds/` (`ww_tap.wav`, `ww_correct_1..3.wav`, `ww_wrong_soft.wav`, `ww_card_saved.wav`, `ww_onboarding_welcome.wav`, `ww_lesson_fanfare.wav`, `ww_upbeat_bgm_loop.wav`).
-- **Auto-Ducking BGM & Causal Haptics**: Coordinated via KMP `SoundEffectsPort` + `AudioFeedbackCoordinator` (respecting persisted `soundEffectsEnabled`, `backgroundMusicEnabled`, and `hapticsEnabled`): BGM plays only when enabled and automatically pauses/ducks whenever TTS pronunciation or Mic ASR is active, resuming cleanly once both finish. Paired with platform causal haptics (`CONFIRM`/`REJECT`/`CLOCK_TICK` on Android; `UINotificationFeedbackGenerator` `.success`/`.warning`/`.error` on iOS).
+### 6.4 Celebratory Audio, Gapless Hardware BGM & Soft TTS Ducking
+- **9 Royalty-Free Bundled WAV Assets (`< 500 KiB` per platform)**: Generated deterministically by `scripts/generate-sound-assets.py` into `mobile/androidApp/src/main/res/raw/` and `mobile/iosApp/WordwayApp/Resources/Sounds/` (`ww_tap.wav`, `ww_correct_1..3.wav`, `ww_wrong_soft.wav`, `ww_card_saved.wav`, `ww_onboarding_welcome.wav`, `ww_lesson_fanfare.wav`, `ww_upbeat_bgm_loop.wav` — an 8-bar ~13.7s seamless wraparound loop with zero boundary fade seam).
+- **Gapless BGM, Soft 20% TTS Ducking & Lifecycle Restore**: Coordinated via KMP `SoundEffectsPort` + `AudioFeedbackCoordinator` (`ADR-0011`, respecting persisted `soundEffectsEnabled`, `backgroundMusicEnabled`, and `hapticsEnabled`):
+  - Android plays `ww_upbeat_bgm_loop.wav` through hardware static `AudioTrack` (`MODE_STATIC` + `setLoopPoints(0, totalFrames, -1)` via `parseWavPcm`) for sample-accurate zero-gap looping; iOS loops via `AVAudioPlayer` (`numberOfLoops = -1`) with smooth volume fades.
+  - During TTS pronunciation, BGM continuously soft-ducks to **20% of active volume (`0.25 -> 0.05`)** without stopping; during Microphone ASR or fanfare/backgrounding, BGM pauses cleanly and restores automatically when returning to foreground (`setAppForeground` in `MainActivity` / `WordwayApp`). Paired with platform causal haptics (`CONFIRM`/`REJECT`/`CLOCK_TICK` on Android; `UINotificationFeedbackGenerator` `.success`/`.warning`/`.error` on iOS).
 
 ### 6.5 5-Group Settings Parity (`PacksAndSettingsScreen` / `PacksSettingsTabView`)
 - Identical 5-group structure across Android and iOS:
   1. **`Học tập`**: `Ngôn ngữ gốc: Tiếng Việt`, wrapped 5-language chips (no horizontal clipping), `Level` (`A1`–`C1` via `updateTrackLevel`), `Persona`, and daily goal (`5/10/15/20 phút`).
   2. **`Âm thanh & Trải nghiệm`**: Sound effects, background music, haptics (`setAudioPreferences`), TTS auto-play, TTS speed (`0.75×`/`1.0×`/`1.25×`), `HandsFree` (`Rảnh tay`), and auto-save cards.
-  3. **`AI & Gói ngoại tuyến`**: `Chế độ xử lý` (`ProcessingMode`: `Ngoại tuyến` / `AI đám mây`), explicit `withdrawCloudConsent` on both OSes, `BatterySaver` (`Tiết kiệm pin`), unified cellular download toggle (`4G/5G`), and friendly offline `ModelPack` cards badged `"Khuyên dùng cho máy này"` by `DeviceTier`.
+  3. **`AI & Gói ngoại tuyến`**: `Chế độ xử lý` (`ProcessingMode`: `Ngoại tuyến` / `AI đám mây`), explicit `withdrawCloudConsent` on both OSes, `BatterySaver` (`Tiết kiệm pin`), unified cellular download toggle (`4G/5G`), friendly offline `ModelPack` cards badged `"Khuyên dùng cho máy này"` by `DeviceTier`, and `"Gói giọng nói ngoại tuyến (ONNX)"` direct-HF 1-tap speech pack cards (`MULTI_FILE_MANIFEST`) with preferred TTS selection.
   4. **`Moments & Quyền riêng tư`**: Optional `Moments` entry (when enabled) + Camera and Microphone permission status/actions.
   5. **`Thông tin & Pháp lý`**: Version badge, AI learning disclaimer, Open Source & Model licenses sheet, Privacy Policy / Terms buttons (`WordwayGhostButton` + `openURL` on iOS, zero stock `Link`), plus a collapsed-by-default `Chẩn đoán thiết bị (Nâng cao)` drawer for RAM/TTFT/tok/s telemetry and offline benchmarking.
 
 ### 6.6 Two-Pattern Storybook Modals
-- **Pattern A — `WordwayBottomSheet` / `WordwayBottomSheetOverlay`**: Full-overlay draggable Storybook bottom sheet (covers bottom pill nav, pastel emblem header + circular `×` close button, IME-aware scroll body, sticky footer) for forms & pickers (*Tự tạo thẻ mới*, *Tạo chuyến đi mới*, *Hội thoại tình huống*, *Cắt lại vật thể*, *Giấy phép mã nguồn mở*).
+- **Pattern A — `WordwayBottomSheet` / `WordwayBottomSheetOverlay`**: Full-overlay draggable Storybook bottom sheet (covers docked bottom nav, pastel emblem header + circular `×` close button, IME-aware scroll body, sticky footer) for forms & pickers (*Tự tạo thẻ mới*, *Tạo chuyến đi mới*, *Hội thoại tình huống*, *Cắt lại vật thể*, *Giấy phép mã nguồn mở*).
 - **Pattern B — `WordwayDialog` / `WordwayDialogOverlay`**: Spring-animated Storybook floating modal with pastel emblem header + `×` button, structured comparison/privacy highlight box, and balanced horizontal tactile buttons for short confirmations (*Từ trùng lặp*, *Bật AI đám mây?*, *Chưa kết nối Wi-Fi*).
 - **Brand Text Selection Tint**: Android `LocalTextSelectionColors` and iOS `.tint(WordwayColors.actionOrangePrimary)` replace default system blue selection handles/cursors globally.
+
+### 6.7 Canvas-Level Moments Auth (`MomentsScreen` / `WordwayMomentsTabView`)
+- Renders directly on `CanvasCream` without redundant nested card wrappers so the form breathes naturally:
+  - Compact single-line `WordwaySegmentedBar` switching **`"Đăng ký (16+)" | "Đăng nhập"`**.
+  - **Email OTP Always Visible at Top** (zero extra disclosure toggle): on Sign-Up, displays `Tên hiển thị`, a 3-field numeric **`Ngày` / `Tháng` / `Năm`** date-of-birth row (validated for real calendar & leap-year dates and formatted to ISO `YYYY-MM-DD` for `Asia/Ho_Chi_Minh` 16+ pre-OAuth checks), and the 16+ attestation `WordwayCheckboxRow`; followed by Email input + inline `"Gửi mã"` cooldown button, 6-digit OTP input, and primary `"Đăng ký"` / `"Đăng nhập"` CTA.
+  - **Horizontal `"— hoặc —"` Divider** separating Email OTP from tactile social sign-in buttons:
+    - Crisp white 3D Google Sign-In button (`WordwayGoogleSignInButton` / `MomentsAuthProviderButton`) featuring the authentic 4-color Google `"G"` vector (`WordwayGoogleLogoIcon`).
+    - Paired on iOS with an equal-prominence dark 3D Sign in with Apple (`apple.logo`) button per Apple Guideline 4.8 (Apple Sign-In omitted on Android).
+
+### 6.8 Duolingo-Aligned Learning Loops (Minigames, Focused Review & Home Status Strip)
+- **Minigame Sticky Bottom Feedback Tray & Relocated Scenarios (`Chơi`)**: Standard minigame rounds (`Listen & Pick`, `Picture Match`, `Say the Word`, `Memory Flip`, `Letter Scramble`, `Fill in the Blank`, `Object Hunt`) reveal a full-width sticky bottom tray (`ActionGreenSoft` `"Đúng rồi!"` + `+XP` pill or `DangerSoft` `"Chưa chính xác"` + correct term/sense + full-width `"Tiếp tục"` CTA) matching Duolingo lesson feedback; timed `Arcade Blitz` intentionally excludes the blocking tray to preserve rapid countdown cadence. The `Chơi` hub also hosts the relocated **`"Hội thoại tình huống"`** (`Scenario`) entry card and picker sheet.
+- **Focused Review Chrome (`ReviewScreen` / `ReviewTabView`)**: Active SRS sessions hide the docked bottom bar and top `Cards` segmented toggle, replacing them with a focused lesson bar (`44dp/pt` `×` exit button + glossy 3D `WordwayProgressBar` + tabular `N/Total` counter) above tactile flashcard surfaces.
+- **Home Top Status Strip & Quest Progress Bars (`HomeScreen` / `HomeTabView`)**: Displays a crisp top status strip (`Track` badge e.g. `EN · A2` + streak count pill + daily goal pill) above the unified 3-stat hero progress card and daily Quest items with glossy `WordwayProgressBar` fills.

@@ -27,10 +27,14 @@ ANDROID_RAW_REL = Path("mobile/androidApp/src/main/res/raw")
 IOS_SOUNDS_REL = Path("mobile/iosApp/WordwayApp/Resources/Sounds")
 
 SFX_SAMPLE_RATE = 22050
-BGM_SAMPLE_RATE = 16000
+BGM_SAMPLE_RATE = 11025
+BGM_BPM = 140
+BGM_BEATS_PER_BAR = 4
+BGM_BAR_COUNT = 8
+BGM_DURATION_SEC = (BGM_BAR_COUNT * BGM_BEATS_PER_BAR * 60.0) / BGM_BPM
 INT16_SCALE = 32767
 MAX_PCM_ABS = 32766
-MAX_TOTAL_BYTES_PER_PLATFORM = 460 * 1024
+MAX_TOTAL_BYTES_PER_PLATFORM = 500 * 1024
 TWO_PI = 2.0 * math.pi
 
 
@@ -53,6 +57,15 @@ class NoteEvent:
 
 
 @dataclass(frozen=True)
+class PadLayer:
+    midi: int
+    amplitude: float
+    lfo_cycles_per_loop: int
+    lfo_depth: float
+    lfo_phase_rad: float = 0.0
+
+
+@dataclass(frozen=True)
 class CueSpec:
     filename: str
     sample_rate: int
@@ -61,6 +74,8 @@ class CueSpec:
     fade_in_sec: float
     fade_out_sec: float
     notes: tuple[NoteEvent, ...]
+    loop_seamless: bool = False
+    pad_layers: tuple[PadLayer, ...] = ()
 
 
 KALIMBA_TICK = Timbre(
@@ -99,22 +114,39 @@ WOODBLOCK_SOFT = Timbre(
     bend_tau=0.005,
 )
 BGM_PLUCK = Timbre(
-    partials=((1.0, 1.0, 1.0), (2.0, 0.14, 2.6), (3.0, 0.04, 4.5)),
-    attack_sec=0.006,
-    decay_tau=0.19,
-    pitch_bend_ratio=0.006,
+    partials=((1.0, 1.0, 1.0), (2.0, 0.16, 2.4), (3.0, 0.05, 4.2), (4.0, 0.02, 5.8)),
+    attack_sec=0.007,
+    decay_tau=0.26,
+    pitch_bend_ratio=0.005,
+    bend_tau=0.006,
+)
+BGM_KALIMBA = Timbre(
+    partials=((1.0, 1.0, 1.0), (2.0, 0.20, 2.2), (2.756, 0.06, 4.4)),
+    attack_sec=0.004,
+    decay_tau=0.22,
+    pitch_bend_ratio=0.008,
     bend_tau=0.005,
 )
+BGM_CHORD = Timbre(
+    partials=((1.0, 1.0, 1.0), (2.0, 0.10, 2.8)),
+    attack_sec=0.016,
+    decay_tau=0.38,
+)
+BGM_PAD = Timbre(
+    partials=((1.0, 1.0, 1.0), (2.0, 0.12, 1.8)),
+    attack_sec=0.140,
+    decay_tau=1.50,
+)
 BGM_BASS = Timbre(
-    partials=((1.0, 1.0, 1.0), (2.0, 0.18, 2.2)),
-    attack_sec=0.010,
-    decay_tau=0.34,
+    partials=((1.0, 1.0, 1.0), (2.0, 0.22, 2.0), (3.0, 0.04, 3.8)),
+    attack_sec=0.014,
+    decay_tau=0.44,
 )
 
 # MIDI pitch constants (equal temperament, A4 = 440 Hz).
-C3, D3, E3, F3, G3 = 48, 50, 52, 53, 55
+C3, D3, E3, F3, G3, A3, B3 = 48, 50, 52, 53, 55, 57, 59
 C4, D4, E4, F4, G4, A4, B4 = 60, 62, 64, 65, 67, 69, 71
-C5, D5, E5, FS5, G5, GS5, A5, B5 = 72, 74, 76, 78, 79, 80, 81, 83
+C5, D5, E5, F5, FS5, G5, GS5, A5, B5 = 72, 74, 76, 77, 78, 79, 80, 81, 83
 C6, E6, FS6, G6 = 84, 88, 90, 91
 
 
@@ -122,69 +154,193 @@ def midi_to_hz(midi: int) -> float:
     return 440.0 * (2.0 ** ((midi - 69) / 12.0))
 
 
+def _bgm_pad_layers() -> tuple[PadLayer, ...]:
+    return (
+        PadLayer(
+            midi=G3, amplitude=0.075, lfo_cycles_per_loop=2, lfo_depth=0.25, lfo_phase_rad=0.0
+        ),
+        PadLayer(
+            midi=C4,
+            amplitude=0.065,
+            lfo_cycles_per_loop=4,
+            lfo_depth=0.30,
+            lfo_phase_rad=math.pi * 0.5,
+        ),
+        PadLayer(
+            midi=G4,
+            amplitude=0.065,
+            lfo_cycles_per_loop=2,
+            lfo_depth=0.25,
+            lfo_phase_rad=math.pi,
+        ),
+    )
+
+
 def _bgm_notes() -> tuple[NoteEvent, ...]:
+    beat_sec = 60.0 / BGM_BPM
+    bar_sec = BGM_BEATS_PER_BAR * beat_sec
     events: list[NoteEvent] = []
-    bars: tuple[tuple[int, int, tuple[tuple[int, float, float, float], ...]], ...] = (
-        # Bar 0: C major
+
+    # 8-bar symmetrical A-A'-B-A'' progression in C major:
+    # I (C) - V (G) - vi (Am) - IV (F) | I (C) - V (G) - IV (F) - V (G) turnaround
+    # Tuple fields per bar:
+    #   bass_hits: (midi, beat_offset, dur_beats, amp)
+    #   pad_voicing: (midi, ...)
+    #   chord_plucks: (midi, ...)
+    #   melody: (midi, beat_offset, dur_beats, amp, timbre)
+    bars: tuple[
+        tuple[
+            tuple[tuple[int, float, float, float], ...],
+            tuple[int, ...],
+            tuple[int, ...],
+            tuple[tuple[int, float, float, float, Timbre], ...],
+        ],
+        ...,
+    ] = (
+        # Bar 0 (Phrase A): I - C major
         (
-            C3,
-            G3,
+            ((C3, 0.0, 1.85, 0.56), (G3, 2.0, 1.75, 0.44)),
+            (C4, E4, G4),
+            (E4, G4),
             (
-                (C4, 0.000, 0.34, 0.72),
-                (E4, 0.375, 0.34, 0.76),
-                (G4, 0.5625, 0.28, 0.62),
-                (C5, 0.750, 0.42, 0.84),
-                (G4, 1.125, 0.32, 0.70),
-                (E4, 1.3125, 0.26, 0.58),
+                (E5, 0.0, 1.15, 0.80, BGM_PLUCK),
+                (G5, 1.0, 0.95, 0.72, BGM_KALIMBA),
+                (E5, 1.5, 0.85, 0.68, BGM_PLUCK),
+                (C5, 2.0, 1.05, 0.78, BGM_PLUCK),
+                (D5, 2.5, 0.85, 0.70, BGM_PLUCK),
+                (E5, 3.0, 1.15, 0.78, BGM_PLUCK),
             ),
         ),
-        # Bar 1: F major
+        # Bar 1 (Phrase A): V - G major
         (
-            F3,
-            C3,
+            ((G3, 0.0, 1.85, 0.54), (D3, 2.0, 1.75, 0.44)),
+            (B3, D4, G4),
+            (D4, G4),
             (
-                (F4, 0.000, 0.34, 0.74),
-                (A4, 0.375, 0.34, 0.78),
-                (C5, 0.5625, 0.28, 0.64),
-                (A4, 0.750, 0.42, 0.82),
-                (F4, 1.125, 0.32, 0.68),
-                (A4, 1.3125, 0.26, 0.58),
+                (D5, 0.0, 1.15, 0.80, BGM_PLUCK),
+                (B4, 1.0, 0.95, 0.74, BGM_PLUCK),
+                (G4, 1.5, 0.85, 0.68, BGM_PLUCK),
+                (A4, 2.0, 1.05, 0.74, BGM_PLUCK),
+                (B4, 2.5, 0.90, 0.76, BGM_KALIMBA),
+                (D5, 3.0, 1.15, 0.78, BGM_PLUCK),
             ),
         ),
-        # Bar 2: G major
+        # Bar 2 (Phrase A'): vi - A minor
         (
-            G3,
-            D3,
+            ((A3, 0.0, 1.85, 0.54), (E3, 2.0, 1.75, 0.44)),
+            (C4, E4, A4),
+            (E4, A4),
             (
-                (G4, 0.000, 0.34, 0.74),
-                (B4, 0.375, 0.34, 0.78),
-                (D5, 0.5625, 0.28, 0.66),
-                (B4, 0.750, 0.42, 0.82),
-                (G4, 1.125, 0.32, 0.68),
-                (D4, 1.3125, 0.26, 0.56),
+                (C5, 0.0, 1.15, 0.80, BGM_PLUCK),
+                (E5, 1.0, 0.95, 0.74, BGM_KALIMBA),
+                (D5, 1.5, 0.85, 0.70, BGM_PLUCK),
+                (C5, 2.0, 1.05, 0.78, BGM_PLUCK),
+                (A4, 2.5, 0.85, 0.70, BGM_PLUCK),
+                (C5, 3.0, 1.15, 0.76, BGM_PLUCK),
             ),
         ),
-        # Bar 3: C major resolving smoothly to Bar 0
+        # Bar 3 (Phrase A'): IV - F major
         (
-            C3,
-            G3,
+            ((F3, 0.0, 1.85, 0.56), (C3, 2.0, 1.75, 0.46)),
+            (C4, F4, A4),
+            (F4, A4),
             (
-                (E4, 0.000, 0.34, 0.74),
-                (G4, 0.375, 0.34, 0.78),
-                (C5, 0.5625, 0.28, 0.70),
-                (G4, 0.750, 0.38, 0.74),
-                (E4, 1.050, 0.36, 0.60),
+                (A4, 0.0, 1.05, 0.76, BGM_PLUCK),
+                (C5, 1.0, 0.95, 0.78, BGM_PLUCK),
+                (F5, 1.5, 0.95, 0.72, BGM_KALIMBA),
+                (E5, 2.0, 1.05, 0.80, BGM_PLUCK),
+                (C5, 2.5, 0.85, 0.72, BGM_PLUCK),
+                (D5, 3.0, 1.15, 0.76, BGM_PLUCK),
+            ),
+        ),
+        # Bar 4 (Phrase B): I - C major bright lift
+        (
+            ((C3, 0.0, 1.85, 0.56), (G3, 2.0, 1.75, 0.44)),
+            (C4, E4, G4),
+            (E4, G4),
+            (
+                (G5, 0.0, 1.05, 0.76, BGM_KALIMBA),
+                (E5, 0.5, 0.85, 0.70, BGM_PLUCK),
+                (C5, 1.0, 0.95, 0.76, BGM_PLUCK),
+                (D5, 1.5, 0.85, 0.72, BGM_PLUCK),
+                (E5, 2.0, 1.05, 0.80, BGM_PLUCK),
+                (G5, 2.5, 0.95, 0.74, BGM_KALIMBA),
+                (E5, 3.0, 1.15, 0.78, BGM_PLUCK),
+            ),
+        ),
+        # Bar 5 (Phrase B): V - G major floating answer
+        (
+            ((G3, 0.0, 1.85, 0.54), (D3, 2.0, 1.75, 0.44)),
+            (B3, D4, G4),
+            (D4, G4),
+            (
+                (D5, 0.0, 1.05, 0.78, BGM_PLUCK),
+                (E5, 1.0, 0.95, 0.78, BGM_PLUCK),
+                (G5, 1.5, 0.95, 0.74, BGM_KALIMBA),
+                (D5, 2.0, 1.05, 0.78, BGM_PLUCK),
+                (B4, 2.5, 0.85, 0.72, BGM_PLUCK),
+                (G4, 3.0, 1.15, 0.74, BGM_PLUCK),
+            ),
+        ),
+        # Bar 6 (Phrase A''): IV - F major warm return
+        (
+            ((F3, 0.0, 1.85, 0.56), (C3, 2.0, 1.75, 0.46)),
+            (C4, F4, A4),
+            (F4, A4),
+            (
+                (A4, 0.0, 1.05, 0.76, BGM_PLUCK),
+                (C5, 0.5, 0.85, 0.74, BGM_PLUCK),
+                (F5, 1.0, 0.95, 0.72, BGM_KALIMBA),
+                (E5, 1.5, 0.85, 0.76, BGM_PLUCK),
+                (C5, 2.0, 1.05, 0.78, BGM_PLUCK),
+                (D5, 2.5, 0.85, 0.74, BGM_PLUCK),
+                (E5, 3.0, 1.15, 0.80, BGM_PLUCK),
+            ),
+        ),
+        # Bar 7 (Phrase A''): V - G major turnaround wrapping seamlessly into Bar 0 C major
+        (
+            ((G3, 0.0, 1.85, 0.54), (D3, 2.0, 1.20, 0.42), (G3, 3.0, 1.35, 0.48)),
+            (B3, D4, G4),
+            (D4, G4),
+            (
+                (D5, 0.0, 1.05, 0.78, BGM_PLUCK),
+                (B4, 1.0, 0.95, 0.74, BGM_PLUCK),
+                (G4, 1.5, 0.85, 0.70, BGM_PLUCK),
+                (A4, 2.0, 0.95, 0.74, BGM_PLUCK),
+                (B4, 2.5, 0.95, 0.76, BGM_KALIMBA),
+                (D5, 3.0, 1.45, 0.80, BGM_PLUCK),
             ),
         ),
     )
 
-    for bar_idx, (bass_root, bass_fifth, plucks) in enumerate(bars):
-        bar_start = bar_idx * 1.5
-        events.append(NoteEvent(bass_root, bar_start, 0.68, 0.54, BGM_BASS))
-        second_bass_dur = 0.52 if bar_idx == 3 else 0.68
-        events.append(NoteEvent(bass_fifth, bar_start + 0.75, second_bass_dur, 0.42, BGM_BASS))
-        for midi, offset_sec, dur_sec, amp in plucks:
-            events.append(NoteEvent(midi, bar_start + offset_sec, dur_sec, amp, BGM_PLUCK))
+    for bar_idx, (bass_hits, pad_voicing, chord_plucks, melody) in enumerate(bars):
+        bar_start = bar_idx * bar_sec
+        for midi, beat_offset, dur_beats, amp in bass_hits:
+            events.append(
+                NoteEvent(
+                    midi, bar_start + beat_offset * beat_sec, dur_beats * beat_sec, amp, BGM_BASS
+                )
+            )
+        for midi in pad_voicing:
+            events.append(NoteEvent(midi, bar_start, 4.15 * beat_sec, 0.11, BGM_PAD))
+        for pluck_beat in (1.0, 3.0):
+            for midi in chord_plucks:
+                events.append(
+                    NoteEvent(
+                        midi,
+                        bar_start + pluck_beat * beat_sec,
+                        1.10 * beat_sec,
+                        0.18,
+                        BGM_CHORD,
+                    )
+                )
+        for midi, beat_offset, dur_beats, amp, timbre in melody:
+            events.append(
+                NoteEvent(
+                    midi, bar_start + beat_offset * beat_sec, dur_beats * beat_sec, amp, timbre
+                )
+            )
+
     return tuple(events)
 
 
@@ -310,30 +466,45 @@ CUE_SPECS: tuple[CueSpec, ...] = (
     CueSpec(
         filename="ww_upbeat_bgm_loop.wav",
         sample_rate=BGM_SAMPLE_RATE,
-        duration_sec=6.00,
-        target_peak=0.52,
-        fade_in_sec=0.024,
-        fade_out_sec=0.060,
+        duration_sec=BGM_DURATION_SEC,
+        target_peak=0.38,
+        fade_in_sec=0.0,
+        fade_out_sec=0.0,
         notes=_bgm_notes(),
+        loop_seamless=True,
+        pad_layers=_bgm_pad_layers(),
     ),
 )
 
 
-def _render_note(buffer: list[float], sample_rate: int, note: NoteEvent) -> None:
+def _render_note(
+    buffer: list[float],
+    sample_rate: int,
+    note: NoteEvent,
+    *,
+    wrap: bool = False,
+) -> None:
     total_samples = len(buffer)
-    start_idx = max(0, round(note.start_sec * sample_rate))
     note_samples = round(note.duration_sec * sample_rate)
-    end_idx = min(total_samples, start_idx + note_samples)
-    if start_idx >= end_idx:
-        return
+    if wrap:
+        start_idx = round(note.start_sec * sample_rate)
+        sample_count = note_samples
+        if sample_count <= 0:
+            return
+    else:
+        start_idx = max(0, round(note.start_sec * sample_rate))
+        end_idx = min(total_samples, start_idx + note_samples)
+        if start_idx >= end_idx:
+            return
+        sample_count = end_idx - start_idx
 
     freq_hz = midi_to_hz(note.midi)
     timbre = note.timbre
-    release_sec = min(0.035, note.duration_sec * 0.25)
+    release_sec = min(max(0.035, timbre.attack_sec), note.duration_sec * 0.25)
     inv_rate = 1.0 / sample_rate
 
-    for sample_idx in range(start_idx, end_idx):
-        local_sec = (sample_idx - start_idx) * inv_rate
+    for offset in range(sample_count):
+        local_sec = offset * inv_rate
         if local_sec < timbre.attack_sec:
             attack_env = 0.5 * (1.0 - math.cos(math.pi * local_sec / timbre.attack_sec))
         else:
@@ -360,28 +531,51 @@ def _render_note(buffer: list[float], sample_rate: int, note: NoteEvent) -> None
             partial_env = math.exp(-local_sec * decay_mult / timbre.decay_tau)
             sample_val += gain * partial_env * math.sin(base_phase * ratio)
 
-        buffer[sample_idx] += note.amplitude * attack_env * release_env * sample_val
+        target_idx = (start_idx + offset) % total_samples if wrap else start_idx + offset
+        buffer[target_idx] += note.amplitude * attack_env * release_env * sample_val
+
+
+def _render_pad_layer(buffer: list[float], sample_rate: int, layer: PadLayer) -> None:
+    total_samples = len(buffer)
+    exact_duration_sec = total_samples / sample_rate
+    cycles_per_loop = max(1, round(midi_to_hz(layer.midi) * exact_duration_sec))
+    phase_step = TWO_PI * cycles_per_loop / total_samples
+    lfo_step = TWO_PI * layer.lfo_cycles_per_loop / total_samples
+
+    for sample_idx in range(total_samples):
+        lfo = 1.0 - layer.lfo_depth * 0.5 * (
+            1.0 - math.cos(lfo_step * sample_idx + layer.lfo_phase_rad)
+        )
+        phase = phase_step * sample_idx
+        wave_val = math.sin(phase) + 0.14 * math.sin(2.0 * phase)
+        buffer[sample_idx] += layer.amplitude * lfo * wave_val
 
 
 def synthesize_cue(spec: CueSpec) -> bytes:
+    if spec.loop_seamless and (spec.fade_in_sec > 0.0 or spec.fade_out_sec > 0.0):
+        raise ValueError(f"Seamless loop cue {spec.filename} must not apply boundary fades")
+
     total_samples = round(spec.duration_sec * spec.sample_rate)
     buffer = [0.0] * total_samples
     for note in spec.notes:
-        _render_note(buffer, spec.sample_rate, note)
+        _render_note(buffer, spec.sample_rate, note, wrap=spec.loop_seamless)
+    for layer in spec.pad_layers:
+        _render_pad_layer(buffer, spec.sample_rate, layer)
 
     dc_mean = sum(buffer) / total_samples
     for sample_idx in range(total_samples):
         buffer[sample_idx] -= dc_mean
 
-    fade_in_samples = min(total_samples, round(spec.fade_in_sec * spec.sample_rate))
-    for sample_idx in range(fade_in_samples):
-        window = 0.5 * (1.0 - math.cos(math.pi * sample_idx / fade_in_samples))
-        buffer[sample_idx] *= window
+    if not spec.loop_seamless:
+        fade_in_samples = min(total_samples, round(spec.fade_in_sec * spec.sample_rate))
+        for sample_idx in range(fade_in_samples):
+            window = 0.5 * (1.0 - math.cos(math.pi * sample_idx / fade_in_samples))
+            buffer[sample_idx] *= window
 
-    fade_out_samples = min(total_samples, round(spec.fade_out_sec * spec.sample_rate))
-    for offset in range(fade_out_samples):
-        window = 0.5 * (1.0 - math.cos(math.pi * offset / fade_out_samples))
-        buffer[total_samples - 1 - offset] *= window
+        fade_out_samples = min(total_samples, round(spec.fade_out_sec * spec.sample_rate))
+        for offset in range(fade_out_samples):
+            window = 0.5 * (1.0 - math.cos(math.pi * offset / fade_out_samples))
+            buffer[total_samples - 1 - offset] *= window
 
     peak = max(abs(value) for value in buffer)
     if peak <= 0.0:

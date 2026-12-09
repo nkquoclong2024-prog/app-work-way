@@ -465,12 +465,13 @@ fun WordwayPulsingOrb(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isPulsing: Boolean = true,
+    enabled: Boolean = true,
     orbSize: Dp = 84.dp,
     contentDescription: String? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val ringScale: Float =
-        if (isPulsing) {
+        if (isPulsing && enabled) {
             val infinite = rememberInfiniteTransition(label = "orbPulse")
             val animatedScale by infinite.animateFloat(
                 initialValue = 0.96f,
@@ -496,6 +497,7 @@ fun WordwayPulsingOrb(
         modifier =
             modifier
                 .size(orbSize + 44.dp)
+                .alpha(if (enabled) 1f else 0.55f)
                 .then(
                     if (contentDescription != null) {
                         Modifier.semantics { this.contentDescription = contentDescription }
@@ -503,6 +505,7 @@ fun WordwayPulsingOrb(
                         Modifier
                     },
                 ).clickable(
+                    enabled = enabled,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {

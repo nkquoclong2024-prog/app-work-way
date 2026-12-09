@@ -29,8 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
@@ -53,8 +51,8 @@ enum class WordwayNavTab(
     val shortLabel: String,
 ) {
     HOME("Trang chủ"),
-    CARDS("Thẻ"),
-    CAMERA("Camera"),
+    CARDS("Ôn tập"),
+    CAMERA("Chụp"),
     PLAY("Chơi"),
     MOMENTS("Moments"),
     SETTINGS("Cài đặt"),
@@ -97,10 +95,12 @@ fun WordwayAppShell(
     var showSettings by remember { mutableStateOf(false) }
     var isPlayImmersive by remember { mutableStateOf(false) }
     var isReviewCelebrating by remember { mutableStateOf(false) }
+    var isReviewSessionActive by remember { mutableStateOf(false) }
     var isCameraDarkStage by remember { mutableStateOf(true) }
     var isCameraSheetOpen by remember { mutableStateOf(false) }
     var isCameraBottomBarHidden by remember { mutableStateOf(false) }
     var pendingShareCardId by remember { mutableStateOf<String?>(null) }
+    var requestedMomentsAuthTab by remember { mutableStateOf<MomentsAuthTab?>(null) }
     var pendingCreateCard by remember { mutableStateOf(false) }
     var pendingTripSheet by remember { mutableStateOf(false) }
     var shellErrorNotice by remember { mutableStateOf<String?>(null) }
@@ -153,10 +153,28 @@ fun WordwayAppShell(
                     cameraController = cameraController,
                     speechRecognizer = speechRecognizer,
                     isCloudConfigured = isCloudConfigured,
+                    enableMoments = enableMoments,
+                    onCompleted = { activeTab = WordwayNavTab.CAMERA },
+                    onFinishToMomentsAuth = { targetAuthTab ->
+                        requestedMomentsAuthTab = targetAuthTab
+                        activeTab = WordwayNavTab.MOMENTS
+                    },
                 )
             }
             return@WordwayTheme
         }
+
+        val isCardsReviewFocused =
+            activeTab == WordwayNavTab.CARDS &&
+                cardsSubSection == CardsSubSection.REVIEW &&
+                (isReviewSessionActive || isReviewCelebrating)
+        val hideBottomBar =
+            showSettings ||
+                (activeTab == WordwayNavTab.PLAY && isPlayImmersive) ||
+                isCardsReviewFocused ||
+                (activeTab == WordwayNavTab.CAMERA && isCameraBottomBarHidden)
+        val isDarkCameraOverlay = !showSettings && activeTab == WordwayNavTab.CAMERA
+        val useDarkNavSurface = isDarkTop && !isCameraSheetOpen
 
         Box(
             modifier =
@@ -164,212 +182,212 @@ fun WordwayAppShell(
                     .fillMaxSize()
                     .background(if (isDarkTop) WordwayColors.CameraDark else WordwayColors.CanvasCream),
         ) {
-            Box(
+            Column(
                 modifier =
                     Modifier
                         .fillMaxSize()
                         .statusBarsPadding()
-                        .navigationBarsPadding(),
+                        .then(
+                            if (!isDarkCameraOverlay && hideBottomBar) {
+                                Modifier.navigationBarsPadding()
+                            } else {
+                                Modifier
+                            },
+                        ),
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    shellErrorNotice?.let { errorMessage ->
-                        WordwayNoticeBanner(
-                            text = errorMessage,
-                            isError = true,
-                            actionLabel = "Đóng",
-                            onAction = { shellErrorNotice = null },
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
-                    }
+                shellErrorNotice?.let { errorMessage ->
+                    WordwayNoticeBanner(
+                        text = errorMessage,
+                        isError = true,
+                        actionLabel = "Đóng",
+                        onAction = { shellErrorNotice = null },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
 
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        if (showSettings) {
-                            PacksAndSettingsScreen(
-                                core = core,
-                                ttsOrchestrator = ttsOrchestrator,
-                                isCloudConfigured = isCloudConfigured,
-                                enableMoments = enableMoments,
-                                showBackButton = true,
-                                onOpenMoments = {
-                                    showSettings = false
-                                    activeTab = WordwayNavTab.MOMENTS
-                                },
-                                onShowError = { shellErrorNotice = it },
-                                onNavigateBack = { showSettings = false },
-                            )
-                        } else {
-                            when (activeTab) {
-                                WordwayNavTab.HOME ->
-                                    HomeScreen(
-                                        core = core,
-                                        showSettingsButton = enableMoments,
-                                        onOpenSettings = openSettings,
-                                        onOpenReview = {
-                                            cardsSubSection = CardsSubSection.REVIEW
-                                            activeTab = WordwayNavTab.CARDS
-                                        },
-                                        onOpenCollection = {
-                                            cardsSubSection = CardsSubSection.COLLECTION
-                                            activeTab = WordwayNavTab.CARDS
-                                        },
-                                        onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
-                                    )
-                                WordwayNavTab.CARDS ->
-                                    Column(modifier = Modifier.fillMaxSize()) {
-                                        val hideReviewHeader =
-                                            cardsSubSection == CardsSubSection.REVIEW && isReviewCelebrating
-                                        if (!hideReviewHeader) {
-                                            CardsSegmentedHeader(
-                                                core = core,
-                                                selected = cardsSubSection,
-                                                onSelect = { nextSection ->
-                                                    if (nextSection != CardsSubSection.REVIEW) {
-                                                        isReviewCelebrating = false
-                                                    }
-                                                    cardsSubSection = nextSection
-                                                },
-                                                onCreateCard = { pendingCreateCard = true },
-                                                onManageTrips = { pendingTripSheet = true },
-                                            )
-                                        }
-                                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                            when (cardsSubSection) {
-                                                CardsSubSection.COLLECTION ->
-                                                    CollectionScreen(
-                                                        core = core,
-                                                        ttsOrchestrator = ttsOrchestrator,
-                                                        pendingCreateCard = pendingCreateCard,
-                                                        onConsumePendingCreateCard = { pendingCreateCard = false },
-                                                        pendingTripSheet = pendingTripSheet,
-                                                        onConsumePendingTripSheet = { pendingTripSheet = false },
-                                                        onShareCardToFriends =
-                                                            if (enableMoments) {
-                                                                { cardId ->
-                                                                    pendingShareCardId = cardId
-                                                                    activeTab = WordwayNavTab.MOMENTS
-                                                                }
-                                                            } else {
-                                                                null
-                                                            },
-                                                        onStartReview = { cardsSubSection = CardsSubSection.REVIEW },
-                                                        onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
-                                                    )
-                                                CardsSubSection.REVIEW ->
-                                                    ReviewScreen(
-                                                        core = core,
-                                                        ttsOrchestrator = ttsOrchestrator,
-                                                        audioRecorder = audioRecorder,
-                                                        onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
-                                                        onOpenCreateCard = {
-                                                            cardsSubSection = CardsSubSection.COLLECTION
-                                                            pendingCreateCard = true
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    if (showSettings) {
+                        PacksAndSettingsScreen(
+                            core = core,
+                            ttsOrchestrator = ttsOrchestrator,
+                            isCloudConfigured = isCloudConfigured,
+                            enableMoments = enableMoments,
+                            showBackButton = true,
+                            onOpenMoments = {
+                                showSettings = false
+                                activeTab = WordwayNavTab.MOMENTS
+                            },
+                            onShowError = { shellErrorNotice = it },
+                            onNavigateBack = { showSettings = false },
+                        )
+                    } else {
+                        when (activeTab) {
+                            WordwayNavTab.HOME ->
+                                HomeScreen(
+                                    core = core,
+                                    showSettingsButton = enableMoments,
+                                    onOpenSettings = openSettings,
+                                    onOpenReview = {
+                                        cardsSubSection = CardsSubSection.REVIEW
+                                        activeTab = WordwayNavTab.CARDS
+                                    },
+                                    onOpenCollection = {
+                                        cardsSubSection = CardsSubSection.COLLECTION
+                                        activeTab = WordwayNavTab.CARDS
+                                    },
+                                    onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
+                                )
+                            WordwayNavTab.CARDS ->
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    val hideReviewHeader =
+                                        cardsSubSection == CardsSubSection.REVIEW &&
+                                            (isReviewSessionActive || isReviewCelebrating)
+                                    if (!hideReviewHeader) {
+                                        CardsSegmentedHeader(
+                                            core = core,
+                                            selected = cardsSubSection,
+                                            onSelect = { nextSection ->
+                                                if (nextSection != CardsSubSection.REVIEW) {
+                                                    isReviewCelebrating = false
+                                                    isReviewSessionActive = false
+                                                }
+                                                cardsSubSection = nextSection
+                                            },
+                                            onCreateCard = { pendingCreateCard = true },
+                                            onManageTrips = { pendingTripSheet = true },
+                                        )
+                                    }
+                                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                        when (cardsSubSection) {
+                                            CardsSubSection.COLLECTION ->
+                                                CollectionScreen(
+                                                    core = core,
+                                                    ttsOrchestrator = ttsOrchestrator,
+                                                    pendingCreateCard = pendingCreateCard,
+                                                    onConsumePendingCreateCard = { pendingCreateCard = false },
+                                                    pendingTripSheet = pendingTripSheet,
+                                                    onConsumePendingTripSheet = { pendingTripSheet = false },
+                                                    onShareCardToFriends =
+                                                        if (enableMoments) {
+                                                            { cardId ->
+                                                                pendingShareCardId = cardId
+                                                                activeTab = WordwayNavTab.MOMENTS
+                                                            }
+                                                        } else {
+                                                            null
                                                         },
-                                                        onOpenPlay = { activeTab = WordwayNavTab.PLAY },
-                                                        onCelebrationChanged = { isReviewCelebrating = it },
-                                                    )
-                                            }
+                                                    onStartReview = { cardsSubSection = CardsSubSection.REVIEW },
+                                                    onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
+                                                )
+                                            CardsSubSection.REVIEW ->
+                                                ReviewScreen(
+                                                    core = core,
+                                                    ttsOrchestrator = ttsOrchestrator,
+                                                    audioRecorder = audioRecorder,
+                                                    onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
+                                                    onOpenCreateCard = {
+                                                        cardsSubSection = CardsSubSection.COLLECTION
+                                                        pendingCreateCard = true
+                                                    },
+                                                    onOpenPlay = { activeTab = WordwayNavTab.PLAY },
+                                                    onCelebrationChanged = { isReviewCelebrating = it },
+                                                    onActiveReviewSessionChanged = { isReviewSessionActive = it },
+                                                    onExitReviewSession = {
+                                                        isReviewSessionActive = false
+                                                        cardsSubSection = CardsSubSection.COLLECTION
+                                                    },
+                                                )
                                         }
                                     }
-                                WordwayNavTab.CAMERA ->
-                                    AskScreen(
-                                        core = core,
-                                        cameraController = cameraController,
-                                        audioRecorder = audioRecorder,
-                                        speechRecognizer = speechRecognizer,
-                                        photoCompressor = photoCompressor,
-                                        stickerProcessor = stickerProcessor,
-                                        isCloudConfigured = isCloudConfigured,
-                                        selectedPhotoUri = selectedPhotoUri,
-                                        onSelectPhotoUri = onSelectPhotoUri,
-                                        onPickGalleryPhoto = onPickGalleryPhoto,
-                                        onOpenSettings = openSettings,
-                                        onShowError = { shellErrorNotice = it },
-                                        onDarkStageChanged = { isCameraDarkStage = it },
-                                        onResultsSheetOpenChanged = { isCameraSheetOpen = it },
-                                        onHideBottomBarChanged = { isCameraBottomBarHidden = it },
-                                    )
-                                WordwayNavTab.PLAY ->
-                                    ProgressAndPlayScreen(
+                                }
+                            WordwayNavTab.CAMERA ->
+                                AskScreen(
+                                    core = core,
+                                    cameraController = cameraController,
+                                    audioRecorder = audioRecorder,
+                                    speechRecognizer = speechRecognizer,
+                                    photoCompressor = photoCompressor,
+                                    stickerProcessor = stickerProcessor,
+                                    isCloudConfigured = isCloudConfigured,
+                                    selectedPhotoUri = selectedPhotoUri,
+                                    onSelectPhotoUri = onSelectPhotoUri,
+                                    onPickGalleryPhoto = onPickGalleryPhoto,
+                                    onOpenSettings = openSettings,
+                                    onShowError = { shellErrorNotice = it },
+                                    onDarkStageChanged = { isCameraDarkStage = it },
+                                    onResultsSheetOpenChanged = { isCameraSheetOpen = it },
+                                    onHideBottomBarChanged = { isCameraBottomBarHidden = it },
+                                )
+                            WordwayNavTab.PLAY ->
+                                ProgressAndPlayScreen(
+                                    core = core,
+                                    ttsOrchestrator = ttsOrchestrator,
+                                    audioRecorder = audioRecorder,
+                                    onImmersiveChanged = { isPlayImmersive = it },
+                                    onOpenScenarioConversation = { activeTab = WordwayNavTab.CAMERA },
+                                )
+                            WordwayNavTab.MOMENTS ->
+                                if (enableMoments) {
+                                    MomentsScreen(
                                         core = core,
                                         ttsOrchestrator = ttsOrchestrator,
-                                        audioRecorder = audioRecorder,
-                                        onImmersiveChanged = { isPlayImmersive = it },
+                                        privacyBlurProcessor = privacyBlurProcessor,
+                                        onRequestGoogleSignIn = onRequestGoogleSignIn,
+                                        preselectedCardId = pendingShareCardId,
+                                        onConsumePreselectedCard = { pendingShareCardId = null },
+                                        initialAuthTab = requestedMomentsAuthTab,
+                                        onConsumeInitialAuthTab = { requestedMomentsAuthTab = null },
+                                        onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
+                                        onOpenPlay = { activeTab = WordwayNavTab.PLAY },
                                     )
-                                WordwayNavTab.MOMENTS ->
-                                    if (enableMoments) {
-                                        MomentsScreen(
-                                            core = core,
-                                            ttsOrchestrator = ttsOrchestrator,
-                                            privacyBlurProcessor = privacyBlurProcessor,
-                                            onRequestGoogleSignIn = onRequestGoogleSignIn,
-                                            preselectedCardId = pendingShareCardId,
-                                            onConsumePreselectedCard = { pendingShareCardId = null },
-                                            onOpenCamera = { activeTab = WordwayNavTab.CAMERA },
-                                            onOpenPlay = { activeTab = WordwayNavTab.PLAY },
-                                        )
-                                    } else {
-                                        PacksAndSettingsScreen(
-                                            core = core,
-                                            ttsOrchestrator = ttsOrchestrator,
-                                            isCloudConfigured = isCloudConfigured,
-                                            enableMoments = false,
-                                            showBackButton = false,
-                                            onShowError = { shellErrorNotice = it },
-                                            onNavigateBack = { activeTab = WordwayNavTab.HOME },
-                                        )
-                                    }
-                                WordwayNavTab.SETTINGS ->
+                                } else {
                                     PacksAndSettingsScreen(
                                         core = core,
                                         ttsOrchestrator = ttsOrchestrator,
                                         isCloudConfigured = isCloudConfigured,
-                                        enableMoments = enableMoments,
+                                        enableMoments = false,
                                         showBackButton = false,
-                                        onOpenMoments = { activeTab = WordwayNavTab.MOMENTS },
                                         onShowError = { shellErrorNotice = it },
                                         onNavigateBack = { activeTab = WordwayNavTab.HOME },
                                     )
-                            }
+                                }
+                            WordwayNavTab.SETTINGS ->
+                                PacksAndSettingsScreen(
+                                    core = core,
+                                    ttsOrchestrator = ttsOrchestrator,
+                                    isCloudConfigured = isCloudConfigured,
+                                    enableMoments = enableMoments,
+                                    showBackButton = false,
+                                    onOpenMoments = { activeTab = WordwayNavTab.MOMENTS },
+                                    onShowError = { shellErrorNotice = it },
+                                    onNavigateBack = { activeTab = WordwayNavTab.HOME },
+                                )
                         }
                     }
                 }
 
-                val isCardsReviewCelebrating =
-                    activeTab == WordwayNavTab.CARDS &&
-                        cardsSubSection == CardsSubSection.REVIEW &&
-                        isReviewCelebrating
-                val hideBottomBar =
-                    showSettings ||
-                        (activeTab == WordwayNavTab.PLAY && isPlayImmersive) ||
-                        isCardsReviewCelebrating ||
-                        (activeTab == WordwayNavTab.CAMERA && isCameraBottomBarHidden)
-                if (!hideBottomBar) {
-                    val useDarkNavScrim = isDarkTop && !isCameraSheetOpen
-                    val navScrimEnd =
-                        if (useDarkNavScrim) {
-                            WordwayColors.CameraDark.copy(alpha = 0.85f)
-                        } else {
-                            WordwayColors.CanvasCream.copy(alpha = 0.96f)
-                        }
-                    Box(
-                        modifier =
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(Color.Transparent, navScrimEnd),
-                                    ),
-                                ),
-                    ) {
-                        WordwayBottomBarHost(
-                            core = core,
-                            activeTab = activeTab,
-                            enableMoments = enableMoments,
-                            onSelectTab = { nextTab -> activeTab = nextTab },
-                        )
-                    }
+                // Docked edge-to-edge bottom nav bar for light tabs
+                if (!hideBottomBar && !isDarkCameraOverlay) {
+                    WordwayBottomBarHost(
+                        core = core,
+                        activeTab = activeTab,
+                        enableMoments = enableMoments,
+                        isDarkSurface = false,
+                        onSelectTab = { nextTab -> activeTab = nextTab },
+                    )
                 }
+            }
+
+            // Translucent dark-glass docked bottom nav bar overlaid on full-bleed Camera viewfinder
+            if (!hideBottomBar && isDarkCameraOverlay) {
+                WordwayBottomBarHost(
+                    core = core,
+                    activeTab = activeTab,
+                    enableMoments = enableMoments,
+                    isDarkSurface = useDarkNavSurface,
+                    onSelectTab = { nextTab -> activeTab = nextTab },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
             }
         }
     }
@@ -389,14 +407,18 @@ private fun WordwayBottomBarHost(
     core: WordwayCore,
     activeTab: WordwayNavTab,
     enableMoments: Boolean,
+    isDarkSurface: Boolean,
     onSelectTab: (WordwayNavTab) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val cardsState by core.cards.state.collectAsState()
-    WordwayPillBottomBar(
+    WordwayBottomNavBar(
         activeTab = activeTab,
         dueReviewCount = cardsState.dueReviewCount,
         enableMoments = enableMoments,
+        isDarkSurface = isDarkSurface,
         onSelectTab = onSelectTab,
+        modifier = modifier,
     )
 }
 

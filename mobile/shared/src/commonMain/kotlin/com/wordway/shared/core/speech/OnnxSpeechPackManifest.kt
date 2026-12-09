@@ -37,6 +37,12 @@ data class OnnxSpeechPackManifest(
                 addAll(onnxFiles)
             }.distinct()
 
+    /**
+     * Serializes this manifest into canonical `snake_case` JSON (`pack_id`, `onnx_files`,
+     * `sample_rate_hz`, optional `tokens_file` and `entry_model`).
+     */
+    fun toJson(): String = encodeJson.encodeToString(serializer(), this)
+
     companion object {
         const val MANIFEST_FILE_NAME: String = "manifest.json"
         const val MIN_SAMPLE_RATE_HZ: Int = 8_000
@@ -45,6 +51,11 @@ data class OnnxSpeechPackManifest(
         private val json =
             Json {
                 ignoreUnknownKeys = true
+            }
+
+        private val encodeJson =
+            Json {
+                encodeDefaults = false
             }
 
         fun parseJson(

@@ -101,40 +101,129 @@ fun HomeScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 116.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        WordwayWordmark(
-                            fontSize = 27.sp,
-                            showOrangeEmblem = true,
-                            showRays = false,
-                        )
-                        val trackLabel =
-                            learnerState.activeTrack?.let {
-                                "${WordwayDisplayLabels.targetLanguageNameVi(
-                                    it.targetLanguage,
-                                )} · Trình độ ${it.level.name}"
-                            } ?: "Chưa chọn ngôn ngữ học"
-                        WordwayText(
-                            text = trackLabel,
-                            style = WordwayDesign.typography.labelChip,
-                            color = WordwayColors.InkSecondary,
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            WordwayWordmark(
+                                fontSize = 27.sp,
+                                showOrangeEmblem = true,
+                                showRays = false,
+                            )
+                            val trackLabel =
+                                learnerState.activeTrack?.let {
+                                    "${WordwayDisplayLabels.targetLanguageNameVi(
+                                        it.targetLanguage,
+                                    )} · Trình độ ${it.level.name}"
+                                } ?: "Chưa chọn ngôn ngữ học"
+                            WordwayText(
+                                text = trackLabel,
+                                style = WordwayDesign.typography.labelChip,
+                                color = WordwayColors.InkSecondary,
+                            )
+                        }
+                        if (showSettingsButton) {
+                            WordwayIconButton(
+                                glyph = WordwayIconGlyph.SETTINGS,
+                                onClick = onOpenSettings,
+                                size = 46.dp,
+                                cornerRadius = 15.dp,
+                                contentDescription = "Cài đặt",
+                            )
+                        }
                     }
-                    if (showSettingsButton) {
-                        WordwayIconButton(
-                            glyph = WordwayIconGlyph.SETTINGS,
-                            onClick = onOpenSettings,
-                            size = 46.dp,
-                            cornerRadius = 15.dp,
-                            contentDescription = "Cài đặt",
+
+                    // Duolingo-inspired top status strip: Track badge | Streak flame + count | Daily Goal progress
+                    val trackShortCode =
+                        learnerState.activeTrack?.let {
+                            "${it.targetLanguage.isoCode.uppercase()} · ${it.level.name}"
+                        } ?: "EN · A1"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WordwayPillTag(
+                            text = trackShortCode,
+                            icon = WordwayIconGlyph.LIBRARY,
+                            background = WordwayColors.SurfaceElevated,
+                            contentColor = WordwayColors.InkPrimary,
+                            borderColor = WordwayColors.BorderCrisp,
+                            tabularNums = true,
+                        )
+                        val hasActiveStreak = snapshot.streak.currentCount > 0
+                        val streakShape = RoundedCornerShape(999.dp)
+                        Row(
+                            modifier =
+                                Modifier
+                                    .heightIn(min = 28.dp)
+                                    .clip(streakShape)
+                                    .background(
+                                        if (hasActiveStreak) {
+                                            WordwayColors.HeroPeachBg
+                                        } else {
+                                            WordwayColors.SurfaceElevated
+                                        },
+                                    ).border(
+                                        width = 1.5.dp,
+                                        color =
+                                            if (hasActiveStreak) {
+                                                WordwayColors.BorderTonal
+                                            } else {
+                                                WordwayColors.BorderCrisp
+                                            },
+                                        shape = streakShape,
+                                    ).padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            WordwayFlameIcon(
+                                active = hasActiveStreak,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            WordwayText(
+                                text = "${snapshot.streak.currentCount} ngày",
+                                style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                                color =
+                                    if (hasActiveStreak) {
+                                        WordwayColors.ActionOrangeInk
+                                    } else {
+                                        WordwayColors.InkSecondary
+                                    },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        WordwayPillTag(
+                            text = "${snapshot.todayRecallsCount}/${snapshot.dailyGoal.targetRecallsPerDay} mục tiêu",
+                            icon = if (snapshot.dailyGoalMet) WordwayIconGlyph.CHECK else WordwayIconGlyph.STAR,
+                            background =
+                                if (snapshot.dailyGoalMet) {
+                                    WordwayColors.ActionGreenSoft
+                                } else {
+                                    WordwayColors.SunGoldSoft
+                                },
+                            contentColor =
+                                if (snapshot.dailyGoalMet) {
+                                    WordwayColors.PamGoodInk
+                                } else {
+                                    WordwayColors.InkWarmBrown
+                                },
+                            borderColor =
+                                if (snapshot.dailyGoalMet) {
+                                    WordwayColors.ActionGreenPrimary.copy(alpha = 0.3f)
+                                } else {
+                                    WordwayColors.SunGold.copy(alpha = 0.55f)
+                                },
+                            tabularNums = true,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                 }
@@ -500,47 +589,79 @@ fun HomeScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                         snapshot.milestones.forEachIndexed { idx, m ->
                             val statusColor =
-                                if (m.unlocked) WordwayColors.PamGoodInk else WordwayColors.InkSecondary
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                if (m.unlocked) WordwayColors.PamGoodInk else WordwayColors.ActionOrangeInk
+                            val targetSafe = m.targetValue.coerceAtLeast(1)
+                            val questProgress = (m.currentValue.toFloat() / targetSafe.toFloat()).coerceIn(0f, 1f)
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
                                 Row(
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    if (m.unlocked) {
-                                        WordwayIcon(
-                                            glyph = WordwayIconGlyph.CHECK,
-                                            tint = WordwayColors.PamGoodInk,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    } else {
-                                        Box(
-                                            modifier =
-                                                Modifier
-                                                    .size(14.dp)
-                                                    .clip(CircleShape)
-                                                    .border(1.8.dp, WordwayColors.BorderInteractive, CircleShape),
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        if (m.unlocked) {
+                                            Box(
+                                                modifier =
+                                                    Modifier
+                                                        .size(20.dp)
+                                                        .clip(CircleShape)
+                                                        .background(WordwayColors.ActionGreenPrimary),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                WordwayIcon(
+                                                    glyph = WordwayIconGlyph.CHECK,
+                                                    tint = WordwayColors.InkOnDark,
+                                                    modifier = Modifier.size(12.dp),
+                                                    strokeWidth = 2.6.dp,
+                                                )
+                                            }
+                                        } else {
+                                            Box(
+                                                modifier =
+                                                    Modifier
+                                                        .size(20.dp)
+                                                        .clip(CircleShape)
+                                                        .background(WordwayColors.SurfaceTonal)
+                                                        .border(1.5.dp, WordwayColors.BorderTonal, CircleShape),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                WordwayIcon(
+                                                    glyph = WordwayIconGlyph.STAR,
+                                                    tint = WordwayColors.ActionOrangePrimary,
+                                                    modifier = Modifier.size(11.dp),
+                                                )
+                                            }
+                                        }
+                                        WordwayText(
+                                            text = m.titleVi,
+                                            style = WordwayDesign.typography.bodyMedium,
+                                            fontWeight = if (m.unlocked) FontWeight.Bold else FontWeight.SemiBold,
                                         )
                                     }
+                                    Spacer(Modifier.width(8.dp))
                                     WordwayText(
-                                        text = m.titleVi,
-                                        style = WordwayDesign.typography.bodyMedium,
-                                        fontWeight = if (m.unlocked) FontWeight.SemiBold else FontWeight.Normal,
+                                        text = "${m.currentValue}/${m.targetValue}",
+                                        style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Bold,
+                                        color = statusColor,
                                     )
                                 }
-                                Spacer(Modifier.width(8.dp))
-                                WordwayText(
-                                    text = "${m.currentValue}/${m.targetValue}",
-                                    style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.Bold,
-                                    color = statusColor,
+                                WordwayProgressBar(
+                                    progress = questProgress,
+                                    fillColor =
+                                        if (m.unlocked) {
+                                            WordwayColors.ActionGreenPrimary
+                                        } else {
+                                            WordwayColors.BrandTangerine
+                                        },
+                                    height = 10.dp,
                                 )
                             }
                             if (idx < snapshot.milestones.lastIndex) {

@@ -136,15 +136,15 @@ interface PartFileWriter : AutoCloseable {
 }
 
 /**
- * Marker file written inside an extracted `ZIP_ARCHIVE` [ModelPackDescriptor] directory after
- * SHA-256 verification and atomic extraction. Contains the lowercase 64-character hex SHA-256 of
- * the verified archive so startup reconciliation can validate extracted directories without
- * attempting to hash a directory handle.
+ * Marker file written inside an installed directory [ModelPackDescriptor] (`ZIP_ARCHIVE` or
+ * `MULTI_FILE_MANIFEST`) after SHA-256 verification and atomic commit. Contains the lowercase
+ * 64-character hex SHA-256 digest of the verified bundle so startup reconciliation can validate
+ * installed directories without attempting to hash a directory handle.
  */
 const val VERIFIED_ARCHIVE_MARKER_FILE: String = ".wordway-verified-sha256"
 
 /**
- * Narrow OS filesystem & hardware SHA-256 seam behind ADR-0008 and ADR-0010.
+ * Narrow OS filesystem & hardware SHA-256 seam behind ADR-0008, ADR-0010, and ADR-0011.
  */
 interface ModelPackStoragePort {
     fun freeStorageBytes(): Long
@@ -156,8 +156,8 @@ interface ModelPackStoragePort {
     fun installedFilePath(descriptor: ModelPackDescriptor): String?
 
     /**
-     * Returns the absolute path to the verified extracted directory for a `ZIP_ARCHIVE` pack,
-     * or `null` when not installed or when the descriptor is a `SINGLE_FILE` pack.
+     * Returns the absolute path to the verified installed directory for a `ZIP_ARCHIVE` or
+     * `MULTI_FILE_MANIFEST` pack, or `null` when not installed or for a `SINGLE_FILE` pack.
      */
     fun installedDirectoryPath(descriptor: ModelPackDescriptor): String? = null
 
@@ -171,8 +171,9 @@ interface ModelPackStoragePort {
      * model bytes cross the Kotlin/Swift boundary during verification. Returns lowercase 64-char hex,
      * or `null` when cancelled or when the target file does not exist.
      *
-     * When [fromPartFile] is `false` for a `ZIP_ARCHIVE` descriptor, reads the verified SHA-256
-     * digest recorded in [VERIFIED_ARCHIVE_MARKER_FILE] inside the extracted directory.
+     * When [fromPartFile] is `false` for a directory pack (`ZIP_ARCHIVE` or `MULTI_FILE_MANIFEST`),
+     * reads the verified SHA-256 digest recorded in [VERIFIED_ARCHIVE_MARKER_FILE] inside the
+     * installed directory.
      */
     fun computeSha256Hex(
         descriptor: ModelPackDescriptor,
@@ -190,6 +191,53 @@ interface ModelPackStoragePort {
      *   `.part`, and returns the installed directory path (rolling back staging on any failure).
      */
     fun atomicCommitPart(descriptor: ModelPackDescriptor): String
+
+    /**
+     * Returns the byte length of a single staged file inside `<localFileName>.staging/<relativePath>`
+     * for a `MULTI_FILE_MANIFEST` pack, or `0L` when missing.
+     */
+    fun stagedFileSize(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+    ): Long = 0L
+
+    /**
+     * Opens a writer for `<localFileName>.staging/<relativePath>` positioned at [startOffset]
+     * (creating parent subdirectories safely and rejecting path traversal).
+     */
+    fun openStagedFileWriter(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+        startOffset: Long,
+    ): PartFileWriter =
+        throw UnsupportedOperationException(
+            "Staged multi-file downloads are not supported by this ModelPackStoragePort",
+        )
+
+    /**
+     * Computes lowercase 64-char hex SHA-256 natively for `<localFileName>.staging/<relativePath>`,
+     * returning `null` when cancelled or when the staged file does not exist.
+     */
+    fun computeStagedFileSha256Hex(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+        cancellation: TransferCancellationToken = TransferCancellationToken(),
+    ): String? = null
+
+    /**
+     * Atomically commits `<localFileName>.staging` for a `MULTI_FILE_MANIFEST` pack:
+     * writes `manifest.json` (when [manifestJson] is non-blank) and [VERIFIED_ARCHIVE_MARKER_FILE]
+     * containing [verifiedBundleSha256], excludes from OS cloud backup where applicable, atomically
+     * moves the staging directory into `<localFileName>`, and returns the absolute directory path.
+     */
+    fun atomicCommitStagedDirectory(
+        descriptor: ModelPackDescriptor,
+        manifestJson: String,
+        verifiedBundleSha256: String,
+    ): String =
+        throw UnsupportedOperationException(
+            "Staged multi-file commit is not supported by this ModelPackStoragePort",
+        )
 
     fun deletePackFiles(
         descriptor: ModelPackDescriptor,
@@ -263,6 +311,40 @@ object NoOpModelPackStoragePort : ModelPackStoragePort {
     ): String? = null
 
     override fun atomicCommitPart(descriptor: ModelPackDescriptor): String = descriptor.localFileName
+
+    override fun stagedFileSize(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+    ): Long = 0L
+
+    override fun openStagedFileWriter(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+        startOffset: Long,
+    ): PartFileWriter =
+        object : PartFileWriter {
+            override fun write(
+                bytes: ByteArray,
+                offset: Int,
+                length: Int,
+            ) = Unit
+
+            override fun sync() = Unit
+
+            override fun close() = Unit
+        }
+
+    override fun computeStagedFileSha256Hex(
+        descriptor: ModelPackDescriptor,
+        relativePath: String,
+        cancellation: TransferCancellationToken,
+    ): String? = null
+
+    override fun atomicCommitStagedDirectory(
+        descriptor: ModelPackDescriptor,
+        manifestJson: String,
+        verifiedBundleSha256: String,
+    ): String = descriptor.localFileName
 
     override fun deletePackFiles(
         descriptor: ModelPackDescriptor,
