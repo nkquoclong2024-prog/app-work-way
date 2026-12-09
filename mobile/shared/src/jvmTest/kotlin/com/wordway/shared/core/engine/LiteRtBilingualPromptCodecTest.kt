@@ -80,7 +80,7 @@ class LiteRtBilingualPromptCodecTest {
         assertTrue(prompt1.contains("B1"))
         assertTrue(prompt1.contains("OBJ:"))
         assertTrue(prompt1.contains("CARD:"))
-        assertTrue(prompt1.contains("NEXT:"))
+        assertFalse(prompt1.contains("NEXT:"))
         assertTrue(prompt1.contains("LOW_CONFIDENCE:"))
 
         // Incorporates question, photo attachment, and BatterySaver brevity.
@@ -698,7 +698,12 @@ class LiteRtBilingualPromptCodecTest {
         assertEquals(LanguageCode.VI, segments[0].segment.lang)
         assertEquals(LanguageCode.EN, segments[1].segment.lang)
 
-        // Stage 3: finish() emits contract-validated ResponseCompleted + 2 CardCandidates!
+        // Stage 2b: Primary CARD: emits CardCandidatesReady immediately before finish().
+        val immediateCards = streamedBeforeFinish.filterIsInstance<EngineAskEvent.CardCandidatesReady>()
+        assertEquals(1, immediateCards.size)
+        assertEquals(listOf("ceramic mug"), immediateCards.single().candidates.map { it.canonicalTerm })
+
+        // Stage 3: finish() emits contract-validated ResponseCompleted + updated 2 CardCandidates (CARD2 appended)!
         val tail = parser.finish()
         val completed = assertIs<EngineAskEvent.ResponseCompleted>(tail[0])
         assertEquals("Bạn muốn học thêm từ về đồ bếp không?", completed.response.followUpSuggestion)

@@ -45,10 +45,7 @@ data class TtsPreferences(
     val preferredVoices: Map<LanguageCode, String> = emptyMap(),
 ) {
     companion object {
-        const val MIN_SPEECH_RATE = 0.5f
-        const val SLOW_SPEECH_RATE = 0.75f
         const val DEFAULT_SPEECH_RATE = 1.0f
-        const val MAX_SPEECH_RATE = 1.5f
     }
 }
 
@@ -81,10 +78,11 @@ class TtsOrchestrator(
 ) {
     private val lock = SessionLock()
 
-    private val _preferences = MutableStateFlow(initialPreferences)
+    private val _preferences =
+        MutableStateFlow(initialPreferences.copy(speechRate = TtsPreferences.DEFAULT_SPEECH_RATE))
     val preferences: StateFlow<TtsPreferences> = _preferences.asStateFlow()
 
-    private val _state = MutableStateFlow(TtsPlaybackState(speechRate = initialPreferences.speechRate))
+    private val _state = MutableStateFlow(TtsPlaybackState(speechRate = TtsPreferences.DEFAULT_SPEECH_RATE))
     val state: StateFlow<TtsPlaybackState> = _state.asStateFlow()
 
     private var playbackGeneration: Long = 0L
@@ -126,16 +124,12 @@ class TtsOrchestrator(
     }
 
     fun updatePreferences(
-        speechRate: Float? = null,
         autoPlay: Boolean? = null,
         voiceForLanguage: Pair<LanguageCode, String?>? = null,
     ): TtsPreferences {
         val (updated, nextState, prefsListeners, stateListenersSnapshot) =
             lock.withLock {
                 val current = _preferences.value
-                val clampedRate =
-                    (speechRate ?: current.speechRate)
-                        .coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE)
                 val nextVoices = current.preferredVoices.toMutableMap()
                 if (voiceForLanguage != null) {
                     val (lang, voiceId) = voiceForLanguage
@@ -147,12 +141,12 @@ class TtsOrchestrator(
                 }
                 val nextPrefs =
                     current.copy(
-                        speechRate = clampedRate,
+                        speechRate = TtsPreferences.DEFAULT_SPEECH_RATE,
                         autoPlay = autoPlay ?: current.autoPlay,
                         preferredVoices = nextVoices,
                     )
                 _preferences.value = nextPrefs
-                val stateAfter = _state.value.copy(speechRate = clampedRate)
+                val stateAfter = _state.value.copy(speechRate = TtsPreferences.DEFAULT_SPEECH_RATE)
                 _state.value = stateAfter
                 PrefsUpdate(nextPrefs, stateAfter, preferencesListeners.toList(), stateListeners.toList())
             }
@@ -165,14 +159,10 @@ class TtsOrchestrator(
         updateState { it.copy(warnings = emptyList()) }
     }
 
-    suspend fun speakSegment(
-        segment: ResponseSegmentContract,
-        rateOverride: Float? = null,
-    ) {
+    suspend fun speakSegment(segment: ResponseSegmentContract) {
         val text = segment.text.trim()
         if (text.isEmpty()) return
-        val slow = rateOverride == TtsPreferences.SLOW_SPEECH_RATE
-        val key = utteranceKey(text = text, language = segment.lang, slow = slow)
+        val key = utteranceKey(text = text, language = segment.lang)
         val generation =
             claimPlaybackGeneration(
                 utteranceKey = key,
@@ -184,21 +174,16 @@ class TtsOrchestrator(
             speakSegmentForGeneration(
                 generation = generation,
                 segment = segment.copy(text = text),
-                rateOverride = rateOverride,
                 utteranceKey = key,
                 clearOnFinish = false,
             )
         }
     }
 
-    suspend fun replayResponse(
-        response: ResponseContract,
-        slow: Boolean = false,
-    ) {
+    suspend fun replayResponse(response: ResponseContract) {
         val segments = response.segments.sortedBy { it.seq }.filter { it.text.isNotBlank() }
         if (segments.isEmpty()) return
-        val rate = if (slow) TtsPreferences.SLOW_SPEECH_RATE else lock.withLock { _preferences.value.speechRate }
-        val key = "response|${response.responseId}|$slow"
+        val key = "response|${response.responseId}"
         val first = segments.first()
         val generation =
             claimPlaybackGeneration(
@@ -213,7 +198,6 @@ class TtsOrchestrator(
                 speakSegmentForGeneration(
                     generation = generation,
                     segment = segment,
-                    rateOverride = rate,
                     utteranceKey = key,
                     clearOnFinish = false,
                 )
@@ -224,11 +208,10 @@ class TtsOrchestrator(
     suspend fun speakText(
         text: String,
         language: LanguageCode,
-        slow: Boolean = false,
     ) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
-        val key = utteranceKey(text = cleaned, language = language, slow = slow)
+        val key = utteranceKey(text = cleaned, language = language)
         val shouldCoalesce =
             lock.withLock {
                 val current = _state.value
@@ -236,7 +219,6 @@ class TtsOrchestrator(
             }
         if (shouldCoalesce) return
 
-        val rate = if (slow) TtsPreferences.SLOW_SPEECH_RATE else lock.withLock { _preferences.value.speechRate }
         val generation =
             claimPlaybackGeneration(
                 utteranceKey = key,
@@ -253,7 +235,6 @@ class TtsOrchestrator(
                         lang = language,
                         text = cleaned,
                     ),
-                rateOverride = rate,
                 utteranceKey = key,
                 clearOnFinish = false,
             )
@@ -285,7 +266,6 @@ class TtsOrchestrator(
                             lang = language,
                             text = token,
                         ),
-                    rateOverride = TtsPreferences.SLOW_SPEECH_RATE,
                     utteranceKey = key,
                     clearOnFinish = false,
                 )
@@ -320,7 +300,6 @@ class TtsOrchestrator(
                             speakSegmentForGeneration(
                                 generation = streamGeneration,
                                 segment = segment,
-                                rateOverride = null,
                                 utteranceKey = "stream|$streamGeneration|${segment.seq}",
                                 clearOnFinish = true,
                             )
@@ -517,7 +496,6 @@ class TtsOrchestrator(
     private suspend fun speakSegmentForGeneration(
         generation: Long,
         segment: ResponseSegmentContract,
-        rateOverride: Float?,
         utteranceKey: String,
         clearOnFinish: Boolean,
     ) {
@@ -531,9 +509,7 @@ class TtsOrchestrator(
                     return@withLock null
                 }
                 val prefs = _preferences.value
-                val effectiveRate =
-                    (rateOverride ?: prefs.speechRate)
-                        .coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE)
+                val effectiveRate = TtsPreferences.DEFAULT_SPEECH_RATE
                 val current = _state.value
                 val updatedWarnings =
                     if (!hasVoice && current.warnings.none { it.language == segment.lang }) {
@@ -643,8 +619,7 @@ class TtsOrchestrator(
         fun utteranceKey(
             text: String,
             language: LanguageCode,
-            slow: Boolean = false,
-        ): String = "${language.isoCode}|$slow|${text.trim()}"
+        ): String = "${language.isoCode}|${text.trim()}"
 
         private val CJK_PUNCTUATION =
             setOf(

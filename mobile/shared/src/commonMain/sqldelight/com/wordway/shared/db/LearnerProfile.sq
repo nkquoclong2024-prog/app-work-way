@@ -122,9 +122,9 @@ SET sound_effects_enabled = ?,
     updated_at_utc_ms = ?
 WHERE id = ?;
 
-updateTtsPreferences:
+updateTtsAutoPlay:
 UPDATE learner_profile
-SET tts_speech_rate = ?,
+SET tts_speech_rate = 1.0,
     tts_auto_play = ?,
     updated_at_utc_ms = ?
 WHERE id = ?;

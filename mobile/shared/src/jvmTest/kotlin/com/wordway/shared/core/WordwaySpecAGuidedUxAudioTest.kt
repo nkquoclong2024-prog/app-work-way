@@ -119,7 +119,7 @@ class WordwaySpecAGuidedUxAudioTest {
 
     @Test
     fun `SQLite v3 to v6 migration marks upgrading learner with active track as onboarded with defaults`() {
-        assertEquals(7L, WordwayDatabase.Schema.version)
+        assertEquals(8L, WordwayDatabase.Schema.version)
         createV3DriverWithLegacyProfile(includeActiveTrack = true).use { driver ->
             WordwayDatabase.Schema.migrate(driver, oldVersion = 3L, newVersion = 6L)
 
@@ -316,38 +316,36 @@ class WordwaySpecAGuidedUxAudioTest {
                 assertFalse(audioUpdated.backgroundMusicEnabled)
                 assertFalse(audioUpdated.hapticsEnabled)
 
-                val ttsUpdated = core.learner.setTtsPreferences(speechRate = 1.25f, autoPlay = false)
-                assertEquals(1.25f, ttsUpdated.ttsSpeechRate)
+                val ttsUpdated =
+                    assertIs<LearnerMutationOutcome.Succeeded>(core.learner.setTtsAutoPlay(false)).learner
+                assertEquals(1.0f, ttsUpdated.ttsSpeechRate)
                 assertFalse(ttsUpdated.ttsAutoPlay)
                 val orchestrator = assertNotNull(core.ttsOrchestrator)
-                assertEquals(1.25f, orchestrator.preferences.value.speechRate)
+                assertEquals(1.0f, orchestrator.preferences.value.speechRate)
                 assertFalse(orchestrator.preferences.value.autoPlay)
-                assertEquals(1.25f, core.ask.state.value.ttsPreferences.speechRate)
+                assertEquals(1.0f, core.ask.state.value.ttsPreferences.speechRate)
                 assertFalse(core.ask.state.value.ttsPreferences.autoPlay)
 
-                // Clamping bounds
-                val clampedLow = core.learner.setTtsPreferences(speechRate = 0.2f, autoPlay = true)
-                assertEquals(0.5f, clampedLow.ttsSpeechRate)
-                val clampedHigh = core.learner.setTtsPreferences(speechRate = 2.5f, autoPlay = false)
-                assertEquals(1.5f, clampedHigh.ttsSpeechRate)
-                val clampedNaN = core.learner.setTtsPreferences(speechRate = Float.NaN, autoPlay = false)
-                assertEquals(1.0f, clampedNaN.ttsSpeechRate)
-                core.learner.setTtsPreferences(speechRate = 0.75f, autoPlay = false)
+                val reEnabled =
+                    assertIs<LearnerMutationOutcome.Succeeded>(core.learner.setTtsAutoPlay(true)).learner
+                assertEquals(1.0f, reEnabled.ttsSpeechRate)
+                assertTrue(reEnabled.ttsAutoPlay)
+                assertIs<LearnerMutationOutcome.Succeeded>(core.learner.setTtsAutoPlay(false))
             }
 
-            // Reopen and verify TtsOrchestrator hydrates persisted rate + autoPlay immediately on startup
+            // Reopen and verify TtsOrchestrator hydrates persisted autoPlay at locked 1.0x rate on startup
             WordwayCore(driver = driver, clock = clock, textToSpeechPort = fakeTts).use { restarted ->
                 val learner = restarted.learner.current()
                 assertEquals(20, learner.dailyGoalMinutes)
                 assertFalse(learner.soundEffectsEnabled)
                 assertFalse(learner.backgroundMusicEnabled)
                 assertFalse(learner.hapticsEnabled)
-                assertEquals(0.75f, learner.ttsSpeechRate)
+                assertEquals(1.0f, learner.ttsSpeechRate)
                 assertFalse(learner.ttsAutoPlay)
                 val orchestrator = assertNotNull(restarted.ttsOrchestrator)
-                assertEquals(0.75f, orchestrator.preferences.value.speechRate)
+                assertEquals(1.0f, orchestrator.preferences.value.speechRate)
                 assertFalse(orchestrator.preferences.value.autoPlay)
-                assertEquals(0.75f, restarted.ask.state.value.ttsPreferences.speechRate)
+                assertEquals(1.0f, restarted.ask.state.value.ttsPreferences.speechRate)
                 assertFalse(restarted.ask.state.value.ttsPreferences.autoPlay)
             }
         }
@@ -800,8 +798,8 @@ class WordwaySpecAGuidedUxAudioTest {
         assertEquals(95, perfectReview.elapsedSeconds)
         assertEquals(4, perfectReview.streakDays)
         assertTrue(perfectReview.headlineVi.contains("Xuất sắc"))
-        assertTrue(perfectReview.subtitleVi.contains("10/10"))
-        assertTrue(perfectReview.subtitleVi.contains("4 ngày"))
+        assertEquals("Nhớ 10/10 thẻ trong phiên này!", perfectReview.subtitleVi)
+        assertFalse(perfectReview.subtitleVi.contains("4 ngày"))
 
         val partialReview =
             LearningSessionSummary.fromReview(
@@ -852,8 +850,8 @@ class WordwaySpecAGuidedUxAudioTest {
         assertEquals(42, perfectGame.elapsedSeconds)
         assertEquals(7, perfectGame.streakDays)
         assertTrue(perfectGame.headlineVi.contains("Ghép cặp"))
-        assertTrue(perfectGame.subtitleVi.contains("8/8"))
-        assertTrue(perfectGame.subtitleVi.contains("7 ngày"))
+        assertEquals("Đúng 8/8 câu!", perfectGame.subtitleVi)
+        assertFalse(perfectGame.subtitleVi.contains("7 ngày"))
 
         val zeroScoreGame =
             LearningSessionSummary.fromMinigame(

@@ -818,29 +818,29 @@ class WordwaySpec116CoreTest {
 
             val tts = TtsOrchestrator(port = port)
 
-            // 1. Start utterance A; duplicate tap on exact same (text, lang, slow) coalesces cleanly!
-            val jobA1 = launch { tts.speakText("coffee", LanguageCode.EN, slow = false) }
+            // 1. Start utterance A; duplicate tap on exact same (text, lang) coalesces cleanly!
+            val jobA1 = launch { tts.speakText("coffee", LanguageCode.EN) }
             startedByText.getOrPut("coffee") { CompletableDeferred() }.await()
             assertTrue(tts.state.value.isSpeaking)
             assertTrue(tts.state.value.isSynthesizing)
-            assertEquals("en|false|coffee", tts.state.value.activeUtteranceKey)
+            assertEquals("en|coffee", tts.state.value.activeUtteranceKey)
 
-            val jobADup = launch { tts.speakText("  coffee  ", LanguageCode.EN, slow = false) }
+            val jobADup = launch { tts.speakText("  coffee  ", LanguageCode.EN) }
             advanceUntilIdle()
             assertTrue(jobADup.isCompleted, "Duplicate tap must return immediately")
             assertEquals(listOf("coffee"), spokenOrder)
             assertEquals(0, stopCalls, "Duplicate tap must not cancel or call port.stop()")
-            assertEquals("en|false|coffee", tts.state.value.activeUtteranceKey)
+            assertEquals("en|coffee", tts.state.value.activeUtteranceKey)
 
             // 2. Rapidly tap B -> C while A is still in-flight: supersedes A and B, never lets stale finally wipe C!
-            val jobB = launch { tts.speakText("tea", LanguageCode.EN, slow = false) }
+            val jobB = launch { tts.speakText("tea", LanguageCode.EN) }
             startedByText.getOrPut("tea") { CompletableDeferred() }.await()
-            assertEquals("en|false|tea", tts.state.value.activeUtteranceKey)
+            assertEquals("en|tea", tts.state.value.activeUtteranceKey)
             assertTrue(stopCalls >= 1)
 
-            val jobC = launch { tts.speakText("matcha", LanguageCode.JA, slow = true) }
+            val jobC = launch { tts.speakText("matcha", LanguageCode.JA) }
             startedByText.getOrPut("matcha") { CompletableDeferred() }.await()
-            assertEquals("ja|true|matcha", tts.state.value.activeUtteranceKey)
+            assertEquals("ja|matcha", tts.state.value.activeUtteranceKey)
             assertTrue(tts.state.value.isSpeaking)
             assertTrue(tts.state.value.isSynthesizing)
 
@@ -851,7 +851,7 @@ class WordwaySpec116CoreTest {
             jobB.join()
             assertTrue(tts.state.value.isSpeaking)
             assertTrue(tts.state.value.isSynthesizing)
-            assertEquals("ja|true|matcha", tts.state.value.activeUtteranceKey)
+            assertEquals("ja|matcha", tts.state.value.activeUtteranceKey)
 
             // Finish C -> clears all playback state cleanly
             gatesByText.getValue("matcha").complete(Unit)
@@ -877,7 +877,7 @@ class WordwaySpec116CoreTest {
                             ResponseSegment(1, LanguageCode.EN, "seg-second"),
                         ),
                 )
-            val replayJob = launch { tts.replayResponse(multiResponse, slow = false) }
+            val replayJob = launch { tts.replayResponse(multiResponse) }
             startedByText.getOrPut("seg-first") { CompletableDeferred() }.await()
             assertTrue(tts.state.value.isSpeaking)
             assertTrue(tts.state.value.isSynthesizing)
@@ -902,20 +902,20 @@ class WordwaySpec116CoreTest {
                     textToSpeechPort = port,
                     sessionScope = this,
                 ).use { core ->
-                    core.ask.speakText("croissant", LanguageCode.FR, slow = false)
+                    core.ask.speakText("croissant", LanguageCode.FR)
                     startedByText.getOrPut("croissant") { CompletableDeferred() }.await()
-                    assertEquals("fr|false|croissant", core.ask.state.value.ttsState.activeUtteranceKey)
+                    assertEquals("fr|croissant", core.ask.state.value.ttsState.activeUtteranceKey)
 
                     // Duplicate tap via AskSession must coalesce without cancelling active playback
-                    core.ask.speakText("croissant", LanguageCode.FR, slow = false)
+                    core.ask.speakText("croissant", LanguageCode.FR)
                     advanceUntilIdle()
                     assertEquals(listOf("croissant"), spokenOrder)
                     assertEquals(0, stopCalls)
 
                     // Different word supersedes cleanly
-                    core.ask.speakText("baguette", LanguageCode.FR, slow = false)
+                    core.ask.speakText("baguette", LanguageCode.FR)
                     startedByText.getOrPut("baguette") { CompletableDeferred() }.await()
-                    assertEquals("fr|false|baguette", core.ask.state.value.ttsState.activeUtteranceKey)
+                    assertEquals("fr|baguette", core.ask.state.value.ttsState.activeUtteranceKey)
                     assertTrue(stopCalls >= 1)
 
                     gatesByText.getValue("croissant").complete(Unit)
@@ -985,7 +985,7 @@ class WordwaySpec116CoreTest {
                         if (!reentered) {
                             reentered = true
                             // Simulate a concurrent speakText claiming a newer generation before stop() finishes
-                            launch { tts.speakText("newer", LanguageCode.EN, slow = false) }
+                            launch { tts.speakText("newer", LanguageCode.EN) }
                             testScheduler.runCurrent()
                         }
                     }
@@ -994,7 +994,7 @@ class WordwaySpec116CoreTest {
             tts.stop()
             startedSecond.await()
             assertTrue(tts.state.value.isSpeaking, "Older stop() must not wipe newer generation's isSpeaking")
-            assertEquals("en|false|newer", tts.state.value.activeUtteranceKey)
+            assertEquals("en|newer", tts.state.value.activeUtteranceKey)
             holdSecond.complete(Unit)
             advanceUntilIdle()
             assertFalse(tts.state.value.isSpeaking)

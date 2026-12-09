@@ -41,7 +41,7 @@ class LearnerModule internal constructor(
         false
     },
     private val onAudioPreferencesChanged: (backgroundMusicEnabled: Boolean) -> Unit = {},
-    private val onTtsPreferencesChanged: (speechRate: Float, autoPlay: Boolean) -> Unit = { _, _ -> },
+    private val onTtsAutoPlayChanged: (autoPlay: Boolean) -> Unit = {},
     private val onDailyGoalMinutesChanged: () -> Unit = {},
 ) {
     private var latestDeviceAssessment: DeviceAssessment? = null
@@ -366,31 +366,15 @@ class LearnerModule internal constructor(
         return _state.value.learner
     }
 
-    fun setTtsPreferences(
-        speechRate: Float,
-        autoPlay: Boolean,
-    ): Learner {
-        val normalizedRate =
-            if (speechRate.isNaN()) {
-                TtsPreferences.DEFAULT_SPEECH_RATE
-            } else {
-                speechRate.coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE)
-            }
-        database.learnerProfileQueries.updateTtsPreferences(
-            tts_speech_rate =
-                normalizedRate
-                    .toDouble()
-                    .coerceIn(
-                        TtsPreferences.MIN_SPEECH_RATE.toDouble(),
-                        TtsPreferences.MAX_SPEECH_RATE.toDouble(),
-                    ),
-            tts_auto_play = if (autoPlay) 1L else 0L,
+    fun setTtsAutoPlay(enabled: Boolean): LearnerMutationOutcome {
+        database.learnerProfileQueries.updateTtsAutoPlay(
+            tts_auto_play = if (enabled) 1L else 0L,
             updated_at_utc_ms = clock.utcMs,
             id = learnerId,
         )
         invalidator.invalidate(DomainChange.LEARNER_PROFILE)
-        onTtsPreferencesChanged(normalizedRate, autoPlay)
-        return _state.value.learner
+        onTtsAutoPlayChanged(enabled)
+        return LearnerMutationOutcome.Succeeded(_state.value.learner)
     }
 
     fun setPreferredTtsPackId(packId: String?): Learner {
@@ -706,10 +690,7 @@ internal fun Learner_profile.toDomain(): Learner =
         soundEffectsEnabled = sound_effects_enabled != 0L,
         backgroundMusicEnabled = background_music_enabled != 0L,
         hapticsEnabled = haptics_enabled != 0L,
-        ttsSpeechRate =
-            tts_speech_rate
-                .toFloat()
-                .coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE),
+        ttsSpeechRate = TtsPreferences.DEFAULT_SPEECH_RATE,
         ttsAutoPlay = tts_auto_play != 0L,
         preferredTtsPackId = preferred_tts_pack_id?.trim()?.takeIf { it.isNotEmpty() },
         totalXp = total_xp.toInt().coerceAtLeast(0),

@@ -301,9 +301,7 @@ internal class MinigameEngine(
                     titleVi = kind.titleVi,
                     isAvailable = false,
                     lockReason = MinigameLockReason.OFFLINE_ASR_UNAVAILABLE,
-                    lockMessageVi =
-                        "${com.wordway.shared.core.WordwayDisplayLabels.targetLanguageNameVi(targetLanguage)} " +
-                            "chưa có gói nhận giọng nói ngoại tuyến. Hãy tải Whisper trong Cài đặt hoặc bật giọng nói ngoại tuyến của máy.",
+                    lockMessageVi = "Cần tải gói Nghe đa ngôn ngữ trong Cài đặt để luyện nói.",
                 )
             }
 

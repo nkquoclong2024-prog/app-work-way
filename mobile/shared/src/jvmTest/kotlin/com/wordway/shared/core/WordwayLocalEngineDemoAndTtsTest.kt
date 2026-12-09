@@ -245,27 +245,27 @@ class WordwayLocalEngineDemoAndTtsTest {
             val tts = TtsOrchestrator(port = port)
             val cupResponse = OfflineDemoBundle.demoPrompts.first().response
 
-            // Preferred voice & rate clamping (F-19).
+            // Preferred voice & locked 1.0x speech rate (ADR-0015).
             val updated =
                 tts.updatePreferences(
-                    speechRate = 2.5f,
                     autoPlay = false,
                     voiceForLanguage = LanguageCode.EN to "en-US-neural",
                 )
-            assertEquals(TtsPreferences.MAX_SPEECH_RATE, updated.speechRate)
+            assertEquals(TtsPreferences.DEFAULT_SPEECH_RATE, updated.speechRate)
             assertFalse(updated.autoPlay)
             assertEquals("en-US-neural", updated.preferredVoices[LanguageCode.EN])
 
-            // Replay slow (F-18).
-            tts.replayResponse(cupResponse, slow = true)
+            // Replay at standard 1.0x speech rate.
+            tts.replayResponse(cupResponse)
             assertEquals(4, port.spoken.size)
-            assertTrue(port.spoken.all { it.speechRate == TtsPreferences.SLOW_SPEECH_RATE })
+            assertTrue(port.spoken.all { it.speechRate == TtsPreferences.DEFAULT_SPEECH_RATE })
             assertEquals("en-US-neural", port.spoken[1].voiceId)
 
-            // Word-by-word (F-18).
+            // Word-by-word at standard 1.0x speech rate.
             port.spoken.clear()
             tts.speakWordByWord("boarding pass please", LanguageCode.EN)
             assertEquals(listOf("boarding", "pass", "please"), port.spoken.map { it.text })
+            assertTrue(port.spoken.all { it.speechRate == TtsPreferences.DEFAULT_SPEECH_RATE })
 
             // EC-09: Missing voice pack emits one deduplicated warning and chunks JA cleanly.
             port.spoken.clear()

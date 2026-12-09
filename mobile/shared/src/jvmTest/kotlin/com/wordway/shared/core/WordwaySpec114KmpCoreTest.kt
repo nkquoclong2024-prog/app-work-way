@@ -257,7 +257,7 @@ class WordwaySpec114KmpCoreTest {
     @Test
     fun `SQLite v6 to v7 migration preserves all asks responses and cards under PRAGMA foreign_keys ON`() =
         runTest {
-            assertEquals(7L, WordwayDatabase.Schema.version)
+            assertEquals(8L, WordwayDatabase.Schema.version)
 
             val response1 =
                 Response(
