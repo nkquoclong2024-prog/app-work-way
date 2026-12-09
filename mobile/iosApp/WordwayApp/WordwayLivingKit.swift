@@ -348,6 +348,43 @@ struct WordwayPulsingOrb: View {
     }
 }
 
+/// Crisp reusable vector turtle glyph shared by `WordwayTurtleSlowButton` and compact `0.75x` pills.
+struct WordwayTurtleGlyph: View {
+    var width: CGFloat = 24
+    var height: CGFloat = 16
+
+    var body: some View {
+        Canvas { ctx, size in
+            let w = size.width
+            let h = size.height
+            let brown = WordwayColors.inkWarmBrown
+            var lines = Path()
+            lines.move(to: CGPoint(x: w * 0.04, y: h * 0.46))
+            lines.addLine(to: CGPoint(x: w * 0.16, y: h * 0.46))
+            lines.move(to: CGPoint(x: w * 0.08, y: h * 0.68))
+            lines.addLine(to: CGPoint(x: w * 0.18, y: h * 0.68))
+            ctx.stroke(lines, with: .color(brown), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+
+            var shell = Path()
+            shell.move(to: CGPoint(x: w * 0.22, y: h * 0.70))
+            shell.addCurve(
+                to: CGPoint(x: w * 0.76, y: h * 0.70),
+                control1: CGPoint(x: w * 0.24, y: h * 0.12),
+                control2: CGPoint(x: w * 0.74, y: h * 0.12)
+            )
+            shell.closeSubpath()
+            ctx.fill(shell, with: .color(WordwayColors.meadowMid))
+            ctx.stroke(shell, with: .color(brown), style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+
+            let headRect = CGRect(x: w * 0.74, y: h * 0.36, width: h * 0.36, height: h * 0.36)
+            ctx.fill(Path(ellipseIn: headRect), with: .color(WordwayColors.meadowLight))
+            ctx.stroke(Path(ellipseIn: headRect), with: .color(brown), lineWidth: 1.5)
+        }
+        .frame(width: width, height: height)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Turtle `0.75x` slow-playback circular button.
 struct WordwayTurtleSlowButton: View {
     var compact: Bool = false
@@ -365,36 +402,11 @@ struct WordwayTurtleSlowButton: View {
                     .frame(width: d, height: d)
                     .offset(y: 3)
                 VStack(spacing: 1) {
-                    Canvas { ctx, size in
-                        let w = size.width
-                        let h = size.height
-                        let brown = WordwayColors.inkWarmBrown
-                        var lines = Path()
-                        lines.move(to: CGPoint(x: w * 0.04, y: h * 0.46))
-                        lines.addLine(to: CGPoint(x: w * 0.16, y: h * 0.46))
-                        lines.move(to: CGPoint(x: w * 0.08, y: h * 0.68))
-                        lines.addLine(to: CGPoint(x: w * 0.18, y: h * 0.68))
-                        ctx.stroke(lines, with: .color(brown), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-
-                        var shell = Path()
-                        shell.move(to: CGPoint(x: w * 0.22, y: h * 0.70))
-                        shell.addCurve(
-                            to: CGPoint(x: w * 0.76, y: h * 0.70),
-                            control1: CGPoint(x: w * 0.24, y: h * 0.12),
-                            control2: CGPoint(x: w * 0.74, y: h * 0.12)
-                        )
-                        shell.closeSubpath()
-                        ctx.fill(shell, with: .color(WordwayColors.meadowMid))
-                        ctx.stroke(shell, with: .color(brown), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-
-                        let headRect = CGRect(x: w * 0.74, y: h * 0.36, width: h * 0.36, height: h * 0.36)
-                        ctx.fill(Path(ellipseIn: headRect), with: .color(WordwayColors.meadowLight))
-                        ctx.stroke(Path(ellipseIn: headRect), with: .color(brown), lineWidth: 1.6)
-                    }
-                    .frame(width: 28, height: 18)
+                    WordwayTurtleGlyph(width: 28, height: 18)
 
                     Text("0.75x")
                         .font(WordwayFonts.labelNav)
+                        .monospacedDigit()
                         .foregroundColor(WordwayColors.inkWarmBrown)
                 }
                 .frame(width: d, height: d)
