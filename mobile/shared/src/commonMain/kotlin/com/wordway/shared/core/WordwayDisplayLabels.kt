@@ -107,8 +107,6 @@ object WordwayDisplayLabels {
             ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID -> "Gói AI Cao cấp · Chi tiết cao"
             ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID ->
                 "Giọng đọc đa ngôn ngữ · 6 ngôn ngữ (Supertonic 3)"
-            ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID ->
-                "Giọng đọc Việt–Anh tự nhiên (VieNeu-TTS Nano)"
             ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID ->
                 "Nhận dạng giọng Việt siêu nhẹ (Zipformer)"
             ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID ->
@@ -124,8 +122,6 @@ object WordwayDisplayLabels {
                 "Giải thích sâu sắc hơn, phù hợp thiết bị từ 8 GB RAM"
             ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID ->
                 "Phát âm ngoại tuyến 6 ngôn ngữ (Việt, Anh, Nhật, Hàn, Trung, Pháp) · ~380 MB · OpenRAIL-M"
-            ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID ->
-                "Giọng Việt–Anh tự nhiên chất lượng cao ngay trên máy · ~158 MB · Apache-2.0"
             ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID ->
                 "Nhận dạng câu hỏi tiếng Việt nhanh và nhẹ khi ngoại tuyến · ~74 MB · Apache-2.0"
             ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID ->

@@ -7,8 +7,6 @@ import com.wordway.shared.core.CoreError
 import com.wordway.shared.core.engine.AskRecord
 import com.wordway.shared.core.engine.EngineFailure
 import com.wordway.shared.core.engine.QueuedAsk
-import com.wordway.shared.core.engine.ScenarioSession
-import com.wordway.shared.core.scenarios.CuratedScenario
 import com.wordway.shared.core.speech.TtsPlaybackState
 import com.wordway.shared.core.speech.TtsPreferences
 import kotlinx.serialization.Serializable
@@ -97,8 +95,6 @@ data class AskSessionState(
     val selectedCandidateIndex: Int = 0,
     val savedCardIdsByTerm: Map<String, String> = emptyMap(),
     val pendingDuplicate: PendingDuplicatePrompt? = null,
-    val activeScenario: CuratedScenario? = null,
-    val activeScenarioSession: ScenarioSession? = null,
     val statusNoticeVi: String? = null,
     val runtimeFallbackNoticeVi: String? = null,
     val ttsState: TtsPlaybackState = TtsPlaybackState(),
@@ -232,31 +228,6 @@ sealed interface DuplicateResolutionOutcome {
     ) : DuplicateResolutionOutcome
 }
 
-sealed interface ScenarioStartOutcome {
-    data class Started(
-        val scenario: CuratedScenario,
-        val session: ScenarioSession,
-    ) : ScenarioStartOutcome
-
-    data class Failed(
-        val error: CoreError,
-        val messageVi: String,
-    ) : ScenarioStartOutcome
-}
-
-sealed interface ScenarioEndOutcome {
-    data class Ended(
-        val session: ScenarioSession,
-    ) : ScenarioEndOutcome
-
-    data object NothingActive : ScenarioEndOutcome
-
-    data class Failed(
-        val error: CoreError,
-        val messageVi: String,
-    ) : ScenarioEndOutcome
-}
-
 sealed interface DrainQueuedAsksOutcome {
     data class Drained(
         val completedCount: Int,
@@ -294,17 +265,6 @@ sealed interface AskCancelOutcome {
         val error: CoreError,
         val messageVi: String,
     ) : AskCancelOutcome
-}
-
-sealed interface ScenarioSessionOutcome {
-    data class Updated(
-        val session: ScenarioSession,
-    ) : ScenarioSessionOutcome
-
-    data class Failed(
-        val error: CoreError,
-        val messageVi: String,
-    ) : ScenarioSessionOutcome
 }
 
 sealed interface AskDirectSubmissionOutcome {

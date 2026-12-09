@@ -134,17 +134,28 @@ class WordwaySpecBOnnxSpeechModelPackTest {
         }
 
     @Test
-    fun `speech pack catalog exposes all 4 ONNX packs in speechPackItems while preserving visibleV1Items`() {
+    fun `speech pack catalog exposes 3 runnable ONNX packs in speechPackItems while preserving visibleV1Items`() {
         val speechDescriptors = ModelPackCatalog.speechPackDescriptors()
         assertEquals(
             listOf(
                 ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
-                ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID,
                 ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
                 ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID,
             ),
             speechDescriptors.map { it.id },
         )
+        assertEquals(3, speechDescriptors.size)
+
+        TargetLanguage.entries.forEach { targetLang ->
+            assertEquals(
+                listOf(
+                    ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                    ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
+                    ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID,
+                ),
+                ModelPackCatalog.recommendedOnboardingSpeechPackIds(targetLang),
+            )
+        }
 
         val sha256HexRegex = Regex("^[0-9a-f]{64}$")
 
@@ -170,29 +181,6 @@ class WordwaySpecBOnnxSpeechModelPackTest {
         assertFalse(supertonic.requiresCustomMirror)
         assertNull(supertonic.customMirrorNoticeVi)
         assertTrue(ModelPackCatalog.isSpeechPack(supertonic))
-
-        val vieneu = requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID))
-        assertEquals(ModelPackTier.TARGET_LANGUAGE, vieneu.tier)
-        assertNull(vieneu.targetLanguage)
-        assertEquals(ModelPackRole.SPEECH_TTS, vieneu.packRole)
-        assertEquals(ModelPackArchiveFormat.MULTI_FILE_MANIFEST, vieneu.archiveFormat)
-        assertEquals(setOf(LanguageCode.VI, LanguageCode.EN), vieneu.supportedLanguages)
-        assertEquals("Apache-2.0", vieneu.licenseSpdx)
-        assertEquals("tts-vieneu-v3-nano-vi-v1", vieneu.localFileName)
-        assertEquals(165_496_148L, vieneu.sizeBytes)
-        assertEquals(165_496_148L, vieneu.extractedSizeBytes)
-        assertEquals(
-            165_496_148L + ModelPackDescriptor.MULTI_FILE_HEADROOM_BYTES,
-            vieneu.requiredFreeBytesForInstall,
-        )
-        assertEquals(
-            "c73e7f2b770a3d27fdb29378716d66fcf05917fd9409e298c176f25bde3c3559",
-            vieneu.checksumSha256,
-        )
-        assertEquals(7, vieneu.remoteFiles.size)
-        assertFalse(vieneu.requiresCustomMirror)
-        assertNull(vieneu.customMirrorNoticeVi)
-        assertTrue(ModelPackCatalog.isSpeechPack(vieneu))
 
         val zipformer = requireNotNull(ModelPackCatalog.descriptorFor(ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID))
         assertEquals(ModelPackTier.TARGET_LANGUAGE, zipformer.tier)
@@ -527,7 +515,7 @@ class WordwaySpecBOnnxSpeechModelPackTest {
             val extractedBytes = 10_000L
             val desc =
                 speechZipDescriptor(
-                    id = ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID,
+                    id = ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
                     role = ModelPackRole.SPEECH_TTS,
                     payload = zipBytes,
                     extractedSizeBytes = extractedBytes,
@@ -752,7 +740,6 @@ class WordwaySpecBOnnxSpeechModelPackTest {
     fun `CompositeNeuralTextToSpeechPort routes all 6 languages falls back on low-RAM Gemma 4 and runner error`() =
         runTest(StandardTestDispatcher()) {
             val supertonicZip = buildZipBytes(mapOf("supertonic.onnx" to ByteArray(512) { 1 }))
-            val vieneuZip = buildZipBytes(mapOf("vieneu.onnx" to ByteArray(512) { 2 }))
             val supertonicDesc =
                 speechZipDescriptor(
                     id = ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
@@ -760,24 +747,17 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     payload = supertonicZip,
                     licenseSpdx = "OpenRAIL-M",
                 )
-            val vieneuDesc =
-                speechZipDescriptor(
-                    id = ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID,
-                    role = ModelPackRole.SPEECH_TTS,
-                    payload = vieneuZip,
-                    supportedLanguages = setOf(LanguageCode.VI, LanguageCode.EN),
-                )
             val storage = InMemoryModelPackStoragePort()
             val transfer =
                 staticTransferPort(
                     mapOf(
                         supertonicDesc.fileName to supertonicZip,
-                        vieneuDesc.fileName to vieneuZip,
                     ),
                 )
 
             val neuralCalls = mutableListOf<Pair<ResolvedSpeechPack, LanguageCode>>()
             val fallbackCalls = mutableListOf<Pair<String, LanguageCode>>()
+            val diagnostics = mutableListOf<String>()
             var evictCount = 0
             var throwOnNeuralSpeak = false
             var preferredPackId: String? = null
@@ -828,6 +808,7 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     directoryLookup = { packId -> coreRef?.modelPacks?.installedDirectoryPath(packId) },
                     speechMemoryGate = gate,
                     preferredPackIdProvider = { preferredPackId },
+                    onFallbackDiagnostic = { diagnostics.add(it) },
                 )
 
             createInMemorySqlDriver().use { driver ->
@@ -838,53 +819,44 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     modelPackTransferPort = transfer,
                     modelPackStoragePort = storage,
                     modelPackMirrorBaseUrl = "https://mirror.wordway.test/speech",
-                    modelPackCatalogDescriptors = listOf(supertonicDesc, vieneuDesc),
+                    modelPackCatalogDescriptors = listOf(supertonicDesc),
                     sessionScope = this,
                     speechMemoryGate = gate,
                 ).use { core ->
                     coreRef = core
                     val tts = assertNotNull(core.ttsOrchestrator)
 
-                    // 1. Before any ONNX pack is installed -> instant OS fallback
+                    // 1. Before any ONNX pack is installed -> instant OS fallback, system engine recorded
                     assertFalse(compositeTts.hasVoiceFor(LanguageCode.JA))
                     assertTrue(compositeTts.hasVoiceFor(LanguageCode.EN))
                     tts.speakText("Xin chào", LanguageCode.VI)
                     assertEquals(listOf("Xin chào" to LanguageCode.VI), fallbackCalls)
                     assertTrue(neuralCalls.isEmpty())
+                    assertEquals(CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS, core.lastTtsEngineUsed.value)
+                    assertNull(core.lastOnnxTtsFallbackReason.value)
 
-                    // 2. Install Supertonic 3 -> routes all 6 languages to Supertonic 3
+                    // 2. Install Supertonic 3 -> auto-activates preferredTtsPackId and routes all 6 languages
                     assertIs<PackDownloadOutcome.Started>(core.modelPacks.downloadPack(supertonicDesc.id))
                     advanceUntilIdle()
+                    assertEquals(supertonicDesc.id, core.learner.current().preferredTtsPackId)
                     LanguageCode.entries.forEach { lang ->
                         assertTrue(compositeTts.hasVoiceFor(lang))
                         tts.speakText("hello-$lang", lang)
                     }
                     assertEquals(6, neuralCalls.size)
                     assertTrue(neuralCalls.all { (pack, _) -> pack.packId == supertonicDesc.id })
+                    assertEquals(supertonicDesc.id, core.lastTtsEngineUsed.value)
+                    assertNull(core.lastOnnxTtsFallbackReason.value)
 
-                    // 3. Install VieNeu-TTS Nano -> VI & EN prefer VieNeu, JA/KO/ZH/FR stay Supertonic 3
-                    assertIs<PackDownloadOutcome.Started>(core.modelPacks.downloadPack(vieneuDesc.id))
-                    advanceUntilIdle()
-                    neuralCalls.clear()
-                    LanguageCode.entries.forEach { lang ->
-                        tts.speakText("sample-$lang", lang)
-                    }
-                    val routedByLang = neuralCalls.associate { (pack, lang) -> lang to pack.packId }
-                    assertEquals(vieneuDesc.id, routedByLang[LanguageCode.VI])
-                    assertEquals(vieneuDesc.id, routedByLang[LanguageCode.EN])
-                    assertEquals(supertonicDesc.id, routedByLang[LanguageCode.JA])
-                    assertEquals(supertonicDesc.id, routedByLang[LanguageCode.KO])
-                    assertEquals(supertonicDesc.id, routedByLang[LanguageCode.ZH])
-                    assertEquals(supertonicDesc.id, routedByLang[LanguageCode.FR])
-
-                    // 4. Explicit preference overrides VI/EN back to Supertonic 3
-                    preferredPackId = supertonicDesc.id
+                    // 3. Stale/removed persisted preferred pack ID falls back seamlessly to Supertonic 3
+                    preferredPackId = "tts-legacy-removed-pack-v1"
                     neuralCalls.clear()
                     tts.speakText("Chào buổi sáng", LanguageCode.VI)
                     assertEquals(supertonicDesc.id, neuralCalls.single().first.packId)
+                    assertEquals(supertonicDesc.id, core.lastTtsEngineUsed.value)
                     preferredPackId = null
 
-                    // 5. Mid-Gemma-4 inference on <= 6 GB RAM evicts ONNX and falls back to OS TTS
+                    // 4. Mid-Gemma-4 inference on <= 6 GB RAM evicts ONNX, records diagnostic, falls back to OS TTS
                     neuralCalls.clear()
                     fallbackCalls.clear()
                     val evictsBefore = evictCount
@@ -893,20 +865,33 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     tts.speakText("Đang stream Gemma 4", LanguageCode.VI)
                     assertTrue(neuralCalls.isEmpty())
                     assertEquals(listOf("Đang stream Gemma 4" to LanguageCode.VI), fallbackCalls)
+                    assertEquals(CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS, core.lastTtsEngineUsed.value)
+                    assertEquals(
+                        CompositeNeuralTextToSpeechPort.LOW_RAM_TTS_FALLBACK_REASON_VI,
+                        core.lastOnnxTtsFallbackReason.value,
+                    )
 
-                    // 6. After Gemma 4 finishes, ONNX TTS resumes automatically
+                    // 5. After Gemma 4 finishes, ONNX TTS resumes automatically and clears fallback diagnostic
                     gate.onAfterCoreInference()
                     fallbackCalls.clear()
                     tts.speakText("Hoàn tất Gemma 4", LanguageCode.VI)
-                    assertEquals(vieneuDesc.id, neuralCalls.single().first.packId)
+                    assertEquals(supertonicDesc.id, neuralCalls.single().first.packId)
                     assertTrue(fallbackCalls.isEmpty())
+                    assertEquals(supertonicDesc.id, core.lastTtsEngineUsed.value)
+                    assertNull(core.lastOnnxTtsFallbackReason.value)
 
-                    // 7. Neural runner runtime error evicts session and falls back cleanly to OS TTS
+                    // 6. Neural runner runtime error evicts session, records explicit diagnostic, falls back to OS TTS
                     throwOnNeuralSpeak = true
                     val evictsBeforeError = evictCount
                     tts.speakText("Fallback sau lỗi", LanguageCode.EN)
                     assertEquals(evictsBeforeError + 1, evictCount)
                     assertEquals(listOf("Fallback sau lỗi" to LanguageCode.EN), fallbackCalls)
+                    assertEquals(CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS, core.lastTtsEngineUsed.value)
+                    val errReason = assertNotNull(core.lastOnnxTtsFallbackReason.value)
+                    assertTrue(errReason.contains(supertonicDesc.id))
+                    assertTrue(errReason.contains("IllegalStateException"))
+                    assertTrue(errReason.contains("ONNX runtime session error"))
+                    assertTrue(diagnostics.any { it.contains("ONNX runtime session error") })
                 }
             }
         }
@@ -987,12 +972,14 @@ class WordwaySpecBOnnxSpeechModelPackTest {
 
             val gate = SpeechMemoryGate(isLowRamConstrained = { true })
             var coreRef: WordwayCore? = null
+            val asrDiagnostics = mutableListOf<String>()
             val compositeAsr =
                 CompositeNeuralSpeechRecognizerPort(
                     neuralRunner = neuralAsrRunner,
                     fallbackPort = osFallbackAsr,
                     directoryLookup = { packId -> coreRef?.modelPacks?.installedDirectoryPath(packId) },
                     speechMemoryGate = gate,
+                    onFallbackDiagnostic = { asrDiagnostics.add(it) },
                 )
 
             assertEquals(LanguageCode.VI, OnnxSpeechPackRouter.parseLanguageTag("vi-VN"))
@@ -1048,21 +1035,36 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     assertEquals("os:vi-VN", gatedRes.text)
                     gate.onAfterCoreInference()
 
-                    // 5. Neural runner exception & Unavailable fall back to OS ASR
+                    // 5. Neural runner exception & Unavailable emit diagnostics and fall back to OS ASR
                     neuralBehavior = { _, _ -> throw RuntimeException("decoder init failed") }
                     val errFallback =
                         assertIs<SpeechRecognitionResult.Transcript>(core.speechRecognizer.listenOnce("en-US"))
                     assertEquals("os:en-US", errFallback.text)
+                    assertEquals(CompositeNeuralSpeechRecognizerPort.ENGINE_SYSTEM_ASR, core.lastAsrEngineUsed.value)
+                    assertTrue(
+                        core.lastOnnxAsrFallbackReason.value
+                            .orEmpty()
+                            .contains("decoder init failed"),
+                    )
 
                     neuralBehavior = { _, _ -> SpeechRecognitionResult.Unavailable("missing runtime") }
                     val unavailFallback =
                         assertIs<SpeechRecognitionResult.Transcript>(core.speechRecognizer.listenOnce("fr-FR"))
                     assertEquals("os:fr-FR", unavailFallback.text)
+                    assertTrue(
+                        core.lastOnnxAsrFallbackReason.value
+                            .orEmpty()
+                            .contains("missing runtime"),
+                    )
+                    assertTrue(asrDiagnostics.any { it.contains("decoder init failed") })
+                    assertTrue(asrDiagnostics.any { it.contains("missing runtime") })
 
                     // 6. Cancelled & Failed return directly (do NOT open a second OS mic session)
                     osFallbackCalls.clear()
                     neuralBehavior = { _, _ -> SpeechRecognitionResult.Cancelled }
                     assertEquals(SpeechRecognitionResult.Cancelled, core.speechRecognizer.listenOnce("vi-VN"))
+                    assertNull(core.lastOnnxAsrFallbackReason.value)
+                    assertEquals(zipformerDesc.id, core.lastAsrEngineUsed.value)
                     neuralBehavior = { _, _ -> SpeechRecognitionResult.Failed("Không nghe thấy giọng nói") }
                     assertIs<SpeechRecognitionResult.Failed>(core.speechRecognizer.listenOnce("vi-VN"))
                     assertTrue(osFallbackCalls.isEmpty())
@@ -1127,7 +1129,7 @@ class WordwaySpecBOnnxSpeechModelPackTest {
 
     @Test
     fun `SQLite v4 to v6 migration adds preferred_tts_pack_id and persists TTS selector choice`() {
-        assertEquals(6L, WordwayDatabase.Schema.version)
+        assertEquals(7L, WordwayDatabase.Schema.version)
         val properties = Properties().apply { put("foreign_keys", "true") }
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, properties).use { driver ->
             WordwayDatabase.Schema.create(driver)
@@ -1188,12 +1190,9 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
                     restarted.learner.current().preferredTtsPackId,
                 )
-                assertEquals(
-                    ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID,
-                    restarted.learner
-                        .setPreferredTtsPackId(ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID)
-                        .preferredTtsPackId,
-                )
+                assertFailsWith<IllegalArgumentException> {
+                    restarted.learner.setPreferredTtsPackId("tts-removed-pack-v1")
+                }
                 assertNull(restarted.learner.setPreferredTtsPackId(null).preferredTtsPackId)
             }
         }
@@ -1349,13 +1348,13 @@ class WordwaySpecBOnnxSpeechModelPackTest {
             val file3 = """{"vocab": 42}""".encodeToByteArray()
             val files =
                 linkedMapOf(
-                    "onnx_int8/vieneu_prefill.onnx" to file1,
-                    "onnx_int8/vieneu_decode_step.onnx" to file2,
-                    "onnx_int8/tokenizer.json" to file3,
+                    "onnx/text_encoder.onnx" to file1,
+                    "onnx/vocoder.onnx" to file2,
+                    "onnx/unicode_indexer.json" to file3,
                 )
             val desc =
                 multiFileSpeechDescriptor(
-                    id = ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID,
+                    id = ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
                     role = ModelPackRole.SPEECH_TTS,
                     filesByPath = files,
                 )
@@ -1373,20 +1372,20 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     ): SingleHopOutcome {
                         seenUrls.add(request.url)
                         // Simulate HF 302 CDN redirect on the first file
-                        if (request.url.endsWith("onnx_int8/vieneu_prefill.onnx") &&
+                        if (request.url.endsWith("onnx/text_encoder.onnx") &&
                             request.url.startsWith("https://huggingface.co/")
                         ) {
                             val redirect =
                                 SingleHopHeaders(
                                     statusCode = 302,
-                                    location = "https://cdn-lfs.hf.co/blob/vieneu_prefill.onnx?sig=ok",
+                                    location = "https://cdn-lfs.hf.co/blob/text_encoder.onnx?sig=ok",
                                 )
                             assertFalse(onHeaders(redirect))
                             return SingleHopOutcome.Completed(redirect, 0L)
                         }
                         val payload =
                             when {
-                                request.url == "https://cdn-lfs.hf.co/blob/vieneu_prefill.onnx?sig=ok" -> file1
+                                request.url == "https://cdn-lfs.hf.co/blob/text_encoder.onnx?sig=ok" -> file1
                                 else ->
                                     files.entries
                                         .firstOrNull { (path, _) -> request.url.endsWith("/$path") }
@@ -1417,9 +1416,9 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     assertNull(storage.stagedFiles[desc.localFileName])
 
                     val committed = assertNotNull(storage.installedDirectories[desc.localFileName])
-                    assertTrue(file1.contentEquals(committed["onnx_int8/vieneu_prefill.onnx"]))
-                    assertTrue(file2.contentEquals(committed["onnx_int8/vieneu_decode_step.onnx"]))
-                    assertTrue(file3.contentEquals(committed["onnx_int8/tokenizer.json"]))
+                    assertTrue(file1.contentEquals(committed["onnx/text_encoder.onnx"]))
+                    assertTrue(file2.contentEquals(committed["onnx/vocoder.onnx"]))
+                    assertTrue(file3.contentEquals(committed["onnx/unicode_indexer.json"]))
                     assertEquals(
                         desc.checksumSha256,
                         committed[VERIFIED_ARCHIVE_MARKER_FILE]?.decodeToString(),

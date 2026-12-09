@@ -12,6 +12,7 @@ import com.wordway.shared.core.packs.ModelPackEntry
 import com.wordway.shared.core.packs.ModelPackHttpProtocol
 import com.wordway.shared.core.packs.ModelPackItemUi
 import com.wordway.shared.core.packs.ModelPackManager
+import com.wordway.shared.core.packs.ModelPackRole
 import com.wordway.shared.core.packs.ModelPackStoragePort
 import com.wordway.shared.core.packs.ModelPackTransferPort
 import com.wordway.shared.core.packs.ModelPacksUiState
@@ -188,6 +189,9 @@ class ModelPacksModule internal constructor(
     }
 
     fun activeInstalledCoreFilePath(): String? = activeCoreDescriptor()?.id?.let(::installedFilePath)
+
+    fun recommendedOnboardingSpeechPackIds(targetLanguage: TargetLanguage): List<String> =
+        ModelPackCatalog.recommendedOnboardingSpeechPackIds(targetLanguage)
 
     private fun descriptorFor(packId: String): ModelPackDescriptor? = catalogDescriptors.firstOrNull { it.id == packId }
 
@@ -614,7 +618,10 @@ class ModelPacksModule internal constructor(
                             actualSha.trim().equals(descriptor.checksumSha256.trim(), ignoreCase = true)
                         ) {
                             if (existing == null || existing.status != ModelPackStatus.INSTALLED) {
-                                modelPackManager.completeDownload(descriptor.id, actualSha)
+                                invalidator.batch {
+                                    modelPackManager.completeDownload(descriptor.id, actualSha)
+                                    autoActivateInstalledTtsPackIfNeededLocked(descriptor)
+                                }
                             }
                             runCatching {
                                 storagePort.deletePackFiles(
@@ -796,10 +803,17 @@ class ModelPacksModule internal constructor(
         when (
             val result =
                 dbLock.withLock {
-                    modelPackManager.completeDownload(
-                        packId = packId,
-                        actualChecksumSha256 = actualChecksumSha256,
-                    )
+                    invalidator.batch {
+                        val completed =
+                            modelPackManager.completeDownload(
+                                packId = packId,
+                                actualChecksumSha256 = actualChecksumSha256,
+                            )
+                        if (completed is CoreResult.Success) {
+                            descriptorFor(packId)?.let(::autoActivateInstalledTtsPackIfNeededLocked)
+                        }
+                        completed
+                    }
                 }
         ) {
             is CoreResult.Success -> ModelPackMutationOutcome.Succeeded(result.value)
@@ -1061,7 +1075,10 @@ class ModelPacksModule internal constructor(
                                     null
                                 }
                             if (committed != null) {
-                                modelPackManager.completeDownload(packId, actualSha256)
+                                invalidator.batch {
+                                    modelPackManager.completeDownload(packId, actualSha256)
+                                    autoActivateInstalledTtsPackIfNeededLocked(descriptor)
+                                }
                                 stateLock.withLock {
                                     if (activeTransfers[packId]?.token == transferToken) {
                                         liveTelemetryByPackId.remove(packId)
@@ -1433,7 +1450,10 @@ class ModelPacksModule internal constructor(
                                 null
                             }
                         if (committed != null) {
-                            modelPackManager.completeDownload(packId, descriptor.checksumSha256)
+                            invalidator.batch {
+                                modelPackManager.completeDownload(packId, descriptor.checksumSha256)
+                                autoActivateInstalledTtsPackIfNeededLocked(descriptor)
+                            }
                             stateLock.withLock {
                                 if (activeTransfers[packId]?.token == transferToken) {
                                     liveTelemetryByPackId.remove(packId)
@@ -2291,6 +2311,27 @@ class ModelPacksModule internal constructor(
         val prompt: PackPrompt?,
         val benchmark: BenchmarkUiState,
     )
+
+    private fun autoActivateInstalledTtsPackIfNeededLocked(descriptor: ModelPackDescriptor) {
+        if (descriptor.packRole != ModelPackRole.SPEECH_TTS || !descriptor.isDirectoryPack) return
+        val currentPreferred = currentLearner().preferredTtsPackId
+        val preferredDescriptor = currentPreferred?.let(::descriptorFor)
+        val preferredStillInstalled =
+            currentPreferred != null &&
+                preferredDescriptor != null &&
+                preferredDescriptor.packRole == ModelPackRole.SPEECH_TTS &&
+                preferredDescriptor.isDirectoryPack &&
+                loadPersistedModelPacks().any {
+                    it.id == currentPreferred && it.status == ModelPackStatus.INSTALLED
+                }
+        if (preferredStillInstalled) return
+        database.learnerProfileQueries.updatePreferredTtsPackId(
+            preferred_tts_pack_id = descriptor.id,
+            updated_at_utc_ms = clock.utcMs,
+            id = learnerId,
+        )
+        invalidator.invalidate(DomainChange.LEARNER_PROFILE, DomainChange.MODEL_PACKS_LIFECYCLE)
+    }
 
     internal fun loadPersistedModelPacks(): List<ModelPack> =
         database.modelPacksQueries

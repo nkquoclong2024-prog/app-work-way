@@ -44,7 +44,7 @@ class ConcurrencyAndCancellationHardeningTest {
     private fun askReq(
         askId: String,
         mode: ProcessingMode,
-        scenarioId: String? = null,
+        photoUri: String? = null,
     ): EngineAskRequest =
         EngineAskRequest(
             askId = askId,
@@ -55,7 +55,7 @@ class ConcurrencyAndCancellationHardeningTest {
             targetLanguage = TargetLanguage.EN,
             level = Level.A2,
             questionText = "What is this?",
-            scenarioId = scenarioId,
+            photoUri = photoUri,
         )
 
     @Test
@@ -115,7 +115,7 @@ class ConcurrencyAndCancellationHardeningTest {
         }
 
     @Test
-    fun cloudEngineBoundsScenarioHistoriesAndClearsThemOnResetFollowUpSessions() =
+    fun cloudEngineBoundsVisualFollowUpHistoryAndClearsItOnResetFollowUpSessions() =
         runTest {
             val recordedRequests = mutableListOf<CloudHttpRequest>()
             val transport =
@@ -156,25 +156,20 @@ class ConcurrencyAndCancellationHardeningTest {
                         },
                 )
 
-            // Create 20 distinct scenario histories -> oldest 4 must be evicted (FIFO cap 16).
-            for (i in 1..20) {
-                engine.submitAsk(askReq(askId = "s-$i", mode = ProcessingMode.CLOUD, scenarioId = "sc-$i"))
+            // Turn 1 anchors photo; turns 2..5 test bounded visual follow-up history (cap 3).
+            engine.submitAsk(askReq(askId = "v-1", mode = ProcessingMode.CLOUD, photoUri = "file:///cup.jpg"))
+            for (i in 2..5) {
+                engine.submitAsk(askReq(askId = "v-$i", mode = ProcessingMode.CLOUD, photoUri = null))
             }
+            val lastFollowUpCtx = assertNotNull(recordedRequests.last().fields["session_context"])
+            assertFalse(lastFollowUpCtx.contains("Câu trả lời cho v-1"))
+            assertTrue(lastFollowUpCtx.contains("Câu trả lời cho v-4"))
 
-            // Re-ask evicted scenario sc-1 -> must NOT carry session_context.
-            recordedRequests.clear()
-            engine.submitAsk(askReq(askId = "s-1-again", mode = ProcessingMode.CLOUD, scenarioId = "sc-1"))
-            assertNull(recordedRequests.single().fields["session_context"])
-
-            // Re-ask recent scenario sc-20 -> MUST carry session_context.
-            recordedRequests.clear()
-            engine.submitAsk(askReq(askId = "s-20-again", mode = ProcessingMode.CLOUD, scenarioId = "sc-20"))
-            assertNotNull(recordedRequests.single().fields["session_context"])
-
-            // resetFollowUpSessions() must also clear scenarioHistories!
+            // resetFollowUpSessions() clears both active photo and visual history!
             engine.resetFollowUpSessions()
             recordedRequests.clear()
-            engine.submitAsk(askReq(askId = "s-20-after-reset", mode = ProcessingMode.CLOUD, scenarioId = "sc-20"))
+            engine.submitAsk(askReq(askId = "v-after-reset", mode = ProcessingMode.CLOUD, photoUri = null))
+            assertNull(recordedRequests.single().photoUri)
             assertNull(recordedRequests.single().fields["session_context"])
         }
 

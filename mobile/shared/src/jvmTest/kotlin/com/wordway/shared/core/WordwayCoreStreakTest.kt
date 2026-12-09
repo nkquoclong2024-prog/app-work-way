@@ -294,7 +294,7 @@ class WordwayCoreStreakTest {
     fun ac04_3AndEc28PreservesAndIncrementsStreakOnEastboundTwoDayJumpWithin36HoursAndResetsAfterGenuineGap() {
         val driver = createInMemorySqlDriver()
         driver.use {
-            // Prototype Scenario 5: Europe (+01:00) -> Japan (+09:00) +20h real UTC.
+            // Prototype case 5: Europe (+01:00) -> Japan (+09:00) +20h real UTC.
             // Start 6 consecutive days ending 2026-12-04 22:00 +01:00 (= 2026-12-04T21:00:00Z).
             // Day 1: 2026-11-29 22:00 +01:00 = 2026-11-29T21:00:00Z = 1_795_986_000_000L
             val clock = FakeClock(utcMs = 1_795_986_000_000L, tzOffsetMinutes = 60)
@@ -387,7 +387,7 @@ class WordwayCoreStreakTest {
     fun westboundDatelineCrossingAcceptsActivityWithoutFalseClockRollbackAndKeepsConsecutiveDaysSound() {
         val driver = createInMemorySqlDriver()
         driver.use {
-            // Exact prototype Scenario 5 full loop:
+            // Exact prototype case 5 full loop:
             // Day 1: 2026-12-04 22:00 +01:00 (Europe) = 2026-12-04T21:00:00Z = 1_796_418_000_000L
             val clock = FakeClock(utcMs = 1_796_418_000_000L, tzOffsetMinutes = 60)
             WordwayCore(driver = it, clock = clock).use { core ->

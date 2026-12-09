@@ -10,16 +10,16 @@ data class ResolvedSpeechPack(
 )
 
 /**
- * Shared ONNX speech pack routing policy across Android and iOS (ADR-0010):
- * - TTS: honors an installed preferred pack that supports the requested language; otherwise uses
- *   `tts-vieneu-v3-nano-vi-v1` (when installed) for VI/EN and `tts-supertonic3-multilang-v1` across
- *   all 6 Wordway languages (`vi, en, ja, ko, zh, fr`), returning `null` for instant OS TTS fallback.
+ * Shared ONNX speech pack routing policy across Android and iOS (ADR-0010, ADR-0013):
+ * - TTS: honors an installed preferred pack that supports the requested language (ignoring any
+ *   removed/legacy persisted pack IDs cleanly); otherwise resolves `tts-supertonic3-multilang-v1`
+ *   across all 6 Wordway languages (`vi, en, ja, ko, zh, fr`), returning `null` for instant OS TTS
+ *   fallback.
  * - ASR: prefers lightweight `asr-zipformer-vi-30m-v1` for VI when installed, falling back to
  *   `asr-whisper-base-multilang-v1` (and using Whisper Base for EN/JA/KO/ZH/FR), returning `null`
  *   for instant OS ASR fallback.
  */
 object OnnxSpeechPackRouter {
-    private val VIENEU_LANGUAGES = setOf(LanguageCode.VI, LanguageCode.EN)
     private val MULTILANG_LANGUAGES = LanguageCode.entries.toSet()
 
     fun parseLanguageTag(languageTag: String): LanguageCode? {
@@ -47,10 +47,10 @@ object OnnxSpeechPackRouter {
         val descriptor = ModelPackCatalog.descriptorFor(packId)
         if (descriptor != null) {
             return descriptor.packRole == ModelPackRole.SPEECH_TTS &&
+                descriptor.isDirectoryPack &&
                 language in descriptor.supportedLanguages
         }
         return when (packId) {
-            ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID -> language in VIENEU_LANGUAGES
             ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID -> language in MULTILANG_LANGUAGES
             else -> false
         }
@@ -72,19 +72,7 @@ object OnnxSpeechPackRouter {
             tryPack(normalizedPreferred)?.let { return it }
         }
 
-        return when (language) {
-            LanguageCode.VI,
-            LanguageCode.EN,
-            ->
-                tryPack(ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID)
-                    ?: tryPack(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID)
-
-            LanguageCode.JA,
-            LanguageCode.KO,
-            LanguageCode.ZH,
-            LanguageCode.FR,
-            -> tryPack(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID)
-        }
+        return tryPack(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID)
     }
 
     fun resolveAsrPack(

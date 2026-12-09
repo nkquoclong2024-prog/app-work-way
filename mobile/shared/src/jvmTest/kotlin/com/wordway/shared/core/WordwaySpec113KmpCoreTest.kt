@@ -124,7 +124,7 @@ class WordwaySpec113KmpCoreTest {
 
     @Test
     fun `SQLite v5 to v6 migration backfills total_xp deterministically from existing cards and passing recalls`() {
-        assertEquals(6L, WordwayDatabase.Schema.version)
+        assertEquals(7L, WordwayDatabase.Schema.version)
         val properties = Properties().apply { put("foreign_keys", "true") }
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, properties).use { driver ->
             WordwayDatabase.Schema.create(driver)

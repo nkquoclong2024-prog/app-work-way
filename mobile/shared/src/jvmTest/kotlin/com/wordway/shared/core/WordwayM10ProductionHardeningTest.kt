@@ -68,8 +68,6 @@ class WordwayM10ProductionHardeningTest {
                 CoreError.QueuedAskLimitReached(10),
                 CoreError.QueuedAskNotFound("queued-missing"),
                 CoreError.AskNotFound("ask-missing"),
-                CoreError.ScenarioSessionNotFound("session-missing"),
-                CoreError.InvalidScenarioSession("internal-scenario-err"),
                 CoreError.TrackLanguageMismatch(TargetLanguage.EN, TargetLanguage.JA),
                 CoreError.CardNotFound("card-missing"),
                 CoreError.PhotoNotFound("card-1", "photo-missing"),

@@ -1,0 +1,106 @@
+CREATE TABLE responses_backup (
+    id TEXT NOT NULL PRIMARY KEY,
+    ask_id TEXT NOT NULL UNIQUE,
+    payload_json TEXT NOT NULL,
+    card_candidates_json TEXT NOT NULL DEFAULT '[]',
+    created_at_utc_ms INTEGER NOT NULL
+);
+
+INSERT INTO responses_backup (
+    id,
+    ask_id,
+    payload_json,
+    card_candidates_json,
+    created_at_utc_ms
+)
+SELECT
+    id,
+    ask_id,
+    payload_json,
+    card_candidates_json,
+    created_at_utc_ms
+FROM responses;
+
+DROP TABLE responses;
+
+CREATE TABLE asks_new (
+    seq INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    processing_mode TEXT NOT NULL CHECK (processing_mode IN ('OFFLINE', 'CLOUD')),
+    status TEXT NOT NULL CHECK (
+        status IN ('QUEUED', 'IN_FLIGHT', 'COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED')
+    ),
+    question_text TEXT,
+    audio_uri TEXT,
+    photo_uri TEXT,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    created_at_utc_ms INTEGER NOT NULL,
+    expires_at_utc_ms INTEGER,
+    updated_at_utc_ms INTEGER NOT NULL
+);
+
+INSERT INTO asks_new (
+    seq,
+    id,
+    track_id,
+    processing_mode,
+    status,
+    question_text,
+    audio_uri,
+    photo_uri,
+    idempotency_key,
+    created_at_utc_ms,
+    expires_at_utc_ms,
+    updated_at_utc_ms
+)
+SELECT
+    seq,
+    id,
+    track_id,
+    processing_mode,
+    status,
+    question_text,
+    audio_uri,
+    photo_uri,
+    idempotency_key,
+    created_at_utc_ms,
+    expires_at_utc_ms,
+    updated_at_utc_ms
+FROM asks;
+
+DROP TABLE asks;
+
+ALTER TABLE asks_new RENAME TO asks;
+
+CREATE INDEX idx_asks_track_status ON asks(track_id, status, seq ASC);
+CREATE INDEX idx_asks_status_expires ON asks(status, expires_at_utc_ms, seq ASC);
+
+DROP TABLE IF EXISTS scenario_sessions;
+
+CREATE TABLE responses (
+    id TEXT NOT NULL PRIMARY KEY,
+    ask_id TEXT NOT NULL UNIQUE REFERENCES asks(id) ON DELETE CASCADE,
+    payload_json TEXT NOT NULL CHECK (length(trim(payload_json)) > 0),
+    card_candidates_json TEXT NOT NULL DEFAULT '[]',
+    created_at_utc_ms INTEGER NOT NULL
+);
+
+INSERT INTO responses (
+    id,
+    ask_id,
+    payload_json,
+    card_candidates_json,
+    created_at_utc_ms
+)
+SELECT
+    id,
+    ask_id,
+    payload_json,
+    card_candidates_json,
+    created_at_utc_ms
+FROM responses_backup;
+
+CREATE INDEX idx_responses_ask_id ON responses(ask_id);
+
+DROP TABLE responses_backup;

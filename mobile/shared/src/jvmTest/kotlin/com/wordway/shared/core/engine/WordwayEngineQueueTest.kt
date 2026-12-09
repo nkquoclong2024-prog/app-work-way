@@ -25,7 +25,6 @@ import com.wordway.shared.core.ask.AskSessionState
 import com.wordway.shared.core.ask.DeleteQueuedAskOutcome
 import com.wordway.shared.core.ask.DrainQueuedAsksOutcome
 import com.wordway.shared.core.ask.PronunciationAssessOutcome
-import com.wordway.shared.core.ask.ScenarioSessionOutcome
 import com.wordway.shared.core.cards.AutoSaveOutcome
 import com.wordway.shared.core.cards.AutoSaveSkipReason
 import com.wordway.shared.core.cards.Trip
@@ -64,9 +63,6 @@ class WordwayEngineQueueTest {
         assertIs<DrainQueuedAsksOutcome.Drained>(this)
 
     private fun AskCancelOutcome.requireCancelled(): AskRecord = assertIs<AskCancelOutcome.Cancelled>(this).ask
-
-    private fun ScenarioSessionOutcome.requireSession(): ScenarioSession =
-        assertIs<ScenarioSessionOutcome.Updated>(this).session
 
     @Test
     fun blocksCloudAskAndPronunciationWithoutConsentAndDispatchesWhenConsented() =
@@ -928,93 +924,6 @@ class WordwayEngineQueueTest {
                     askCollectJob.cancel()
                     learnerCollectJob.cancel()
                     core.close()
-                }
-            }
-        }
-
-    @Test
-    fun tracksScenarioSessionLifecycleLinksAsksViaForeignKeyAndIncrementsTurnCount() =
-        runTest {
-            val driver = createInMemorySqlDriver()
-            driver.use {
-                val clock = FakeClock(utcMs = 1_765_700_000_000L, tzOffsetMinutes = 420)
-                val engine = FakeEngine()
-                val (enTrack, session, turn1) =
-                    WordwayCore(driver = it, clock = clock, engine = engine).use { core ->
-                        val enTrack = core.learner.createTrack(TargetLanguage.EN, Level.A2).requireTrack()
-                        val jaTrack =
-                            core.learner
-                                .createTrack(
-                                    TargetLanguage.JA,
-                                    Level.A1,
-                                    activate = false,
-                                ).requireTrack()
-
-                        // Blank scenario_code is rejected cleanly.
-                        assertIs<CoreError.InvalidScenarioSession>(
-                            assertIs<ScenarioSessionOutcome.Failed>(core.ask.startScenarioSession("   ")).error,
-                        )
-
-                        // Start an active ScenarioSession on EN track.
-                        val session = core.ask.startScenarioSession("cafe_order").requireSession()
-                        assertEquals(enTrack.id, session.trackId)
-                        assertEquals("cafe_order", session.scenarioCode)
-                        assertEquals(0, session.turnCount)
-                        assertEquals(ScenarioSessionStatus.ACTIVE, session.status)
-
-                        // Unknown scenarioId fails cleanly instead of leaking raw FK error.
-                        assertEquals(
-                            CoreError.ScenarioSessionNotFound("unknown-scenario"),
-                            assertIs<AskDirectSubmissionOutcome.Failed>(
-                                core.ask.submitDirectAsk(questionText = "Hello", scenarioId = "unknown-scenario"),
-                            ).error,
-                        )
-
-                        // Using EN scenario session on JA track is also rejected cleanly.
-                        assertEquals(
-                            CoreError.ScenarioSessionNotFound(session.id),
-                            assertIs<AskDirectSubmissionOutcome.Failed>(
-                                core.ask.submitDirectAsk(
-                                    questionText = "こんにちは",
-                                    scenarioId = session.id,
-                                    trackId = jaTrack.id,
-                                ),
-                            ).error,
-                        )
-
-                        // Submitting an Ask linked to the ScenarioSession succeeds and increments turnCount.
-                        clock.advanceMinutes(1)
-                        val turn1 =
-                            assertIs<AskSubmissionOutcome.Completed>(
-                                core.ask
-                                    .submitDirectAsk(
-                                        questionText = "Can I order a latte?",
-                                        scenarioId = session.id,
-                                    ).requireOutcome(),
-                            )
-                        assertEquals(session.id, turn1.ask.scenarioId)
-                        assertEquals(session.id, engine.submittedAsks.single().scenarioId)
-                        assertEquals(1, core.ask.scenarioSession(session.id)?.turnCount)
-
-                        // Complete session and verify persistence across restart.
-                        clock.advanceMinutes(2)
-                        val completed = core.ask.completeScenarioSession(session.id).requireSession()
-                        assertEquals(ScenarioSessionStatus.COMPLETED, completed.status)
-                        assertEquals(1, completed.turnCount)
-                        Triple(enTrack, session, turn1)
-                    }
-
-                WordwayCore(driver = it, clock = clock, engine = engine).use { restarted ->
-                    val persisted = assertNotNull(restarted.ask.scenarioSession(session.id))
-                    assertEquals(ScenarioSessionStatus.COMPLETED, persisted.status)
-                    assertEquals(1, persisted.turnCount)
-                    assertEquals(session.id, restarted.ask.askById(turn1.ask.id)?.scenarioId)
-
-                    // Abandoning a second session persists ABANDONED status cleanly.
-                    val second = restarted.ask.startScenarioSession("hotel_checkin").requireSession()
-                    val abandoned = restarted.ask.abandonScenarioSession(second.id).requireSession()
-                    assertEquals(ScenarioSessionStatus.ABANDONED, abandoned.status)
-                    assertEquals(2, restarted.ask.scenarioSessions(enTrack.id).size)
                 }
             }
         }

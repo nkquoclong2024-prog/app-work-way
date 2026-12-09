@@ -342,7 +342,6 @@ class LiteRtOnDeviceInferencePort(
     private fun isAskStopped(askId: String): Boolean = closed || stateLock.withLock { askId in cancelledAskIds }
 
     private fun loadAndNormalizePhotoBytes(input: OnDeviceInferenceInput): ByteArray? {
-        if (!input.request.scenarioId.isNullOrBlank()) return null
         val uri = input.effectivePhotoUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         if (uri.startsWith("demo://", ignoreCase = true)) return null
         val raw =
