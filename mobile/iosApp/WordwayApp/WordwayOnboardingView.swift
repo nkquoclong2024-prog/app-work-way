@@ -618,24 +618,25 @@ struct WordwayOnboardingView: View {
                 case .downloading(let dl):
                     let downloaded = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.downloadedBytes)
                     let total = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.totalBytes)
-                    let detail = (dl.statusDetailVi ?? item.statusDetailVi)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let statusLine = detail.isEmpty
-                        ? "Đang tải ngầm \(item.percent)% · \(downloaded) / \(total)"
-                        : "\(item.percent)% · \(downloaded) / \(total) · \(detail)"
+                    let statusTail = WordwayUiTextFormatters.shared.formatPackDownloadStatusVi(
+                        statusDetailVi: dl.statusDetailVi ?? item.statusDetailVi,
+                        speedBytesPerSec: dl.speedBytesPerSec,
+                        etaSeconds: dl.etaSeconds
+                    )
                     WordwayProgressBar(
                         progress: min(1.0, max(0.0, Double(item.progressFraction))),
                         fillColor: WordwayColors.actionOrangePrimary
                     )
-                    Text(statusLine)
+                    Text("\(item.percent)% · \(downloaded) / \(total) · \(statusTail)")
                         .font(WordwayFonts.labelChip)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.inkSecondary)
                 case .verifying(let verifying):
-                    let detail = (verifying.statusDetailVi ?? item.statusDetailVi)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let verifyLine = WordwayUiTextFormatters.shared.formatPackVerifyStatusVi(
+                        statusDetailVi: verifying.statusDetailVi ?? item.statusDetailVi
+                    )
                     WordwayProgressBar(progress: 1.0, fillColor: WordwayColors.actionGreenPrimary)
-                    Text(detail.isEmpty ? "Đang xác minh toàn vẹn tệp AI..." : detail)
+                    Text(verifyLine)
                         .font(WordwayFonts.labelChip)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.pamGoodInk)
@@ -807,17 +808,17 @@ struct WordwayOnboardingView: View {
             case .downloading(let dl):
                 let downloaded = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.downloadedBytes)
                 let total = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.totalBytes)
-                let detail = (dl.statusDetailVi ?? item.statusDetailVi)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let statusLine = detail.isEmpty
-                    ? "\(item.percent)% · \(downloaded) / \(total)"
-                    : "\(item.percent)% · \(downloaded) / \(total) · \(detail)"
+                let statusTail = WordwayUiTextFormatters.shared.formatPackDownloadStatusVi(
+                    statusDetailVi: dl.statusDetailVi ?? item.statusDetailVi,
+                    speedBytesPerSec: dl.speedBytesPerSec,
+                    etaSeconds: dl.etaSeconds
+                )
                 WordwayProgressBar(
                     progress: min(1.0, max(0.0, Double(item.progressFraction))),
                     fillColor: WordwayColors.brandTangerine
                 )
                 HStack(alignment: .center, spacing: 8) {
-                    Text(statusLine)
+                    Text("\(item.percent)% · \(downloaded) / \(total) · \(statusTail)")
                         .font(WordwayFonts.labelNav)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.inkSecondary)
@@ -827,10 +828,11 @@ struct WordwayOnboardingView: View {
                     }
                 }
             case .verifying(let verifying):
-                let detail = (verifying.statusDetailVi ?? item.statusDetailVi)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let verifyLine = WordwayUiTextFormatters.shared.formatPackVerifyStatusVi(
+                    statusDetailVi: verifying.statusDetailVi ?? item.statusDetailVi
+                )
                 WordwayProgressBar(progress: 1.0, fillColor: WordwayColors.actionGreenPrimary)
-                Text(detail.isEmpty ? "Đang xác minh gói giọng nói..." : detail)
+                Text(verifyLine)
                     .font(WordwayFonts.labelNav)
                     .monospacedDigit()
                     .foregroundColor(WordwayColors.pamGoodInk)

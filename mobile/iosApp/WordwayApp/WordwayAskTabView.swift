@@ -1410,7 +1410,10 @@ struct AskTabView: View {
     ) -> some View {
         let canRecrop = anchoredPhotoUri != nil
         let targetLang = LanguageCode.companion.fromIsoCode(isoCode: candidate.targetLanguage.isoCode)
-        let explanationNote = Self.filterAskExplanation(segments: segments, candidate: candidate)
+        let explanationNote = WordwayUiTextFormatters.shared.buildDedupedAskNote(
+            segments: segments,
+            candidate: candidate
+        )
 
         WordwayCard(cornerRadius: 26, padding: 16, showBottomLip: true) {
             if allCandidates.count > 1 {
@@ -1794,17 +1797,11 @@ struct AskTabView: View {
             case .downloading(let banner):
                 let downloadedLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: banner.downloadedBytes)
                 let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: banner.totalBytes)
-                let matchingItem = store.modelPacksState.items.first { $0.descriptor.id == banner.packId }
-                let detailText = matchingItem?.statusDetailVi?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let statusTail: String = {
-                    if !detailText.isEmpty {
-                        return detailText
-                    }
-                    let speedLabel = WordwayDisplayLabels.shared.formatTransferSpeedVi(bytesPerSecond: banner.speedBytesPerSec)
-                    let etaRaw = WordwayDisplayLabels.shared.formatEtaVi(etaSeconds: banner.etaSeconds)
-                    let etaSuffix = etaRaw.isEmpty ? "" : " · còn \(etaRaw)"
-                    return "\(speedLabel)\(etaSuffix)"
-                }()
+                let statusTail = WordwayUiTextFormatters.shared.formatPackDownloadStatusVi(
+                    statusDetailVi: banner.statusDetailVi,
+                    speedBytesPerSec: banner.speedBytesPerSec,
+                    etaSeconds: banner.etaSeconds
+                )
 
                 let friendlyPackTitle = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: banner.packId)
                 onboardingCardContainer {
@@ -1839,9 +1836,9 @@ struct AskTabView: View {
                     }
                 }
             case .verifying(let banner):
-                let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: banner.totalBytes)
-                let matchingItem = store.modelPacksState.items.first { $0.descriptor.id == banner.packId }
-                let detailText = matchingItem?.statusDetailVi?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let verifyLine = WordwayUiTextFormatters.shared.formatPackVerifyStatusVi(
+                    statusDetailVi: banner.statusDetailVi
+                )
                 let friendlyPackTitle = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: banner.packId)
                 onboardingCardContainer {
                     WordwayMascotView(pose: .camera, height: 78, animated: false, showShadow: false)
@@ -1858,7 +1855,7 @@ struct AskTabView: View {
                         progress: 1.0,
                         fillColor: WordwayColors.actionGreenPrimary
                     )
-                    Text(detailText.isEmpty ? "Đang kiểm tra toàn vẹn tệp tải về (\(totalLabel))..." : detailText)
+                    Text(verifyLine)
                         .font(WordwayFonts.labelChip)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.pamGoodInk)
@@ -1894,76 +1891,17 @@ struct AskTabView: View {
             .padding(.vertical, 12)
         }
     }
-
-    private static func normalizeNoteText(_ raw: String) -> String {
-        let lowered = raw.lowercased()
-        let cleaned = lowered.components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        return cleaned
-    }
-
-    private static func filterAskExplanation(
-        segments: [ResponseSegment],
-        candidate: CardCandidate
-    ) -> String? {
-        let exampleTargetNorm = normalizeNoteText(candidate.example.target)
-        let exampleNativeNorm = normalizeNoteText(candidate.example.native)
-        let termNorm = normalizeNoteText(candidate.term)
-        let senseNorm = normalizeNoteText(candidate.sense)
-
-        let redundantNorms = Set(
-            [termNorm, senseNorm, exampleTargetNorm, exampleNativeNorm].filter { !$0.isEmpty }
-        )
-        let combinedExampleNorm = [exampleTargetNorm, exampleNativeNorm]
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-
-        func isRedundantChunk(_ raw: String) -> Bool {
-            let norm = normalizeNoteText(raw)
-            guard !norm.isEmpty else { return true }
-            if redundantNorms.contains(norm) || (!combinedExampleNorm.isEmpty && norm == combinedExampleNorm) {
-                return true
-            }
-            let strippedPrefix = norm
-                .replacingOccurrences(of: "ví dụ ", with: "")
-                .replacingOccurrences(of: "vi du ", with: "")
-                .replacingOccurrences(of: "example ", with: "")
-                .trimmingCharacters(in: .whitespaces)
-            if redundantNorms.contains(strippedPrefix)
-                || (!combinedExampleNorm.isEmpty && strippedPrefix == combinedExampleNorm) {
-                return true
-            }
-            var remainder = strippedPrefix
-            if !exampleTargetNorm.isEmpty {
-                remainder = remainder.replacingOccurrences(of: exampleTargetNorm, with: "")
-            }
-            if !exampleNativeNorm.isEmpty {
-                remainder = remainder.replacingOccurrences(of: exampleNativeNorm, with: "")
-            }
-            remainder = remainder
-                .components(separatedBy: .whitespacesAndNewlines)
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
-            return remainder.isEmpty || remainder == termNorm || remainder == senseNorm
-        }
-
-        let kept = segments
-            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && !isRedundantChunk($0) }
-
-        let joined = kept.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !joined.isEmpty, !isRedundantChunk(joined) else { return nil }
-        return joined
-    }
 }
 
 private struct ExpandableAskNoteView: View {
     let text: String
     @State private var isExpanded: Bool = false
-    @State private var canExpand: Bool = false
     @State private var fullHeight: CGFloat = 0
     @State private var clampedHeight: CGFloat = 0
+
+    private var isOverflowing: Bool {
+        fullHeight > 0 && clampedHeight > 0 && fullHeight > clampedHeight + 1.5
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1981,15 +1919,9 @@ private struct ExpandableAskNoteView: View {
                                 GeometryReader { geo in
                                     Color.clear.onAppear {
                                         fullHeight = geo.size.height
-                                        if fullHeight > 0 && clampedHeight > 0 {
-                                            canExpand = fullHeight > clampedHeight + 1.5
-                                        }
                                     }
                                     .onChange(of: geo.size.height) { _, nextH in
                                         fullHeight = nextH
-                                        if fullHeight > 0 && clampedHeight > 0 {
-                                            canExpand = fullHeight > clampedHeight + 1.5
-                                        }
                                     }
                                 }
                             )
@@ -2001,15 +1933,9 @@ private struct ExpandableAskNoteView: View {
                                 GeometryReader { geo in
                                     Color.clear.onAppear {
                                         clampedHeight = geo.size.height
-                                        if fullHeight > 0 && clampedHeight > 0 {
-                                            canExpand = fullHeight > clampedHeight + 1.5
-                                        }
                                     }
                                     .onChange(of: geo.size.height) { _, nextH in
                                         clampedHeight = nextH
-                                        if fullHeight > 0 && clampedHeight > 0 {
-                                            canExpand = fullHeight > clampedHeight + 1.5
-                                        }
                                     }
                                 }
                             )
@@ -2018,14 +1944,14 @@ private struct ExpandableAskNoteView: View {
                 )
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    if canExpand || isExpanded {
+                    if isOverflowing || isExpanded {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             isExpanded.toggle()
                         }
                     }
                 }
 
-            if canExpand || isExpanded {
+            if isOverflowing || isExpanded {
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         isExpanded.toggle()

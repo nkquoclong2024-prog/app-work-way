@@ -428,7 +428,8 @@ struct WordwayTextField: View {
             text: $text,
             prompt: Text(placeholder)
                 .font(WordwayFonts.bodyLarge)
-                .foregroundColor(WordwayColors.inkTertiary.opacity(0.52))
+                .fontWeight(.regular)
+                .foregroundColor(WordwayColors.inkPlaceholder)
         )
             .font(WordwayFonts.bodyLarge)
             .foregroundColor(WordwayColors.inkPrimary)
@@ -1241,9 +1242,7 @@ struct WordwayPhotoVisual: View {
     }
 
     private var monogramInitial: String {
-        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let firstChar = trimmed.first else { return "W" }
-        return String(firstChar).uppercased()
+        WordwayUiTextFormatters.shared.monogramInitialFor(label: label)
     }
 
     @ViewBuilder

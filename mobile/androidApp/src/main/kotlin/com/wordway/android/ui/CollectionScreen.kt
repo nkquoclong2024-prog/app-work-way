@@ -78,6 +78,7 @@ import com.wordway.shared.core.CardDeleteOutcome
 import com.wordway.shared.core.CardMutationOutcome
 import com.wordway.shared.core.CardSaveOutcome
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.Track
 import com.wordway.shared.core.TripMutationOutcome
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
@@ -88,6 +89,7 @@ import com.wordway.shared.core.cards.ManualCardInput
 import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.TtsOrchestrator
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -104,6 +106,20 @@ internal object CardPhotoEditPolicy {
         if (normalized.startsWith("https://", ignoreCase = true)) return false
         return true
     }
+}
+
+private fun launchSpeakTerm(
+    scope: CoroutineScope,
+    ttsOrchestrator: TtsOrchestrator,
+    activeTrack: Track?,
+    term: String,
+    slow: Boolean,
+) {
+    val lang =
+        activeTrack?.targetLanguage?.isoCode?.let {
+            LanguageCode.fromIsoCode(it)
+        } ?: LanguageCode.EN
+    scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
 }
 
 @Composable
@@ -186,17 +202,6 @@ fun CollectionScreen(
                 }
             }
         }
-
-    fun speakTerm(
-        term: String,
-        slow: Boolean = false,
-    ) {
-        val lang =
-            learnerState.activeTrack?.targetLanguage?.isoCode?.let {
-                LanguageCode.fromIsoCode(it)
-            } ?: LanguageCode.EN
-        scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
-    }
 
     Box(modifier = Modifier.fillMaxSize().background(WordwayColors.SunlitCream)) {
         LazyColumn(
@@ -383,7 +388,15 @@ fun CollectionScreen(
                         VocabularyCardRow(
                             card = card,
                             onOpenDetail = { detailCardId = card.id },
-                            onSpeak = { speakTerm(card.term, slow = false) },
+                            onSpeak = {
+                                launchSpeakTerm(
+                                    scope = scope,
+                                    ttsOrchestrator = ttsOrchestrator,
+                                    activeTrack = learnerState.activeTrack,
+                                    term = card.term,
+                                    slow = false,
+                                )
+                            },
                         )
                     }
                 }
@@ -1424,17 +1437,6 @@ internal fun CardDetailHost(
         }
     }
 
-    fun speakTerm(
-        term: String,
-        slow: Boolean,
-    ) {
-        val lang =
-            learnerState.activeTrack?.targetLanguage?.isoCode?.let {
-                LanguageCode.fromIsoCode(it)
-            } ?: LanguageCode.EN
-        scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
-    }
-
     val trackTrips =
         remember(cardsState.activeTrackId, cardsState.revision) {
             core.cards.trips()
@@ -1451,8 +1453,24 @@ internal fun CardDetailHost(
             card = card,
             tripName = tripName,
             canShareToFriends = card.isEligibleForDirectMoment && onShareCardToFriends != null,
-            onSpeakNormal = { speakTerm(card.term, slow = false) },
-            onSpeakSlow = { speakTerm(card.term, slow = true) },
+            onSpeakNormal = {
+                launchSpeakTerm(
+                    scope = scope,
+                    ttsOrchestrator = ttsOrchestrator,
+                    activeTrack = learnerState.activeTrack,
+                    term = card.term,
+                    slow = false,
+                )
+            },
+            onSpeakSlow = {
+                launchSpeakTerm(
+                    scope = scope,
+                    ttsOrchestrator = ttsOrchestrator,
+                    activeTrack = learnerState.activeTrack,
+                    term = card.term,
+                    slow = true,
+                )
+            },
             onEditPhoto = { photoSourceSheetCard = card },
             onShare = {
                 onDismiss()

@@ -23,6 +23,7 @@ enum WordwayColors {
     static let inkPrimary = Color(hex: 0x211B18)
     static let inkSecondary = Color(hex: 0x524A44)
     static let inkTertiary = Color(hex: 0x6E655E)
+    static let inkPlaceholder = Color(hex: 0x766D65)
     static let inkOnDark = Color.white
 
     static let brandTangerine = Color(hex: 0xFF9D4D)

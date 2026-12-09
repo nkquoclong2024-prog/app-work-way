@@ -1,13 +1,8 @@
 package com.wordway.android.ui
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
-import com.wordway.shared.contracts.CardCandidate
-import com.wordway.shared.contracts.CardExample
-import com.wordway.shared.contracts.Difficulty
-import com.wordway.shared.contracts.PartOfSpeech
 import com.wordway.shared.contracts.Response
 import com.wordway.shared.contracts.ResponseSegment
-import com.wordway.shared.contracts.TargetLanguageCode
 import com.wordway.shared.core.CoreError
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.Level
@@ -602,56 +597,5 @@ class AskInputFlowCoordinatorTest {
             AskInputFlowPolicy.shouldInterceptBack(AskOverlayPresentation.SINGLE_VOCAB_RESULT, isListening = false),
         )
         assertTrue(AskInputFlowPolicy.shouldInterceptBack(AskOverlayPresentation.NOTICE_ONLY, isListening = false))
-    }
-
-    @Test
-    fun buildDedupedAskNoteRemovesDuplicateExampleAndRedundantEchoesWhileKeepingNuance() {
-        val candidate =
-            CardCandidate(
-                term = "laptop",
-                canonicalTerm = "laptop",
-                partOfSpeech = PartOfSpeech.NOUN,
-                sense = "máy tính xách tay",
-                phonetic = "/ˈlæp.tɑːp/",
-                example =
-                    CardExample(
-                        target = "I bring my laptop to work every day.",
-                        native = "Tôi mang máy tính xách tay đi làm mỗi ngày.",
-                    ),
-                topic = "Công việc",
-                difficulty = Difficulty.A2,
-                targetLanguage = TargetLanguageCode.EN,
-                nativeLanguage = LanguageCode.VI,
-            )
-
-        // 1. Echo that only states Term + Sense + duplicate Example is suppressed cleanly
-        val pureEchoSegments =
-            listOf(
-                ResponseSegment(0, LanguageCode.VI, "Đây là"),
-                ResponseSegment(1, LanguageCode.EN, "laptop"),
-                ResponseSegment(2, LanguageCode.VI, "— máy tính xách tay. Ví dụ:"),
-                ResponseSegment(3, LanguageCode.EN, "I bring my laptop to work every day."),
-                ResponseSegment(4, LanguageCode.VI, "(Tôi mang máy tính xách tay đi làm mỗi ngày.)"),
-            )
-        assertNull(buildDedupedAskNote(pureEchoSegments, candidate))
-
-        // 2. Genuine explanation keeps learning nuance while stripping repeated example sentence
-        val richSegments =
-            listOf(
-                ResponseSegment(
-                    0,
-                    LanguageCode.VI,
-                    "Từ laptop dùng rất phổ biến trong giao tiếp hằng ngày cho máy tính gọn nhẹ. Ví dụ:",
-                ),
-                ResponseSegment(1, LanguageCode.EN, "I bring my laptop to work every day."),
-                ResponseSegment(2, LanguageCode.VI, "(Tôi mang máy tính xách tay đi làm mỗi ngày.)"),
-                ResponseSegment(3, LanguageCode.VI, "Người bản xứ ít khi nói portable computer."),
-            )
-        val deduped = buildDedupedAskNote(richSegments, candidate)
-        assertEquals(
-            "Từ laptop dùng rất phổ biến trong giao tiếp hằng ngày cho máy tính gọn nhẹ. " +
-                "Người bản xứ ít khi nói portable computer.",
-            deduped,
-        )
     }
 }

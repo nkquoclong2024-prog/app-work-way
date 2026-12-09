@@ -514,13 +514,13 @@ struct HomeTabView: View {
                         Button(action: onOpenSettings) {
                             HStack(spacing: 6) {
                                 WordwayIcon(
-                                    glyph: .library,
+                                    glyph: .globe,
                                     tint: isOffline
                                         ? WordwayColors.actionGreenPrimary
                                         : WordwayColors.actionOrangePrimary,
                                     size: 14,
                                     filled: false,
-                                    strokeWidth: 1.9
+                                    strokeWidth: 1.55
                                 )
                                 Text("\(trackBadge) · \(aiSuffix)")
                                     .font(WordwayFonts.labelChip)
@@ -675,8 +675,7 @@ struct HomeTabView: View {
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     WordwayMascotView(pose: .book, height: 54, animated: false, showShadow: false)
-                                        .frame(width: 44, height: 54)
-                                        .clipped()
+                                        .frame(width: 54, height: 54)
                                 }
                                 WordwayProgressBar(
                                     progress: Double(retentionPct) / 100.0,
@@ -975,6 +974,19 @@ private enum CollectionFilterOption: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+fileprivate func wordwayMasteryBadge(for card: Card) -> (label: String, bg: Color, ink: Color) {
+    if card.isIncomplete {
+        return ("Chưa đủ nghĩa", WordwayColors.dangerSoft, WordwayColors.dangerInk)
+    }
+    if card.mastery == Mastery.mastered {
+        return ("Đã nhớ", WordwayColors.actionGreenSoft, WordwayColors.pamGoodInk)
+    }
+    if card.mastery == Mastery.learning {
+        return ("Đang học", WordwayColors.surfaceTonal, WordwayColors.actionOrangeInk)
+    }
+    return ("Mới", WordwayColors.surfaceMuted, WordwayColors.inkSecondary)
+}
+
 struct CollectionTabView: View {
     var store: WordwayStore
     @Binding var showManualForm: Bool
@@ -1012,19 +1024,6 @@ struct CollectionTabView: View {
 
     private func speakTerm(_ term: String, slow: Bool = false) {
         store.speakTerm(term, slow: slow)
-    }
-
-    private func masteryBadge(for card: Card) -> (label: String, bg: Color, ink: Color) {
-        if card.isIncomplete {
-            return ("Chưa đủ nghĩa", WordwayColors.dangerSoft, WordwayColors.dangerInk)
-        }
-        if card.mastery == Mastery.mastered {
-            return ("Đã nhớ", WordwayColors.actionGreenSoft, WordwayColors.pamGoodInk)
-        }
-        if card.mastery == Mastery.learning {
-            return ("Đang học", WordwayColors.surfaceTonal, WordwayColors.actionOrangeInk)
-        }
-        return ("Mới", WordwayColors.surfaceMuted, WordwayColors.inkSecondary)
     }
 
     var body: some View {
@@ -1281,7 +1280,7 @@ struct CollectionTabView: View {
 
     @ViewBuilder
     private func vocabularyRow(_ card: Card) -> some View {
-        let badge = masteryBadge(for: card)
+        let badge = wordwayMasteryBadge(for: card)
         let hasPhoto = !(card.coverPhoto?.uri ?? "").isEmpty
         let metaParts = [card.phonetic, card.topic?.name].compactMap { s -> String? in
             guard let s, !s.isEmpty else { return nil }
@@ -1303,7 +1302,7 @@ struct CollectionTabView: View {
                         )
                         .frame(width: 62)
                     } else {
-                        let initial = card.term.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "W"
+                        let initial = WordwayUiTextFormatters.shared.monogramInitialFor(label: card.term)
                         let mastered = card.mastery == Mastery.mastered
                         Text(initial)
                             .font(WordwayFonts.headlineSmall)
@@ -1456,19 +1455,6 @@ private struct WordwayCardDetailOverlay: View {
     @State private var cameraCaptureTargetCardId: String? = nil
     @State private var isPreparingCardPhoto: Bool = false
     @State private var cardPendingDelete: Card? = nil
-
-    private func masteryBadge(for card: Card) -> (label: String, bg: Color, ink: Color) {
-        if card.isIncomplete {
-            return ("Chưa đủ nghĩa", WordwayColors.dangerSoft, WordwayColors.dangerInk)
-        }
-        if card.mastery == Mastery.mastered {
-            return ("Đã nhớ", WordwayColors.actionGreenSoft, WordwayColors.pamGoodInk)
-        }
-        if card.mastery == Mastery.learning {
-            return ("Đang học", WordwayColors.surfaceTonal, WordwayColors.actionOrangeInk)
-        }
-        return ("Mới", WordwayColors.surfaceMuted, WordwayColors.inkSecondary)
-    }
 
     private func isEditableLocalPhotoUri(_ raw: String?) -> Bool {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1644,7 +1630,7 @@ private struct WordwayCardDetailOverlay: View {
 
     @ViewBuilder
     private func cardDetailSheet(_ card: Card) -> some View {
-        let badge = masteryBadge(for: card)
+        let badge = wordwayMasteryBadge(for: card)
         let coverUri = card.coverPhoto?.uri.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasZoomablePhoto: Bool = {
             guard let uri = coverUri, !uri.isEmpty else { return false }
@@ -2514,7 +2500,7 @@ struct ReviewTabView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
-                    .padding(.bottom, 28)
+                    .padding(.bottom, 32)
                     .background(WordwayColors.sunlitCream)
                 }
             } else {
@@ -4636,17 +4622,11 @@ private struct ModelPackSettingsSectionView: View {
             case .downloading(let dl):
                 let downloadedLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.downloadedBytes)
                 let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.totalBytes)
-                let detailText = (dl.statusDetailVi ?? item.statusDetailVi)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let statusTail: String = {
-                    if !detailText.isEmpty {
-                        return detailText
-                    }
-                    let speedLabel = WordwayDisplayLabels.shared.formatTransferSpeedVi(bytesPerSecond: dl.speedBytesPerSec)
-                    let etaRaw = WordwayDisplayLabels.shared.formatEtaVi(etaSeconds: dl.etaSeconds)
-                    let etaSuffix = etaRaw.isEmpty ? "" : " · còn \(etaRaw)"
-                    return "\(speedLabel)\(etaSuffix)"
-                }()
+                let statusTail = WordwayUiTextFormatters.shared.formatPackDownloadStatusVi(
+                    statusDetailVi: dl.statusDetailVi ?? item.statusDetailVi,
+                    speedBytesPerSec: dl.speedBytesPerSec,
+                    etaSeconds: dl.etaSeconds
+                )
                 WordwayProgressBar(
                     progress: min(1.0, max(0.0, Double(item.progressFraction))),
                     fillColor: WordwayColors.brandTangerine
@@ -4664,11 +4644,10 @@ private struct ModelPackSettingsSectionView: View {
 
             case .verifying(let verifying):
                 let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: verifying.totalBytes)
-                let detailText = (verifying.statusDetailVi ?? item.statusDetailVi)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let detail = verifying.statusDetailVi ?? item.statusDetailVi
                 let verifyPrompt: String = {
-                    if !detailText.isEmpty {
-                        return detailText
+                    if let cleaned = detail?.trimmingCharacters(in: .whitespacesAndNewlines), !cleaned.isEmpty {
+                        return WordwayUiTextFormatters.shared.formatPackVerifyStatusVi(statusDetailVi: cleaned)
                     }
                     if desc.archiveFormat == ModelPackArchiveFormat.zipArchive {
                         return "Đang xác minh & giải nén (\(totalLabel))..."
@@ -4676,7 +4655,7 @@ private struct ModelPackSettingsSectionView: View {
                     if desc.archiveFormat == ModelPackArchiveFormat.multiFileManifest {
                         return "Đang xác minh & hoàn tất gói (\(totalLabel))..."
                     }
-                    return "Đang xác minh tệp tải về (\(totalLabel))..."
+                    return WordwayUiTextFormatters.shared.formatPackVerifyStatusVi(statusDetailVi: nil)
                 }()
                 WordwayProgressBar(
                     progress: 1.0,

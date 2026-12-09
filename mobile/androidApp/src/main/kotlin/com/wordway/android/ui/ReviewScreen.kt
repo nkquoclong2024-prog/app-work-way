@@ -829,7 +829,7 @@ fun ReviewScreen(
                         Modifier
                             .fillMaxWidth()
                             .background(WordwayColors.SunlitCream)
-                            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
+                            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 30.dp),
                 ) {
                     if (!revealed) {
                         WordwayPrimaryButton(

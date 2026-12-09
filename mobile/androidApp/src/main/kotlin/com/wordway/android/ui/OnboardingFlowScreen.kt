@@ -59,6 +59,7 @@ import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.WordwayUiTextFormatters
 import com.wordway.shared.core.packs.ModelPackItemUi
 import com.wordway.shared.core.packs.ModelPackRole
 import com.wordway.shared.core.packs.ModelPacksUiState
@@ -1202,15 +1203,14 @@ private fun OnboardingAiSetupStep(
                             progress = recommendedItem.progressFraction,
                             fillColor = WordwayColors.BrandTangerine,
                         )
-                        val detail = resolvePackStatusDetailVi(recommendedItem)
-                        val statusText =
-                            if (detail != null) {
-                                "${recommendedItem.percent}% · $detail"
-                            } else {
-                                "Đang tải chạy nền · ${recommendedItem.percent}%"
-                            }
+                        val statusTail =
+                            WordwayUiTextFormatters.formatPackDownloadStatusVi(
+                                statusDetailVi = stage.statusDetailVi ?: recommendedItem.statusDetailVi,
+                                speedBytesPerSec = stage.speedBytesPerSec,
+                                etaSeconds = stage.etaSeconds,
+                            )
                         WordwayText(
-                            text = statusText,
+                            text = "${recommendedItem.percent}% · $statusTail",
                             style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                             color = WordwayColors.ActionOrangeInk,
                         )
@@ -1221,8 +1221,11 @@ private fun OnboardingAiSetupStep(
                             fillColor = WordwayColors.ActionGreenPrimary,
                         )
                         WordwayText(
-                            text = resolvePackStatusDetailVi(recommendedItem) ?: "Đang xác minh gói AI...",
-                            style = WordwayDesign.typography.labelChip,
+                            text =
+                                WordwayUiTextFormatters.formatPackVerifyStatusVi(
+                                    statusDetailVi = stage.statusDetailVi ?: recommendedItem.statusDetailVi,
+                                ),
+                            style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                             color = WordwayColors.PamGoodInk,
                         )
                     }
@@ -1436,15 +1439,14 @@ private fun OnboardingSpeechPackRow(
                     progress = item.progressFraction,
                     fillColor = WordwayColors.BrandTangerine,
                 )
-                val detail = resolvePackStatusDetailVi(item)
-                val statusText =
-                    if (detail != null) {
-                        "${item.percent}% · $detail"
-                    } else {
-                        "Đang tải · ${item.percent}%"
-                    }
+                val statusTail =
+                    WordwayUiTextFormatters.formatPackDownloadStatusVi(
+                        statusDetailVi = stage.statusDetailVi ?: item.statusDetailVi,
+                        speedBytesPerSec = stage.speedBytesPerSec,
+                        etaSeconds = stage.etaSeconds,
+                    )
                 WordwayText(
-                    text = statusText,
+                    text = "${item.percent}% · $statusTail",
                     style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.ActionOrangeInk,
                 )
@@ -1455,8 +1457,11 @@ private fun OnboardingSpeechPackRow(
                     fillColor = WordwayColors.ActionGreenPrimary,
                 )
                 WordwayText(
-                    text = resolvePackStatusDetailVi(item) ?: "Đang xác minh tệp...",
-                    style = WordwayDesign.typography.labelNav,
+                    text =
+                        WordwayUiTextFormatters.formatPackVerifyStatusVi(
+                            statusDetailVi = stage.statusDetailVi ?: item.statusDetailVi,
+                        ),
+                    style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.PamGoodInk,
                 )
             }

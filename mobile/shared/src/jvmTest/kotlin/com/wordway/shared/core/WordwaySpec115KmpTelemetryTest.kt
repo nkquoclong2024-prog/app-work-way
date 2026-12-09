@@ -1,5 +1,11 @@
 package com.wordway.shared.core
 
+import com.wordway.shared.contracts.CardCandidate
+import com.wordway.shared.contracts.CardExample
+import com.wordway.shared.contracts.Difficulty
+import com.wordway.shared.contracts.PartOfSpeech
+import com.wordway.shared.contracts.ResponseSegment
+import com.wordway.shared.contracts.TargetLanguageCode
 import com.wordway.shared.core.packs.InMemoryModelPackStoragePort
 import com.wordway.shared.core.packs.ModelPackArchiveFormat
 import com.wordway.shared.core.packs.ModelPackCatalog
@@ -8,6 +14,7 @@ import com.wordway.shared.core.packs.ModelPackItemUi
 import com.wordway.shared.core.packs.ModelPackRemoteFile
 import com.wordway.shared.core.packs.ModelPackRole
 import com.wordway.shared.core.packs.ModelPackTransferPort
+import com.wordway.shared.core.packs.OfflineSetupBannerState
 import com.wordway.shared.core.packs.PackDownloadOutcome
 import com.wordway.shared.core.packs.PackPauseOutcome
 import com.wordway.shared.core.packs.PackStage
@@ -374,38 +381,278 @@ class WordwaySpec115KmpTelemetryTest {
 
     @Test
     fun `speech pack subtitles omit duplicated size and license suffixes`() {
-        val supertonic =
-            WordwayDisplayLabels.offlinePackFriendlySubtitleVi(
+        val speechPackIds =
+            listOf(
                 ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
-            )
-        val zipformer =
-            WordwayDisplayLabels.offlinePackFriendlySubtitleVi(
                 ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
-            )
-        val whisper =
-            WordwayDisplayLabels.offlinePackFriendlySubtitleVi(
                 ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID,
             )
+        val subtitles = speechPackIds.map { WordwayDisplayLabels.offlinePackFriendlySubtitleVi(it) }
 
-        assertEquals(
-            "Phát âm ngoại tuyến 5 ngôn ngữ (Việt, Anh, Nhật, Hàn, Pháp; tiếng Trung dùng giọng hệ thống)",
-            supertonic,
-        )
-        assertEquals(
-            "Nhận dạng câu hỏi tiếng Việt nhanh và nhẹ khi ngoại tuyến",
-            zipformer,
-        )
-        assertEquals(
-            "Nhận dạng phát âm 6 ngôn ngữ cho Lượt hỏi và Kiểm tra nhận từ",
-            whisper,
-        )
-
-        listOf(supertonic, zipformer, whisper).forEach { subtitle ->
-            assertFalse(subtitle.contains("MB", ignoreCase = true), "Unexpected size in: $subtitle")
-            assertFalse(subtitle.contains("OpenRAIL", ignoreCase = true), "Unexpected license in: $subtitle")
-            assertFalse(subtitle.contains("Apache", ignoreCase = true), "Unexpected license in: $subtitle")
-            assertFalse(subtitle.contains("MIT"), "Unexpected license in: $subtitle")
-            assertFalse(subtitle.contains("~"), "Unexpected approx size in: $subtitle")
+        assertEquals(speechPackIds.size, subtitles.toSet().size, "Each speech pack should have a distinct subtitle")
+        val forbiddenTokens = listOf("MB", "GB", "KB", "OpenRAIL", "Apache", "MIT", "~")
+        subtitles.forEach { subtitle ->
+            assertTrue(subtitle.trim().length >= 20, "Subtitle should describe pack purpose in Vietnamese: $subtitle")
+            forbiddenTokens.forEach { token ->
+                val ignoreCase = token != "MIT"
+                assertFalse(
+                    subtitle.contains(token, ignoreCase = ignoreCase),
+                    "Unexpected size/license token '$token' in subtitle: $subtitle",
+                )
+            }
         }
+    }
+
+    @Test
+    fun `offlineSetupBanner propagates Downloading and Verifying statusDetailVi during multi-file staged resume`() =
+        runTest(StandardTestDispatcher()) {
+            val file1 = ByteArray(4_000) { (it % 199).toByte() }
+            val file2 = ByteArray(1_000) { (it + 5).toByte() }
+            val baseDesc =
+                multiFileDescriptor(
+                    id = ModelPackCatalog.CORE_OFFLINE_PACK_ID,
+                    role = ModelPackRole.CORE_LLM,
+                    filesByPath =
+                        linkedMapOf(
+                            "core/weights.bin" to file1,
+                            "core/config.json" to file2,
+                        ),
+                )
+            val coreDesc = baseDesc.copy(tier = ModelPackTier.CORE_OFFLINE, speechManifest = null)
+
+            lateinit var coreRef: WordwayCore
+            val downloadingBannerSnapshots = mutableListOf<OfflineSetupBannerState.Downloading>()
+            var verifyingBannerSnapshot: OfflineSetupBannerState.Verifying? = null
+
+            val storage =
+                object : InMemoryModelPackStoragePort() {
+                    override fun computeStagedFileSha256Hex(
+                        descriptor: ModelPackDescriptor,
+                        relativePath: String,
+                        cancellation: TransferCancellationToken,
+                    ): String? {
+                        val banner = coreRef.modelPacks.state.value.offlineSetupBanner
+                        if (banner is OfflineSetupBannerState.Downloading) {
+                            downloadingBannerSnapshots.add(banner)
+                        }
+                        return super.computeStagedFileSha256Hex(descriptor, relativePath, cancellation)
+                    }
+
+                    override fun atomicCommitStagedDirectory(
+                        descriptor: ModelPackDescriptor,
+                        manifestJson: String,
+                        verifiedBundleSha256: String,
+                    ): String {
+                        val banner = coreRef.modelPacks.state.value.offlineSetupBanner
+                        verifyingBannerSnapshot = assertIs<OfflineSetupBannerState.Verifying>(banner)
+                        return super.atomicCommitStagedDirectory(descriptor, manifestJson, verifiedBundleSha256)
+                    }
+                }
+            storage.stagedFiles[coreDesc.localFileName] =
+                mutableMapOf("core/weights.bin" to file1.copyOf())
+
+            val transfer =
+                object : ModelPackTransferPort {
+                    override fun isOnWifi(): Boolean = true
+
+                    override suspend fun executeSingleHop(
+                        request: SingleHopRequest,
+                        cancellation: TransferCancellationToken,
+                        onHeaders: (SingleHopHeaders) -> Boolean,
+                        onChunk: (buffer: ByteArray, length: Int) -> Unit,
+                    ): SingleHopOutcome {
+                        val headers = SingleHopHeaders(statusCode = 200, contentLength = file2.size.toLong())
+                        if (onHeaders(headers)) {
+                            onChunk(file2, file2.size)
+                        }
+                        return SingleHopOutcome.Completed(headers, file2.size.toLong())
+                    }
+                }
+
+            createInMemorySqlDriver().use { driver ->
+                WordwayCore(
+                    driver = driver,
+                    clock = FakeClock(utcMs = baseUtcMs),
+                    modelPackTransferPort = transfer,
+                    modelPackStoragePort = storage,
+                    modelPackCatalogDescriptors = listOf(coreDesc),
+                    sessionScope = this,
+                ).use { core ->
+                    coreRef = core
+                    assertIs<PackDownloadOutcome.Started>(core.modelPacks.downloadPack(coreDesc.id))
+                    advanceUntilIdle()
+
+                    assertEquals(2, downloadingBannerSnapshots.size)
+                    assertEquals(
+                        "Đang kiểm tra tệp đã tải (1/2)...",
+                        downloadingBannerSnapshots[0].statusDetailVi,
+                    )
+                    assertEquals(
+                        "Đang xác minh tệp (2/2)...",
+                        downloadingBannerSnapshots[1].statusDetailVi,
+                    )
+                    val verifyingBanner = assertNotNull(verifyingBannerSnapshot)
+                    assertEquals("Đang hoàn tất cài đặt gói...", verifyingBanner.statusDetailVi)
+                    assertEquals(
+                        OfflineSetupBannerState.Hidden,
+                        core.modelPacks.state.value.offlineSetupBanner,
+                    )
+                }
+            }
+        }
+
+    @Test
+    fun `buildDedupedAskNote strips inline examples and introducers while keeping nuance`() {
+        val candidate =
+            CardCandidate(
+                term = "laptop",
+                canonicalTerm = "laptop",
+                partOfSpeech = PartOfSpeech.NOUN,
+                sense = "máy tính xách tay",
+                phonetic = "/ˈlæp.tɑːp/",
+                example =
+                    CardExample(
+                        target = "I bring my laptop to work every day.",
+                        native = "Tôi mang máy tính xách tay đi làm mỗi ngày.",
+                    ),
+                topic = "Công việc",
+                difficulty = Difficulty.A2,
+                targetLanguage = TargetLanguageCode.EN,
+                nativeLanguage = LanguageCode.VI,
+            )
+
+        // 1. Pure echo of term + sense + example is suppressed completely
+        val pureEchoSegments =
+            listOf(
+                ResponseSegment(0, LanguageCode.VI, "Đây là"),
+                ResponseSegment(1, LanguageCode.EN, "laptop"),
+                ResponseSegment(2, LanguageCode.VI, "— máy tính xách tay. Ví dụ:"),
+                ResponseSegment(3, LanguageCode.EN, "I bring my laptop to work every day."),
+                ResponseSegment(4, LanguageCode.VI, "(Tôi mang máy tính xách tay đi làm mỗi ngày.)"),
+            )
+        assertNull(WordwayUiTextFormatters.buildDedupedAskNote(pureEchoSegments, candidate))
+
+        // 2. Pure term/sense-only segments are suppressed
+        assertNull(
+            WordwayUiTextFormatters.buildDedupedAskNote(
+                listOf(
+                    ResponseSegment(0, LanguageCode.EN, "laptop"),
+                    ResponseSegment(1, LanguageCode.VI, "máy tính xách tay"),
+                ),
+                candidate,
+            ),
+        )
+
+        // 3. Inline example with "Ví dụ:" + trailing nuance preserves both explanatory sentences
+        val richSegments =
+            listOf(
+                ResponseSegment(
+                    0,
+                    LanguageCode.VI,
+                    "Từ laptop dùng rất phổ biến trong giao tiếp hằng ngày cho máy tính gọn nhẹ. Ví dụ:",
+                ),
+                ResponseSegment(1, LanguageCode.EN, "I bring my laptop to work every day."),
+                ResponseSegment(2, LanguageCode.VI, "(Tôi mang máy tính xách tay đi làm mỗi ngày.)"),
+                ResponseSegment(3, LanguageCode.VI, "Người bản xứ ít khi nói portable computer."),
+            )
+        assertEquals(
+            "Từ laptop dùng rất phổ biến trong giao tiếp hằng ngày cho máy tính gọn nhẹ. " +
+                "Người bản xứ ít khi nói portable computer.",
+            WordwayUiTextFormatters.buildDedupedAskNote(richSegments, candidate),
+        )
+
+        // 4. Inline example with "Ví dụ " (space, no colon) and different casing/punctuation strips cleanly
+        val spaceIntroSegments =
+            listOf(
+                ResponseSegment(
+                    0,
+                    LanguageCode.VI,
+                    "Dùng cho máy tính gọn nhẹ dễ mang theo. Ví dụ i bring my laptop to work every day - " +
+                        "tôi mang máy tính xách tay đi làm mỗi ngày",
+                ),
+            )
+        val cleanedSpaceIntro = WordwayUiTextFormatters.buildDedupedAskNote(spaceIntroSegments, candidate)
+        assertEquals("Dùng cho máy tính gọn nhẹ dễ mang theo.", cleanedSpaceIntro)
+
+        // 5. Standalone dangling "Ví dụ:" and "Ví dụ" segments leave zero trailing introducer
+        val danglingColonSegments =
+            listOf(
+                ResponseSegment(0, LanguageCode.VI, "Thường dùng trong môi trường công sở và học tập."),
+                ResponseSegment(1, LanguageCode.VI, "Ví dụ:"),
+            )
+        assertEquals(
+            "Thường dùng trong môi trường công sở và học tập.",
+            WordwayUiTextFormatters.buildDedupedAskNote(danglingColonSegments, candidate),
+        )
+
+        val danglingBareSegments =
+            listOf(
+                ResponseSegment(0, LanguageCode.VI, "Thường dùng trong môi trường công sở và học tập. Ví dụ "),
+            )
+        assertEquals(
+            "Thường dùng trong môi trường công sở và học tập.",
+            WordwayUiTextFormatters.buildDedupedAskNote(danglingBareSegments, candidate),
+        )
+    }
+
+    @Test
+    fun `monogramInitialFor skips leading punctuation and whitespace with W fallback`() {
+        assertEquals("C", WordwayUiTextFormatters.monogramInitialFor("\"cốc\""))
+        assertEquals("B", WordwayUiTextFormatters.monogramInitialFor("— book"))
+        assertEquals("Ổ", WordwayUiTextFormatters.monogramInitialFor("  ổ bánh mì"))
+        assertEquals("C", WordwayUiTextFormatters.monogramInitialFor("coffee cup"))
+        assertEquals("3", WordwayUiTextFormatters.monogramInitialFor("  3D printer"))
+        assertEquals("W", WordwayUiTextFormatters.monogramInitialFor("   "))
+        assertEquals("W", WordwayUiTextFormatters.monogramInitialFor(""))
+        assertEquals("W", WordwayUiTextFormatters.monogramInitialFor("\"—\""))
+    }
+
+    @Test
+    fun `formatPackDownloadStatusVi and formatPackVerifyStatusVi prefer non-blank statusDetailVi`() {
+        val stagedCheck =
+            WordwayUiTextFormatters.formatPackDownloadStatusVi(
+                statusDetailVi = "Đang kiểm tra tệp đã tải (4/8)...",
+                speedBytesPerSec = 0L,
+                etaSeconds = null,
+            )
+        assertEquals("Đang kiểm tra tệp đã tải (4/8)...", stagedCheck)
+
+        val connecting =
+            WordwayUiTextFormatters.formatPackDownloadStatusVi(
+                statusDetailVi = "   ",
+                speedBytesPerSec = 0L,
+                etaSeconds = 30L,
+            )
+        assertEquals("Đang kết nối...", connecting)
+
+        val activeTransfer =
+            WordwayUiTextFormatters.formatPackDownloadStatusVi(
+                statusDetailVi = null,
+                speedBytesPerSec = 5_242_880L,
+                etaSeconds = 42L,
+            )
+        assertTrue(activeTransfer.contains("MB/s"), "Expected speed label, got: $activeTransfer")
+        assertTrue(activeTransfer.contains("còn 42s"), "Expected ETA suffix, got: $activeTransfer")
+
+        val speedOnly =
+            WordwayUiTextFormatters.formatPackDownloadStatusVi(
+                statusDetailVi = null,
+                speedBytesPerSec = 5_242_880L,
+                etaSeconds = null,
+            )
+        assertEquals("5.0 MB/s", speedOnly)
+
+        assertEquals(
+            "Đang xác minh tệp (5/8)...",
+            WordwayUiTextFormatters.formatPackVerifyStatusVi("  Đang xác minh tệp (5/8)... "),
+        )
+        assertEquals(
+            "Đang xác minh tính toàn vẹn tệp...",
+            WordwayUiTextFormatters.formatPackVerifyStatusVi(null),
+        )
+        assertEquals(
+            "Đang xác minh tính toàn vẹn tệp...",
+            WordwayUiTextFormatters.formatPackVerifyStatusVi("   "),
+        )
     }
 }

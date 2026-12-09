@@ -51,6 +51,7 @@ import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.TrackMutationOutcome
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.WordwayUiTextFormatters
 import com.wordway.shared.core.packs.BenchmarkTriggerOutcome
 import com.wordway.shared.core.packs.BenchmarkUiState
 import com.wordway.shared.core.packs.ModelPackArchiveFormat
@@ -76,45 +77,6 @@ internal fun ttsEngineDisplayLabelVi(engineId: String?): String? =
         CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS -> "Hệ thống"
         else -> WordwayDisplayLabels.offlinePackFriendlyTitleVi(engineId)
     }
-
-internal fun resolvePackStatusDetailVi(item: ModelPackItemUi): String? {
-    val stageDetail =
-        when (val stage = item.stage) {
-            is PackStage.Downloading -> stage.statusDetailVi
-            is PackStage.Verifying -> stage.statusDetailVi
-            else -> null
-        }
-    return stageDetail?.trim()?.takeIf { it.isNotEmpty() }
-        ?: item.statusDetailVi?.trim()?.takeIf { it.isNotEmpty() }
-}
-
-internal fun formatPackDownloadStatusVi(item: ModelPackItemUi): String {
-    val downloadedLabel = WordwayDisplayLabels.formatBytesVi(item.downloadedBytes)
-    val totalLabel = WordwayDisplayLabels.formatBytesVi(item.totalBytes)
-    val detail = resolvePackStatusDetailVi(item)
-    if (detail != null) {
-        return "${item.percent}% · $downloadedLabel / $totalLabel · $detail"
-    }
-    val etaLabel = WordwayDisplayLabels.formatEtaVi(item.etaSeconds)
-    val etaText = if (etaLabel.isNotEmpty()) " · còn $etaLabel" else ""
-    val speedLabel = WordwayDisplayLabels.formatTransferSpeedVi(item.speedBytesPerSec)
-    return "${item.percent}% · $downloadedLabel / $totalLabel · $speedLabel$etaText"
-}
-
-internal fun formatPackVerifyStatusVi(item: ModelPackItemUi): String {
-    val detail = resolvePackStatusDetailVi(item)
-    if (detail != null) return detail
-    val totalBytes = (item.stage as? PackStage.Verifying)?.totalBytes ?: item.totalBytes
-    val totalLabel = WordwayDisplayLabels.formatBytesVi(totalBytes)
-    return when (item.descriptor.archiveFormat) {
-        ModelPackArchiveFormat.ZIP_ARCHIVE ->
-            "Đang xác minh & giải nén ($totalLabel)..."
-        ModelPackArchiveFormat.MULTI_FILE_MANIFEST ->
-            "Đang xác minh & hoàn tất gói ($totalLabel)..."
-        ModelPackArchiveFormat.SINGLE_FILE ->
-            "Đang xác minh tệp tải về ($totalLabel)..."
-    }
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1055,12 +1017,20 @@ private fun OfflineModelPackRowCard(
 
         when (stage) {
             is PackStage.Downloading -> {
+                val downloadedLabel = WordwayDisplayLabels.formatBytesVi(item.downloadedBytes)
+                val totalLabel = WordwayDisplayLabels.formatBytesVi(item.totalBytes)
+                val statusTail =
+                    WordwayUiTextFormatters.formatPackDownloadStatusVi(
+                        statusDetailVi = stage.statusDetailVi ?: item.statusDetailVi,
+                        speedBytesPerSec = stage.speedBytesPerSec,
+                        etaSeconds = stage.etaSeconds,
+                    )
                 WordwayProgressBar(
                     progress = item.progressFraction,
                     fillColor = WordwayColors.BrandTangerine,
                 )
                 WordwayText(
-                    text = formatPackDownloadStatusVi(item),
+                    text = "${item.percent}% · $downloadedLabel / $totalLabel · $statusTail",
                     style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.InkSecondary,
                 )
@@ -1071,7 +1041,10 @@ private fun OfflineModelPackRowCard(
                     fillColor = WordwayColors.ActionGreenPrimary,
                 )
                 WordwayText(
-                    text = formatPackVerifyStatusVi(item),
+                    text =
+                        WordwayUiTextFormatters.formatPackVerifyStatusVi(
+                            statusDetailVi = stage.statusDetailVi ?: item.statusDetailVi,
+                        ),
                     style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.PamGoodInk,
                 )

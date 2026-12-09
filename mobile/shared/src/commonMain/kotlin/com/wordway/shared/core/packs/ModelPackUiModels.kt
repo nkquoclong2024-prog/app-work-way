@@ -122,12 +122,14 @@ sealed interface OfflineSetupBannerState {
         val percent: Int,
         val speedBytesPerSec: Long,
         val etaSeconds: Long?,
+        val statusDetailVi: String? = null,
     ) : OfflineSetupBannerState
 
     data class Verifying(
         val packId: String,
         val displayName: String,
         val totalBytes: Long,
+        val statusDetailVi: String? = null,
     ) : OfflineSetupBannerState
 }
 

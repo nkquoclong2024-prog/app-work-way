@@ -94,6 +94,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.wordway.android.R
 import com.wordway.android.platform.AndroidBitmapLoader
+import com.wordway.shared.core.WordwayUiTextFormatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -125,7 +126,7 @@ object WordwayColors {
     val InkPrimary = Color(0xFF211B18)
     val InkSecondary = Color(0xFF524A44)
     val InkTertiary = Color(0xFF6E655E)
-    val InkPlaceholder = Color(0x8A6E655E)
+    val InkPlaceholder = Color(0xFF766D65)
     val InkOnDark = Color(0xFFFFFFFF)
 
     val BrandTangerine = Color(0xFFFF9D4D)
@@ -849,6 +850,7 @@ fun WordwayTextField(
                         text = placeholder,
                         style = baseInputStyle,
                         color = WordwayColors.InkPlaceholder,
+                        fontWeight = FontWeight.Normal,
                         maxLines = if (singleLine) 1 else 3,
                     )
                 }
@@ -1872,13 +1874,6 @@ private object WordwayRemotePhotoCache {
     }
 }
 
-internal fun monogramInitialFor(label: String): String {
-    val trimmed = label.trim()
-    if (trimmed.isEmpty()) return "W"
-    val first = trimmed.firstOrNull { it.isLetterOrDigit() } ?: trimmed.first()
-    return first.uppercaseChar().toString()
-}
-
 @Composable
 fun WordwayPhotoVisual(
     photoUri: String?,
@@ -1947,7 +1942,7 @@ fun WordwayPhotoVisual(
             )
         } else {
             WordwayText(
-                text = monogramInitialFor(label),
+                text = WordwayUiTextFormatters.monogramInitialFor(label),
                 style = WordwayDesign.typography.headlineSmall,
                 fontWeight = FontWeight.ExtraBold,
                 color = WordwayColors.ActionOrangeInk,

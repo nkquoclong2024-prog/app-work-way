@@ -102,6 +102,7 @@ import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.WordwayUiTextFormatters
 import com.wordway.shared.core.ask.AskInputStyle
 import com.wordway.shared.core.ask.AskPhase
 import com.wordway.shared.core.ask.DrainQueuedAsksOutcome
@@ -736,7 +737,7 @@ fun AskScreen(
                         textIncludePhoto = textIncludePhoto,
                         targetLanguageName = targetLanguageName,
                         statusNotice = askState.statusNoticeVi,
-                        bottomClearanceDp = if (hideBottomBar) 10.dp else 92.dp,
+                        bottomClearanceDp = if (hideBottomBar) 8.dp else 92.dp,
                         onSelectStyle = { nextStyle ->
                             if (nextStyle != inputStyle) {
                                 cancelActiveVoiceCapture()
@@ -1083,7 +1084,7 @@ private fun ThreeStyleCameraDock(
                 .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(start = 16.dp, end = 16.dp, bottom = bottomClearanceDp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isImeVisible) 6.dp else 10.dp),
     ) {
         statusNotice?.let { msg ->
             Box(
@@ -1169,13 +1170,12 @@ private fun ThreeStyleCameraDock(
             }
         }
 
-        // Compact 3-Style Pill Selector: `Chụp` · `Nói` · `Nhập` (collapses cleanly while typing with IME open)
-        if (!isImeVisible) {
-            AskInputStylePillBar(
-                selectedStyle = inputStyle,
-                onSelectStyle = onSelectStyle,
-            )
-        }
+        // Compact 3-Style Pill Selector: `Chụp` · `Nói` · `Nhập` stays reachable right above the composer when IME is open
+        AskInputStylePillBar(
+            selectedStyle = inputStyle,
+            compact = isImeVisible,
+            onSelectStyle = onSelectStyle,
+        )
 
         // Fixed-height action stage keeps the 3-style pill bar anchored at the exact same Y
         // across Chụp, Nói, and Nhập when IME is closed (zero 88dp jump).
@@ -1329,6 +1329,7 @@ private fun ThreeStyleCameraDock(
 @Composable
 private fun AskInputStylePillBar(
     selectedStyle: AskInputStyle,
+    compact: Boolean = false,
     onSelectStyle: (AskInputStyle) -> Unit,
 ) {
     val outerShape = RoundedCornerShape(999.dp)
@@ -1338,7 +1339,7 @@ private fun AskInputStylePillBar(
                 .clip(outerShape)
                 .background(WordwayColors.CameraGlass)
                 .border(1.2.dp, WordwayColors.CameraGlassStroke, outerShape)
-                .padding(4.dp),
+                .padding(if (compact) 3.dp else 4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1359,7 +1360,10 @@ private fun AskInputStylePillBar(
                         .background(if (selected) WordwayColors.BrandTangerine else Color.Transparent)
                         .semantics { contentDescription = "Kiểu hỏi: ${style.labelVi}" }
                         .clickable { onSelectStyle(style) }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(
+                            horizontal = if (compact) 12.dp else 14.dp,
+                            vertical = if (compact) 6.dp else 8.dp,
+                        ),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1742,7 +1746,7 @@ private fun SingleVocabAskResultOverlay(
         )
     val explanationNote =
         remember(segments, activeCandidate) {
-            buildDedupedAskNote(segments = segments, candidate = activeCandidate)
+            WordwayUiTextFormatters.buildDedupedAskNote(segments = segments, candidate = activeCandidate)
         }
     var isNoteExpanded by remember(activeCandidate?.term, explanationNote) { mutableStateOf(false) }
     var isNoteTruncated by remember(activeCandidate?.term, explanationNote) { mutableStateOf(false) }
@@ -1870,7 +1874,7 @@ private fun SingleVocabAskResultOverlay(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         WordwayText(
-                                            text = monogramInitialFor(activeCandidate.term),
+                                            text = WordwayUiTextFormatters.monogramInitialFor(activeCandidate.term),
                                             style = WordwayDesign.typography.headlineSmall,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = WordwayColors.ActionOrangeInk,
@@ -2289,9 +2293,10 @@ private fun FirstRunOfflineModelOnboardingCard(
                     fillColor = WordwayColors.ActionGreenPrimary,
                 )
                 WordwayText(
-                    text = "Đang xác minh tệp tải về...",
-                    style = WordwayDesign.typography.labelChip,
+                    text = WordwayUiTextFormatters.formatPackVerifyStatusVi(banner.statusDetailVi),
+                    style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.PamGoodInk,
+                    textAlign = TextAlign.Center,
                 )
                 WordwaySecondaryButton(
                     text = "Tạm dừng tải",
@@ -2305,21 +2310,19 @@ private fun FirstRunOfflineModelOnboardingCard(
                     progress = banner.progressFraction,
                     fillColor = WordwayColors.ActionOrangePrimary,
                 )
-                val speedText =
-                    if (banner.speedBytesPerSec > 0L) {
-                        " · ${WordwayDisplayLabels.formatTransferSpeedVi(banner.speedBytesPerSec)}"
-                    } else {
-                        ""
-                    }
-                val etaLabel = WordwayDisplayLabels.formatEtaVi(banner.etaSeconds)
-                val etaText = if (etaLabel.isNotEmpty()) " · còn $etaLabel" else ""
+                val downloadedLabel = WordwayDisplayLabels.formatBytesVi(banner.downloadedBytes)
+                val totalLabel = WordwayDisplayLabels.formatBytesVi(banner.totalBytes)
+                val statusTail =
+                    WordwayUiTextFormatters.formatPackDownloadStatusVi(
+                        statusDetailVi = banner.statusDetailVi,
+                        speedBytesPerSec = banner.speedBytesPerSec,
+                        etaSeconds = banner.etaSeconds,
+                    )
                 WordwayText(
-                    text =
-                        "${WordwayDisplayLabels.formatBytesVi(banner.downloadedBytes)} / " +
-                            "${WordwayDisplayLabels.formatBytesVi(banner.totalBytes)} " +
-                            "(${banner.percent}%)$speedText$etaText",
+                    text = "${banner.percent}% · $downloadedLabel / $totalLabel · $statusTail",
                     style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                     color = WordwayColors.InkSecondary,
+                    textAlign = TextAlign.Center,
                 )
                 WordwaySecondaryButton(
                     text = "Tạm dừng tải",

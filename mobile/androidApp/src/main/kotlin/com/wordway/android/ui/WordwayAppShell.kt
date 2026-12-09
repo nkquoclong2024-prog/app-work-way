@@ -107,6 +107,11 @@ object WordwayNavigationPolicy {
             (subSection == LearnSubSection.PLAY && isPlayImmersive)
 }
 
+private data class ShellNotice(
+    val message: String,
+    val isError: Boolean,
+)
+
 @Composable
 fun WordwayAppShell(
     core: WordwayCore,
@@ -144,11 +149,11 @@ fun WordwayAppShell(
     var pendingCreateCard by remember { mutableStateOf(false) }
     var pendingTripSheet by remember { mutableStateOf(false) }
     var homeDetailCardId by remember { mutableStateOf<String?>(null) }
-    var shellNotice by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var shellNotice by remember { mutableStateOf<ShellNotice?>(null) }
 
     LaunchedEffect(shellNotice) {
         val current = shellNotice
-        if (current != null && !current.second) {
+        if (current != null && !current.isError) {
             delay(3200L)
             shellNotice = null
         }
@@ -305,10 +310,10 @@ fun WordwayAppShell(
                             },
                         ),
             ) {
-                shellNotice?.let { (noticeMessage, isError) ->
+                shellNotice?.let { notice ->
                     WordwayNoticeBanner(
-                        text = noticeMessage,
-                        isError = isError,
+                        text = notice.message,
+                        isError = notice.isError,
                         actionLabel = "Đóng",
                         onAction = { shellNotice = null },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -410,7 +415,7 @@ fun WordwayAppShell(
                                 onSelectPhotoUri = onSelectPhotoUri,
                                 onPickGalleryPhoto = onPickGalleryPhoto,
                                 onOpenSettings = openSettings,
-                                onShowError = { shellNotice = it to true },
+                                onShowError = { shellNotice = ShellNotice(message = it, isError = true) },
                                 onDarkStageChanged = { isCameraDarkStage = it },
                                 onResultsSheetOpenChanged = { isCameraSheetOpen = it },
                                 onHideBottomBarChanged = { isCameraBottomBarHidden = it },
@@ -432,7 +437,7 @@ fun WordwayAppShell(
                                     ttsOrchestrator = ttsOrchestrator,
                                     isCloudConfigured = isCloudConfigured,
                                     enableMoments = false,
-                                    onShowError = { shellNotice = it to true },
+                                    onShowError = { shellNotice = ShellNotice(message = it, isError = true) },
                                 )
                             }
                         WordwayNavTab.SETTINGS ->
@@ -442,7 +447,7 @@ fun WordwayAppShell(
                                 isCloudConfigured = isCloudConfigured,
                                 enableMoments = enableMoments,
                                 onOpenMoments = { activeTab = WordwayNavTab.MOMENTS },
-                                onShowError = { shellNotice = it to true },
+                                onShowError = { shellNotice = ShellNotice(message = it, isError = true) },
                             )
                     }
                 }
@@ -489,7 +494,7 @@ fun WordwayAppShell(
                     } else {
                         null
                     },
-                onStatusNotice = { msg, isError -> shellNotice = msg to isError },
+                onStatusNotice = { msg, isError -> shellNotice = ShellNotice(message = msg, isError = isError) },
             )
         }
     }

@@ -1164,9 +1164,14 @@ def test_guided_ux_and_audio_parity_rejects_settings_5group_regressions(tmp_path
     tabs_text = tabs_text.replace("Khuyên dùng cho máy này", "Gợi ý")
     tabs_text = tabs_text.replace("updateTrackLevel", "removedTrackLevel")
     tabs_text = tabs_text.replace("setAudioPreferences", "removedAudioPrefs")
+    privacy_anchor = 'WordwayGhostButton(text: "Chính sách bảo mật", icon: .forward) {'
+    assert privacy_anchor in tabs_text, "Expected privacy button anchor in WordwayTabsView.swift"
     tabs_text = tabs_text.replace(
-        'WordwayGhostButton(text: "Chính sách bảo mật") {',
-        'Link("Chính sách bảo mật", destination: privacyUrl)\nWordwayGhostButton(text: "Chính sách bảo mật") {',
+        privacy_anchor,
+        f'Link("Chính sách bảo mật", destination: privacyUrl)\n{privacy_anchor}',
+    )
+    assert 'Link("Chính sách bảo mật"' in tabs_text, (
+        "Synthetic Link( regression must be injected into WordwayTabsView.swift"
     )
     tabs_swift.write_text(tabs_text, encoding="utf-8")
 

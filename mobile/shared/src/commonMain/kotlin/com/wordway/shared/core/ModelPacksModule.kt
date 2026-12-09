@@ -1177,6 +1177,28 @@ class ModelPacksModule internal constructor(
         return false
     }
 
+    private fun emitMultiFileProgressTelemetry(
+        packId: String,
+        transferToken: Long,
+        candidateBytes: Long,
+        floorBytes: Long,
+        totalBytes: Long,
+        statusDetailVi: String? = null,
+    ): Long {
+        val displayedBytes = maxOf(candidateBytes, floorBytes).coerceAtMost(totalBytes)
+        setTelemetryIfCurrent(
+            packId = packId,
+            transferToken = transferToken,
+            telemetry =
+                LiveTransferTelemetry(
+                    downloadedBytes = displayedBytes,
+                    totalBytes = totalBytes,
+                    statusDetailVi = statusDetailVi,
+                ),
+        )
+        return displayedBytes
+    }
+
     private suspend fun executeMultiFileTransfer(
         descriptor: ModelPackDescriptor,
         transferToken: Long,
@@ -1230,17 +1252,13 @@ class ModelPacksModule internal constructor(
                 var startOffset = 0L
                 var alreadyVerified = false
                 if (existingSize == remoteFile.sizeBytes && remoteFile.sizeBytes > 0L) {
-                    val checkDisplayedBytes =
-                        maxOf(completedBytes, reportedFloorBytes).coerceAtMost(descriptor.sizeBytes)
-                    setTelemetryIfCurrent(
+                    emitMultiFileProgressTelemetry(
                         packId = packId,
                         transferToken = transferToken,
-                        telemetry =
-                            LiveTransferTelemetry(
-                                downloadedBytes = checkDisplayedBytes,
-                                totalBytes = descriptor.sizeBytes,
-                                statusDetailVi = "Đang kiểm tra tệp đã tải (${index + 1}/$totalFiles)...",
-                            ),
+                        candidateBytes = completedBytes,
+                        floorBytes = reportedFloorBytes,
+                        totalBytes = descriptor.sizeBytes,
+                        statusDetailVi = "Đang kiểm tra tệp đã tải (${index + 1}/$totalFiles)...",
                     )
                     val stagedSha =
                         storagePort.computeStagedFileSha256Hex(
@@ -1265,16 +1283,12 @@ class ModelPacksModule internal constructor(
                 }
 
                 if (!alreadyVerified) {
-                    val streamStartBytes =
-                        maxOf(completedBytes + startOffset, reportedFloorBytes).coerceAtMost(descriptor.sizeBytes)
-                    setTelemetryIfCurrent(
+                    emitMultiFileProgressTelemetry(
                         packId = packId,
                         transferToken = transferToken,
-                        telemetry =
-                            LiveTransferTelemetry(
-                                downloadedBytes = streamStartBytes,
-                                totalBytes = descriptor.sizeBytes,
-                            ),
+                        candidateBytes = completedBytes + startOffset,
+                        floorBytes = reportedFloorBytes,
+                        totalBytes = descriptor.sizeBytes,
                     )
                     var currentFileOffset = startOffset
                     var fileDownloaded = startOffset
@@ -1376,17 +1390,13 @@ class ModelPacksModule internal constructor(
                         return
                     }
 
-                    val verifyDisplayedBytes =
-                        maxOf(completedBytes + fileDownloaded, reportedFloorBytes).coerceAtMost(descriptor.sizeBytes)
-                    setTelemetryIfCurrent(
+                    emitMultiFileProgressTelemetry(
                         packId = packId,
                         transferToken = transferToken,
-                        telemetry =
-                            LiveTransferTelemetry(
-                                downloadedBytes = verifyDisplayedBytes,
-                                totalBytes = descriptor.sizeBytes,
-                                statusDetailVi = "Đang xác minh tệp (${index + 1}/$totalFiles)...",
-                            ),
+                        candidateBytes = completedBytes + fileDownloaded,
+                        floorBytes = reportedFloorBytes,
+                        totalBytes = descriptor.sizeBytes,
+                        statusDetailVi = "Đang xác minh tệp (${index + 1}/$totalFiles)...",
                     )
 
                     val actualFileSha =
@@ -1410,18 +1420,14 @@ class ModelPacksModule internal constructor(
                 }
 
                 completedBytes += remoteFile.sizeBytes
-                val displayedBytes =
-                    maxOf(completedBytes, reportedFloorBytes).coerceAtMost(descriptor.sizeBytes)
-                reportedFloorBytes = displayedBytes
-                setTelemetryIfCurrent(
-                    packId = packId,
-                    transferToken = transferToken,
-                    telemetry =
-                        LiveTransferTelemetry(
-                            downloadedBytes = displayedBytes,
-                            totalBytes = descriptor.sizeBytes,
-                        ),
-                )
+                reportedFloorBytes =
+                    emitMultiFileProgressTelemetry(
+                        packId = packId,
+                        transferToken = transferToken,
+                        candidateBytes = completedBytes,
+                        floorBytes = reportedFloorBytes,
+                        totalBytes = descriptor.sizeBytes,
+                    )
                 if (completedBytes - lastCheckpointedPackBytes >= checkpointIntervalBytes) {
                     dbLock.withLock {
                         if (isActiveTransfer(packId, transferToken) && !isShuttingDown()) {
@@ -2309,6 +2315,7 @@ class ModelPacksModule internal constructor(
                     packId = primary.descriptor.id,
                     displayName = primary.descriptor.displayName,
                     totalBytes = stage.totalBytes,
+                    statusDetailVi = stage.statusDetailVi,
                 )
             is PackStage.Downloading ->
                 OfflineSetupBannerState.Downloading(
@@ -2320,6 +2327,7 @@ class ModelPacksModule internal constructor(
                     percent = primary.percent,
                     speedBytesPerSec = stage.speedBytesPerSec,
                     etaSeconds = stage.etaSeconds,
+                    statusDetailVi = stage.statusDetailVi,
                 )
             is PackStage.Paused ->
                 OfflineSetupBannerState.NeedsDownload(
