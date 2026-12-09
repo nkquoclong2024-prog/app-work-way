@@ -1,6 +1,8 @@
 # Moments Social Boundaries, Symmetric Circle, and 16+ Age Gate
 
-Social features in Wordway are strictly limited to Moments with no comments, follows, DMs, or leaderboards: `Circle` is a symmetric two-way friendship graph (capped around 20), `PublicMoment` only appears in opt-in Discover ranked strictly on-device, `ManualCard` cannot be published to Discover, and Accounts are restricted to learners aged 16+ with no child accounts.
+> **Partially superseded by `ADR-0012`**: The 16+ self-attestation / `date_of_birth` age-gate requirement and local under-16 lockout are removed in `ADR-0012` in favor of unified 1-tap Moments auth (with Wave 2 store releases declaring a non-child 16+/17+ age rating). Symmetric `Circle` boundaries, on-device Discover ranking, `ManualCard` exclusion, and UGC report/block moderation remain in full effect.
+
+Social features in Wordway are strictly limited to Moments with no comments, follows, DMs, or leaderboards: `Circle` is a symmetric two-way friendship graph (capped around 20), `PublicMoment` only appears in opt-in Discover ranked strictly on-device, and `ManualCard` cannot be published to Discover.
 
 ## Considered Options
 

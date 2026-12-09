@@ -110,6 +110,10 @@ _Avoid_: ActiveDay, SessionDay
 The count of consecutive LearningDays for a Learner across all Tracks combined.
 _Avoid_: Combo, Chain
 
+**XpProgress (Tiến trình XP)**:
+A Learner's persisted cumulative experience points across saved Cards, passing Recalls, and Minigames, mapped to progressive integer levels (`Cấp 1, 2, 3...`) independently from a Track's self-selected CEFR `Level` (`A1`–`C1`).
+_Avoid_: Rank, Grade, ScoreLevel
+
 ### Processing, Pronunciation & Devices
 
 **ProcessingMode (Chế độ xử lý)**:
@@ -151,7 +155,7 @@ _Avoid_: VoiceMode, AudioMode
 ### Moments & Social
 
 **Account (Tài khoản)**:
-A server-side identity required solely to enable Moments and restricted to learners aged 16 and above; never required for core learning or Cloud Mode.
+A server-side identity required solely to enable Moments; never required for core learning or Cloud Mode.
 _Avoid_: UserProfile, Login
 
 **Moments**:
