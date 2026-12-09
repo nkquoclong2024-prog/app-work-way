@@ -22,7 +22,6 @@ import com.wordway.shared.core.engine.EngineAskResult
 import com.wordway.shared.core.engine.EngineFailure
 import com.wordway.shared.core.engine.EnginePronunciationRequest
 import com.wordway.shared.core.engine.EnginePronunciationResult
-import com.wordway.shared.core.engine.ScenarioSessionStatus
 import com.wordway.shared.core.engine.StreamingEngine
 import com.wordway.shared.core.speech.TextToSpeechPort
 import com.wordway.shared.db.createInMemorySqlDriver
@@ -461,22 +460,17 @@ class AskSessionTest {
                         core.learner.createTrack(TargetLanguage.JA, Level.A1, activate = false),
                     ).track
 
-                val startedScenario = assertIs<ScenarioStartOutcome.Started>(core.ask.startScenario("order_coffee"))
+                core.ask.attachCapturedPhoto("file:///photos/coffee.jpg", triggerCutout = false)
                 val activeTurn = async { core.ask.submitAsk("Gọi cà phê đá") }
                 advanceUntilIdle()
                 assertIs<AskPhase.Thinking>(core.ask.state.value.phase)
-                // F-14: Scenario turns strip photoUri
-                assertNull(engine.receivedRequests.last().photoUri)
+                assertEquals("file:///photos/coffee.jpg", engine.receivedRequests.last().photoUri)
 
-                // Switching Track cancels active Ask, resets engine follow-up, and abandons old ScenarioSession
+                // Switching Track cancels active Ask, resets engine follow-up, and clears attached photo
                 core.learner.switchActiveTrack(jaTrack.id)
                 advanceUntilIdle()
                 assertIs<AskPhase.Viewfinder>(core.ask.state.value.phase)
-                assertNull(core.ask.state.value.activeScenario)
-                assertEquals(
-                    ScenarioSessionStatus.ABANDONED,
-                    core.ask.scenarioSession(startedScenario.session.id)?.status,
-                )
+                assertNull(core.ask.state.value.rawPhotoUri)
                 assertTrue(engine.resetFollowUpCount >= 1)
                 holdGate.complete(Unit)
                 assertEquals(AskTurnOutcome.Superseded, activeTurn.await())

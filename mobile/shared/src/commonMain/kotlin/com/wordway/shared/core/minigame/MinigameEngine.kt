@@ -9,8 +9,8 @@ import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.LocalDateCodec
 import com.wordway.shared.core.demo.OfflineDemoBundle
 import com.wordway.shared.core.review.RecallOutcome
-import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
-import com.wordway.shared.core.scenarios.OfflineAsrStrategy
+import com.wordway.shared.core.speech.OfflineAsrStrategy
+import com.wordway.shared.core.speech.offlineAsrStrategy
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -296,7 +296,7 @@ internal class MinigameEngine(
             if (kind == MinigameKind.SAY_THE_WORD &&
                 processingMode == ProcessingMode.OFFLINE &&
                 targetLanguage != null &&
-                CuratedScenarioCatalog.offlineAsrStrategy(targetLanguage) ==
+                offlineAsrStrategy(targetLanguage) ==
                 OfflineAsrStrategy.OS_OFFLINE_OR_KEYBOARD_FALLBACK &&
                 !osOfflineAsrAvailable
             ) {

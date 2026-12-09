@@ -46,10 +46,6 @@ object CoreErrorFormatter {
                 "Không tìm thấy câu hỏi đang chờ gửi."
             is CoreError.AskNotFound ->
                 "Không tìm thấy lượt hỏi đáp này."
-            is CoreError.ScenarioSessionNotFound ->
-                "Không tìm thấy phiên hội thoại tình huống."
-            is CoreError.InvalidScenarioSession ->
-                "Phiên hội thoại tình huống hiện chưa khả dụng. Hãy thử mở lại."
             is CoreError.EngineRequestFailed ->
                 formatEngineFailureVi(error.failure)
             is CoreError.TrackLanguageMismatch ->

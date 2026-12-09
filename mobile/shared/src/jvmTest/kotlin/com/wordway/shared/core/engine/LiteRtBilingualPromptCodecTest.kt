@@ -32,7 +32,6 @@ class LiteRtBilingualPromptCodecTest {
         level: Level = Level.A2,
         questionText: String? = "Cái cốc này tiếng Anh gọi là gì?",
         photoUri: String? = "file:///photos/cup.jpg",
-        scenarioId: String? = null,
         batterySaver: Boolean = false,
     ): EngineAskRequest =
         EngineAskRequest(
@@ -45,12 +44,11 @@ class LiteRtBilingualPromptCodecTest {
             level = level,
             questionText = questionText,
             photoUri = photoUri,
-            scenarioId = scenarioId,
             batterySaver = batterySaver,
         )
 
     @Test
-    fun buildStreamingAskPromptIsDeterministicAndIncludesLanguagesLevelPhotoScenarioAndBoundedFollowUpHistory() {
+    fun buildStreamingAskPromptIsDeterministicAndIncludesLanguagesLevelPhotoAndBoundedFollowUpHistory() {
         val history =
             listOf(
                 FollowUpTurn(questionText = "Turn 0 oldest question", responseSummary = "Oldest summary"),
@@ -66,7 +64,6 @@ class LiteRtBilingualPromptCodecTest {
                         level = Level.B1,
                         questionText = "Món trà nóng này tiếng Nhật gọi là gì?",
                         photoUri = "file:///photos/tea.jpg",
-                        scenarioId = "order_restaurant",
                         batterySaver = true,
                     ),
                 effectivePhotoUri = "file:///photos/tea.jpg",
@@ -86,10 +83,9 @@ class LiteRtBilingualPromptCodecTest {
         assertTrue(prompt1.contains("NEXT:"))
         assertTrue(prompt1.contains("LOW_CONFIDENCE:"))
 
-        // Incorporates question, scenario context, and BatterySaver brevity.
+        // Incorporates question, photo attachment, and BatterySaver brevity.
         assertTrue(prompt1.contains("Món trà nóng này tiếng Nhật gọi là gì?"))
-        assertTrue(prompt1.contains("order_restaurant"))
-        assertTrue(prompt1.contains("Đặt món ăn tại nhà hàng"))
+        assertTrue(prompt1.contains("Photo attached:"))
         assertTrue(prompt1.contains("BatterySaver"))
 
         // Follow-up history is bounded to the most recent 3 turns (drops Turn 0).
@@ -518,14 +514,13 @@ class LiteRtBilingualPromptCodecTest {
         }
 
     @Test
-    fun buildStreamingAskPromptIncludesPhotoAttachmentOnlyForRealNonDemoPhotosWithoutScenario() {
+    fun buildStreamingAskPromptIncludesPhotoAttachmentOnlyForRealNonDemoPhotos() {
         val realPhotoPrompt =
             LiteRtBilingualPromptCodec.buildStreamingAskPrompt(
                 OnDeviceInferenceInput(
                     request =
                         sampleRequest(
                             photoUri = "file:///photos/cup.jpg",
-                            scenarioId = null,
                         ),
                     effectivePhotoUri = "file:///photos/cup.jpg",
                     followUpHistory = emptyList(),
@@ -533,7 +528,7 @@ class LiteRtBilingualPromptCodecTest {
             )
         assertTrue(
             realPhotoPrompt.contains("Photo attached:"),
-            "Real file:// photo without scenario must advertise attached visual input",
+            "Real file:// photo must advertise attached visual input",
         )
 
         val demoPhotoPrompt =
@@ -542,7 +537,6 @@ class LiteRtBilingualPromptCodecTest {
                     request =
                         sampleRequest(
                             photoUri = "demo://photos/cup.jpg",
-                            scenarioId = null,
                         ),
                     effectivePhotoUri = "demo://photos/cup.jpg",
                     followUpHistory = emptyList(),
@@ -553,30 +547,12 @@ class LiteRtBilingualPromptCodecTest {
             "demo:// placeholder URI must NOT claim a real photo is attached",
         )
 
-        val scenarioPhotoPrompt =
-            LiteRtBilingualPromptCodec.buildStreamingAskPrompt(
-                OnDeviceInferenceInput(
-                    request =
-                        sampleRequest(
-                            photoUri = "file:///photos/tea.jpg",
-                            scenarioId = "order_restaurant",
-                        ),
-                    effectivePhotoUri = "file:///photos/tea.jpg",
-                    followUpHistory = emptyList(),
-                ),
-            )
-        assertFalse(
-            scenarioPhotoPrompt.contains("Photo attached:"),
-            "Scenario turns must NOT claim a photo is attached",
-        )
-
         val noPhotoPrompt =
             LiteRtBilingualPromptCodec.buildStreamingAskPrompt(
                 OnDeviceInferenceInput(
                     request =
                         sampleRequest(
                             photoUri = null,
-                            scenarioId = null,
                         ),
                     effectivePhotoUri = null,
                     followUpHistory = emptyList(),

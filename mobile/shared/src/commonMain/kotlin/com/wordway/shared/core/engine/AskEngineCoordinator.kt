@@ -13,7 +13,6 @@ import com.wordway.shared.core.ask.SessionLock
 import com.wordway.shared.core.cards.AutoSaveOutcome
 import com.wordway.shared.db.Asks
 import com.wordway.shared.db.Responses
-import com.wordway.shared.db.Scenario_sessions
 import com.wordway.shared.db.WordwayDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -79,14 +78,12 @@ internal class AskEngineCoordinator(
         val questionText: String?,
         val audioUri: String?,
         val photoUri: String?,
-        val scenarioId: String?,
     )
 
     private fun prepareAskInput(
         questionText: String?,
         audioUri: String?,
         photoUri: String?,
-        scenarioId: String?,
         trackId: String?,
         processingMode: ProcessingMode,
     ): CoreResult<PreparedAskInput> {
@@ -97,7 +94,6 @@ internal class AskEngineCoordinator(
         val normalizedQuestion = questionText?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedAudio = audioUri?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedPhoto = photoUri?.trim()?.takeIf { it.isNotEmpty() }
-        val normalizedScenario = scenarioId?.trim()?.takeIf { it.isNotEmpty() }
         if (normalizedQuestion == null && normalizedAudio == null) {
             return CoreResult.Failure(
                 CoreError.InvalidAsk("Ask requires non-blank questionText or audioUri"),
@@ -110,26 +106,12 @@ internal class AskEngineCoordinator(
                 is CoreResult.Failure -> return resolved
             }
 
-        if (normalizedScenario != null) {
-            val scenarioRow =
-                database.scenarioSessionsQueries
-                    .selectScenarioSessionByIdAndTrack(id = normalizedScenario, track_id = track.id)
-                    .executeAsOneOrNull()
-                    ?: return CoreResult.Failure(CoreError.ScenarioSessionNotFound(normalizedScenario))
-            if (scenarioRow.status != ScenarioSessionStatus.ACTIVE.name) {
-                return CoreResult.Failure(
-                    CoreError.InvalidScenarioSession("ScenarioSession $normalizedScenario is ${scenarioRow.status}"),
-                )
-            }
-        }
-
         return CoreResult.Success(
             PreparedAskInput(
                 track = track,
                 questionText = normalizedQuestion,
                 audioUri = normalizedAudio,
                 photoUri = normalizedPhoto,
-                scenarioId = normalizedScenario,
             ),
         )
     }
@@ -138,7 +120,6 @@ internal class AskEngineCoordinator(
         questionText: String?,
         audioUri: String?,
         photoUri: String?,
-        scenarioId: String?,
         trackId: String?,
         processingMode: ProcessingMode,
         isOffline: Boolean,
@@ -150,7 +131,6 @@ internal class AskEngineCoordinator(
                         questionText = questionText,
                         audioUri = audioUri,
                         photoUri = photoUri,
-                        scenarioId = scenarioId,
                         trackId = trackId,
                         processingMode = processingMode,
                     )
@@ -165,7 +145,6 @@ internal class AskEngineCoordinator(
                 questionText = prepared.questionText,
                 audioUri = prepared.audioUri,
                 photoUri = prepared.photoUri,
-                scenarioId = prepared.scenarioId,
             )
         }
 
@@ -182,7 +161,6 @@ internal class AskEngineCoordinator(
             question_text = prepared.questionText,
             audio_uri = prepared.audioUri,
             photo_uri = prepared.photoUri,
-            scenario_id = prepared.scenarioId,
             idempotency_key = idempotencyKey,
             created_at_utc_ms = createdAt,
             expires_at_utc_ms = null,
@@ -201,7 +179,6 @@ internal class AskEngineCoordinator(
                 questionText = prepared.questionText,
                 audioUri = prepared.audioUri,
                 photoUri = prepared.photoUri,
-                scenarioId = prepared.scenarioId,
                 batterySaver = currentLearner().batterySaver,
                 persona = currentLearner().persona,
             )
@@ -232,7 +209,6 @@ internal class AskEngineCoordinator(
                             completeAskWithAutoSave(
                                 askId = askId,
                                 track = prepared.track,
-                                scenarioId = prepared.scenarioId,
                                 photoUri = prepared.photoUri,
                                 response = result.response,
                                 cardCandidates = result.cardCandidates,
@@ -258,7 +234,6 @@ internal class AskEngineCoordinator(
         questionText: String?,
         audioUri: String?,
         photoUri: String?,
-        scenarioId: String?,
         trackId: String?,
         processingMode: ProcessingMode,
         isOffline: Boolean,
@@ -272,7 +247,6 @@ internal class AskEngineCoordinator(
                             questionText = questionText,
                             audioUri = audioUri,
                             photoUri = photoUri,
-                            scenarioId = scenarioId,
                             trackId = trackId,
                             processingMode = processingMode,
                         )
@@ -292,7 +266,6 @@ internal class AskEngineCoordinator(
                             questionText = prepared.questionText,
                             audioUri = prepared.audioUri,
                             photoUri = prepared.photoUri,
-                            scenarioId = prepared.scenarioId,
                         )
                 ) {
                     is CoreResult.Success ->
@@ -323,7 +296,6 @@ internal class AskEngineCoordinator(
                 question_text = prepared.questionText,
                 audio_uri = prepared.audioUri,
                 photo_uri = prepared.photoUri,
-                scenario_id = prepared.scenarioId,
                 idempotency_key = idempotencyKey,
                 created_at_utc_ms = createdAt,
                 expires_at_utc_ms = null,
@@ -342,7 +314,6 @@ internal class AskEngineCoordinator(
                     questionText = prepared.questionText,
                     audioUri = prepared.audioUri,
                     photoUri = prepared.photoUri,
-                    scenarioId = prepared.scenarioId,
                     batterySaver = currentLearner().batterySaver,
                     persona = currentLearner().persona,
                 )
@@ -516,7 +487,6 @@ internal class AskEngineCoordinator(
                                     completeAskWithAutoSave(
                                         askId = askId,
                                         track = prepared.track,
-                                        scenarioId = prepared.scenarioId,
                                         photoUri = effectiveAutoSavePhoto,
                                         response = finalResponse,
                                         cardCandidates = receivedCandidates,
@@ -613,68 +583,6 @@ internal class AskEngineCoordinator(
                         )
                 }
         }
-    }
-
-    fun startScenarioSession(
-        scenarioCode: String,
-        trackId: String?,
-    ): CoreResult<ScenarioSession> {
-        val normalizedCode = scenarioCode.trim()
-        if (normalizedCode.isEmpty()) {
-            return CoreResult.Failure(CoreError.InvalidScenarioSession("scenarioCode must not be blank"))
-        }
-        val track =
-            when (val resolved = resolveTrack(trackId)) {
-                is CoreResult.Success -> resolved.value
-                is CoreResult.Failure -> return resolved
-            }
-        val now = clock.utcMs
-        val sessionId = idGenerator.nextId()
-        database.scenarioSessionsQueries.insertScenarioSession(
-            id = sessionId,
-            track_id = track.id,
-            scenario_code = normalizedCode,
-            turn_count = 0L,
-            status = ScenarioSessionStatus.ACTIVE.name,
-            started_at_utc_ms = now,
-            updated_at_utc_ms = now,
-        )
-        val created = requireNotNull(scenarioSession(sessionId))
-        return CoreResult.Success(created)
-    }
-
-    fun scenarioSession(sessionId: String): ScenarioSession? =
-        database.scenarioSessionsQueries
-            .selectScenarioSessionById(id = sessionId, learner_id = learnerId)
-            .executeAsOneOrNull()
-            ?.toDomain()
-
-    fun scenarioSessions(trackId: String?): List<ScenarioSession> {
-        val track =
-            when (val resolved = resolveTrack(trackId)) {
-                is CoreResult.Success -> resolved.value
-                is CoreResult.Failure -> return emptyList()
-            }
-        return database.scenarioSessionsQueries
-            .selectScenarioSessionsByTrack(track.id)
-            .executeAsList()
-            .map { it.toDomain() }
-    }
-
-    fun updateScenarioSessionStatus(
-        sessionId: String,
-        status: ScenarioSessionStatus,
-    ): CoreResult<ScenarioSession> {
-        database.scenarioSessionsQueries
-            .selectScenarioSessionById(id = sessionId, learner_id = learnerId)
-            .executeAsOneOrNull()
-            ?: return CoreResult.Failure(CoreError.ScenarioSessionNotFound(sessionId))
-        database.scenarioSessionsQueries.updateScenarioSessionStatus(
-            status = status.name,
-            updated_at_utc_ms = clock.utcMs,
-            id = sessionId,
-        )
-        return CoreResult.Success(requireNotNull(scenarioSession(sessionId)))
     }
 
     fun askById(askId: String): AskRecord? =
@@ -796,7 +704,6 @@ internal class AskEngineCoordinator(
                         questionText = current.question_text,
                         audioUri = current.audio_uri,
                         photoUri = current.photo_uri,
-                        scenarioId = current.scenario_id,
                         batterySaver = currentLearner().batterySaver,
                         persona = currentLearner().persona,
                     )
@@ -826,7 +733,6 @@ internal class AskEngineCoordinator(
                                     completeAskWithAutoSave(
                                         askId = current.id,
                                         track = track,
-                                        scenarioId = current.scenario_id,
                                         photoUri = current.photo_uri,
                                         response = result.response,
                                         cardCandidates = result.cardCandidates,
@@ -957,7 +863,6 @@ internal class AskEngineCoordinator(
     private fun completeAskWithAutoSave(
         askId: String,
         track: Track,
-        scenarioId: String?,
         photoUri: String?,
         response: ResponseContract,
         cardCandidates: List<CardCandidateContract>,
@@ -965,7 +870,6 @@ internal class AskEngineCoordinator(
         val completedAt = clock.utcMs
         persistCompletedAsk(
             askId = askId,
-            scenarioId = scenarioId,
             response = response,
             cardCandidates = cardCandidates,
             completedAtUtcMs = completedAt,
@@ -1172,7 +1076,6 @@ internal class AskEngineCoordinator(
         questionText: String?,
         audioUri: String?,
         photoUri: String?,
-        scenarioId: String?,
     ): CoreResult<AskSubmissionOutcome> {
         val now = clock.utcMs
         val queued =
@@ -1196,7 +1099,6 @@ internal class AskEngineCoordinator(
                         question_text = questionText,
                         audio_uri = audioUri,
                         photo_uri = photoUri,
-                        scenario_id = scenarioId,
                         idempotency_key = idempotencyKey,
                         created_at_utc_ms = now,
                         expires_at_utc_ms = expiresAt,
@@ -1235,7 +1137,6 @@ internal class AskEngineCoordinator(
 
     private fun persistCompletedAsk(
         askId: String,
-        scenarioId: String?,
         response: ResponseContract,
         cardCandidates: List<CardCandidateContract>,
         completedAtUtcMs: Long,
@@ -1255,12 +1156,6 @@ internal class AskEngineCoordinator(
                 card_candidates_json = encodedCandidates,
                 created_at_utc_ms = completedAtUtcMs,
             )
-            if (scenarioId != null) {
-                database.scenarioSessionsQueries.incrementScenarioTurnCount(
-                    updated_at_utc_ms = completedAtUtcMs,
-                    id = scenarioId,
-                )
-            }
         }
     }
 
@@ -1292,17 +1187,6 @@ internal class AskEngineCoordinator(
     }
 }
 
-private fun Scenario_sessions.toDomain(): ScenarioSession =
-    ScenarioSession(
-        id = id,
-        trackId = track_id,
-        scenarioCode = scenario_code,
-        turnCount = turn_count.toInt(),
-        status = ScenarioSessionStatus.valueOf(status),
-        startedAtUtcMs = started_at_utc_ms,
-        updatedAtUtcMs = updated_at_utc_ms,
-    )
-
 private fun Asks.toDomain(): AskRecord =
     AskRecord(
         id = id,
@@ -1312,7 +1196,6 @@ private fun Asks.toDomain(): AskRecord =
         questionText = question_text,
         audioUri = audio_uri,
         photoUri = photo_uri,
-        scenarioId = scenario_id,
         idempotencyKey = idempotency_key,
         createdAtUtcMs = created_at_utc_ms,
         expiresAtUtcMs = expires_at_utc_ms,
@@ -1326,7 +1209,6 @@ private fun Asks.toQueuedAsk(): QueuedAsk =
         questionText = question_text,
         audioUri = audio_uri,
         photoUri = photo_uri,
-        scenarioId = scenario_id,
         idempotencyKey = idempotency_key,
         createdAtUtcMs = created_at_utc_ms,
         expiresAtUtcMs = requireNotNull(expires_at_utc_ms) { "QueuedAsk $id must have expires_at_utc_ms" },

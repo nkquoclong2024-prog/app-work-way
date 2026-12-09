@@ -7,9 +7,9 @@ import com.wordway.shared.core.packs.DeviceTierClassifier
 import com.wordway.shared.core.packs.DeviceTierThresholds
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.packs.OfflineBenchmarkMetrics
-import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
-import com.wordway.shared.core.scenarios.OfflineAsrStrategy
+import com.wordway.shared.core.speech.OfflineAsrStrategy
 import com.wordway.shared.core.speech.TtsPreferences
+import com.wordway.shared.core.speech.offlineAsrStrategy
 import com.wordway.shared.core.streak.LearningDay
 import com.wordway.shared.core.streak.StreakState
 import com.wordway.shared.core.streak.StreakTracker
@@ -397,8 +397,7 @@ class LearnerModule internal constructor(
         val normalized = packId?.trim()?.takeIf { it.isNotEmpty() }
         require(
             normalized == null ||
-                normalized == ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID ||
-                normalized == ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID,
+                normalized == ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
         ) {
             "Unsupported preferred TTS packId: $normalized"
         }
@@ -496,8 +495,7 @@ class LearnerModule internal constructor(
 
     fun learningDays(): List<LearningDay> = streakTracker.learningDays()
 
-    fun offlineAsrStrategyFor(targetLanguage: TargetLanguage): OfflineAsrStrategy =
-        CuratedScenarioCatalog.offlineAsrStrategy(targetLanguage)
+    fun offlineAsrStrategyFor(targetLanguage: TargetLanguage): OfflineAsrStrategy = offlineAsrStrategy(targetLanguage)
 
     internal fun createTrackInternal(
         targetLanguage: TargetLanguage,

@@ -91,7 +91,7 @@ class WordwayCoreReviewTest {
     fun ac04_2StandardReviewHappyPathProgressesNewToLearningToMasteredAndPersistsRecalls() {
         val driver = createInMemorySqlDriver()
         driver.use {
-            // 2026-12-04T02:00:00Z = 2026-12-04 09:00 +07:00 (matches prototype Scenario 1)
+            // 2026-12-04T02:00:00Z = 2026-12-04 09:00 +07:00 (matches prototype case 1)
             val clock = FakeClock(utcMs = 1_796_349_600_000L, tzOffsetMinutes = 420)
             val (enTrack, created) =
                 WordwayCore(driver = it, clock = clock).use { core ->
@@ -237,7 +237,7 @@ class WordwayCoreReviewTest {
     fun passingFiveMinigameRecallsOnDayOneAdvancesIntervalOnceWithZeroPointSevenDeltaAndBlocksEarlySpam() {
         val driver = createInMemorySqlDriver()
         driver.use {
-            // 2026-12-04 09:00 +07:00 (matches prototype Scenario 2)
+            // 2026-12-04 09:00 +07:00 (matches prototype case 2)
             val clock = FakeClock(utcMs = 1_796_349_600_000L, tzOffsetMinutes = 420)
             WordwayCore(driver = it, clock = clock).use { core ->
                 core.learner.createTrack(TargetLanguage.EN, Level.A2).requireTrack()
@@ -366,7 +366,7 @@ class WordwayCoreReviewTest {
     fun pronunciationCapsLearningAtTwentyDaysNeverGraduatesWithoutReviewAndNeverShrinks() {
         val driver = createInMemorySqlDriver()
         driver.use {
-            // 2026-12-18 09:00 +07:00 (matches prototype Scenario 3)
+            // 2026-12-18 09:00 +07:00 (matches prototype case 3)
             val clock = FakeClock(utcMs = 1_797_559_200_000L, tzOffsetMinutes = 420)
             WordwayCore(driver = it, clock = clock).use { core ->
                 core.learner.createTrack(TargetLanguage.EN, Level.A2).requireTrack()
@@ -610,7 +610,7 @@ class WordwayCoreReviewTest {
     fun forgettingMasteredCardAppliesSoftLapseAndForgettingNewOrLearningResetsToOneDay() {
         val driver = createInMemorySqlDriver()
         driver.use {
-            // 2026-12-20 09:00 +07:00 (matches prototype Scenario 4)
+            // 2026-12-20 09:00 +07:00 (matches prototype case 4)
             val clock = FakeClock(utcMs = 1_797_732_000_000L, tzOffsetMinutes = 420)
             WordwayCore(driver = it, clock = clock).use { core ->
                 core.learner.createTrack(TargetLanguage.EN, Level.A2).requireTrack()

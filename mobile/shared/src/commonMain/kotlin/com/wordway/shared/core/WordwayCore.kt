@@ -27,6 +27,8 @@ import com.wordway.shared.core.packs.NoOpModelPackTransferPort
 import com.wordway.shared.core.progress.ProgressTracker
 import com.wordway.shared.core.review.ReviewScheduler
 import com.wordway.shared.core.speech.AudioFeedbackCoordinator
+import com.wordway.shared.core.speech.CompositeNeuralSpeechRecognizerPort
+import com.wordway.shared.core.speech.CompositeNeuralTextToSpeechPort
 import com.wordway.shared.core.speech.NoOpSoundEffectsPort
 import com.wordway.shared.core.speech.NoOpSpeechRecognizerPort
 import com.wordway.shared.core.speech.SoundCue
@@ -40,6 +42,9 @@ import com.wordway.shared.core.speech.TtsPreferences
 import com.wordway.shared.core.streak.StreakTracker
 import com.wordway.shared.db.WordwayDatabase
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Seam 1: Thin KMP composition root for Wordway's shared core learning engine (ADR-0001).
@@ -126,6 +131,10 @@ class WordwayCore(
     val ttsOrchestrator: TtsOrchestrator?
     val speechRecognizer: SpeechRecognizerPort
     val speechMemoryGate: SpeechMemoryGate
+    val lastOnnxTtsFallbackReason: StateFlow<String?>
+    val lastTtsEngineUsed: StateFlow<String?>
+    val lastOnnxAsrFallbackReason: StateFlow<String?>
+    val lastAsrEngineUsed: StateFlow<String?>
 
     val learner: LearnerModule
     val modelPacks: ModelPacksModule
@@ -136,6 +145,13 @@ class WordwayCore(
     init {
         val initialLearner = ensureLearnerInitialized(database)
         val learnerId = initialLearner.id
+        val compositeTtsPort = textToSpeechPort as? CompositeNeuralTextToSpeechPort
+        val compositeAsrPort = speechRecognizerPort as? CompositeNeuralSpeechRecognizerPort
+        val emptyDiagnosticFlow = MutableStateFlow<String?>(null).asStateFlow()
+        lastOnnxTtsFallbackReason = compositeTtsPort?.lastOnnxTtsFallbackReason ?: emptyDiagnosticFlow
+        lastTtsEngineUsed = compositeTtsPort?.lastTtsEngineUsed ?: emptyDiagnosticFlow
+        lastOnnxAsrFallbackReason = compositeAsrPort?.lastOnnxAsrFallbackReason ?: emptyDiagnosticFlow
+        lastAsrEngineUsed = compositeAsrPort?.lastAsrEngineUsed ?: emptyDiagnosticFlow
         ttsOrchestrator =
             textToSpeechPort?.let { port ->
                 TtsOrchestrator(

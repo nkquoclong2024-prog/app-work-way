@@ -119,7 +119,7 @@ class WordwaySpecAGuidedUxAudioTest {
 
     @Test
     fun `SQLite v3 to v6 migration marks upgrading learner with active track as onboarded with defaults`() {
-        assertEquals(6L, WordwayDatabase.Schema.version)
+        assertEquals(7L, WordwayDatabase.Schema.version)
         createV3DriverWithLegacyProfile(includeActiveTrack = true).use { driver ->
             WordwayDatabase.Schema.migrate(driver, oldVersion = 3L, newVersion = 6L)
 
@@ -411,9 +411,10 @@ class WordwaySpecAGuidedUxAudioTest {
                         playedCues.add(cue)
                     }
 
-                    override fun setBackgroundMusicPlaying(playing: Boolean) {
+                    override fun setBackgroundMusicPlaying(playing: Boolean): Boolean {
                         bgmPlaying = playing
                         bgmEvents.add("play:$playing")
+                        return true
                     }
 
                     override fun duckBackgroundMusic(ducked: Boolean) {
@@ -631,6 +632,69 @@ class WordwaySpecAGuidedUxAudioTest {
                 assertTrue(asrCancelCount >= 1)
             }
         }
+
+    @Test
+    fun `AudioFeedbackCoordinator never wedges when setBackgroundMusicPlaying returns false transiently`() {
+        var failPlayStartsRemaining = 1
+        var bgmPlaying = false
+        val playAttempts = mutableListOf<Boolean>()
+        val flakySoundPort =
+            object : SoundEffectsPort {
+                override fun playEffect(cue: SoundCue) = Unit
+
+                override fun setBackgroundMusicPlaying(playing: Boolean): Boolean {
+                    playAttempts.add(playing)
+                    if (playing && failPlayStartsRemaining > 0) {
+                        failPlayStartsRemaining -= 1
+                        return false
+                    }
+                    bgmPlaying = playing
+                    return true
+                }
+
+                override fun duckBackgroundMusic(ducked: Boolean) = Unit
+
+                override fun stopAll() {
+                    bgmPlaying = false
+                }
+            }
+
+        createInMemorySqlDriver().use { driver ->
+            WordwayCore(
+                driver = driver,
+                clock = FakeClock(utcMs = baseUtcMs),
+                soundEffectsPort = flakySoundPort,
+            ).use { core ->
+                // 1. First activation fails transiently (e.g. hardware AudioTrack init) -> must NOT wedge!
+                core.setBackgroundMusicActive(true)
+                assertFalse(bgmPlaying)
+                assertEquals(listOf(true), playAttempts)
+
+                // 2. Repeating setBackgroundMusicActive(true) retries and succeeds cleanly
+                core.setBackgroundMusicActive(true)
+                assertTrue(bgmPlaying)
+                assertEquals(listOf(true, true), playAttempts)
+
+                // 3. Once playing, another redundant setBackgroundMusicActive(true) is a no-op
+                core.setBackgroundMusicActive(true)
+                assertEquals(listOf(true, true), playAttempts)
+
+                // 4. Transient failure on foreground resume also retries on the next setAppForeground(true)
+                core.setAppForeground(false)
+                assertFalse(bgmPlaying)
+                failPlayStartsRemaining = 1
+                playAttempts.clear()
+
+                core.setAppForeground(true)
+                assertFalse(bgmPlaying)
+                assertEquals(listOf(true), playAttempts)
+
+                core.setAppForeground(true)
+                assertTrue(bgmPlaying)
+                assertEquals(listOf(true, true), playAttempts)
+            }
+        }
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test

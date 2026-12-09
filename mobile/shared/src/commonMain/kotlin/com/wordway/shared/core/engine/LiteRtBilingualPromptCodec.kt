@@ -12,7 +12,6 @@ import com.wordway.shared.core.Persona
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.cards.TermNormalizer
-import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -97,20 +96,9 @@ object LiteRtBilingualPromptCodec {
             "Rules: Identify the primary object/text directly right away. Never repeat the question. If the photo is completely unreadable, output LOW_CONFIDENCE: true and $nativeTag: <short apology> without OBJ/CARD. For multi-item photos (e.g. menu), you may add CARD2: <term> | <sense> | <phonetic> | <pos> | <topic> | <CEFR> | <$targetIso example> | <$nativeIso translation>.",
         )
 
-        val scenarioId = req.scenarioId?.trim()?.takeIf { it.isNotEmpty() }
-        if (scenarioId != null) {
-            val matchedScenario = findMatchingScenario(scenarioId)
-            if (matchedScenario != null) {
-                lines.add("Scenario ($scenarioId): ${matchedScenario.titleVi} — ${matchedScenario.objectiveVi}")
-            } else {
-                lines.add("Scenario: $scenarioId")
-            }
-        }
-
         val effectivePhotoUri = input.effectivePhotoUri?.trim()
         if (!effectivePhotoUri.isNullOrEmpty() &&
-            !effectivePhotoUri.startsWith("demo://", ignoreCase = true) &&
-            scenarioId == null
+            !effectivePhotoUri.startsWith("demo://", ignoreCase = true)
         ) {
             lines.add("Photo attached: identify the main object or text in the photo.")
         }
@@ -375,7 +363,7 @@ object LiteRtBilingualPromptCodec {
         request: EngineAskRequest,
     ): List<CardCandidate> {
         if (rawCandidates == null || rawCandidates.isEmpty()) return emptyList()
-        val defaultTopic = findMatchingScenario(request.scenarioId)?.topic ?: "General"
+        val defaultTopic = "General"
         val validated = mutableListOf<CardCandidate>()
         val seenKeys = mutableSetOf<String>()
 
@@ -553,17 +541,6 @@ object LiteRtBilingualPromptCodec {
             Level.C1 -> Difficulty.C1
         }
     }
-
-    private fun findMatchingScenario(scenarioId: String?) =
-        scenarioId
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { normalized ->
-                CuratedScenarioCatalog.scenarios.firstOrNull { scenario ->
-                    scenario.code.equals(normalized, ignoreCase = true) ||
-                        normalized.contains(scenario.code, ignoreCase = true)
-                }
-            }
 
     private fun languageDisplayName(language: LanguageCode): String =
         when (language) {

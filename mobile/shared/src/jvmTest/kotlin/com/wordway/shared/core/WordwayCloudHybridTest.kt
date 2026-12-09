@@ -15,8 +15,6 @@ import com.wordway.shared.core.ask.AskDirectSubmissionOutcome
 import com.wordway.shared.core.ask.DeleteQueuedAskOutcome
 import com.wordway.shared.core.ask.DrainQueuedAsksOutcome
 import com.wordway.shared.core.ask.PronunciationAssessOutcome
-import com.wordway.shared.core.ask.ScenarioSessionOutcome
-import com.wordway.shared.core.cards.SaveCardOutcome
 import com.wordway.shared.core.engine.AppAttestationProvider
 import com.wordway.shared.core.engine.AskStreamEvent
 import com.wordway.shared.core.engine.AskSubmissionOutcome
@@ -29,8 +27,8 @@ import com.wordway.shared.core.engine.CloudSseParser
 import com.wordway.shared.core.engine.EngineFailure
 import com.wordway.shared.core.engine.HybridEngine
 import com.wordway.shared.core.engine.LocalEngine
-import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
-import com.wordway.shared.core.scenarios.OfflineAsrStrategy
+import com.wordway.shared.core.speech.OfflineAsrStrategy
+import com.wordway.shared.core.speech.offlineAsrStrategy
 import com.wordway.shared.db.createInMemorySqlDriver
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -98,29 +96,35 @@ private class RecordingCloudTransport(
     }
 }
 
-class WordwayCloudHybridAndScenariosTest {
+class WordwayCloudHybridTest {
     @Test
-    fun f14AndF29CuratedScenarioCatalogCovers12ScenariosAcrossAll5TargetLanguages() {
-        assertEquals(12, CuratedScenarioCatalog.scenarios.size)
-        CuratedScenarioCatalog.scenarios.forEach { scenario ->
-            assertEquals(5, scenario.sampleTerms.size)
-            TargetLanguage.entries.forEach { lang ->
-                val sample = assertNotNull(scenario.sampleTerms[lang])
-                val candidate = sample.toCardCandidate(lang, scenario.topic)
-                assertEquals(candidate, ContractCodec.decodeCardCandidate(ContractCodec.encodeCardCandidate(candidate)))
-            }
-        }
-        assertEquals(OfflineAsrStrategy.LITERT_ON_DEVICE, CuratedScenarioCatalog.offlineAsrStrategy(TargetLanguage.EN))
+    fun offlineAsrStrategyRoutesEnglishOnDeviceAndOtherTargetLanguagesToOsOrKeyboardFallback() {
+        assertEquals(OfflineAsrStrategy.LITERT_ON_DEVICE, offlineAsrStrategy(TargetLanguage.EN))
         listOf(TargetLanguage.JA, TargetLanguage.KO, TargetLanguage.ZH, TargetLanguage.FR).forEach { lang ->
             assertEquals(
                 OfflineAsrStrategy.OS_OFFLINE_OR_KEYBOARD_FALLBACK,
-                CuratedScenarioCatalog.offlineAsrStrategy(lang),
+                offlineAsrStrategy(lang),
             )
+        }
+
+        createInMemorySqlDriver().use { driver ->
+            WordwayCore(driver = driver, clock = FakeClock(utcMs = 1_796_600_000_000L)).use { core ->
+                assertEquals(
+                    OfflineAsrStrategy.LITERT_ON_DEVICE,
+                    core.learner.offlineAsrStrategyFor(TargetLanguage.EN),
+                )
+                listOf(TargetLanguage.JA, TargetLanguage.KO, TargetLanguage.ZH, TargetLanguage.FR).forEach { lang ->
+                    assertEquals(
+                        OfflineAsrStrategy.OS_OFFLINE_OR_KEYBOARD_FALLBACK,
+                        core.learner.offlineAsrStrategyFor(lang),
+                    )
+                }
+            }
         }
     }
 
     @Test
-    fun ac01_4Ac03_1Ac03_2AndEc21ToEc27HybridEngineRoutesOfflineVsCloudAndEnforcesAttestationSseAndContext() =
+    fun ac03_1Ac03_2AndEc21ToEc27HybridEngineRoutesOfflineVsCloudAndEnforcesAttestationSseAndContext() =
         runTest {
             val driver = createInMemorySqlDriver()
             driver.use {
@@ -203,30 +207,19 @@ class WordwayCloudHybridAndScenariosTest {
                 val core = WordwayCore(driver = it, clock = clock, engine = hybrid)
                 assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.JA, Level.A1))
 
-                // 1. Offline Scenario turn (AC-01.4) succeeds with ZERO Cloud calls and no photo required.
-                val scenarioSession =
-                    assertIs<ScenarioSessionOutcome.Updated>(
-                        core.ask.startScenarioSession("order_restaurant"),
-                    ).session
-                val offlineScenarioOutcome =
+                // 1. Offline Ask succeeds with ZERO Cloud calls.
+                val offlineOutcome =
                     assertIs<AskSubmissionOutcome.Completed>(
                         assertIs<AskDirectSubmissionOutcome.Succeeded>(
                             core.ask.submitDirectAsk(
-                                questionText = "Đặt món ăn tại nhà hàng",
-                                photoUri = null,
-                                scenarioId = scenarioSession.id,
+                                questionText = "Cốc cà phê này gọi là gì?",
+                                photoUri = "demo://photos/cup.jpg",
                                 processingMode = ProcessingMode.OFFLINE,
                             ),
                         ).outcome,
                     )
                 assertTrue(transport.askRequests.isEmpty())
-                assertEquals(1, offlineScenarioOutcome.cardCandidates.size)
-                assertEquals("おすすめは何ですか", offlineScenarioOutcome.cardCandidates.single().canonicalTerm)
-                assertIs<SaveCardOutcome.Created>(
-                    assertIs<CardSaveOutcome.Saved>(
-                        core.cards.saveCandidate(offlineScenarioOutcome.cardCandidates.single()),
-                    ).outcome,
-                )
+                assertTrue(offlineOutcome.cardCandidates.isNotEmpty())
 
                 // 2. AC-03.1: Cloud without consent fails before CloudEngine runs.
                 val noConsent =
@@ -276,16 +269,6 @@ class WordwayCloudHybridAndScenariosTest {
                 val followUpReq = transport.askRequests.last()
                 assertEquals("file:///photos/tea.webp", followUpReq.photoUri)
                 assertNotNull(followUpReq.fields["session_context"])
-
-                // Scenario turn in Cloud Mode NEVER sends photo (F-14).
-                assertIs<AskDirectSubmissionOutcome.Succeeded>(
-                    core.ask.submitDirectAsk(
-                        questionText = "Cho tôi gọi thêm trà",
-                        photoUri = "file:///photos/ignored.webp",
-                        scenarioId = scenarioSession.id,
-                    ),
-                )
-                assertNull(transport.askRequests.last().photoUri)
 
                 // 4. EC-23 (426 Upgrade Required), EC-25 (429 Quota) & Attestation failure (403) map cleanly.
                 transport.onStreamAsk = { _, emitFrame ->
