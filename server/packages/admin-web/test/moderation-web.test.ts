@@ -45,8 +45,6 @@ describe("@wordway/admin-web internal Web Moderation console (MODERATOR role, PR
         auth_provider: "EMAIL_OTP",
         provider_token: "sender-mod-demo",
         display_name: "Nam",
-        date_of_birth: "2002-01-10",
-        age_attested_16_plus: true,
       })
     ).body as AuthSessionResponse;
     const reporter = (
@@ -54,8 +52,6 @@ describe("@wordway/admin-web internal Web Moderation console (MODERATOR role, PR
         auth_provider: "GOOGLE",
         provider_token: "reporter-mod-demo",
         display_name: "Hoa",
-        date_of_birth: "2001-05-20",
-        age_attested_16_plus: true,
       })
     ).body as AuthSessionResponse;
 
@@ -235,8 +231,6 @@ describe("@wordway/admin-web internal Web Moderation console (MODERATOR role, PR
         auth_provider: "EMAIL_OTP",
         provider_token: "durable-sender",
         display_name: "Nam",
-        date_of_birth: "2000-01-01",
-        age_attested_16_plus: true,
       })
     ).body as AuthSessionResponse;
     const reporter = (
@@ -244,8 +238,6 @@ describe("@wordway/admin-web internal Web Moderation console (MODERATOR role, PR
         auth_provider: "GOOGLE",
         provider_token: "durable-reporter",
         display_name: "Hoa",
-        date_of_birth: "2000-01-02",
-        age_attested_16_plus: true,
       })
     ).body as AuthSessionResponse;
     const invite = (await momentsApi.createFriendInvite(`Bearer ${sender.access_token}`)).body as {

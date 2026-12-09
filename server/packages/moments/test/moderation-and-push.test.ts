@@ -56,8 +56,6 @@ describe("Slice 3: Pluggable automated safety/NSFW moderation hook layered with 
           auth_provider: "EMAIL_OTP",
           provider_token: token,
           display_name: name,
-          date_of_birth: "2000-02-02",
-          age_attested_16_plus: true,
         }),
       })
     ).json()) as AuthSessionResponse;
@@ -618,7 +616,7 @@ describe("Slice 4: Real FCM HTTP v1 & APNs ES256 PushDispatcher wired to DirectM
     });
     const baseUrl = await mountServer(service);
 
-    const register = async (token: string, name: string, dob: string) =>
+    const register = async (token: string, name: string) =>
       (await (
         await fetch(`${baseUrl}/accounts`, {
           method: "POST",
@@ -627,15 +625,13 @@ describe("Slice 4: Real FCM HTTP v1 & APNs ES256 PushDispatcher wired to DirectM
             auth_provider: "EMAIL_OTP",
             provider_token: token,
             display_name: name,
-            date_of_birth: dob,
-            age_attested_16_plus: true,
           }),
         })
       ).json()) as AuthSessionResponse;
 
-    const lan = await register("lan-private-email@wordway.app", "Lan", "1998-07-19");
-    const minh = await register("minh-android", "Minh", "2000-01-01");
-    const hoa = await register("hoa-ios", "Hoa", "2001-01-01");
+    const lan = await register("lan-private-email@wordway.app", "Lan");
+    const minh = await register("minh-android", "Minh");
+    const hoa = await register("hoa-ios", "Hoa");
 
     // Connect Lan <-> Minh and Lan <-> Hoa
     for (const friend of [minh, hoa]) {
@@ -827,8 +823,6 @@ describe("Slice 4: Real FCM HTTP v1 & APNs ES256 PushDispatcher wired to DirectM
             auth_provider: "EMAIL_OTP",
             provider_token: token,
             display_name: name,
-            date_of_birth: "2000-01-01",
-            age_attested_16_plus: true,
           }),
         })
       ).json()) as AuthSessionResponse;
@@ -1077,8 +1071,6 @@ describe("Slice 4: Real FCM HTTP v1 & APNs ES256 PushDispatcher wired to DirectM
             auth_provider: "EMAIL_OTP",
             provider_token: token,
             display_name: name,
-            date_of_birth: "2000-01-01",
-            age_attested_16_plus: true,
           }),
         })
       ).json()) as AuthSessionResponse;

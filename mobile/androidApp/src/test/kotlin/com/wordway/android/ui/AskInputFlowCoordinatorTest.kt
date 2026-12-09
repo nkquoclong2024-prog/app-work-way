@@ -3,33 +3,40 @@ package com.wordway.android.ui
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.wordway.shared.contracts.Response
 import com.wordway.shared.contracts.ResponseSegment
+import com.wordway.shared.core.CoreError
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.Level
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.ask.AskInputStyle
 import com.wordway.shared.core.ask.AskPhase
+import com.wordway.shared.core.ask.AskSessionState
+import com.wordway.shared.core.ask.ThinkingStage
 import com.wordway.shared.core.engine.Engine
 import com.wordway.shared.core.engine.EngineAskRequest
 import com.wordway.shared.core.engine.EngineAskResult
 import com.wordway.shared.core.engine.EnginePronunciationRequest
 import com.wordway.shared.core.engine.EnginePronunciationResult
+import com.wordway.shared.core.engine.QueuedAsk
+import com.wordway.shared.core.scenarios.CuratedScenarioCatalog
 import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.SoundEffectsPort
 import com.wordway.shared.core.speech.SpeechRecognitionResult
 import com.wordway.shared.core.speech.SpeechRecognizerPort
 import com.wordway.shared.db.WordwayDatabase
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AskInputFlowCoordinatorTest {
-    private class RecordingEngine : Engine {
+    private open class RecordingEngine : Engine {
         val requests = mutableListOf<EngineAskRequest>()
 
         override suspend fun submitAsk(request: EngineAskRequest): EngineAskResult {
@@ -457,6 +464,180 @@ class AskInputFlowCoordinatorTest {
             assertEquals(3, liveCaptureCount, "Gallery photo must not trigger live capture")
             assertTrue(coordinator.hasAnchoredPhoto(), "Explicit gallery photo must stay anchored after voice cancel")
             assertEquals("file:///gallery/lamp.jpg", core.ask.state.value.rawPhotoUri)
+        }
+    }
+
+    @Test
+    fun classifiesAskOverlayPresentationsForThinkingNoticeOnlySingleResultAndScenario() {
+        // 1. Live viewfinder shows top bar and no overlay
+        val idle = AskSessionState(phase = AskPhase.Viewfinder)
+        assertEquals(AskOverlayPresentation.NONE, AskInputFlowPolicy.classifyOverlay(idle))
+        assertTrue(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.NONE))
+
+        // 2. Thinking shows full-screen Gemini edge glow wave and hides cluttered top bar
+        val thinking =
+            AskSessionState(
+                phase = AskPhase.Thinking(askId = "a1", askedQuestion = null, stage = ThinkingStage.RUNNING_ON_DEVICE),
+            )
+        assertEquals(AskOverlayPresentation.THINKING_EDGE_GLOW, AskInputFlowPolicy.classifyOverlay(thinking))
+        assertFalse(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.THINKING_EDGE_GLOW))
+
+        // 3. Normal Ask Queued / Failed renders NOTICE_ONLY (zero empty card shells)
+        val failed =
+            AskSessionState(
+                phase =
+                    AskPhase.Failed(
+                        askedQuestion = null,
+                        error = CoreError.NoActiveTrack,
+                        messageVi = "Không có kết nối mạng.",
+                    ),
+            )
+        assertEquals(AskOverlayPresentation.NOTICE_ONLY, AskInputFlowPolicy.classifyOverlay(failed))
+        assertFalse(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.NOTICE_ONLY))
+
+        val queued =
+            AskSessionState(
+                phase =
+                    AskPhase.Queued(
+                        queuedAsk =
+                            QueuedAsk(
+                                id = "q1",
+                                trackId = "t1",
+                                questionText = "Cái này là gì?",
+                                photoUri = null,
+                                audioUri = null,
+                                scenarioId = null,
+                                idempotencyKey = "idem-1",
+                                createdAtUtcMs = 1_000L,
+                                expiresAtUtcMs = 86_400_000L,
+                                updatedAtUtcMs = 1_000L,
+                            ),
+                        askedQuestion = "Cái này là gì?",
+                    ),
+            )
+        assertEquals(AskOverlayPresentation.NOTICE_ONLY, AskInputFlowPolicy.classifyOverlay(queued))
+
+        // 4. Normal Ask Answered renders clean 1-card 2-action SINGLE_VOCAB_RESULT and hides top bar
+        val answered =
+            AskSessionState(
+                phase =
+                    AskPhase.Answered(
+                        askId = "a2",
+                        askedQuestion = null,
+                        segments = listOf(ResponseSegment(0, LanguageCode.EN, "coffee")),
+                        response = null,
+                        candidates = emptyList(),
+                    ),
+            )
+        assertEquals(AskOverlayPresentation.SINGLE_VOCAB_RESULT, AskInputFlowPolicy.classifyOverlay(answered))
+        assertFalse(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.SINGLE_VOCAB_RESULT))
+
+        // 5. Active Scenario preserves SCENARIO_CONVERSATION multi-turn chrome and top bar
+        val scenario = CuratedScenarioCatalog.scenarios.first()
+        val scenarioAnswered = answered.copy(activeScenario = scenario)
+        assertEquals(AskOverlayPresentation.SCENARIO_CONVERSATION, AskInputFlowPolicy.classifyOverlay(scenarioAnswered))
+        assertTrue(AskInputFlowPolicy.shouldShowTopBar(AskOverlayPresentation.SCENARIO_CONVERSATION))
+    }
+
+    @Test
+    fun thinkingCancelPreservesActiveScenarioHistoryAndResetsStandaloneCamera() {
+        val gate = CompletableDeferred<Unit>()
+        var blockNextAsk = false
+        val gatedEngine =
+            object : RecordingEngine() {
+                override suspend fun submitAsk(request: EngineAskRequest): EngineAskResult {
+                    if (blockNextAsk) {
+                        gate.await()
+                    }
+                    return super.submitAsk(request)
+                }
+            }
+        val speechPort =
+            object : SpeechRecognizerPort {
+                override fun isAvailable(language: LanguageCode): Boolean = true
+
+                override suspend fun listenOnce(
+                    languageTag: String,
+                    onPartial: (String) -> Unit,
+                    onRmsChanged: (Float) -> Unit,
+                ): SpeechRecognitionResult = SpeechRecognitionResult.Cancelled
+
+                override fun stopListening() = Unit
+
+                override fun cancel() = Unit
+            }
+
+        withCore(engine = gatedEngine, speechPort = speechPort) { core, _ ->
+            val coordinator =
+                AskInputFlowCoordinator(
+                    askSession = core.ask,
+                    speechRecognizer = speechPort,
+                    captureLiveFrame = { CapturedCameraPhoto("file:///raw.jpg", "file:///crop.jpg") },
+                    prepareGalleryPhoto = { uri -> CapturedCameraPhoto(uri, uri) },
+                    isLiveViewfinderReady = { true },
+                )
+
+            // 1. Start a Scenario and complete one turn so Scenario history is populated
+            val scenario = CuratedScenarioCatalog.scenarios.first()
+            core.ask.startScenario(scenario.code)
+            coordinator.submitTextAsk(
+                questionText = "Cho tôi gọi một ly cà phê.",
+                includePhoto = false,
+                isFollowUp = true,
+            )
+            awaitAnsweredPhase(core, expectedRequestCount = 1, engine = gatedEngine)
+            assertEquals(
+                scenario.code,
+                core.ask.state.value.activeScenario
+                    ?.code,
+            )
+            val sessionBeforeCancel = assertNotNull(core.ask.state.value.activeScenarioSession)
+
+            // 2. Start a follow-up turn that pauses in AskPhase.Thinking, then cancel Thinking
+            blockNextAsk = true
+            coordinator.submitTextAsk(questionText = "Thêm ít đá nhé.", includePhoto = false, isFollowUp = true)
+            repeat(60) {
+                if (core.ask.state.value.phase is AskPhase.Thinking) return@repeat
+                delay(20L)
+            }
+            assertIs<AskPhase.Thinking>(core.ask.state.value.phase)
+
+            var standaloneResetCalls = 0
+            coordinator.cancelThinking(onReturnToLiveCamera = { standaloneResetCalls += 1 })
+            assertEquals(0, standaloneResetCalls, "Active scenario cancel must NOT reset to live camera")
+            assertEquals(AskPhase.Viewfinder, core.ask.state.value.phase)
+            assertEquals(
+                scenario.code,
+                core.ask.state.value.activeScenario
+                    ?.code,
+            )
+            assertEquals(
+                sessionBeforeCancel.id,
+                core.ask.state.value.activeScenarioSession
+                    ?.id,
+                "Scenario session history must stay intact",
+            )
+
+            // 3. End Scenario and start a standalone photo ask -> cancelThinking resets to live camera
+            core.ask.endScenario()
+            coordinator.handleGalleryPhotoSelected("file:///gallery/mug.jpg")
+            coordinator.triggerPhotoShutter()
+            repeat(60) {
+                if (core.ask.state.value.phase is AskPhase.Thinking) return@repeat
+                delay(20L)
+            }
+            assertIs<AskPhase.Thinking>(core.ask.state.value.phase)
+
+            coordinator.cancelThinking(
+                onReturnToLiveCamera = {
+                    standaloneResetCalls += 1
+                    coordinator.returnToLiveCamera()
+                },
+            )
+            assertEquals(1, standaloneResetCalls)
+            assertEquals(AskPhase.Viewfinder, core.ask.state.value.phase)
+            assertNull(core.ask.state.value.rawPhotoUri)
+            gate.complete(Unit)
         }
     }
 }

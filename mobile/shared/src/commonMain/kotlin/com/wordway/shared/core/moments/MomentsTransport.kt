@@ -47,10 +47,6 @@ data class CreateMomentPayload(
 sealed interface MomentsTransportFailure {
     data object NetworkUnavailable : MomentsTransportFailure
 
-    data class AgeGateUnder16(
-        val message: String,
-    ) : MomentsTransportFailure
-
     data class AccountSuspended(
         val message: String,
     ) : MomentsTransportFailure
@@ -120,19 +116,11 @@ sealed interface MomentsTransportResult<out T> {
 interface MomentsTransport {
     suspend fun requestEmailOtp(email: String): MomentsTransportResult<EmailOtpChallengePayload>
 
-    suspend fun createAccount(
-        provider: MomentAuthProvider,
-        providerToken: String,
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Boolean,
-        providerNonce: String? = null,
-    ): MomentsTransportResult<MomentsSessionPayload>
-
     suspend fun createSession(
         provider: MomentAuthProvider,
         providerToken: String,
         providerNonce: String? = null,
+        displayName: String? = null,
     ): MomentsTransportResult<MomentsSessionPayload>
 
     suspend fun refreshSession(refreshToken: String): MomentsTransportResult<MomentsSessionPayload>
@@ -247,8 +235,8 @@ interface MomentsTransport {
 
 /**
  * Deterministic in-memory `/api/moments/v1` transport used for KMP unit tests and local demos.
- * Mirrors all server invariants: 16+ age gate, 20-friend symmetric Circle, square-photo-only upload,
- * withdrawal -> MOMENT_GONE, and atomic block friendship severing.
+ * Mirrors all server invariants: atomic find-or-create sessions (ADR-0012), 20-friend symmetric
+ * Circle, square-photo-only upload, withdrawal -> MOMENT_GONE, and atomic block friendship severing.
  */
 class InMemoryDemoMomentsTransport(
     private val clock: Clock = systemClock(),
@@ -541,35 +529,29 @@ class InMemoryDemoMomentsTransport(
         return MomentsTransportResult.Success("EMAIL_OTP:$normalizedEmail" to challenge)
     }
 
-    override suspend fun createAccount(
+    override suspend fun createSession(
         provider: MomentAuthProvider,
         providerToken: String,
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Boolean,
         providerNonce: String?,
+        displayName: String?,
     ): MomentsTransportResult<MomentsSessionPayload> {
-        val age =
-            MomentsAgeCalculator.completedAgeYearsIct(dateOfBirth, clock.utcMs)
-                ?: return MomentsTransportResult.Failure(
-                    MomentsTransportFailure.ApiError(400, "BAD_REQUEST", "Invalid date of birth"),
-                )
-        if (age < MomentsAccountState.MINIMUM_AGE_YEARS || !ageAttested16Plus) {
-            return MomentsTransportResult.Failure(
-                MomentsTransportFailure.AgeGateUnder16("Wordway Moments requires age 16+"),
-            )
-        }
         val (providerKey, matchedChallenge) =
             when (val idRes = peekProviderIdentity(provider, providerToken)) {
                 is MomentsTransportResult.Success -> idRes.value
                 is MomentsTransportResult.Failure -> return idRes
             }
         val existingId = accountsByProvider[providerKey]
-        if (existingId != null && accounts[existingId]?.deleted == false) {
-            return MomentsTransportResult.Failure(
-                MomentsTransportFailure.AccountAlreadyExists("Account already exists"),
-            )
+        val existingRec = existingId?.let { accounts[it] }
+        if (existingRec != null && !existingRec.deleted) {
+            if (existingRec.suspended) {
+                return MomentsTransportResult.Failure(
+                    MomentsTransportFailure.AccountSuspended("Account is suspended"),
+                )
+            }
+            matchedChallenge?.consumed = true
+            return issueSession(existingRec)
         }
+        val resolvedName = resolveDisplayName(provider, providerToken, displayName)
         matchedChallenge?.consumed = true
         val accountId = idGenerator.nextId()
         val rec =
@@ -577,45 +559,28 @@ class InMemoryDemoMomentsTransport(
                 accountId = accountId,
                 providerKey = providerKey,
                 provider = provider,
-                displayName = displayName.trim(),
+                displayName = resolvedName,
             )
         accounts[accountId] = rec
         accountsByProvider[providerKey] = accountId
         return issueSession(rec)
     }
 
-    override suspend fun createSession(
+    private fun resolveDisplayName(
         provider: MomentAuthProvider,
         providerToken: String,
-        providerNonce: String?,
-    ): MomentsTransportResult<MomentsSessionPayload> {
-        val (providerKey, matchedChallenge) =
-            when (val idRes = peekProviderIdentity(provider, providerToken)) {
-                is MomentsTransportResult.Success -> idRes.value
-                is MomentsTransportResult.Failure -> return idRes
-            }
-        val accountId =
-            accountsByProvider[providerKey]
-                ?: return MomentsTransportResult.Failure(
-                    MomentsTransportFailure.AccountNotFound("Account not found"),
-                )
-        val rec =
-            accounts[accountId]
-                ?: return MomentsTransportResult.Failure(
-                    MomentsTransportFailure.AccountNotFound("Account not found"),
-                )
-        if (rec.deleted) {
-            return MomentsTransportResult.Failure(
-                MomentsTransportFailure.AccountNotFound("Account deleted"),
-            )
+        explicitDisplayName: String?,
+    ): String {
+        val explicit = explicitDisplayName?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicit != null) return explicit.take(MAX_DISPLAY_NAME_LENGTH)
+        if (provider == MomentAuthProvider.EMAIL_OTP) {
+            val email =
+                decodeEmailOtpTokenOrNull(providerToken)?.email?.trim()
+                    ?: providerToken.trim().takeIf { it.contains("@") }
+            val prefix = email?.substringBefore('@')?.trim()?.takeIf { it.isNotEmpty() }
+            if (prefix != null) return prefix.take(MAX_DISPLAY_NAME_LENGTH)
         }
-        if (rec.suspended) {
-            return MomentsTransportResult.Failure(
-                MomentsTransportFailure.AccountSuspended("Account is suspended"),
-            )
-        }
-        matchedChallenge?.consumed = true
-        return issueSession(rec)
+        return DEFAULT_DISPLAY_NAME_VI
     }
 
     override suspend fun refreshSession(refreshToken: String): MomentsTransportResult<MomentsSessionPayload> {
@@ -1338,6 +1303,8 @@ class InMemoryDemoMomentsTransport(
     companion object {
         const val DEMO_FRIEND_INVITE_CODE = "WW-DEMO-LAN"
         const val DEMO_EMAIL_OTP_CODE = "123456"
+        const val DEFAULT_DISPLAY_NAME_VI = "Người học Wordway"
+        private const val MAX_DISPLAY_NAME_LENGTH = 50
         private const val DEMO_FRIEND_ACCOUNT_ID = "demo-friend-lan"
         private const val DEMO_FRIEND_DISPLAY_NAME = "Lan (Wordway)"
         private const val ACCESS_TOKEN_TTL_MS = 86_400_000L

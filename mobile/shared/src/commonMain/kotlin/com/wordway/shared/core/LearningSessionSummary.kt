@@ -1,5 +1,6 @@
 package com.wordway.shared.core
 
+import com.wordway.shared.core.progress.XpProgress
 import kotlinx.serialization.Serializable
 import kotlin.math.roundToInt
 
@@ -20,7 +21,6 @@ data class LearningSessionSummary(
     companion object {
         const val XP_PER_REVIEW_ITEM: Int = 5
         const val XP_BONUS_PER_PASSED_REVIEW: Int = 5
-        const val XP_PER_MINIGAME_CORRECT: Int = 10
         const val XP_PERFECT_BONUS: Int = 10
         const val MIN_PARTICIPATION_XP: Int = 5
 
@@ -88,7 +88,7 @@ data class LearningSessionSummary(
                     0
                 } else {
                     (
-                        safeCorrect * XP_PER_MINIGAME_CORRECT +
+                        safeCorrect * XpProgress.XP_PER_MINIGAME_CORRECT +
                             if (accuracy == 100) XP_PERFECT_BONUS else 0
                     ).coerceAtLeast(MIN_PARTICIPATION_XP)
                 }

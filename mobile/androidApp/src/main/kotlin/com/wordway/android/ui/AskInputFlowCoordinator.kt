@@ -2,6 +2,7 @@ package com.wordway.android.ui
 
 import com.wordway.android.platform.SpeechDictationPolicy
 import com.wordway.shared.core.ask.AskInputStyle
+import com.wordway.shared.core.ask.AskPhase
 import com.wordway.shared.core.ask.AskSession
 import com.wordway.shared.core.ask.AskSessionState
 import com.wordway.shared.core.speech.SpeechRecognitionResult
@@ -13,7 +14,39 @@ data class CapturedCameraPhoto(
     val croppedPhotoUri: String,
 )
 
+enum class AskOverlayPresentation {
+    NONE,
+    THINKING_EDGE_GLOW,
+    NOTICE_ONLY,
+    SINGLE_VOCAB_RESULT,
+    SCENARIO_CONVERSATION,
+}
+
 object AskInputFlowPolicy {
+    fun classifyOverlay(state: AskSessionState): AskOverlayPresentation =
+        when (state.phase) {
+            AskPhase.Viewfinder -> AskOverlayPresentation.NONE
+            is AskPhase.Thinking -> AskOverlayPresentation.THINKING_EDGE_GLOW
+            is AskPhase.Queued,
+            is AskPhase.Failed,
+            ->
+                if (state.activeScenario != null) {
+                    AskOverlayPresentation.SCENARIO_CONVERSATION
+                } else {
+                    AskOverlayPresentation.NOTICE_ONLY
+                }
+            is AskPhase.Answered ->
+                if (state.activeScenario != null) {
+                    AskOverlayPresentation.SCENARIO_CONVERSATION
+                } else {
+                    AskOverlayPresentation.SINGLE_VOCAB_RESULT
+                }
+        }
+
+    fun shouldShowTopBar(presentation: AskOverlayPresentation): Boolean =
+        presentation == AskOverlayPresentation.NONE ||
+            presentation == AskOverlayPresentation.SCENARIO_CONVERSATION
+
     fun shouldShowOfflineSetupCard(
         hasCameraPermission: Boolean,
         needsOfflineCoreSetup: Boolean,
@@ -221,6 +254,15 @@ class AskInputFlowCoordinator(
             )
         }
         return true
+    }
+
+    fun cancelThinking(onReturnToLiveCamera: () -> Unit = { returnToLiveCamera() }) {
+        if (askSession.state.value.activeScenario != null) {
+            speechRecognizer.cancel()
+            askSession.cancelCurrentAsk()
+        } else {
+            onReturnToLiveCamera()
+        }
     }
 
     fun returnToLiveCamera() {

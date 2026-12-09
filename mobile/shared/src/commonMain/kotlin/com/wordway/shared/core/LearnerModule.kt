@@ -42,6 +42,7 @@ class LearnerModule internal constructor(
     },
     private val onAudioPreferencesChanged: (backgroundMusicEnabled: Boolean) -> Unit = {},
     private val onTtsPreferencesChanged: (speechRate: Float, autoPlay: Boolean) -> Unit = { _, _ -> },
+    private val onDailyGoalMinutesChanged: () -> Unit = {},
 ) {
     private var latestDeviceAssessment: DeviceAssessment? = null
 
@@ -308,6 +309,7 @@ class LearnerModule internal constructor(
             )
         }
 
+        onDailyGoalMinutesChanged()
         val seededStarterCards = onOnboardingTrackReady(resolvedTrackId, targetLanguage)
         if (seededStarterCards) {
             invalidator.invalidate(
@@ -342,6 +344,7 @@ class LearnerModule internal constructor(
             updated_at_utc_ms = clock.utcMs,
             id = learnerId,
         )
+        onDailyGoalMinutesChanged()
         invalidator.invalidate(DomainChange.LEARNER_PROFILE)
         return LearnerMutationOutcome.Succeeded(_state.value.learner)
     }
@@ -509,7 +512,7 @@ class LearnerModule internal constructor(
     internal fun refresh(changes: Set<DomainChange>) {
         val current = _state.value
         val nextLearner =
-            if (DomainChange.LEARNER_PROFILE in changes) {
+            if (DomainChange.LEARNER_PROFILE in changes || DomainChange.XP in changes) {
                 loadLearnerProfile()
             } else {
                 current.learner
@@ -711,6 +714,7 @@ internal fun Learner_profile.toDomain(): Learner =
                 .coerceIn(TtsPreferences.MIN_SPEECH_RATE, TtsPreferences.MAX_SPEECH_RATE),
         ttsAutoPlay = tts_auto_play != 0L,
         preferredTtsPackId = preferred_tts_pack_id?.trim()?.takeIf { it.isNotEmpty() },
+        totalXp = total_xp.toInt().coerceAtLeast(0),
     )
 
 internal fun Tracks.toDomain(): Track =

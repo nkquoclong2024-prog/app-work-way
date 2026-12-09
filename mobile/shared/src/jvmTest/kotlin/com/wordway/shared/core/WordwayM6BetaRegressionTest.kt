@@ -148,25 +148,21 @@ class WordwayM6BetaRegressionTest {
                                 learnerCore.cards.startDemoMinigameRound(MinigameKind.LISTEN_AND_PICK, maxQuestions = 3)
                             assertEquals(3, demoRound.questions.size)
 
-                            // EPIC-07: Optional 16+ Moments account, symmetric Circle, DirectMoment + Widget + Withdrawal durability
+                            // EPIC-07: Optional Moments account, symmetric Circle, DirectMoment + Widget + Withdrawal durability
                             val me =
                                 assertIs<MomentsAccountOutcome.Connected>(
-                                    learnerCore.moments.createAccount(
+                                    learnerCore.moments.signInWithProvider(
                                         provider = MomentAuthProvider.APPLE,
                                         providerToken = "m6-learner",
                                         displayName = "An",
-                                        dateOfBirth = "2000-05-10",
-                                        ageAttested16Plus = true,
                                     ),
                                 ).account
                             val friend =
                                 assertIs<MomentsAccountOutcome.Connected>(
-                                    friendCore.moments.createAccount(
+                                    friendCore.moments.signInWithProvider(
                                         provider = MomentAuthProvider.EMAIL_OTP,
                                         providerToken = "m6-friend",
                                         displayName = "Binh",
-                                        dateOfBirth = "1999-08-12",
-                                        ageAttested16Plus = true,
                                     ),
                                 ).account
                             val invite =
@@ -244,10 +240,10 @@ class WordwayM6BetaRegressionTest {
                     override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse {
                         captured.add(request)
                         return when {
-                            request.url.endsWith("/accounts") ->
+                            request.url.endsWith("/sessions") ->
                                 MomentsRawHttpResponse.Http(
                                     statusCode = 403,
-                                    body = """{"code":"AGE_GATE_UNDER_16","message":"Must be 16+"}""",
+                                    body = """{"code":"ACCOUNT_SUSPENDED","message":"Suspended"}""",
                                 )
                             request.url.contains("/discover?") ->
                                 MomentsRawHttpResponse.Http(
@@ -272,15 +268,15 @@ class WordwayM6BetaRegressionTest {
 
             val httpTransport = HttpMomentsTransport("https://api.wordway.app/api/moments/v1", fakeClient)
 
-            val under16 =
-                httpTransport.createAccount(
+            val suspended =
+                httpTransport.createSession(
                     provider = MomentAuthProvider.EMAIL_OTP,
                     providerToken = "tok",
-                    displayName = "Teen",
-                    dateOfBirth = "2012-01-01",
-                    ageAttested16Plus = false,
+                    displayName = "An",
                 )
-            assertIs<MomentsTransportFailure.AgeGateUnder16>(assertIs<MomentsTransportResult.Failure>(under16).failure)
+            assertIs<MomentsTransportFailure.AccountSuspended>(
+                assertIs<MomentsTransportResult.Failure>(suspended).failure,
+            )
 
             val batch =
                 assertIs<MomentsTransportResult.Success<*>>(

@@ -5,6 +5,7 @@ import com.wordway.shared.core.Level
 import com.wordway.shared.core.Persona
 import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.ask.ThinkingStage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
@@ -98,6 +99,10 @@ data class EngineAskRequest(
 )
 
 sealed interface EngineAskEvent {
+    data class StageChanged(
+        val stage: ThinkingStage,
+    ) : EngineAskEvent
+
     data class ObjectDetected(
         val askId: String,
         val responseId: String,

@@ -1,9 +1,12 @@
+import { createSign, generateKeyPairSync } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
 import {
+  AppleIdTokenVerifier,
   createMomentsHttpServer,
   EmailOtpProvider,
+  GoogleIdTokenVerifier,
   InMemoryMomentsRepository,
   MomentsService,
   ProductionProviderTokenVerifier,
@@ -19,8 +22,30 @@ import type {
   ModerationCaseListResponse,
   MomentFeedResponse,
   MomentSummary,
+  MomentsRepository,
   SentMomentFeedResponse,
 } from "../src/index.js";
+
+function createTestRsaIdp(kid: string) {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = {
+    ...(publicKey.export({ format: "jwk" }) as Record<string, unknown>),
+    kid,
+    use: "sig",
+    alg: "RS256",
+  };
+  const signJwt = (payload: Record<string, unknown>): string => {
+    const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid }), "utf8").toString(
+      "base64url",
+    );
+    const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+    const signer = createSign("RSA-SHA256");
+    signer.update(`${header}.${body}`);
+    signer.end();
+    return `${header}.${body}.${signer.sign(privateKey).toString("base64url")}`;
+  };
+  return { jwk, signJwt };
+}
 
 const MODERATOR_TOKEN = "mod-sso-secret-token";
 const ADMIN_TOKEN = "admin-sso-secret-token";
@@ -64,8 +89,7 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
   async function registerAccount(
     baseUrl: string,
     token: string,
-    displayName: string,
-    dob = "2005-06-15",
+    displayName?: string,
     provider: "EMAIL_OTP" | "GOOGLE" | "APPLE" = "EMAIL_OTP",
   ): Promise<AuthSessionResponse> {
     const res = await fetch(`${baseUrl}/accounts`, {
@@ -74,9 +98,7 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
       body: JSON.stringify({
         auth_provider: provider,
         provider_token: token,
-        display_name: displayName,
-        date_of_birth: dob,
-        age_attested_16_plus: true,
+        ...(displayName !== undefined ? { display_name: displayName } : {}),
       }),
     });
     expect(res.status).toBe(201);
@@ -129,25 +151,8 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
     return (await res.json()) as MediaUploadResponse;
   }
 
-  it("enforces 16+ age gate (exact birthday boundary), rejects SMS OTP, and supports account deletion with 24h media purge (F-71, F-84, F-85)", async () => {
+  it("provisions accounts without 16+ gate or DOB, validates display_name bounds, rejects SMS OTP, and supports account deletion with 24h media purge (F-71, F-85, ADR-0012)", async () => {
     const { baseUrl, service } = await startServer("2026-12-05T09:00:00Z");
-
-    // 1 day before 16th birthday -> rejected with 403 AGE_GATE_UNDER_16
-    const under16Res = await fetch(`${baseUrl}/accounts`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        auth_provider: "EMAIL_OTP",
-        provider_token: "under16-user",
-        display_name: "Minh Teen",
-        date_of_birth: "2010-12-06",
-        age_attested_16_plus: true,
-      }),
-    });
-    expect(under16Res.status).toBe(403);
-    expect((await under16Res.json()) as { code: string }).toMatchObject({
-      code: "AGE_GATE_UNDER_16",
-    });
 
     // SMS OTP is explicitly forbidden
     const smsRes = await fetch(`${baseUrl}/accounts`, {
@@ -157,22 +162,33 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
         auth_provider: "SMS_OTP",
         provider_token: "phone-84901234567",
         display_name: "SMS User",
-        date_of_birth: "2000-01-01",
-        age_attested_16_plus: true,
       }),
     });
     expect(smsRes.status).toBe(400);
 
-    // Exact 16th birthday today -> allowed
-    const exact16 = await registerAccount(baseUrl, "exact16-user", "An 16", "2010-12-05", "APPLE");
-    expect(exact16.account.circle_limit).toBe(20);
-    expect(exact16.account.discover_enabled).toBe(false);
+    // Oversized display_name (> 50 chars) -> 400 BAD_REQUEST
+    const longNameRes = await fetch(`${baseUrl}/accounts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "APPLE",
+        provider_token: "long-name-user",
+        display_name: "A".repeat(51),
+      }),
+    });
+    expect(longNameRes.status).toBe(400);
+
+    // Account creation succeeds with no date_of_birth / age_attested_16_plus and optional display_name
+    const createdDefault = await registerAccount(baseUrl, "no-name-user", undefined, "APPLE");
+    expect(createdDefault.account.display_name).toBe("Người học Wordway");
+    expect(createdDefault.account.circle_limit).toBe(20);
+    expect(createdDefault.account.discover_enabled).toBe(false);
 
     // Upload media, then delete account -> 24h hard media delete queued & session revoked
-    const upload = await uploadSquarePhoto(baseUrl, exact16.access_token);
+    const upload = await uploadSquarePhoto(baseUrl, createdDefault.access_token);
     const delRes = await fetch(`${baseUrl}/accounts/me`, {
       method: "DELETE",
-      headers: { authorization: `Bearer ${exact16.access_token}` },
+      headers: { authorization: `Bearer ${createdDefault.access_token}` },
     });
     expect(delRes.status).toBe(200);
     expect(await delRes.json()).toEqual({
@@ -184,31 +200,312 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
     ).toBe(true);
 
     const postDeleteInbox = await fetch(`${baseUrl}/moments/inbox`, {
-      headers: { authorization: `Bearer ${exact16.access_token}` },
+      headers: { authorization: `Bearer ${createdDefault.access_token}` },
     });
     expect(postDeleteInbox.status).toBe(401);
   });
 
-  it("evaluates 16+ age gate in Asia/Ho_Chi_Minh (ICT) so a learner turning 16 at 00:30 ICT (17:30 UTC previous day) is accepted", async () => {
-    // 2026-12-04T17:30:00Z == 2026-12-05T00:30:00+07:00 (Asia/Ho_Chi_Minh)
-    const { baseUrl } = await startServer("2026-12-04T17:30:00Z");
+  it("supports atomic find-or-create on POST /sessions for Google, Apple, and Email OTP with display_name fallback chain and zero duplicates (ADR-0012)", async () => {
+    const now = new Date("2026-12-05T10:00:00Z");
+    const nowSec = Math.floor(now.getTime() / 1000);
+    const repo = new InMemoryMomentsRepository();
+    const sentCodes: string[] = [];
+    const googleIdp = createTestRsaIdp("g-unified-1");
+    const appleIdp = createTestRsaIdp("a-unified-1");
 
-    const ict16 = await registerAccount(baseUrl, "ict-turning-16", "Minh ICT", "2010-12-05", "GOOGLE");
-    expect(ict16.account.display_name).toBe("Minh ICT");
+    const emailOtpProvider = new EmailOtpProvider({
+      store: repo,
+      clock: () => now,
+      pepper: "prod-strong-otp-pepper-0123456789",
+      nodeEnv: "production",
+      sender: {
+        async sendOtp({ code }) {
+          sentCodes.push(code);
+        },
+      },
+    });
+    const googleVerifier = new GoogleIdTokenVerifier({
+      clientIds: ["wordway-unified-client"],
+      clock: () => now,
+      fetchFn: async () => new Response(JSON.stringify({ keys: [googleIdp.jwk] }), { status: 200 }),
+    });
+    const appleVerifier = new AppleIdTokenVerifier({
+      bundleId: "com.wordway.app",
+      clock: () => now,
+      fetchFn: async () => new Response(JSON.stringify({ keys: [appleIdp.jwk] }), { status: 200 }),
+    });
+    const service = new MomentsService({
+      repository: repo,
+      emailOtpProvider,
+      providerTokenVerifier: new ProductionProviderTokenVerifier({
+        emailOtpProvider,
+        googleVerifier,
+        appleVerifier,
+        nodeEnv: "production",
+      }),
+      clock: () => now,
+    });
+    const server = createMomentsHttpServer(service);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as AddressInfo;
+    openServers.push({
+      close: () =>
+        new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve()))),
+    });
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/moments/v1`;
 
-    const ictStill15Res = await fetch(`${baseUrl}/accounts`, {
+    // 1. Google first sign-in on POST /sessions auto-creates account extracting JWT `name`
+    const googleJwt = googleIdp.signJwt({
+      iss: "https://accounts.google.com",
+      aud: "wordway-unified-client",
+      sub: "google-auto-1",
+      email: "lan.tran@gmail.com",
+      name: "Lan Trần",
+      email_verified: true,
+      exp: nowSec + 300,
+    });
+    const googleFirstRes = await fetch(`${baseUrl}/sessions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         auth_provider: "GOOGLE",
-        provider_token: "ict-still-15",
-        display_name: "Linh 15",
-        date_of_birth: "2010-12-06",
-        age_attested_16_plus: true,
+        provider_token: googleJwt,
       }),
     });
-    expect(ictStill15Res.status).toBe(403);
-    expect(await ictStill15Res.json()).toMatchObject({ code: "AGE_GATE_UNDER_16" });
+    expect(googleFirstRes.status).toBe(200);
+    const googleFirst = (await googleFirstRes.json()) as AuthSessionResponse;
+    expect(googleFirst.account.display_name).toBe("Lan Trần");
+    expect(googleFirst.access_token).toMatch(/^ww_acc_/);
+    expect(googleFirst.refresh_token).toMatch(/^ww_ref_/);
+
+    // Subsequent Google sign-in signs into existing account without duplicating or overwriting display_name
+    const googleSecondRes = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "GOOGLE",
+        provider_token: googleJwt,
+        display_name: "Ignored Rename",
+      }),
+    });
+    expect(googleSecondRes.status).toBe(200);
+    const googleSecond = (await googleSecondRes.json()) as AuthSessionResponse;
+    expect(googleSecond.account.account_id).toBe(googleFirst.account.account_id);
+    expect(googleSecond.account.display_name).toBe("Lan Trần");
+
+    // Google JWT with >50-char name is clamped cleanly to 50 chars
+    const longGoogleJwt = googleIdp.signJwt({
+      iss: "https://accounts.google.com",
+      aud: "wordway-unified-client",
+      sub: "google-long-name",
+      name: "Nguyễn Thị Minh Phương ".repeat(4),
+      email_verified: true,
+      exp: nowSec + 300,
+    });
+    const longGoogleRes = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ auth_provider: "GOOGLE", provider_token: longGoogleJwt }),
+    });
+    expect(longGoogleRes.status).toBe(200);
+    const longGoogle = (await longGoogleRes.json()) as AuthSessionResponse;
+    expect([...longGoogle.account.display_name].length).toBeLessThanOrEqual(50);
+    expect([...longGoogle.account.display_name].length).toBeGreaterThan(0);
+
+    // 2. Apple first sign-in honors explicit client `display_name`
+    const appleWithNameJwt = appleIdp.signJwt({
+      iss: "https://appleid.apple.com",
+      aud: "com.wordway.app",
+      sub: "apple-auto-1",
+      email: "minh@privaterelay.appleid.com",
+      exp: nowSec + 300,
+    });
+    const appleNamedRes = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "APPLE",
+        provider_token: appleWithNameJwt,
+        display_name: "Minh Apple",
+      }),
+    });
+    expect(appleNamedRes.status).toBe(200);
+    expect(((await appleNamedRes.json()) as AuthSessionResponse).account.display_name).toBe(
+      "Minh Apple",
+    );
+
+    // Apple sign-in without display_name falls back to email prefix, and without email falls back to default
+    const appleEmailOnlyJwt = appleIdp.signJwt({
+      iss: "https://appleid.apple.com",
+      aud: "com.wordway.app",
+      sub: "apple-auto-2",
+      email: "hoa.le@privaterelay.appleid.com",
+      exp: nowSec + 300,
+    });
+    const appleEmailRes = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "APPLE",
+        provider_token: appleEmailOnlyJwt,
+      }),
+    });
+    expect(appleEmailRes.status).toBe(200);
+    expect(((await appleEmailRes.json()) as AuthSessionResponse).account.display_name).toBe(
+      "hoa.le",
+    );
+
+    const appleAnonJwt = appleIdp.signJwt({
+      iss: "https://appleid.apple.com",
+      aud: "com.wordway.app",
+      sub: "apple-auto-3",
+      exp: nowSec + 300,
+    });
+    const appleAnonRes = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "APPLE",
+        provider_token: appleAnonJwt,
+        display_name: "   ",
+      }),
+    });
+    expect(appleAnonRes.status).toBe(200);
+    expect(((await appleAnonRes.json()) as AuthSessionResponse).account.display_name).toBe(
+      "Người học Wordway",
+    );
+
+    // 3. Email OTP first sign-in on POST /sessions auto-creates account using email prefix fallback
+    const otpReq1 = await fetch(`${baseUrl}/auth/email-otp`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "tuan.pham@wordway.app" }),
+    });
+    expect(otpReq1.status).toBe(201);
+    const otp1 = (await otpReq1.json()) as { challenge_id: string };
+    const otpToken1 = JSON.stringify({
+      email: "tuan.pham@wordway.app",
+      code: sentCodes[0] ?? "",
+      challenge_id: otp1.challenge_id,
+    });
+
+    const emailFirstRes = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "EMAIL_OTP",
+        provider_token: otpToken1,
+      }),
+    });
+    expect(emailFirstRes.status).toBe(200);
+    const emailFirst = (await emailFirstRes.json()) as AuthSessionResponse;
+    expect(emailFirst.account.display_name).toBe("tuan.pham");
+
+    // Replaying the consumed OTP fails with 401 UNAUTHORIZED
+    const replayRes = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ auth_provider: "EMAIL_OTP", provider_token: otpToken1 }),
+    });
+    expect(replayRes.status).toBe(401);
+
+    // Oversized client display_name on POST /sessions -> 400 BAD_REQUEST before verification
+    const badDisplayRes = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        auth_provider: "GOOGLE",
+        provider_token: googleJwt,
+        display_name: "x".repeat(51),
+      }),
+    });
+    expect(badDisplayRes.status).toBe(400);
+  });
+
+  it("resolves concurrent double-tap races on POST /sessions idempotently without duplicate accounts or 409 errors (ADR-0012)", async () => {
+    const baseRepo = new InMemoryMomentsRepository();
+    let findCalls = 0;
+    let releaseBarrier!: () => void;
+    const bothLookedUp = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+
+    const racingRepo: MomentsRepository = Object.assign(
+      Object.create(Object.getPrototypeOf(baseRepo)) as MomentsRepository,
+      baseRepo,
+      {
+        async findActiveAccountByProvider(
+          provider: "EMAIL_OTP" | "GOOGLE" | "APPLE",
+          providerSubject: string,
+        ) {
+          findCalls += 1;
+          if (findCalls <= 2) {
+            if (findCalls === 2) {
+              releaseBarrier();
+            }
+            await bothLookedUp;
+            return null;
+          }
+          return baseRepo.findActiveAccountByProvider(provider, providerSubject);
+        },
+        createAccountWithSession: baseRepo.createAccountWithSession.bind(baseRepo),
+        saveSession: baseRepo.saveSession.bind(baseRepo),
+        countFriendsForAccount: baseRepo.countFriendsForAccount.bind(baseRepo),
+        findActiveSessionWithAccount: baseRepo.findActiveSessionWithAccount.bind(baseRepo),
+      },
+    );
+
+    const service = new MomentsService({
+      repository: racingRepo,
+      clock: () => new Date("2026-12-05T10:00:00Z"),
+    });
+    const server = createMomentsHttpServer(service);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as AddressInfo;
+    openServers.push({
+      close: () =>
+        new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve()))),
+    });
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/moments/v1`;
+
+    const [resA, resB] = await Promise.all([
+      fetch(`${baseUrl}/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          auth_provider: "GOOGLE",
+          provider_token: "double-tap-google-token",
+          display_name: "Minh Race",
+        }),
+      }),
+      fetch(`${baseUrl}/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          auth_provider: "GOOGLE",
+          provider_token: "double-tap-google-token",
+          display_name: "Minh Race",
+        }),
+      }),
+    ]);
+
+    expect(resA.status).toBe(200);
+    expect(resB.status).toBe(200);
+    const bodyA = (await resA.json()) as AuthSessionResponse;
+    const bodyB = (await resB.json()) as AuthSessionResponse;
+    expect(bodyA.account.account_id).toBe(bodyB.account.account_id);
+    expect(bodyA.account.display_name).toBe("Minh Race");
+    expect(bodyA.access_token).not.toBe(bodyB.access_token);
+
+    // Both returned sessions are valid active sessions
+    const friendsA = await fetch(`${baseUrl}/friends`, {
+      headers: { authorization: `Bearer ${bodyA.access_token}` },
+    });
+    const friendsB = await fetch(`${baseUrl}/friends`, {
+      headers: { authorization: `Bearer ${bodyB.access_token}` },
+    });
+    expect(friendsA.status).toBe(200);
+    expect(friendsB.status).toBe(200);
   });
 
   it("enforces symmetric Circle cap of 20 friends on both sides (F-76, EC-40, ADR-0004)", async () => {
@@ -840,7 +1137,7 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
     expect(await service.getAccountWarningCount(sender.account.account_id)).toBe(1);
   });
 
-  it("preserves single-use Email OTP across 404 ACCOUNT_NOT_FOUND, 409 ACCOUNT_ALREADY_EXISTS, and 403 ACCOUNT_SUSPENDED without burning the code", async () => {
+  it("preserves single-use Email OTP across 409 ACCOUNT_ALREADY_EXISTS and 403 ACCOUNT_SUSPENDED without burning the code", async () => {
     const now = new Date("2026-12-05T10:00:00Z");
     const repo = new InMemoryMomentsRepository();
     const sentCodes: string[] = [];
@@ -891,18 +1188,6 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
       challenge_id: otp1.challenge_id,
     });
 
-    // Learner accidentally taps Sign-In (POST /sessions) -> 404 ACCOUNT_NOT_FOUND without burning OTP
-    const missingSignIn = await fetch(`${baseUrl}/sessions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        auth_provider: "EMAIL_OTP",
-        provider_token: token1,
-      }),
-    });
-    expect(missingSignIn.status).toBe(404);
-    expect(await missingSignIn.json()).toMatchObject({ code: "ACCOUNT_NOT_FOUND" });
-
     // Invalid 6-digit OTP on Sign-Up (POST /accounts) returns 401 UNAUTHORIZED (while blank token stays 400)
     const wrongOtpCode = code1 === "000000" ? "999999" : "000000";
     const badOtpSignUpRes = await fetch(`${baseUrl}/accounts`, {
@@ -916,14 +1201,12 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
           challenge_id: otp1.challenge_id,
         }),
         display_name: "Lan Dev",
-        date_of_birth: "2002-05-10",
-        age_attested_16_plus: true,
       }),
     });
     expect(badOtpSignUpRes.status).toBe(401);
     expect(await badOtpSignUpRes.json()).toMatchObject({ code: "UNAUTHORIZED" });
 
-    // Switching to Sign-Up (POST /accounts) with the SAME OTP succeeds!
+    // Sign-Up (POST /accounts) with the SAME valid OTP succeeds!
     const signUpRes = await fetch(`${baseUrl}/accounts`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -931,8 +1214,6 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
         auth_provider: "EMAIL_OTP",
         provider_token: token1,
         display_name: "Lan Dev",
-        date_of_birth: "2002-05-10",
-        age_attested_16_plus: true,
       }),
     });
     expect(signUpRes.status).toBe(201);
@@ -949,7 +1230,7 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
     });
     expect(replaySignIn.status).toBe(401);
 
-    // 2. Request OTP 2; learner accidentally taps Sign-Up (POST /accounts) -> 409 ACCOUNT_ALREADY_EXISTS without burning OTP
+    // 2. Request OTP 2; learner posts to /accounts for existing account -> 409 ACCOUNT_ALREADY_EXISTS without burning OTP
     const otp2Res = await fetch(`${baseUrl}/auth/email-otp`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -970,8 +1251,6 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
         auth_provider: "EMAIL_OTP",
         provider_token: token2,
         display_name: "Lan Dev",
-        date_of_birth: "2002-05-10",
-        age_attested_16_plus: true,
       }),
     });
     expect(dupSignUp.status).toBe(409);
@@ -1026,8 +1305,8 @@ describe("@wordway/moments /api/moments/v1 HTTP service (EPIC-07, ADR-0004)", ()
   it("rotates 24h access / 30d sliding refresh sessions on POST /sessions/refresh, revokes all sessions on rotated-token replay, and supports single-session DELETE /sessions/me (ADR-0009)", async () => {
     const { baseUrl, advanceHours } = await startServer("2026-12-05T09:00:00Z");
 
-    const deviceA = await registerAccount(baseUrl, "rotate-learner", "Minh Rotate", "2001-01-10");
-    const friend = await registerAccount(baseUrl, "rotate-friend", "Lan Friend", "2001-02-15");
+    const deviceA = await registerAccount(baseUrl, "rotate-learner", "Minh Rotate");
+    const friend = await registerAccount(baseUrl, "rotate-friend", "Lan Friend");
     await connectFriends(baseUrl, deviceA.access_token, friend.access_token);
 
     // Second concurrent session on Device B

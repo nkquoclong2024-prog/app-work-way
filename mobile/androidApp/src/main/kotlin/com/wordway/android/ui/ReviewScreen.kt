@@ -253,11 +253,10 @@ fun ReviewScreen(
                     0
                 }
             completedSummary =
-                LearningSessionSummary.fromReview(
+                core.cards.completeReviewSession(
                     reviewedCount = reviewedInSession,
                     passedCount = passedInSession,
                     elapsedSeconds = elapsedSec,
-                    streakDays = learnerState.streakCount,
                 )
         }
         recordingTimerJob?.cancel()

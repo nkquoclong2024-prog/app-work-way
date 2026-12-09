@@ -27,47 +27,31 @@ private enum MomentsActiveSheet {
     case settings
 }
 
-private enum MomentsAuthTab: Int, CaseIterable {
-    case signUp = 0
-    case signIn = 1
-
-    var titleVi: String {
-        switch self {
-        case .signUp: return "Đăng ký (16+)"
-        case .signIn: return "Đăng nhập"
-        }
-    }
-}
-
 private enum MomentsAuthProviderBadgeKind {
     case apple
     case google
 }
 
-/// Photo-first, minimal-chrome Moments experience mirroring Android `MomentsScreen.kt`:
+/// Photo-first, minimal-chrome Moments experience mirroring Android `MomentsScreen.kt` (ADR-0012):
 /// - Main screen focuses purely on visual vocabulary Moments & Discover card stack.
-/// - Clean canvas-first auth screen with always-visible Email OTP + `Ngày / Tháng / Năm` input
-///   and equal-prominence white Google (4-color "G") + dark Apple buttons (Apple Guideline 4.8).
+/// - Unified 1-screen canvas-first auth (Email OTP at top + `"— hoặc —"` + equal-prominence
+///   white Google 4-color "G" & dark Apple buttons per Apple Guideline 4.8), reused both in
+///   the Moments tab and as the non-destructive pre-onboarding full-screen overlay (`onBack`).
 /// - All composer, friend-invite, sent-history, Discover-toggle, and delete-account controls
 ///   live inside 3 clean on-demand bottom sheets (`Gửi thẻ`, `Vòng bạn bè`, `Cài đặt Moments`).
 struct MomentsTabView: View {
     var store: WordwayStore
-    var initialOpenSignIn: Bool = false
-    var onConsumedInitialAuthTab: () -> Void = {}
+    var onBack: (() -> Void)? = nil
+    var onAuthSucceeded: () -> Void = {}
+    var pendingShareCardId: String? = nil
+    var onConsumedPendingShareCardId: () -> Void = {}
     var onOpenCamera: () -> Void = {}
-    var onOpenPlay: () -> Void = {}
     var onSheetPresentedChanged: (Bool) -> Void = { _ in }
 
     @State private var section: MomentsFeedSection = .circle
     @State private var activeSheet: MomentsActiveSheet = .none
 
-    // Native OAuth & Email OTP Onboarding
-    @State private var authTab: MomentsAuthTab = .signUp
-    @State private var displayName: String = ""
-    @State private var dobDay: String = ""
-    @State private var dobMonth: String = ""
-    @State private var dobYear: String = ""
-    @State private var attested16Plus: Bool = false
+    // Unified Email OTP & Native OAuth Auth State
     @State private var emailInput: String = ""
     @State private var otpCodeInput: String = ""
     @State private var activeOtpChallengeId: String? = nil
@@ -77,15 +61,6 @@ struct MomentsTabView: View {
     @State private var otpStatusNotice: String? = nil
     @State private var isAuthBusy: Bool = false
     @State private var authErrorMessage: String? = nil
-    @State private var suggestedSwitchTab: MomentsAuthTab? = nil
-
-    private var formattedDateOfBirthIso: String {
-        IosMomentsDateOfBirthFormatter.formatIso(
-            day: dobDay,
-            month: dobMonth,
-            year: dobYear
-        ) ?? ""
-    }
 
     // Filter + Composer + Safety
     @State private var filterFriendId: String? = nil
@@ -103,9 +78,26 @@ struct MomentsTabView: View {
         activeSheet != .none || safetyActionMoment != nil || showDeleteAccountConfirm || store.momentsState.missingTrackRequirement != nil
     }
 
+    private func openPendingShareIfReady(account: MomentsAccountState) {
+        guard onBack == nil, account.isSignedIn, let cardId = pendingShareCardId, !cardId.isEmpty else {
+            return
+        }
+        selectedCardId = cardId
+        publishToDiscover = false
+        showAdvancedSendOptions = false
+        if selectedFriendIds.isEmpty,
+           store.momentsState.circleFriends.count == 1,
+           let only = store.momentsState.circleFriends.first {
+            selectedFriendIds = [only.accountId]
+        }
+        activeSheet = .send
+        onConsumedPendingShareCardId()
+    }
+
     var body: some View {
         let _ = store.cardsState.revision
         let account = store.momentsState.account
+        let showUnifiedAuthCanvas = !account.isSignedIn || onBack != nil
         let eligibleCards = store.core.cards.momentEligibleCards(publicOnly: publishToDiscover)
         let visibleInbox: [CachedMoment] = {
             guard let fid = filterFriendId else { return store.momentsState.inboxMoments }
@@ -113,63 +105,59 @@ struct MomentsTabView: View {
         }()
 
         ZStack {
-            (account.isSignedIn ? WordwayColors.sunlitCream : WordwayColors.canvasCream).ignoresSafeArea()
+            (showUnifiedAuthCanvas ? WordwayColors.canvasCream : WordwayColors.sunlitCream).ignoresSafeArea()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    // 1. Compact Header (signed-in or under-16; auth canvas brings its own hero header)
-                    if account.isSignedIn || account.ageGateLockedUnder16 {
+                    // 1. Compact Header (signed-in Moments feed; auth canvas brings its own hero header)
+                    if !showUnifiedAuthCanvas {
                         HStack {
                             Text("Moments")
                                 .font(WordwayFonts.headlineLarge)
                                 .foregroundColor(WordwayColors.inkPrimary)
                             Spacer()
-                            if account.isSignedIn {
-                                HStack(spacing: 8) {
-                                    Button {
-                                        WordwayHaptics.selection()
-                                        activeSheet = .friends
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            WordwayIcon(glyph: .plus, tint: WordwayColors.actionOrangePrimary, size: 14)
-                                            Text("\(account.circleCount)/\(account.circleLimit) bạn")
-                                                .font(WordwayFonts.labelChip)
-                                                .monospacedDigit()
-                                                .foregroundColor(WordwayColors.inkPrimary)
-                                        }
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                        .frame(minHeight: 44)
-                                        .background(WordwayColors.surfaceElevated)
-                                        .clipShape(Capsule())
-                                        .overlay(Capsule().stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
+                            HStack(spacing: 8) {
+                                Button {
+                                    WordwayHaptics.selection()
+                                    activeSheet = .friends
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        WordwayIcon(glyph: .plus, tint: WordwayColors.actionOrangePrimary, size: 14)
+                                        Text("\(account.circleCount)/\(account.circleLimit) bạn")
+                                            .font(WordwayFonts.labelChip)
+                                            .monospacedDigit()
+                                            .foregroundColor(WordwayColors.inkPrimary)
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Quản lý vòng bạn bè, \(account.circleCount) trên \(account.circleLimit) bạn")
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .frame(minHeight: 44)
+                                    .background(WordwayColors.surfaceElevated)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Quản lý vòng bạn bè, \(account.circleCount) trên \(account.circleLimit) bạn")
 
-                                    WordwayIconButton(
-                                        glyph: .settings,
-                                        size: 44,
-                                        cornerRadius: 14,
-                                        accessibilityLabelText: "Cài đặt Moments"
-                                    ) {
-                                        activeSheet = .settings
-                                    }
+                                WordwayIconButton(
+                                    glyph: .settings,
+                                    size: 44,
+                                    cornerRadius: 14,
+                                    accessibilityLabelText: "Cài đặt Moments"
+                                ) {
+                                    activeSheet = .settings
                                 }
                             }
                         }
                     }
 
-                    if let notice = store.statusNotice {
+                    if !showUnifiedAuthCanvas, let notice = store.statusNotice {
                         WordwayNoticeBanner(text: notice, actionLabel: "Đóng") {
                             store.statusNotice = nil
                         }
                     }
 
-                    if account.ageGateLockedUnder16 {
-                        under16Card()
-                    } else if !account.isSignedIn {
-                        onboardingCard()
+                    if showUnifiedAuthCanvas {
+                        unifiedAuthCanvas()
                     } else {
                         WordwaySegmentedBar(
                             options: MomentsFeedSection.allCases.map(\.rawValue),
@@ -262,11 +250,11 @@ struct MomentsTabView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
-                .padding(.bottom, account.isSignedIn && section == .circle ? 154 : 92)
+                .padding(.bottom, !showUnifiedAuthCanvas && section == .circle ? 154 : (onBack != nil ? 36 : 92))
             }
 
             // Floating compact "+ Gửi thẻ" CTA shown when browsing received moments
-            if account.isSignedIn && !account.ageGateLockedUnder16 && section == .circle && !visibleInbox.isEmpty {
+            if !showUnifiedAuthCanvas && section == .circle && !visibleInbox.isEmpty {
                 VStack {
                     Spacer()
                     HStack {
@@ -332,15 +320,14 @@ struct MomentsTabView: View {
             }
         }
         .onAppear {
-            if initialOpenSignIn {
-                authTab = .signIn
-                onConsumedInitialAuthTab()
-            }
+            openPendingShareIfReady(account: account)
         }
-        .onChange(of: initialOpenSignIn) { _, openSignIn in
-            if openSignIn {
-                authTab = .signIn
-                onConsumedInitialAuthTab()
+        .onChange(of: pendingShareCardId) { _, _ in
+            openPendingShareIfReady(account: store.momentsState.account)
+        }
+        .onChange(of: store.momentsState.account.isSignedIn) { _, isSignedIn in
+            if isSignedIn {
+                openPendingShareIfReady(account: store.momentsState.account)
             }
         }
         .onChange(of: anySheetOpen) { _, open in
@@ -805,163 +792,47 @@ struct MomentsTabView: View {
     }
 
     @ViewBuilder
-    private func under16Card() -> some View {
-        WordwayCard(
-            cornerRadius: 26,
-            padding: 22,
-            background: WordwayColors.heroPeachBg,
-            borderColor: WordwayColors.borderTonal,
-            showBottomLip: true,
-            lipColor: WordwayColors.blobPeach
-        ) {
-            VStack(spacing: 12) {
-                WordwayMascotView(pose: .waveBye, height: 116, animated: false, showShadow: true, showSparkles: false)
-                WordwayPillTag(
-                    text: "Bảo vệ người học dưới 16 tuổi",
-                    background: WordwayColors.dangerSoft,
-                    foreground: WordwayColors.dangerInk,
-                    borderColor: WordwayColors.dangerInk.opacity(0.25)
-                )
-                Text("Moments dành cho người học từ 16 tuổi trở lên")
-                    .font(WordwayFonts.titleLarge)
-                    .multilineTextAlignment(.center)
-                Text("Bạn vẫn dùng đầy đủ Camera Hỏi đáp, Bộ sưu tập, Ôn tập và Trò chơi ngoại tuyến mà không cần tài khoản.")
-                    .font(WordwayFonts.bodyMedium)
-                    .foregroundColor(WordwayColors.inkSecondary)
-                    .multilineTextAlignment(.center)
-                HStack(spacing: 10) {
-                    WordwayPrimaryButton(text: "Mở camera", icon: .camera, tone: .burntOrange, compact: true, action: onOpenCamera)
-                    WordwayPrimaryButton(text: "Trò chơi", icon: .gamepad, tone: .tangerine, compact: true, action: onOpenPlay)
-                }
-            }
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    @ViewBuilder
-    private func onboardingCard() -> some View {
+    private func unifiedAuthCanvas() -> some View {
         let trimmedEmail = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedCode = otpCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let isSixDigitCode = cleanedCode.count == 6 && cleanedCode.allSatisfy(\.isNumber)
-        let hasCompleteDobInput = !dobDay.isEmpty && !dobMonth.isEmpty && dobYear.count == 4
-        let dobAgeCheck = hasCompleteDobInput
-            ? IosMomentsDateOfBirthFormatter.isAtLeastAge(day: dobDay, month: dobMonth, year: dobYear)
-            : nil
 
         VStack(alignment: .leading, spacing: 16) {
+            if let onBack {
+                HStack {
+                    WordwayTonalChip(text: "Quay lại", icon: .back) {
+                        store.playSoundEffect(.tap)
+                        onBack()
+                    }
+                    Spacer()
+                }
+            }
+
             // 1. Clean full-canvas Hero (zero nested card frame)
             VStack(spacing: 8) {
                 WordwayMascotView(pose: .friends, height: 92, animated: false, showShadow: false)
-                Text(authTab == .signUp ? "Tạo tài khoản Moments (16+)" : "Chào mừng trở lại")
+                Text("Đăng nhập hoặc tạo Moments")
                     .font(WordwayFonts.headlineLarge)
                     .foregroundColor(WordwayColors.inkPrimary)
                     .multilineTextAlignment(.center)
-                Text(
-                    authTab == .signUp
-                        ? "Chia sẻ ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn). Bộ thẻ cá nhân luôn ở trên máy."
-                        : "Đăng nhập để khôi phục Vòng bạn bè và hộp thư Moments trên thiết bị này."
-                )
-                .font(WordwayFonts.bodySmall)
-                .foregroundColor(WordwayColors.inkSecondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 8)
+                Text("Chia sẻ ảnh từ vựng lên widget nhóm bạn thân (tối đa 20 bạn). Bộ thẻ cá nhân luôn ở trên máy.")
+                    .font(WordwayFonts.bodySmall)
+                    .foregroundColor(WordwayColors.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 8)
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 4)
 
-            // 2. Compact single-line segmented toggle ("Đăng ký (16+)" | "Đăng nhập")
-            WordwaySegmentedBar(
-                options: MomentsAuthTab.allCases.map(\.titleVi),
-                selectedIndex: authTab.rawValue,
-                multiline: false
-            ) { idx in
-                guard let nextTab = MomentsAuthTab(rawValue: idx) else { return }
-                authTab = nextTab
-                authErrorMessage = nil
-                suggestedSwitchTab = nil
-            }
-
             if let authError = authErrorMessage {
-                VStack(alignment: .leading, spacing: 8) {
-                    WordwayNoticeBanner(text: authError, isError: true)
-                    if let targetTab = suggestedSwitchTab {
-                        let switchLabel = targetTab == .signUp
-                            ? "Chuyển sang Đăng ký (16+)"
-                            : "Chuyển sang Đăng nhập"
-                        WordwaySecondaryButton(text: switchLabel, icon: .forward, compact: true) {
-                            authTab = targetTab
-                            authErrorMessage = nil
-                            suggestedSwitchTab = nil
-                        }
-                    }
-                }
+                WordwayNoticeBanner(text: authError, isError: true)
             }
 
-            // 3. Sign-Up profile & 3-field Ngày / Tháng / Năm numeric date input
-            if authTab == .signUp {
-                VStack(alignment: .leading, spacing: 12) {
-                    WordwayTextField(label: "Tên hiển thị", placeholder: "Minh", text: $displayName)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Ngày sinh (từ đủ 16 tuổi)")
-                            .font(WordwayFonts.labelChip)
-                            .foregroundColor(WordwayColors.inkSecondary)
-
-                        HStack(spacing: 10) {
-                            WordwayTextField(
-                                label: "",
-                                placeholder: "Ngày",
-                                text: $dobDay,
-                                numericOnly: true,
-                                monospacedDigits: true,
-                                maxLength: 2,
-                                centered: true
-                            )
-                            WordwayTextField(
-                                label: "",
-                                placeholder: "Tháng",
-                                text: $dobMonth,
-                                numericOnly: true,
-                                monospacedDigits: true,
-                                maxLength: 2,
-                                centered: true
-                            )
-                            WordwayTextField(
-                                label: "",
-                                placeholder: "Năm",
-                                text: $dobYear,
-                                numericOnly: true,
-                                monospacedDigits: true,
-                                maxLength: 4,
-                                centered: true
-                            )
-                            .frame(minWidth: 112)
-                        }
-
-                        if hasCompleteDobInput && formattedDateOfBirthIso.isEmpty {
-                            Text("Ngày sinh chưa hợp lệ. Hãy kiểm tra lại Ngày / Tháng / Năm.")
-                                .font(WordwayFonts.labelNav)
-                                .foregroundColor(WordwayColors.dangerInk)
-                        } else if dobAgeCheck == false {
-                            Text("Moments chỉ dành cho người học từ đủ 16 tuổi trở lên.")
-                                .font(WordwayFonts.labelNav)
-                                .foregroundColor(WordwayColors.dangerInk)
-                        }
-                    }
-
-                    WordwayCheckboxRow(label: "Tôi xác nhận mình từ đủ 16 tuổi trở lên.", checked: $attested16Plus)
-                }
-            }
-
-            // 4. Email OTP immediately visible at top (zero hidden toggle)
+            // 2. Email OTP immediately visible at top
             VStack(alignment: .leading, spacing: 10) {
-                Text("Tiếp tục bằng Email OTP")
-                    .font(WordwayFonts.labelChip)
-                    .foregroundColor(WordwayColors.inkSecondary)
-
                 HStack(alignment: .bottom, spacing: 8) {
                     WordwayTextField(
-                        label: "Địa chỉ email",
+                        label: "Email của bạn",
                         placeholder: "ban@example.com",
                         text: $emailInput,
                         clearable: true,
@@ -1023,7 +894,7 @@ struct MomentsTabView: View {
                 )
 
                 WordwayPrimaryButton(
-                    text: authTab == .signUp ? "Đăng ký" : "Đăng nhập",
+                    text: "Tiếp tục",
                     icon: .check,
                     tone: .burntOrange,
                     enabled: !isAuthBusy && !trimmedEmail.isEmpty && isSixDigitCode
@@ -1032,14 +903,14 @@ struct MomentsTabView: View {
                 }
             }
 
-            // 5. Clean divider
+            // 3. Horizontal divider
             Text("— hoặc —")
                 .font(WordwayFonts.labelChip)
                 .foregroundColor(WordwayColors.inkTertiary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 2)
 
-            // 6. Separated equal-prominence Social Sign-In buttons (Apple Guideline 4.8)
+            // 4. Separated equal-prominence Social Sign-In buttons (Apple Guideline 4.8)
             VStack(spacing: 10) {
                 MomentsAuthProviderButton(
                     title: "Tiếp tục với Google",
@@ -1077,45 +948,9 @@ struct MomentsTabView: View {
     }
 
     @MainActor
-    private func verifySignUpEligibilityIfNeeded() async -> Bool {
-        guard authTab == .signUp else { return true }
-        let resolvedDob = formattedDateOfBirthIso
-        guard !resolvedDob.isEmpty else {
-            authErrorMessage = "Vui lòng nhập đầy đủ Ngày, Tháng, Năm sinh hợp lệ (VD: 15 / 08 / 2004)."
-            suggestedSwitchTab = nil
-            return false
-        }
-        do {
-            let eligibility = try await store.validateMomentsSignUpEligibility(
-                displayName: displayName,
-                dateOfBirth: resolvedDob,
-                ageAttested16Plus: attested16Plus
-            )
-            switch onEnum(of: eligibility) {
-            case .eligible:
-                return true
-            case .lockedUnder16(let locked):
-                authErrorMessage = locked.messageVi
-                suggestedSwitchTab = nil
-                return false
-            case .invalidInput(let invalid):
-                authErrorMessage = invalid.messageVi
-                suggestedSwitchTab = nil
-                return false
-            }
-        } catch {
-            authErrorMessage = "Không thể kiểm tra điều kiện độ tuổi lúc này. Vui lòng thử lại."
-            suggestedSwitchTab = nil
-            return false
-        }
-    }
-
-    @MainActor
     private func runAppleAuth() async {
         guard !isAuthBusy else { return }
         authErrorMessage = nil
-        suggestedSwitchTab = nil
-        guard await verifySignUpEligibilityIfNeeded() else { return }
 
         isAuthBusy = true
         defer { isAuthBusy = false }
@@ -1128,8 +963,6 @@ struct MomentsTabView: View {
     private func runGoogleAuth() async {
         guard !isAuthBusy else { return }
         authErrorMessage = nil
-        suggestedSwitchTab = nil
-        guard await verifySignUpEligibilityIfNeeded() else { return }
 
         isAuthBusy = true
         defer { isAuthBusy = false }
@@ -1144,37 +977,22 @@ struct MomentsTabView: View {
         nativeOutcome: IosNativeAuthResult
     ) async {
         switch nativeOutcome {
-        case .success(let idToken, let rawNonce):
+        case .success(let idToken, let rawNonce, let appleDisplayName):
             do {
-                let authOutcome: MomentsAccountOutcome
-                if authTab == .signUp {
-                    authOutcome = try await store.createMomentsAccount(
-                        provider: provider,
-                        providerToken: idToken,
-                        displayName: displayName,
-                        dateOfBirth: formattedDateOfBirthIso,
-                        ageAttested16Plus: attested16Plus,
-                        providerNonce: rawNonce
-                    )
-                } else {
-                    authOutcome = try await store.signInMomentsAccount(
-                        provider: provider,
-                        providerToken: idToken,
-                        providerNonce: rawNonce
-                    )
-                }
+                let authOutcome = try await store.signInWithProvider(
+                    provider: provider,
+                    providerToken: idToken,
+                    providerNonce: rawNonce,
+                    displayName: appleDisplayName
+                )
                 handleMomentsAuthOutcome(authOutcome)
             } catch {
-                authErrorMessage = authTab == .signUp
-                    ? "Không thể tạo tài khoản Moments. Vui lòng kiểm tra thông tin và thử lại."
-                    : "Không thể đăng nhập Moments lúc này. Vui lòng thử lại."
-                suggestedSwitchTab = nil
+                authErrorMessage = "Không thể kết nối tài khoản Moments lúc này. Vui lòng thử lại."
             }
         case .cancelled:
             break
         case .unavailable(let messageVi), .failed(let messageVi):
             authErrorMessage = messageVi
-            suggestedSwitchTab = nil
         }
     }
 
@@ -1182,8 +1000,6 @@ struct MomentsTabView: View {
     private func runRequestEmailOtp() async {
         guard !isAuthBusy else { return }
         authErrorMessage = nil
-        suggestedSwitchTab = nil
-        guard await verifySignUpEligibilityIfNeeded() else { return }
 
         isAuthBusy = true
         defer { isAuthBusy = false }
@@ -1212,8 +1028,6 @@ struct MomentsTabView: View {
     private func runSubmitEmailOtp() async {
         guard !isAuthBusy else { return }
         authErrorMessage = nil
-        suggestedSwitchTab = nil
-        guard await verifySignUpEligibilityIfNeeded() else { return }
 
         let targetEmail = (otpEmailSentTo ?? emailInput).trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedCode = otpCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1232,29 +1046,15 @@ struct MomentsTabView: View {
         )
 
         do {
-            let authOutcome: MomentsAccountOutcome
-            if authTab == .signUp {
-                authOutcome = try await store.createMomentsAccount(
-                    provider: .emailOtp,
-                    providerToken: encodedOtpToken,
-                    displayName: displayName,
-                    dateOfBirth: formattedDateOfBirthIso,
-                    ageAttested16Plus: attested16Plus,
-                    providerNonce: nil
-                )
-            } else {
-                authOutcome = try await store.signInMomentsAccount(
-                    provider: .emailOtp,
-                    providerToken: encodedOtpToken,
-                    providerNonce: nil
-                )
-            }
+            let authOutcome = try await store.signInWithProvider(
+                provider: .emailOtp,
+                providerToken: encodedOtpToken,
+                providerNonce: nil,
+                displayName: nil
+            )
             handleMomentsAuthOutcome(authOutcome)
         } catch {
-            authErrorMessage = authTab == .signUp
-                ? "Không thể tạo tài khoản Moments. Vui lòng kiểm tra thông tin và thử lại."
-                : "Không thể đăng nhập Moments lúc này. Vui lòng thử lại."
-            suggestedSwitchTab = nil
+            authErrorMessage = "Không thể kết nối tài khoản Moments lúc này. Vui lòng thử lại."
         }
     }
 
@@ -1263,7 +1063,6 @@ struct MomentsTabView: View {
         switch onEnum(of: outcome) {
         case .connected:
             authErrorMessage = nil
-            suggestedSwitchTab = nil
             otpStatusNotice = nil
             otpCodeInput = ""
             activeOtpChallengeId = nil
@@ -1271,27 +1070,20 @@ struct MomentsTabView: View {
             otpCooldownTask?.cancel()
             otpCooldownTask = nil
             otpCooldownSeconds = 0
+            onAuthSucceeded()
         case .accountNotFound(let notFound):
             authErrorMessage = notFound.messageVi
-            suggestedSwitchTab = .signUp
         case .accountAlreadyExists(let exists):
             authErrorMessage = exists.messageVi
-            suggestedSwitchTab = .signIn
-        case .ageGateUnder16(let under16):
-            authErrorMessage = under16.messageVi
-            suggestedSwitchTab = nil
         case .rateLimited(let limited):
             authErrorMessage = limited.messageVi
-            suggestedSwitchTab = nil
             if let seconds = limited.retryAfterSeconds?.intValue, seconds > 0 {
                 startOtpCooldown(seconds: seconds)
             }
         case .unauthorized(let unauthorized):
             authErrorMessage = unauthorized.messageVi
-            suggestedSwitchTab = nil
         case .failed(let failed):
             authErrorMessage = failed.messageVi
-            suggestedSwitchTab = nil
         }
     }
 

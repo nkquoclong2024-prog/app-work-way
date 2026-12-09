@@ -216,20 +216,30 @@ describe("Seam 2: Canonical OpenAPI 3.1 Specifications (TypeScript)", () => {
     expect(schemas["FriendListItem"]).toBeDefined();
     expect(schemas["FriendListResponse"]).toBeDefined();
 
-    // Spec #92 / ADR-0009: Rotating sessions, single-session logout, provider_nonce, distinct auth error codes & opaque bearer format
+    // Spec #92 / ADR-0009 & Spec #113 / ADR-0012: Unified auth (no 16+ gate), atomic find-or-create sessions, rotating sessions, single-session logout, provider_nonce & opaque bearer format
     const securitySchemes = asRecord(components["securitySchemes"]);
     const accountSessionAuth = asRecord(securitySchemes["AccountSessionAuth"]);
     expect(accountSessionAuth["bearerFormat"]).toBe("opaque");
     expect(String(accountSessionAuth["description"])).toContain("ww_acc_");
 
-    const createAccountProps = asRecord(asRecord(schemas["CreateAccountRequest"])["properties"]);
+    const createAccountSchema = asRecord(schemas["CreateAccountRequest"]);
+    expect(createAccountSchema["required"]).toEqual(["auth_provider", "provider_token"]);
+    const createAccountProps = asRecord(createAccountSchema["properties"]);
     expect(createAccountProps["provider_nonce"]).toBeDefined();
+    expect(createAccountProps["display_name"]).toBeDefined();
+    expect(createAccountProps["date_of_birth"]).toBeUndefined();
+    expect(createAccountProps["age_attested_16_plus"]).toBeUndefined();
     expect(String(asRecord(createAccountProps["provider_token"])["description"])).toContain(
       "challenge_id",
     );
 
-    const createSessionProps = asRecord(asRecord(schemas["CreateSessionRequest"])["properties"]);
+    const createSessionSchema = asRecord(schemas["CreateSessionRequest"]);
+    expect(createSessionSchema["required"]).toEqual(["auth_provider", "provider_token"]);
+    const createSessionProps = asRecord(createSessionSchema["properties"]);
     expect(createSessionProps["provider_nonce"]).toBeDefined();
+    expect(createSessionProps["display_name"]).toBeDefined();
+    expect(asRecord(createSessionProps["display_name"])["minLength"]).toBe(1);
+    expect(asRecord(createSessionProps["display_name"])["maxLength"]).toBe(50);
 
     expect(schemas["RefreshSessionRequest"]).toBeDefined();
     expect(schemas["SignOutSessionResponse"]).toBeDefined();
@@ -250,13 +260,20 @@ describe("Seam 2: Canonical OpenAPI 3.1 Specifications (TypeScript)", () => {
     expect(signOutResponses["401"]).toBeDefined();
     expect(signOutResponses["403"]).toBeDefined();
 
-    const sessionsPostResponses = asRecord(asRecord(asRecord(paths["/sessions"])["post"])["responses"]);
+    const sessionsPost = asRecord(asRecord(paths["/sessions"])["post"]);
+    expect(String(sessionsPost["description"])).toMatch(/find-or-create/i);
+    const sessionsPostResponses = asRecord(sessionsPost["responses"]);
+    expect(sessionsPostResponses["200"]).toBeDefined();
     expect(sessionsPostResponses["400"]).toBeDefined();
-    expect(sessionsPostResponses["404"]).toBeDefined();
+    expect(sessionsPostResponses["401"]).toBeDefined();
+    expect(sessionsPostResponses["403"]).toBeDefined();
+    expect(sessionsPostResponses["404"]).toBeUndefined();
     expect(sessionsPostResponses["429"]).toBeDefined();
 
     const accountsPostResponses = asRecord(asRecord(asRecord(paths["/accounts"])["post"])["responses"]);
+    expect(accountsPostResponses["201"]).toBeDefined();
     expect(accountsPostResponses["401"]).toBeDefined();
+    expect(accountsPostResponses["403"]).toBeUndefined();
     expect(accountsPostResponses["409"]).toBeDefined();
     expect(accountsPostResponses["429"]).toBeDefined();
 
@@ -268,11 +285,12 @@ describe("Seam 2: Canonical OpenAPI 3.1 Specifications (TypeScript)", () => {
     const errorCodeSchema = asRecord(asRecord(asRecord(schemas["MomentsErrorResponse"])["properties"])["code"]);
     expect(errorCodeSchema["enum"]).toEqual(
       expect.arrayContaining([
-        "ACCOUNT_NOT_FOUND",
         "ACCOUNT_ALREADY_EXISTS",
+        "ACCOUNT_SUSPENDED",
         "RATE_LIMITED",
         "INTERNAL_ERROR",
       ]),
     );
+    expect(errorCodeSchema["enum"]).not.toContain("AGE_GATE_UNDER_16");
   });
 });

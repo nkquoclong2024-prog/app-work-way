@@ -34,6 +34,7 @@ REQUIRED_CONTAINERS = (
     "server/migrations/001_moments_init.sql",
     "server/migrations/002_moments_hardening.sql",
     "server/migrations/003_moments_sessions_refresh.sql",
+    "server/migrations/004_moments_drop_age_gate.sql",
     "mobile/androidApp/proguard-rules.pro",
     "mobile/iosApp/project.yml",
     "scripts/setup-production-wizard.sh",
@@ -723,14 +724,6 @@ def _verify_ios_privacy_widget(repo_root: Path, errors: list[str]) -> None:
     swift_files = sorted(ios_dir.glob("*.swift")) if ios_dir.is_dir() else []
     if not swift_files:
         errors.append("Missing Swift sources under mobile/iosApp/WordwayApp/")
-    else:
-        for swift_file in swift_files:
-            content = swift_file.read_text(encoding="utf-8")
-            if re.search(r"WordwayCheckboxRow\([^)]*\bisChecked\s*:", content):
-                errors.append(
-                    f"{swift_file.name} calls WordwayCheckboxRow with invalid "
-                    "'isChecked:' label (must be 'checked:')"
-                )
 
     ask_swift = ios_dir / "WordwayAskTabView.swift"
     if not ask_swift.is_file():
@@ -1007,11 +1000,14 @@ def _verify_android_release_docs(repo_root: Path, errors: list[str]) -> None:
             errors.append("v1.0-launch-runbook.md must reference drainMediaHardDeleteQueue()")
         for required_token in (
             "003_moments_sessions_refresh.sql",
+            "004_moments_drop_age_gate.sql",
             "WORDWAY_GOOGLE_WEB_CLIENT_ID",
             "WORDWAY_GOOGLE_IOS_CLIENT_ID",
         ):
             if required_token not in rb_text:
-                errors.append(f"v1.0-launch-runbook.md must document {required_token} (ADR-0009)")
+                errors.append(
+                    f"v1.0-launch-runbook.md must document {required_token} (ADR-0009, ADR-0012)"
+                )
 
     android_notice = repo_root / "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt"
     if not android_notice.is_file():
@@ -1046,6 +1042,16 @@ def _verify_android_release_docs(repo_root: Path, errors: list[str]) -> None:
                 )
 
 
+FORBIDDEN_AGE_GATE_TOKENS: tuple[str, ...] = (
+    "date_of_birth",
+    "AGE_GATE_UNDER_16",
+    "MomentsAuthTab",
+    "Đăng ký (16+)",
+    "Tạo tài khoản Moments (16+)",
+    "validateSignUpEligibility",
+)
+
+
 def _verify_android_moments_auth(repo_root: Path, errors: list[str]) -> None:
     moments_kt = (
         repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/MomentsScreen.kt"
@@ -1066,15 +1072,32 @@ def _verify_android_moments_auth(repo_root: Path, errors: list[str]) -> None:
                 "('Email hoặc mã xác thực' or providerToken WordwayTextField)"
             )
         for required_label in (
-            "MomentsAuthTab.entries",
+            "Đăng nhập hoặc tạo Moments",
+            "Email của bạn",
+            "Gửi mã",
+            '"Tiếp tục"',
             "Tiếp tục với Google",
-            "Tiếp tục bằng Email OTP",
             "Đăng xuất Moments",
             "Xóa tài khoản Moments",
         ):
             if required_label not in screen_text:
                 errors.append(
                     f"MomentsScreen.kt missing required auth UI element: {required_label}"
+                )
+        if "— hoặc —" not in screen_text and 'text = "hoặc"' not in screen_text:
+            errors.append("MomentsScreen.kt missing horizontal '— hoặc —' auth divider")
+        if (
+            "WordwayGoogleSignInButton(" not in screen_text
+            and "WordwayGoogleLogoIcon(" not in screen_text
+        ):
+            errors.append(
+                "MomentsScreen.kt must render WordwayGoogleSignInButton / WordwayGoogleLogoIcon"
+            )
+        for forbidden_age in FORBIDDEN_AGE_GATE_TOKENS:
+            if forbidden_age in screen_text:
+                errors.append(
+                    f"MomentsScreen.kt must not contain removed age-gate/split-tab token: "
+                    f"{forbidden_age}"
                 )
         for forbidden_apple in (
             "Tiếp tục với Apple",
@@ -1100,13 +1123,20 @@ def _verify_android_moments_auth(repo_root: Path, errors: list[str]) -> None:
     else:
         coord_text = coord_kt.read_text(encoding="utf-8")
         for required_token in (
-            "Tạo tài khoản Moments (16+)",
-            "Đăng nhập",
-            "validateSignUpEligibility(",
+            "signInWithProvider(",
+            "submitGoogle(",
+            "requestEmailOtp(",
+            "submitEmailOtp(",
         ):
             if required_token not in coord_text:
                 errors.append(
                     f"MomentsAuthCoordinator.kt missing required auth flow token: {required_token}"
+                )
+        for forbidden_age in FORBIDDEN_AGE_GATE_TOKENS:
+            if forbidden_age in coord_text:
+                errors.append(
+                    f"MomentsAuthCoordinator.kt must not contain removed age-gate/split-tab token: "
+                    f"{forbidden_age}"
                 )
         if "MomentAuthProvider.APPLE" in coord_text:
             errors.append("MomentsAuthCoordinator.kt must not expose MomentAuthProvider.APPLE")
@@ -1213,18 +1243,28 @@ def _verify_ios_moments_auth(repo_root: Path, errors: list[str]) -> None:
                 "('Email hoặc mã xác thực' or providerToken WordwayTextField)"
             )
         for required_label in (
-            "Tạo tài khoản Moments (16+)",
-            "Đăng nhập",
-            "Tiếp tục với Apple",
+            "Đăng nhập hoặc tạo Moments",
+            "Email của bạn",
+            "Gửi mã",
+            '"Tiếp tục"',
+            "— hoặc —",
+            "WordwayGoogleLogoIcon",
             "Tiếp tục với Google",
-            "Tiếp tục bằng Email OTP",
+            "Tiếp tục với Apple",
             "Đăng xuất Moments",
             "Xóa tài khoản Moments",
+            "signInWithProvider(",
         ):
             if required_label not in tab_text:
                 errors.append(
                     f"WordwayMomentsTabView.swift missing required auth UI element: "
                     f"{required_label}"
+                )
+        for forbidden_age in FORBIDDEN_AGE_GATE_TOKENS:
+            if forbidden_age in tab_text:
+                errors.append(
+                    f"WordwayMomentsTabView.swift must not contain removed age-gate/split-tab "
+                    f"token: {forbidden_age}"
                 )
 
     crypto_swift = ios_dir / "IosMomentsAuthCrypto.swift"
@@ -1615,9 +1655,9 @@ def _verify_camera_ask_input_style_parity(repo_root: Path, errors: list[str]) ->
         android_ask = ask_kt.read_text(encoding="utf-8")
         if "AskInputStyle" not in android_ask:
             errors.append("AskScreen.kt must reference canonical AskInputStyle 3-style selector")
-        for label in ("Quay lại camera", "Sửa câu hỏi"):
+        for label in ("Hỏi ảnh mới", "Lưu vào Bộ thẻ", "WordwayThinkingEdgeGlowOverlay"):
             if label not in android_ask:
-                errors.append(f"AskScreen.kt missing required camera UX action: {label}")
+                errors.append(f"AskScreen.kt missing required camera UX element: {label}")
 
     ask_swift = repo_root / "mobile/iosApp/WordwayApp/WordwayAskTabView.swift"
     if not ask_swift.is_file():
@@ -1630,9 +1670,11 @@ def _verify_camera_ask_input_style_parity(repo_root: Path, errors: list[str]) ->
             errors.append(
                 "WordwayAskTabView.swift must reference canonical AskInputStyle 3-style selector"
             )
-        for label in ("Quay lại camera", "Sửa câu hỏi"):
+        for label in ("Hỏi ảnh mới", "Lưu vào Bộ thẻ", "WordwayThinkingEdgeGlowOverlay"):
             if label not in ios_ask:
-                errors.append(f"WordwayAskTabView.swift missing required camera UX action: {label}")
+                errors.append(
+                    f"WordwayAskTabView.swift missing required camera UX element: {label}"
+                )
         if "queuedAskCount" not in ios_ask:
             errors.append(
                 "WordwayAskTabView.swift must surface queuedAskCount badge for Cloud offline parity"
@@ -2014,8 +2056,8 @@ MULTITONE_TAB_ICON_NAMES: tuple[str, ...] = (
     "WordwayTabHomeIcon",
     "WordwayTabReviewIcon",
     "WordwayTabCameraIcon",
-    "WordwayTabPlayIcon",
     "WordwayTabMomentsIcon",
+    "WordwayTabSettingsIcon",
 )
 
 
@@ -2258,6 +2300,8 @@ def _verify_duolingo_ux_parity(repo_root: Path, errors: list[str]) -> None:
         icons_kt_text = icons_kt.read_text(encoding="utf-8")
         if "fun WordwayGoogleLogoIcon(" not in icons_kt_text:
             errors.append("WordwayIcons.kt must define fun WordwayGoogleLogoIcon(")
+        if "fun WordwayFlameIcon(" not in icons_kt_text:
+            errors.append("WordwayIcons.kt must define fun WordwayFlameIcon(")
         for icon_name in MULTITONE_TAB_ICON_NAMES:
             if f"fun {icon_name}(" not in icons_kt_text:
                 errors.append(f"WordwayIcons.kt missing multi-tone tab icon: fun {icon_name}(")
@@ -2269,6 +2313,8 @@ def _verify_duolingo_ux_parity(repo_root: Path, errors: list[str]) -> None:
         icons_swift_text = icons_swift.read_text(encoding="utf-8")
         if "struct WordwayGoogleLogoIcon" not in icons_swift_text:
             errors.append("WordwayIcons.swift must define struct WordwayGoogleLogoIcon")
+        if "struct WordwayFlameIcon" not in icons_swift_text:
+            errors.append("WordwayIcons.swift must define struct WordwayFlameIcon")
         for icon_name in MULTITONE_TAB_ICON_NAMES:
             if f"struct {icon_name}" not in icons_swift_text:
                 errors.append(f"WordwayIcons.swift missing multi-tone tab icon: struct {icon_name}")
@@ -2307,22 +2353,22 @@ def _verify_duolingo_ux_parity(repo_root: Path, errors: list[str]) -> None:
             )
         if "— hoặc —" not in m_kt_text and 'text = "hoặc"' not in m_kt_text:
             errors.append("MomentsScreen.kt missing horizontal '— hoặc —' auth divider")
-        if "Đăng ký (16+)" not in m_kt_text:
-            errors.append("MomentsScreen.kt missing 'Đăng ký (16+)' auth label")
+        if "Đăng nhập hoặc tạo Moments" not in m_kt_text:
+            errors.append("MomentsScreen.kt missing 'Đăng nhập hoặc tạo Moments' auth heading")
 
     moments_coord_kt = android_ui / "MomentsAuthCoordinator.kt"
     if not moments_coord_kt.is_file():
         errors.append(f"Missing {moments_coord_kt.relative_to(repo_root).as_posix()}")
     else:
-        if "Đăng ký (16+)" not in moments_coord_kt.read_text(encoding="utf-8"):
-            errors.append("MomentsAuthCoordinator.kt missing compact 'Đăng ký (16+)' tab label")
+        if "signInWithProvider(" not in moments_coord_kt.read_text(encoding="utf-8"):
+            errors.append("MomentsAuthCoordinator.kt missing unified signInWithProvider( flow")
 
     moments_swift = ios_dir / "WordwayMomentsTabView.swift"
     if not moments_swift.is_file():
         errors.append(f"Missing {moments_swift.relative_to(repo_root).as_posix()}")
     else:
         m_swift_text = moments_swift.read_text(encoding="utf-8")
-        for required in ("WordwayGoogleLogoIcon", "— hoặc —", "Đăng ký (16+)"):
+        for required in ("WordwayGoogleLogoIcon", "— hoặc —", "Đăng nhập hoặc tạo Moments"):
             if required not in m_swift_text:
                 errors.append(
                     f"WordwayMomentsTabView.swift missing Moments auth element: {required}"
@@ -2362,10 +2408,13 @@ def _verify_duolingo_ux_parity(repo_root: Path, errors: list[str]) -> None:
             errors.append(
                 "AskScreen.kt ThreeStyleCameraDock must not include Camera 'Tình huống' picker action"
             )
-        if "Hội thoại tình huống" in ask_kt_text or "showScenarioSheet" in ask_kt_text:
+        if (
+            re.search(r'"[^"\n]*Hội thoại tình huống[^"\n]*"', ask_kt_text)
+            or "showScenarioSheet" in ask_kt_text
+        ):
             errors.append(
                 "AskScreen.kt must not host the Camera 'Hội thoại tình huống' picker sheet "
-                "(moved to Chơi)"
+                "(moved to Học tập -> Trò chơi)"
             )
 
     ask_swift = ios_dir / "WordwayAskTabView.swift"
@@ -2381,10 +2430,13 @@ def _verify_duolingo_ux_parity(repo_root: Path, errors: list[str]) -> None:
                 "WordwayAskTabView.swift threeStyleControlDock must not include Camera "
                 "'Tình huống' picker action"
             )
-        if "Hội thoại tình huống" in ask_swift_text or "showScenarioSheet" in ask_swift_text:
+        if (
+            re.search(r'"[^"\n]*Hội thoại tình huống[^"\n]*"', ask_swift_text)
+            or "showScenarioSheet" in ask_swift_text
+        ):
             errors.append(
                 "WordwayAskTabView.swift must not host the Camera 'Hội thoại tình huống' picker "
-                "sheet (moved to Chơi)"
+                "sheet (moved to Học tập -> Trò chơi)"
             )
 
     play_kt = android_ui / "ProgressAndPlayScreen.kt"
@@ -2392,7 +2444,8 @@ def _verify_duolingo_ux_parity(repo_root: Path, errors: list[str]) -> None:
         errors.append(f"Missing {play_kt.relative_to(repo_root).as_posix()}")
     elif "Hội thoại tình huống" not in play_kt.read_text(encoding="utf-8"):
         errors.append(
-            "ProgressAndPlayScreen.kt must host relocated 'Hội thoại tình huống' entry in Chơi"
+            "ProgressAndPlayScreen.kt must host relocated 'Hội thoại tình huống' entry in "
+            "Học tập -> Trò chơi"
         )
 
     tabs_swift = ios_dir / "WordwayTabsView.swift"
@@ -2400,8 +2453,142 @@ def _verify_duolingo_ux_parity(repo_root: Path, errors: list[str]) -> None:
         errors.append(f"Missing {tabs_swift.relative_to(repo_root).as_posix()}")
     elif "Hội thoại tình huống" not in tabs_swift.read_text(encoding="utf-8"):
         errors.append(
-            "WordwayTabsView.swift must host relocated 'Hội thoại tình huống' entry in Chơi"
+            "WordwayTabsView.swift must host relocated 'Hội thoại tình huống' entry in "
+            "Học tập -> Trò chơi"
         )
+
+
+# ---------------------------------------------------------------------------
+# Spec #113 (ADR-0012): Migrations 004/5.sqm, Học tập Hub, Card Detail & Pre-Onboarding Auth
+# ---------------------------------------------------------------------------
+
+
+def _check_adr12_migrations(repo_root: Path, errors: list[str]) -> None:
+    mig_004 = repo_root / "server/migrations/004_moments_drop_age_gate.sql"
+    if not mig_004.is_file():
+        errors.append("Missing forward migration: server/migrations/004_moments_drop_age_gate.sql")
+    else:
+        sql_004 = mig_004.read_text(encoding="utf-8")
+        if not re.search(
+            r"\bDROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?accounts_age_16_plus_check\b",
+            sql_004,
+            flags=re.IGNORECASE,
+        ):
+            errors.append(
+                "server/migrations/004_moments_drop_age_gate.sql must drop "
+                "accounts_age_16_plus_check constraint (ADR-0012)"
+            )
+        if not re.search(
+            r"\bALTER\s+COLUMN\s+date_of_birth\s+DROP\s+NOT\s+NULL\b",
+            sql_004,
+            flags=re.IGNORECASE,
+        ):
+            errors.append(
+                "server/migrations/004_moments_drop_age_gate.sql must relax "
+                "date_of_birth DROP NOT NULL (ADR-0012)"
+            )
+
+    mig_5 = repo_root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/5.sqm"
+    if not mig_5.is_file():
+        errors.append(
+            "Missing SQLDelight XP migration: "
+            "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/5.sqm"
+        )
+    else:
+        sql_5 = mig_5.read_text(encoding="utf-8")
+        if not re.search(
+            r"\bALTER\s+TABLE\s+learner_profile\s+ADD\s+COLUMN\s+total_xp\b",
+            sql_5,
+            flags=re.IGNORECASE,
+        ):
+            errors.append("SQLDelight 5.sqm must add total_xp column to learner_profile (ADR-0012)")
+        if not re.search(
+            r"\bUPDATE\s+learner_profile\s+SET\s+total_xp\b",
+            sql_5,
+            flags=re.IGNORECASE,
+        ):
+            errors.append("SQLDelight 5.sqm must backfill total_xp for existing learners")
+
+
+def _check_learn_nav_and_detail(repo_root: Path, errors: list[str]) -> None:
+    android_ui = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui"
+    ios_dir = repo_root / "mobile/iosApp/WordwayApp"
+
+    shell_kt = android_ui / "WordwayAppShell.kt"
+    if not shell_kt.is_file():
+        errors.append(f"Missing {shell_kt.relative_to(repo_root).as_posix()}")
+    else:
+        shell_text = shell_kt.read_text(encoding="utf-8")
+        for token in ('"Học tập"', '"Cài đặt"', "BackHandler"):
+            if token not in shell_text:
+                errors.append(f"WordwayAppShell.kt missing ADR-0012 navigation token: {token}")
+
+    coll_kt = android_ui / "CollectionScreen.kt"
+    if not coll_kt.is_file():
+        errors.append(f"Missing {coll_kt.relative_to(repo_root).as_posix()}")
+    else:
+        coll_text = coll_kt.read_text(encoding="utf-8")
+        for token in ("CardPhotoZoomOverlay", '"Gửi bạn"'):
+            if token not in coll_text:
+                errors.append(f"CollectionScreen.kt missing ADR-0012 Card Detail token: {token}")
+
+    living_kt = android_ui / "WordwayLivingKit.kt"
+    if not living_kt.is_file():
+        errors.append(f"Missing {living_kt.relative_to(repo_root).as_posix()}")
+    elif "fun WordwayThinkingEdgeGlowOverlay(" not in living_kt.read_text(encoding="utf-8"):
+        errors.append("WordwayLivingKit.kt missing fun WordwayThinkingEdgeGlowOverlay(")
+
+    theme_swift = ios_dir / "WordwayTheme.swift"
+    if not theme_swift.is_file():
+        errors.append(f"Missing {theme_swift.relative_to(repo_root).as_posix()}")
+    else:
+        theme_text = theme_swift.read_text(encoding="utf-8")
+        for token in (
+            '"Học tập"',
+            '"Cài đặt"',
+            "struct WordwayPhotoZoomLightbox",
+            "struct WordwayThinkingEdgeGlowOverlay",
+        ):
+            if token not in theme_text:
+                errors.append(f"WordwayTheme.swift missing ADR-0012 UI token: {token}")
+
+    tabs_swift = ios_dir / "WordwayTabsView.swift"
+    if not tabs_swift.is_file():
+        errors.append(f"Missing {tabs_swift.relative_to(repo_root).as_posix()}")
+    else:
+        tabs_text = tabs_swift.read_text(encoding="utf-8")
+        for token in (
+            '"Học tập"',
+            '"Cài đặt"',
+            '"Gửi bạn"',
+            "WordwayPhotoZoomLightbox",
+            "IosPreOnboardingAuthFlow",
+        ):
+            if token not in tabs_text:
+                errors.append(f"WordwayTabsView.swift missing ADR-0012 parity token: {token}")
+
+    guided_swift = ios_dir / "IosGuidedUxState.swift"
+    if not guided_swift.is_file():
+        errors.append(f"Missing {guided_swift.relative_to(repo_root).as_posix()}")
+    else:
+        guided_text = guided_swift.read_text(encoding="utf-8")
+        for token in (
+            "struct IosPreOnboardingAuthFlow",
+            "openAuthOverlay()",
+            "dismissAuthOverlay()",
+        ):
+            if token not in guided_text:
+                errors.append(
+                    f"IosGuidedUxState.swift missing ADR-0012 pre-onboarding auth token: {token}"
+                )
+
+
+def verify_unified_ux_parity(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify Spec #113 (ADR-0012) migrations, Học tập/Cài đặt nav, Card Detail & thinking glow."""
+    errors: list[str] = []
+    _check_adr12_migrations(repo_root, errors)
+    _check_learn_nav_and_detail(repo_root, errors)
+    return errors
 
 
 def verify_hf_audio_ux_parity(repo_root: Path = REPO_ROOT) -> list[str]:
@@ -2426,6 +2613,7 @@ def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
         *verify_guided_ux_and_audio_parity(repo_root),
         *verify_onnx_speech_compliance(repo_root),
         *verify_hf_audio_ux_parity(repo_root),
+        *verify_unified_ux_parity(repo_root),
     ]
 
 

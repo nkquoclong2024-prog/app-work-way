@@ -119,11 +119,12 @@ describe("Seam A: Moments PostgreSQL SQL migrations & schema invariants", () => 
     // Hard-delete queue indexed on delete_after_at
     expect(ddl).toMatch(/CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+\w+\s+ON\s+media_hard_delete_queue\s*\(\s*delete_after_at\s*\)/i);
 
-    // 002_moments_hardening.sql and 003_moments_sessions_refresh.sql forward-only migrations
+    // 002_moments_hardening.sql, 003_moments_sessions_refresh.sql, and 004_moments_drop_age_gate.sql forward-only migrations
     expect(migrations.map((m) => m.version)).toEqual([
       "001_moments_init",
       "002_moments_hardening",
       "003_moments_sessions_refresh",
+      "004_moments_drop_age_gate",
     ]);
     const hardening = migrations.find((m) => m.version === "002_moments_hardening");
     expect(hardening).toBeDefined();
@@ -146,6 +147,16 @@ describe("Seam A: Moments PostgreSQL SQL migrations & schema invariants", () => 
     expect(refreshSql).toMatch(/ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+rotated_at\s+TIMESTAMPTZ/i);
     expect(refreshSql).toMatch(/DROP\s+CONSTRAINT\s+IF\s+EXISTS\s+accounts_age_16_plus_check/i);
     expect(refreshSql).toMatch(/AT\s+TIME\s+ZONE\s+'Asia\/Ho_Chi_Minh'/i);
+
+    const dropAgeGate = migrations.find((m) => m.version === "004_moments_drop_age_gate");
+    expect(dropAgeGate).toBeDefined();
+    const dropAgeGateSql = dropAgeGate?.sql ?? "";
+    expect(dropAgeGateSql).toMatch(/DROP\s+CONSTRAINT\s+IF\s+EXISTS\s+accounts_age_16_plus_check/i);
+    expect(dropAgeGateSql).toMatch(
+      /DROP\s+CONSTRAINT\s+IF\s+EXISTS\s+accounts_age_attested_16_plus_check/i,
+    );
+    expect(dropAgeGateSql).toMatch(/ALTER\s+COLUMN\s+date_of_birth\s+DROP\s+NOT\s+NULL/i);
+    expect(dropAgeGateSql).toMatch(/ALTER\s+COLUMN\s+age_attested_16_plus\s+DROP\s+NOT\s+NULL/i);
   });
 
   it("applies migrations idempotently under a PostgreSQL advisory lock and unlocks in finally even on checksum drift", async () => {
@@ -156,11 +167,13 @@ describe("Seam A: Moments PostgreSQL SQL migrations & schema invariants", () => 
       "001_moments_init",
       "002_moments_hardening",
       "003_moments_sessions_refresh",
+      "004_moments_drop_age_gate",
     ]);
     expect(firstRun.skipped).toEqual([]);
     expect(appliedRows.has("001_moments_init")).toBe(true);
     expect(appliedRows.has("002_moments_hardening")).toBe(true);
     expect(appliedRows.has("003_moments_sessions_refresh")).toBe(true);
+    expect(appliedRows.has("004_moments_drop_age_gate")).toBe(true);
 
     const firstLockIdx = executedStatements.findIndex((s) => /pg_advisory_lock\(/i.test(s));
     const firstSelectIdx = executedStatements.findIndex((s) => /FROM\s+schema_migrations/i.test(s));
@@ -175,6 +188,7 @@ describe("Seam A: Moments PostgreSQL SQL migrations & schema invariants", () => 
       "001_moments_init",
       "002_moments_hardening",
       "003_moments_sessions_refresh",
+      "004_moments_drop_age_gate",
     ]);
 
     const locksBeforeFailure = executedStatements.filter((s) => /pg_advisory_lock\(/i.test(s)).length;
@@ -193,38 +207,6 @@ describe("Seam A: Moments PostgreSQL SQL migrations & schema invariants", () => 
     expect(locksAfterFailure).toBe(3);
     expect(unlocksAfterFailure).toBe(3);
   });
-
-  it("preserves exact YYYY-MM-DD date_of_birth for Asia/Ho_Chi_Minh (UTC+7) pg Date instances without -1 day shift", async () => {
-    // 2001-03-10 00:00:00+07:00 equals 2001-03-09T17:00:00.000Z; naive toISOString().slice(0, 10) shifts to 2001-03-09.
-    const ictLocalMidnightDate = new Date("2001-03-09T17:00:00.000Z");
-    const accountId = "11111111-1111-4111-8111-111111111111";
-    const fakeSql: SqlExecutor = {
-      async query<Row extends Record<string, unknown> = Record<string, unknown>>(): Promise<
-        SqlQueryResult<Row>
-      > {
-        return mockSqlResult<Row>([
-          {
-            account_id: accountId,
-            provider: "EMAIL_OTP",
-            provider_subject: "email:ict@wordway.app",
-            display_name: "Linh ICT",
-            date_of_birth: ictLocalMidnightDate,
-            discover_enabled: false,
-            status: "ACTIVE",
-            warning_count: 0,
-            public_posting_suspended_until: null,
-            recent_rejection_timestamps_ms: [],
-            created_at: "2026-12-05T10:00:00.000Z",
-            updated_at: "2026-12-05T10:00:00.000Z",
-            deleted_at: null,
-          },
-        ]);
-      },
-    };
-    const repo = new PostgresMomentsRepository(fakeSql);
-    const account = await repo.findAccountById(accountId);
-    expect(account?.dateOfBirth).toBe("2001-03-10");
-  });
 });
 
 function runRepositoryContractSuite(
@@ -232,7 +214,7 @@ function runRepositoryContractSuite(
   createRepo: () => Promise<{ repo: MomentsRepository; inspectPg?: () => ReturnType<typeof createInMemoryPostgresExecutor> }>,
 ): void {
   describe(`Seam B: MomentsRepository contract (${label})`, () => {
-    it("persists 16+ accounts with atomic sessions, single-use invite acceptance with canonical friendships, and atomic block+sever", async () => {
+    it("persists accounts without DOB/age-gate with atomic sessions, single-use invite acceptance with canonical friendships, and atomic block+sever", async () => {
       const { repo, inspectPg } = await createRepo();
       const nowMs = Date.parse("2026-12-05T09:00:00Z");
 
@@ -248,7 +230,6 @@ function runRepositoryContractSuite(
           provider: "GOOGLE",
           providerSubject: "google:alice-sub",
           displayName: "Alice",
-          dateOfBirth: "2002-05-10",
           discoverEnabled: true,
           status: "ACTIVE",
           warningCount: 0,
@@ -279,7 +260,6 @@ function runRepositoryContractSuite(
           provider: "GOOGLE",
           providerSubject: "google:alice-sub",
           displayName: "Alice Dup",
-          dateOfBirth: "2002-05-10",
           discoverEnabled: false,
           status: "ACTIVE",
           warningCount: 0,
@@ -310,7 +290,6 @@ function runRepositoryContractSuite(
             provider: "APPLE",
             providerSubject: "apple:bob-sub",
             displayName: "Bob",
-            dateOfBirth: "2001-08-20",
             discoverEnabled: false,
             status: "ACTIVE",
             warningCount: 0,
@@ -419,7 +398,6 @@ function runRepositoryContractSuite(
           provider: "EMAIL_OTP",
           providerSubject: "email:lan@wordway.app",
           displayName: "Lan",
-          dateOfBirth: "2000-01-15",
           discoverEnabled: true,
           status: "ACTIVE",
           warningCount: 0,
@@ -447,7 +425,6 @@ function runRepositoryContractSuite(
           provider: "EMAIL_OTP",
           providerSubject: "email:minh@wordway.app",
           displayName: "Minh",
-          dateOfBirth: "1999-03-22",
           discoverEnabled: false,
           status: "ACTIVE",
           warningCount: 0,
@@ -663,7 +640,6 @@ function runRepositoryContractSuite(
           provider: "EMAIL_OTP",
           providerSubject: "email:owner@wordway.app",
           displayName: "Owner",
-          dateOfBirth: "2000-01-01",
           discoverEnabled: true,
           status: "ACTIVE",
           warningCount: 0,
@@ -764,7 +740,6 @@ function runRepositoryContractSuite(
           provider: "GOOGLE",
           providerSubject: "google:rotate-repo-sub",
           displayName: "Rotate Repo",
-          dateOfBirth: "2000-01-01",
           discoverEnabled: false,
           status: "ACTIVE",
           warningCount: 0,
@@ -873,7 +848,6 @@ describe("Seam B2: PostgresMomentsRepository 23505 mapping, FOR UPDATE ordering 
         provider: "GOOGLE",
         providerSubject: "google:race-sub",
         displayName: "Race",
-        dateOfBirth: "2000-01-01",
         discoverEnabled: false,
         status: "ACTIVE",
         warningCount: 0,
@@ -909,7 +883,6 @@ describe("Seam B2: PostgresMomentsRepository 23505 mapping, FOR UPDATE ordering 
         provider: "EMAIL_OTP",
         providerSubject: "email:bounded@wordway.app",
         displayName: "Bounded",
-        dateOfBirth: "2000-01-01",
         discoverEnabled: false,
         status: "ACTIVE",
         warningCount: 0,

@@ -1,8 +1,8 @@
 import Foundation
 
 /// Pure Foundation state and sequencing core for iOS guided onboarding,
-/// 3-style camera capture planning (`AskInputStyle`), Moments date-of-birth formatting,
-/// and bundled sound resource mapping (ADR-0010, ADR-0011).
+/// pre-onboarding Moments auth overlay state, 3-style camera capture planning (`AskInputStyle`),
+/// and bundled sound resource mapping (ADR-0010, ADR-0011, ADR-0012).
 ///
 /// Kept strictly free of UIKit, SwiftUI, and WordwayShared imports so macOS CI
 /// can run `swiftc -typecheck` plus standalone runtime assertions in `scripts/verify-ios-guided-ux.swift`.
@@ -309,76 +309,26 @@ enum IosCameraCapturePlanner {
     }
 }
 
-/// Pure Foundation formatter & age-gate helper for the 3-field `Ngày / Tháng / Năm`
-/// Moments sign-up date-of-birth row (ADR-0011).
-enum IosMomentsDateOfBirthFormatter {
-    static func formatIso(day: String, month: String, year: String) -> String? {
-        let dTrim = day.trimmingCharacters(in: .whitespacesAndNewlines)
-        let mTrim = month.trimmingCharacters(in: .whitespacesAndNewlines)
-        let yTrim = year.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !dTrim.isEmpty,
-              !mTrim.isEmpty,
-              yTrim.count == 4,
-              dTrim.allSatisfy(\.isASCII),
-              mTrim.allSatisfy(\.isASCII),
-              yTrim.allSatisfy(\.isASCII),
-              dTrim.allSatisfy(\.isNumber),
-              mTrim.allSatisfy(\.isNumber),
-              yTrim.allSatisfy(\.isNumber),
-              let d = Int(dTrim),
-              let m = Int(mTrim),
-              let y = Int(yTrim),
-              (1900...2100).contains(y),
-              (1...12).contains(m),
-              (1...31).contains(d) else {
-            return nil
-        }
+/// Preserves the learner's active onboarding step and draft selections while presenting
+/// the full-screen pre-onboarding Moments auth overlay with non-destructive Back (ADR-0012).
+struct IosPreOnboardingAuthFlow: Equatable, Sendable {
+    var draft: IosOnboardingDraft
+    var isAuthOverlayPresented: Bool
 
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
-        var components = DateComponents()
-        components.year = y
-        components.month = m
-        components.day = d
-        guard let date = calendar.date(from: components) else {
-            return nil
-        }
-        let verified = calendar.dateComponents([.year, .month, .day], from: date)
-        guard verified.year == y, verified.month == m, verified.day == d else {
-            return nil
-        }
-        return String(format: "%04d-%02d-%02d", y, m, d)
+    init(
+        draft: IosOnboardingDraft = IosOnboardingDraft(),
+        isAuthOverlayPresented: Bool = false
+    ) {
+        self.draft = draft
+        self.isAuthOverlayPresented = isAuthOverlayPresented
     }
 
-    static func isAtLeastAge(
-        day: String,
-        month: String,
-        year: String,
-        minimumAgeYears: Int = 16,
-        referenceDate: Date = Date(),
-        timeZone: TimeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh") ?? .current
-    ) -> Bool? {
-        guard let iso = formatIso(day: day, month: month, year: year) else {
-            return nil
-        }
-        let parts = iso.split(separator: "-")
-        guard parts.count == 3,
-              let birthYear = Int(parts[0]),
-              let birthMonth = Int(parts[1]),
-              let birthDay = Int(parts[2]) else {
-            return nil
-        }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let now = calendar.dateComponents([.year, .month, .day], from: referenceDate)
-        guard let nowYear = now.year, let nowMonth = now.month, let nowDay = now.day else {
-            return nil
-        }
-        var age = nowYear - birthYear
-        if nowMonth < birthMonth || (nowMonth == birthMonth && nowDay < birthDay) {
-            age -= 1
-        }
-        return age >= minimumAgeYears
+    func openAuthOverlay() -> IosPreOnboardingAuthFlow {
+        IosPreOnboardingAuthFlow(draft: draft, isAuthOverlayPresented: true)
+    }
+
+    func dismissAuthOverlay() -> IosPreOnboardingAuthFlow {
+        IosPreOnboardingAuthFlow(draft: draft, isAuthOverlayPresented: false)
     }
 }
 

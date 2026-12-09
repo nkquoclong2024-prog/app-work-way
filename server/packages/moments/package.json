@@ -12,10 +12,8 @@
     "test:pg": "vitest run test/postgres-docker.integration.test.ts"
   },
   "dependencies": {
-    "@date-fns/tz": "^1.5.0",
     "@wordway/contracts": "workspace:*",
     "@wordway/server-auth": "workspace:*",
-    "date-fns": "^4.4.0",
     "ioredis": "^6.1.1",
     "pg": "^8.23.1"
   },

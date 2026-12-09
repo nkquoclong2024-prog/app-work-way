@@ -1,6 +1,7 @@
 package com.wordway.shared.core
 
 import com.wordway.shared.contracts.PartOfSpeech
+import com.wordway.shared.core.ask.ThinkingStage
 import com.wordway.shared.core.moments.DirectMomentTtl
 import com.wordway.shared.core.packs.DeviceLimitation
 import com.wordway.shared.core.packs.ModelPackCatalog
@@ -61,6 +62,30 @@ object WordwayDisplayLabels {
             Persona.COACH -> "Gia sư"
             Persona.TRAVELER -> "Du lịch"
         }
+
+    fun thinkingStageLabelVi(
+        stage: ThinkingStage,
+        hasPhoto: Boolean,
+        detectedTerm: String? = null,
+    ): String {
+        val cleanTerm = detectedTerm?.trim()?.takeIf { it.isNotEmpty() }
+        return when (stage) {
+            ThinkingStage.PREPARING_MEDIA ->
+                if (hasPhoto) "Đang chuẩn bị ảnh chụp..." else "Đang chuẩn bị câu hỏi..."
+            ThinkingStage.RUNNING_ON_DEVICE ->
+                if (hasPhoto) "Gemma 4 đang phân tích ảnh trên máy..." else "Gemma 4 đang suy nghĩ trên máy..."
+            ThinkingStage.CONTACTING_CLOUD ->
+                if (hasPhoto) "Đang gửi ảnh lên AI đám mây..." else "Đang hỏi AI đám mây..."
+            ThinkingStage.OBJECT_DETECTED ->
+                if (cleanTerm != null) {
+                    "Đã nhận ra \"$cleanTerm\"..."
+                } else {
+                    "Đã nhận diện vật thể..."
+                }
+            ThinkingStage.BUILDING_CARDS ->
+                "Đang tạo thẻ từ vựng và ví dụ..."
+        }
+    }
 
     fun directMomentTtlVi(ttl: DirectMomentTtl): String =
         when (ttl) {

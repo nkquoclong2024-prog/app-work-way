@@ -326,8 +326,6 @@ describe("Slice 2: HTTP S3/R2 presigned uploads, 24h hard-delete draining, 90d c
           auth_provider: "EMAIL_OTP",
           provider_token: "lan-s3-test",
           display_name: "Lan",
-          date_of_birth: "2000-01-01",
-          age_attested_16_plus: true,
         }),
       })
     ).json()) as AuthSessionResponse;
@@ -532,8 +530,6 @@ describe("Slice 2: HTTP S3/R2 presigned uploads, 24h hard-delete draining, 90d c
         auth_provider: "EMAIL_OTP",
         provider_token: "dev-minio-learner",
         display_name: "Minh",
-        date_of_birth: "2000-01-01",
-        age_attested_16_plus: true,
       })
     ).body as AuthSessionResponse;
     const upload = (

@@ -700,62 +700,6 @@ fun WordwayTabCameraIcon(
 }
 
 /**
- * Multi-tone chunky Play tab icon (warm gold/coral gamepad with crisp action dots).
- */
-@Composable
-fun WordwayTabPlayIcon(
-    selected: Boolean,
-    isDarkSurface: Boolean = false,
-    modifier: Modifier = Modifier.size(26.dp),
-) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val sw = (w * 0.068f).coerceAtLeast(1.6.dp.toPx())
-        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val outline = tabIconOutlineColor(selected = selected, onDarkSurface = isDarkSurface)
-        val bodyFill =
-            when {
-                selected -> WordwayColors.SunGold
-                isDarkSurface -> Color(0xFF5D5045)
-                else -> Color(0xFFE0D2C2)
-            }
-        val buttonA =
-            when {
-                selected -> Color(0xFFE8544E)
-                isDarkSurface -> Color(0xFF9C8478)
-                else -> Color(0xFFB9A696)
-            }
-        val buttonB =
-            when {
-                selected -> WordwayColors.ActionGreenPrimary
-                isDarkSurface -> Color(0xFF839686)
-                else -> Color(0xFFA8B5A8)
-            }
-
-        drawRoundRect(
-            color = bodyFill,
-            topLeft = Offset(w * 0.09f, h * 0.26f),
-            size = Size(w * 0.82f, h * 0.50f),
-            cornerRadius = CornerRadius(w * 0.25f, h * 0.25f),
-        )
-        drawRoundRect(
-            color = outline,
-            topLeft = Offset(w * 0.09f, h * 0.26f),
-            size = Size(w * 0.82f, h * 0.50f),
-            cornerRadius = CornerRadius(w * 0.25f, h * 0.25f),
-            style = stroke,
-        )
-        // Tactile D-pad
-        drawLine(outline, Offset(w * 0.23f, h * 0.51f), Offset(w * 0.41f, h * 0.51f), sw * 1.15f, StrokeCap.Round)
-        drawLine(outline, Offset(w * 0.32f, h * 0.42f), Offset(w * 0.32f, h * 0.60f), sw * 1.15f, StrokeCap.Round)
-        // Two colorful action buttons
-        drawCircle(buttonA, radius = w * 0.068f, center = Offset(w * 0.65f, h * 0.45f))
-        drawCircle(buttonB, radius = w * 0.068f, center = Offset(w * 0.75f, h * 0.57f))
-    }
-}
-
-/**
  * Multi-tone chunky Moments tab icon (warm polaroid community badge with coral heart).
  */
 @Composable
@@ -818,7 +762,7 @@ fun WordwayTabMomentsIcon(
 }
 
 /**
- * Multi-tone chunky Settings tab icon (fallback 5th tab when Moments is disabled).
+ * Multi-tone chunky Settings tab icon (permanent Slot 5 tab per ADR-0012).
  */
 @Composable
 fun WordwayTabSettingsIcon(

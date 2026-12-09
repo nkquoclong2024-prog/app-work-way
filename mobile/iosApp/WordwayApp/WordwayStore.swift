@@ -429,18 +429,6 @@ final class WordwayStore {
         )
     }
 
-    func validateMomentsSignUpEligibility(
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Bool
-    ) async throws -> MomentsSignUpEligibilityOutcome {
-        try await core.moments.validateSignUpEligibility(
-            displayName: displayName,
-            dateOfBirth: dateOfBirth,
-            ageAttested16Plus: ageAttested16Plus
-        )
-    }
-
     func requestMomentsEmailOtp(email: String) async throws -> EmailOtpChallengeOutcome {
         try await core.moments.requestEmailOtp(email: email)
     }
@@ -453,42 +441,21 @@ final class WordwayStore {
         await googleSignInAdapter.signIn(clientId: googleIosClientId)
     }
 
-    func createMomentsAccount(
+    func signInWithProvider(
         provider: MomentAuthProvider,
         providerToken: String,
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Bool,
-        providerNonce: String? = nil
+        providerNonce: String? = nil,
+        displayName: String? = nil
     ) async throws -> MomentsAccountOutcome {
-        let outcome = try await core.moments.createAccount(
+        let outcome = try await core.moments.signInWithProvider(
             provider: provider,
             providerToken: providerToken,
-            displayName: displayName,
-            dateOfBirth: dateOfBirth,
-            ageAttested16Plus: ageAttested16Plus,
-            providerNonce: providerNonce
+            providerNonce: providerNonce,
+            displayName: displayName
         )
         if case .connected(let connected) = onEnum(of: outcome) {
-            let resolvedName = connected.account.displayName ?? displayName
-            statusNotice = "Đã mở Moments cho \(resolvedName)."
-        }
-        return outcome
-    }
-
-    func signInMomentsAccount(
-        provider: MomentAuthProvider,
-        providerToken: String,
-        providerNonce: String? = nil
-    ) async throws -> MomentsAccountOutcome {
-        let outcome = try await core.moments.signInAccount(
-            provider: provider,
-            providerToken: providerToken,
-            providerNonce: providerNonce
-        )
-        if case .connected(let connected) = onEnum(of: outcome) {
-            let resolvedName = connected.account.displayName ?? "Tài khoản Moments"
-            statusNotice = "Đã đăng nhập Moments (\(resolvedName))."
+            let resolvedName = connected.account.displayName ?? displayName ?? "Tài khoản Moments"
+            statusNotice = "Đã kết nối Moments (\(resolvedName))."
             refreshMoments()
         }
         return outcome

@@ -9,7 +9,6 @@ import {
 import type { JsonWebKey, KeyObject } from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
-import { TZDate } from "@date-fns/tz";
 import {
   constantTimeHexEqual,
   decodeBase64UrlJson,
@@ -31,6 +30,8 @@ export type ModeratorAuthVerifier = StaffAuthVerifier;
 export interface VerifiedProviderIdentity {
   readonly provider: AuthProvider;
   readonly subject: string;
+  readonly email?: string;
+  readonly name?: string;
 }
 
 export interface ProviderTokenVerifyOptions {
@@ -87,7 +88,6 @@ export interface SmtpTransport {
   sendMail(message: SmtpMailMessage): Promise<void>;
 }
 
-const ISO_DATE_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
 const SHA256_REGEX = /^[0-9a-f]{64}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SIX_DIGIT_OTP_REGEX = /^\d{6}$/;
@@ -104,6 +104,7 @@ const GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 const APPLE_JWKS_URL = "https://appleid.apple.com/auth/keys";
 
 export interface NonceReplayStore {
+  hasNonce(key: string, nowMs: number): Promise<boolean>;
   claimNonce(key: string, ttlMs: number, nowMs: number): Promise<boolean>;
   close?(): Promise<void>;
 }
@@ -121,6 +122,18 @@ export class InMemoryNonceReplayStore implements NonceReplayStore {
 
   constructor(options: InMemoryNonceReplayStoreOptions = {}) {
     this.maxEntries = resolveMaxEntries(options.maxEntries);
+  }
+
+  async hasNonce(key: string, nowMs: number): Promise<boolean> {
+    const existingExpiry = this.entries.get(key);
+    if (existingExpiry === undefined) {
+      return false;
+    }
+    if (existingExpiry <= nowMs) {
+      this.entries.delete(key);
+      return false;
+    }
+    return true;
   }
 
   async claimNonce(key: string, ttlMs: number, nowMs: number): Promise<boolean> {
@@ -153,6 +166,10 @@ export class InMemoryNonceReplayStore implements NonceReplayStore {
  */
 export class RedisNonceReplayStore implements NonceReplayStore {
   constructor(private readonly client: RedisNonceReplayClient) {}
+
+  async hasNonce(key: string, _nowMs: number): Promise<boolean> {
+    return this.client.exists(key);
+  }
 
   async claimNonce(key: string, ttlMs: number, _nowMs: number): Promise<boolean> {
     return this.client.setNxPx(key, "1", Math.max(1, Math.trunc(ttlMs)));
@@ -203,50 +220,6 @@ function hashOtpCode(
     .digest("hex");
 }
 
-const ICT_TIME_ZONE = "Asia/Ho_Chi_Minh";
-
-/**
- * Calculates completed calendar age in years at the given reference timestamp in Asia/Ho_Chi_Minh (ICT).
- * Returns null if dateOfBirth is malformed or impossible (e.g. 2010-02-30) or in the future.
- */
-export function calculateAgeYears(dateOfBirth: string, now: Date): number | null {
-  const match = ISO_DATE_REGEX.exec(dateOfBirth.trim());
-  if (!match) {
-    return null;
-  }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
-    return null;
-  }
-  if (month < 1 || month > 12 || day < 1 || day > 31) {
-    return null;
-  }
-  const parsed = new Date(Date.UTC(year, month - 1, day));
-  if (
-    parsed.getUTCFullYear() !== year ||
-    parsed.getUTCMonth() !== month - 1 ||
-    parsed.getUTCDate() !== day
-  ) {
-    return null;
-  }
-
-  const ictNow = new TZDate(now, ICT_TIME_ZONE);
-  const nowYear = ictNow.getFullYear();
-  const nowMonth = ictNow.getMonth() + 1;
-  const nowDay = ictNow.getDate();
-
-  let age = nowYear - year;
-  if (nowMonth < month || (nowMonth === month && nowDay < day)) {
-    age -= 1;
-  }
-  if (age < 0) {
-    return null;
-  }
-  return age;
-}
-
 export interface DefaultTokenVerifierOptions {
   readonly nodeEnv?: string | undefined;
   readonly wordwayEnv?: string | undefined;
@@ -272,6 +245,9 @@ export function createDefaultProviderTokenVerifier(
       return {
         provider,
         subject: `${provider.toLowerCase()}:${trimmed}`,
+        ...(provider === "EMAIL_OTP" && isValidEmailAddress(trimmed)
+          ? { email: trimmed.toLowerCase() }
+          : {}),
       };
     },
   };
@@ -724,6 +700,7 @@ export class EmailOtpProvider {
       identity: {
         provider: "EMAIL_OTP",
         subject: `email:${parsed.email}`,
+        email: parsed.email,
       },
     };
   }
@@ -758,7 +735,10 @@ interface JwtPayload {
   readonly exp?: unknown;
   readonly nbf?: unknown;
   readonly nonce?: unknown;
+  readonly email?: unknown;
   readonly email_verified?: unknown;
+  readonly name?: unknown;
+  readonly given_name?: unknown;
 }
 
 interface JwksResponseBody {
@@ -979,7 +959,7 @@ const GOOGLE_ALLOWED_ISSUERS: ReadonlySet<string> = new Set([
   "accounts.google.com",
 ]);
 
-async function verifyOidcNonceClaimAndReplay(params: {
+async function prepareOidcVerification(params: {
   readonly verifier: Rs256JwksVerifier;
   readonly idToken: string;
   readonly allowedIssuers: ReadonlySet<string>;
@@ -989,7 +969,7 @@ async function verifyOidcNonceClaimAndReplay(params: {
   readonly clock: () => Date;
   readonly nonceReplayStore: NonceReplayStore;
   readonly options?: ProviderTokenVerifyOptions | undefined;
-}): Promise<VerifiedProviderIdentity | null> {
+}): Promise<PreparedProviderVerification | null> {
   let expectedNonceHash: string | undefined;
   if (params.options?.providerNonce !== undefined) {
     const rawNonce = params.options.providerNonce.trim();
@@ -1010,21 +990,41 @@ async function verifyOidcNonceClaimAndReplay(params: {
   }
 
   const providerKey = params.provider.toLowerCase();
-  if (expectedNonceHash !== undefined) {
+  const nonceKey =
+    expectedNonceHash !== undefined
+      ? `wordway:moments:nonce:${providerKey}:${expectedNonceHash}`
+      : undefined;
+  if (nonceKey !== undefined) {
     const nowMs = params.clock().getTime();
-    const ttlMs = Math.max(MIN_NONCE_REPLAY_TTL_MS, Math.ceil(payload.exp * 1000 - nowMs));
-    const claimed = await params.nonceReplayStore.claimNonce(
-      `wordway:moments:nonce:${providerKey}:${expectedNonceHash}`,
-      ttlMs,
-      nowMs,
-    );
-    if (!claimed) {
+    if (await params.nonceReplayStore.hasNonce(nonceKey, nowMs)) {
       return null;
     }
   }
-  return {
+  const rawEmail = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
+  const rawName =
+    typeof payload.name === "string" && payload.name.trim().length > 0
+      ? payload.name.trim()
+      : typeof payload.given_name === "string" && payload.given_name.trim().length > 0
+        ? payload.given_name.trim()
+        : "";
+  const identity: VerifiedProviderIdentity = {
     provider: params.provider,
     subject: `${providerKey}:${payload.sub.trim()}`,
+    ...(rawEmail.length > 0 ? { email: rawEmail } : {}),
+    ...(rawName.length > 0 ? { name: rawName } : {}),
+  };
+  const expMs = payload.exp * 1000;
+
+  return {
+    identity,
+    commit: async () => {
+      if (nonceKey === undefined) {
+        return true;
+      }
+      const commitNowMs = params.clock().getTime();
+      const ttlMs = Math.max(MIN_NONCE_REPLAY_TTL_MS, Math.ceil(expMs - commitNowMs));
+      return params.nonceReplayStore.claimNonce(nonceKey, ttlMs, commitNowMs);
+    },
   };
 }
 
@@ -1057,11 +1057,11 @@ export class GoogleIdTokenVerifier {
     });
   }
 
-  async verifyIdToken(
+  async prepareIdTokenVerification(
     idToken: string,
     options?: ProviderTokenVerifyOptions,
-  ): Promise<VerifiedProviderIdentity | null> {
-    return verifyOidcNonceClaimAndReplay({
+  ): Promise<PreparedProviderVerification | null> {
+    return prepareOidcVerification({
       verifier: this.verifier,
       idToken,
       allowedIssuers: GOOGLE_ALLOWED_ISSUERS,
@@ -1072,6 +1072,17 @@ export class GoogleIdTokenVerifier {
       nonceReplayStore: this.nonceReplayStore,
       options,
     });
+  }
+
+  async verifyIdToken(
+    idToken: string,
+    options?: ProviderTokenVerifyOptions,
+  ): Promise<VerifiedProviderIdentity | null> {
+    const prepared = await this.prepareIdTokenVerification(idToken, options);
+    if (!prepared) {
+      return null;
+    }
+    return (await prepared.commit()) ? prepared.identity : null;
   }
 }
 
@@ -1116,11 +1127,11 @@ export class AppleIdTokenVerifier {
     });
   }
 
-  async verifyIdToken(
+  async prepareIdTokenVerification(
     idToken: string,
     options?: ProviderTokenVerifyOptions,
-  ): Promise<VerifiedProviderIdentity | null> {
-    return verifyOidcNonceClaimAndReplay({
+  ): Promise<PreparedProviderVerification | null> {
+    return prepareOidcVerification({
       verifier: this.verifier,
       idToken,
       allowedIssuers: APPLE_ALLOWED_ISSUERS,
@@ -1131,6 +1142,17 @@ export class AppleIdTokenVerifier {
       nonceReplayStore: this.nonceReplayStore,
       options,
     });
+  }
+
+  async verifyIdToken(
+    idToken: string,
+    options?: ProviderTokenVerifyOptions,
+  ): Promise<VerifiedProviderIdentity | null> {
+    const prepared = await this.prepareIdTokenVerification(idToken, options);
+    if (!prepared) {
+      return null;
+    }
+    return (await prepared.commit()) ? prepared.identity : null;
   }
 }
 
@@ -1164,22 +1186,11 @@ export class ProductionProviderTokenVerifier implements ProviderTokenVerifier {
     token: string,
     options?: ProviderTokenVerifyOptions,
   ): Promise<VerifiedProviderIdentity | null> {
-    const trimmed = token.trim();
-    if (trimmed.length === 0) {
+    const prepared = await this.prepareVerification(provider, token, options);
+    if (!prepared) {
       return null;
     }
-    if (this.isProduction && provider !== "EMAIL_OTP" && trimmed.toLowerCase().startsWith("dev-")) {
-      return null;
-    }
-
-    switch (provider) {
-      case "EMAIL_OTP":
-        return this.emailOtpProvider ? this.emailOtpProvider.verifyToken(trimmed) : null;
-      case "GOOGLE":
-        return this.googleVerifier ? this.googleVerifier.verifyIdToken(trimmed, options) : null;
-      case "APPLE":
-        return this.appleVerifier ? this.appleVerifier.verifyIdToken(trimmed, options) : null;
-    }
+    return (await prepared.commit()) ? prepared.identity : null;
   }
 
   async prepareVerification(
@@ -1195,28 +1206,29 @@ export class ProductionProviderTokenVerifier implements ProviderTokenVerifier {
       return null;
     }
 
-    if (provider === "EMAIL_OTP") {
-      if (!this.emailOtpProvider) {
-        return null;
+    switch (provider) {
+      case "EMAIL_OTP": {
+        if (!this.emailOtpProvider) {
+          return null;
+        }
+        const otpProvider = this.emailOtpProvider;
+        const peeked = await otpProvider.peekToken(trimmed);
+        if (!peeked) {
+          return null;
+        }
+        return {
+          identity: peeked.identity,
+          commit: () => otpProvider.consumeChallenge(peeked.challengeId),
+        };
       }
-      const otpProvider = this.emailOtpProvider;
-      const peeked = await otpProvider.peekToken(trimmed);
-      if (!peeked) {
-        return null;
-      }
-      return {
-        identity: peeked.identity,
-        commit: () => otpProvider.consumeChallenge(peeked.challengeId),
-      };
+      case "GOOGLE":
+        return this.googleVerifier
+          ? this.googleVerifier.prepareIdTokenVerification(trimmed, options)
+          : null;
+      case "APPLE":
+        return this.appleVerifier
+          ? this.appleVerifier.prepareIdTokenVerification(trimmed, options)
+          : null;
     }
-
-    const identity = await this.verify(provider, trimmed, options);
-    if (!identity) {
-      return null;
-    }
-    return {
-      identity,
-      commit: async () => true,
-    };
   }
 }

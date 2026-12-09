@@ -519,6 +519,7 @@ class AskSession internal constructor(
                             AskPhase.Thinking(
                                 askId = null,
                                 askedQuestion = displayQuestion,
+                                stage = ThinkingStage.PREPARING_MEDIA,
                                 detectedObject = null,
                                 streamedSegments = emptyList(),
                             ),
@@ -560,6 +561,7 @@ class AskSession internal constructor(
             val turnJob =
                 launch(start = CoroutineStart.LAZY) {
                     val liveSegmentsBySeq = linkedMapOf<Int, ResponseSegment>()
+                    var currentThinkingStage = ThinkingStage.PREPARING_MEDIA
                     var detectedPreview: DetectedObjectPreview? = null
                     var latestResponse: Response? = null
                     var latestCandidates: List<CardCandidate> = emptyList()
@@ -605,6 +607,25 @@ class AskSession internal constructor(
                     try {
                         streamEvents.collect { event ->
                             when (event) {
+                                is AskStreamEvent.StageChanged -> {
+                                    currentThinkingStage = event.stage
+                                    lock.withLock {
+                                        if (turnEpoch != turnPrep.turnEpoch) return@withLock
+                                        activeAskId = event.askId
+                                        val currentPhase = _state.value.phase
+                                        if (currentPhase is AskPhase.Thinking) {
+                                            _state.value =
+                                                _state.value.copy(
+                                                    phase =
+                                                        currentPhase.copy(
+                                                            askId = event.askId,
+                                                            stage = event.stage,
+                                                        ),
+                                                )
+                                        }
+                                    }
+                                }
+
                                 is AskStreamEvent.RuntimeFallback -> {
                                     lock.withLock {
                                         if (turnEpoch != turnPrep.turnEpoch) return@withLock
@@ -615,6 +636,7 @@ class AskSession internal constructor(
                                 }
 
                                 is AskStreamEvent.ObjectDetected -> {
+                                    currentThinkingStage = ThinkingStage.OBJECT_DETECTED
                                     val preview =
                                         DetectedObjectPreview(
                                             term = event.term,
@@ -632,6 +654,7 @@ class AskSession internal constructor(
                                                         currentPhase = _state.value.phase,
                                                         askId = event.askId,
                                                         askedQuestion = turnPrep.displayQuestion,
+                                                        stage = currentThinkingStage,
                                                         detectedObject = preview,
                                                         segments = liveSegmentsBySeq.values.sortedBy { it.seq },
                                                         response = latestResponse,
@@ -643,6 +666,7 @@ class AskSession internal constructor(
                                 }
 
                                 is AskStreamEvent.TextDelta -> {
+                                    currentThinkingStage = ThinkingStage.BUILDING_CARDS
                                     val existing = liveSegmentsBySeq[event.seq]
                                     liveSegmentsBySeq[event.seq] =
                                         ResponseSegment(
@@ -661,6 +685,7 @@ class AskSession internal constructor(
                                                         currentPhase = _state.value.phase,
                                                         askId = event.askId,
                                                         askedQuestion = turnPrep.displayQuestion,
+                                                        stage = currentThinkingStage,
                                                         detectedObject = detectedPreview,
                                                         segments = sorted,
                                                         response = latestResponse,
@@ -672,6 +697,7 @@ class AskSession internal constructor(
                                 }
 
                                 is AskStreamEvent.Segment -> {
+                                    currentThinkingStage = ThinkingStage.BUILDING_CARDS
                                     liveSegmentsBySeq[event.segment.seq] = event.segment
                                     val sorted = liveSegmentsBySeq.values.sortedBy { it.seq }
                                     lock.withLock {
@@ -684,6 +710,7 @@ class AskSession internal constructor(
                                                         currentPhase = _state.value.phase,
                                                         askId = event.askId,
                                                         askedQuestion = turnPrep.displayQuestion,
+                                                        stage = currentThinkingStage,
                                                         detectedObject = detectedPreview,
                                                         segments = sorted,
                                                         response = latestResponse,
@@ -695,6 +722,7 @@ class AskSession internal constructor(
                                 }
 
                                 is AskStreamEvent.ResponseCompleted -> {
+                                    currentThinkingStage = ThinkingStage.BUILDING_CARDS
                                     latestResponse = event.response
                                     if (liveSegmentsBySeq.isEmpty()) {
                                         event.response.segments.forEach { seg -> liveSegmentsBySeq[seg.seq] = seg }
@@ -710,6 +738,7 @@ class AskSession internal constructor(
                                                         currentPhase = _state.value.phase,
                                                         askId = event.askId,
                                                         askedQuestion = turnPrep.displayQuestion,
+                                                        stage = currentThinkingStage,
                                                         detectedObject = detectedPreview,
                                                         segments = sorted,
                                                         response = latestResponse,
@@ -744,6 +773,7 @@ class AskSession internal constructor(
                                                             currentPhase = _state.value.phase,
                                                             askId = event.askId,
                                                             askedQuestion = turnPrep.displayQuestion,
+                                                            stage = currentThinkingStage,
                                                             detectedObject = detectedPreview,
                                                             segments = sorted,
                                                             response = latestResponse,
@@ -1679,6 +1709,7 @@ class AskSession internal constructor(
         currentPhase: AskPhase,
         askId: String?,
         askedQuestion: String?,
+        stage: ThinkingStage,
         detectedObject: DetectedObjectPreview?,
         segments: List<ResponseSegment>,
         response: Response?,
@@ -1699,6 +1730,7 @@ class AskSession internal constructor(
             AskPhase.Thinking(
                 askId = askId,
                 askedQuestion = askedQuestion,
+                stage = stage,
                 detectedObject = detectedObject,
                 streamedSegments = segments,
             )

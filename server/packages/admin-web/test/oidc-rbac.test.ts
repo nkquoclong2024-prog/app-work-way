@@ -75,8 +75,6 @@ describe("@wordway/admin-web OIDC/JWKS RBAC separation (ADMIN vs MODERATOR)", ()
         auth_provider: "EMAIL_OTP",
         provider_token: "oidc-sender-seed",
         display_name: "Minh",
-        date_of_birth: "2000-02-02",
-        age_attested_16_plus: true,
       })
     ).body as AuthSessionResponse;
     const reporter = (
@@ -84,8 +82,6 @@ describe("@wordway/admin-web OIDC/JWKS RBAC separation (ADMIN vs MODERATOR)", ()
         auth_provider: "GOOGLE",
         provider_token: "oidc-reporter-seed",
         display_name: "Lan",
-        date_of_birth: "2001-03-03",
-        age_attested_16_plus: true,
       })
     ).body as AuthSessionResponse;
     const invite = (await momentsService.createFriendInvite(`Bearer ${sender.access_token}`)).body as {

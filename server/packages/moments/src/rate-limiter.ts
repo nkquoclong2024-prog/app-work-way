@@ -35,6 +35,7 @@ export interface RedisRateLimitClient {
 }
 
 export interface RedisNonceReplayClient {
+  exists(key: string): Promise<boolean>;
   setNxPx(key: string, value: string, ttlMs: number): Promise<boolean>;
   quit(): Promise<void>;
 }
@@ -73,6 +74,9 @@ export function createIoRedisNonceReplayClient(
       : redisOrUrl;
 
   return {
+    async exists(key: string): Promise<boolean> {
+      return (await client.exists(key)) > 0;
+    },
     async setNxPx(key: string, value: string, ttlMs: number): Promise<boolean> {
       const result = await client.set(key, value, "PX", Math.max(1, Math.trunc(ttlMs)), "NX");
       return result === "OK";

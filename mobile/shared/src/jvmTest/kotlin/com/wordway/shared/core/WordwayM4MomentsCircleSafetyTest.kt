@@ -62,36 +62,12 @@ class WordwayM4MomentsCircleSafetyTest {
         )
 
     @Test
-    fun `AC-07_4 under-16 age gate locks Moments locally while offline core learning stays intact`() =
+    fun `ADR-0012 unified signInWithProvider works without DOB or 16-plus gate while offline core stays intact`() =
         runTest {
             val clock = FakeClock(utcMs = dec5th2026UtcMs)
             val transport = TestMomentsTransport(clock = clock)
             createInMemorySqlDriver().use { driver ->
                 WordwayCore(driver = driver, clock = clock, momentsTransport = transport).use { core ->
-                    // 1 day before 16th birthday -> blocked and locked locally
-                    val under16 =
-                        core.moments.createAccount(
-                            provider = MomentAuthProvider.EMAIL_OTP,
-                            providerToken = "young-learner-otp",
-                            displayName = "Minh Teen",
-                            dateOfBirth = "2010-12-06",
-                            ageAttested16Plus = true,
-                        )
-                    assertIs<MomentsAccountOutcome.AgeGateUnder16>(under16)
-                    assertTrue(core.moments.account().ageGateLockedUnder16)
-                    assertFalse(core.moments.account().isSignedIn)
-
-                    // Retrying immediately with a fake older DOB stays blocked locally (F-84)
-                    val retryAttempt =
-                        core.moments.createAccount(
-                            provider = MomentAuthProvider.EMAIL_OTP,
-                            providerToken = "young-learner-otp-2",
-                            displayName = "Minh Fake",
-                            dateOfBirth = "1998-01-01",
-                            ageAttested16Plus = true,
-                        )
-                    assertIs<MomentsAccountOutcome.AgeGateUnder16>(retryAttempt)
-
                     // Offline core learning continues seamlessly with zero Account required
                     val track =
                         assertIs<TrackMutationOutcome.Succeeded>(
@@ -110,44 +86,58 @@ class WordwayM4MomentsCircleSafetyTest {
                         ).outcome
                     assertIs<SaveCardOutcome.Created>(manual)
                     assertEquals(1, core.cards.savedCardCount())
+
+                    // Unified 1-step sign-in creates Account atomically with fallback displayName
+                    val created =
+                        assertIs<MomentsAccountOutcome.Connected>(
+                            core.moments.signInWithProvider(
+                                provider = MomentAuthProvider.GOOGLE,
+                                providerToken = "google-unified-token",
+                            ),
+                        ).account
+                    assertTrue(created.isSignedIn)
+                    assertEquals(InMemoryDemoMomentsTransport.DEFAULT_DISPLAY_NAME_VI, created.displayName)
+
+                    // Subsequent sign-in with same identity reuses the exact same Account
+                    val returning =
+                        assertIs<MomentsAccountOutcome.Connected>(
+                            core.moments.signInWithProvider(
+                                provider = MomentAuthProvider.GOOGLE,
+                                providerToken = "google-unified-token",
+                            ),
+                        ).account
+                    assertEquals(created.accountId, returning.accountId)
                 }
             }
         }
 
     @Test
-    fun `missing 16-plus checkbox on adult DOB returns validation error without permanently locking device`() =
+    fun `displayName length over 50 chars is rejected cleanly while valid sign-in succeeds immediately`() =
         runTest {
             val clock = FakeClock(utcMs = dec5th2026UtcMs)
             val transport = TestMomentsTransport(clock = clock)
             createInMemorySqlDriver().use { driver ->
                 WordwayCore(driver = driver, clock = clock, momentsTransport = transport).use { core ->
-                    // Adult DOB (2003-05-15, age 23) who forgot to tick the 16+ checkbox must NOT be device-locked
-                    val missingCheckbox =
-                        core.moments.createAccount(
+                    val tooLong =
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.EMAIL_OTP,
                             providerToken = "minh@wordway.app",
-                            displayName = "Minh",
-                            dateOfBirth = "2003-05-15",
-                            ageAttested16Plus = false,
+                            displayName = "A".repeat(51),
                         )
-                    val failure = assertIs<MomentsAccountOutcome.Failed>(missingCheckbox)
+                    val failure = assertIs<MomentsAccountOutcome.Failed>(tooLong)
                     assertIs<CoreError.InvalidMomentInput>(failure.error)
-                    assertFalse(core.moments.account().ageGateLockedUnder16)
                     assertFalse(core.moments.account().isSignedIn)
 
-                    // Immediately ticking the checkbox and submitting succeeds cleanly
                     val created =
                         assertIs<MomentsAccountOutcome.Connected>(
-                            core.moments.createAccount(
+                            core.moments.signInWithProvider(
                                 provider = MomentAuthProvider.EMAIL_OTP,
                                 providerToken = "minh@wordway.app",
                                 displayName = "Minh",
-                                dateOfBirth = "2003-05-15",
-                                ageAttested16Plus = true,
                             ),
                         ).account
                     assertTrue(created.isSignedIn)
-                    assertFalse(created.ageGateLockedUnder16)
+                    assertEquals("Minh", created.displayName)
                 }
             }
         }
@@ -170,12 +160,10 @@ class WordwayM4MomentsCircleSafetyTest {
                     assertIs<TrackMutationOutcome.Succeeded>(core1.learner.createTrack(TargetLanguage.EN, Level.A2))
                     val acc1 =
                         assertIs<MomentsAccountOutcome.Connected>(
-                            core1.moments.createAccount(
+                            core1.moments.signInWithProvider(
                                 provider = MomentAuthProvider.EMAIL_OTP,
                                 providerToken = "minh@wordway.app",
                                 displayName = "Minh",
-                                dateOfBirth = "2003-05-15",
-                                ageAttested16Plus = true,
                             ),
                         ).account
                     assertTrue(acc1.isSignedIn)
@@ -239,22 +227,18 @@ class WordwayM4MomentsCircleSafetyTest {
 
                             val lanAcc =
                                 assertIs<MomentsAccountOutcome.Connected>(
-                                    lanCore.moments.createAccount(
+                                    lanCore.moments.signInWithProvider(
                                         provider = MomentAuthProvider.EMAIL_OTP,
                                         providerToken = "lan-token",
                                         displayName = "Lan",
-                                        dateOfBirth = "2002-03-10",
-                                        ageAttested16Plus = true,
                                     ),
                                 ).account
                             val minhAcc =
                                 assertIs<MomentsAccountOutcome.Connected>(
-                                    minhCore.moments.createAccount(
+                                    minhCore.moments.signInWithProvider(
                                         provider = MomentAuthProvider.APPLE,
                                         providerToken = "minh-token",
                                         displayName = "Minh",
-                                        dateOfBirth = "2001-07-22",
-                                        ageAttested16Plus = true,
                                     ),
                                 ).account
 
@@ -344,12 +328,10 @@ class WordwayM4MomentsCircleSafetyTest {
 
                     val minhAcc =
                         assertIs<MomentsAccountOutcome.Connected>(
-                            minhCore.moments.createAccount(
+                            minhCore.moments.signInWithProvider(
                                 provider = MomentAuthProvider.GOOGLE,
                                 providerToken = "minh-ja-token",
                                 displayName = "Minh",
-                                dateOfBirth = "2000-02-02",
-                                ageAttested16Plus = true,
                             ),
                         ).account
 
@@ -402,12 +384,10 @@ class WordwayM4MomentsCircleSafetyTest {
 
                     val minhAcc =
                         assertIs<MomentsAccountOutcome.Connected>(
-                            minhCore.moments.createAccount(
+                            minhCore.moments.signInWithProvider(
                                 provider = MomentAuthProvider.EMAIL_OTP,
                                 providerToken = "minh-block-token",
                                 displayName = "Minh",
-                                dateOfBirth = "1999-09-09",
-                                ageAttested16Plus = true,
                             ),
                         ).account
 
@@ -487,22 +467,18 @@ class WordwayM4MomentsCircleSafetyTest {
 
                             val me =
                                 assertIs<MomentsAccountOutcome.Connected>(
-                                    core.moments.createAccount(
+                                    core.moments.signInWithProvider(
                                         provider = MomentAuthProvider.EMAIL_OTP,
                                         providerToken = "me-offline-token",
                                         displayName = "Hoa",
-                                        dateOfBirth = "2000-01-01",
-                                        ageAttested16Plus = true,
                                     ),
                                 ).account
                             val friend =
                                 assertIs<MomentsAccountOutcome.Connected>(
-                                    friendCore.moments.createAccount(
+                                    friendCore.moments.signInWithProvider(
                                         provider = MomentAuthProvider.EMAIL_OTP,
                                         providerToken = "friend-offline-token",
                                         displayName = "Nam",
-                                        dateOfBirth = "2000-01-02",
-                                        ageAttested16Plus = true,
                                     ),
                                 ).account
 
@@ -600,12 +576,10 @@ class WordwayM4MomentsCircleSafetyTest {
 
                     val minhAcc =
                         assertIs<MomentsAccountOutcome.Connected>(
-                            minhCore.moments.createAccount(
+                            minhCore.moments.signInWithProvider(
                                 provider = MomentAuthProvider.EMAIL_OTP,
                                 providerToken = "minh-upper-direct",
                                 displayName = "Minh",
-                                dateOfBirth = "2001-05-10",
-                                ageAttested16Plus = true,
                             ),
                         ).account
 

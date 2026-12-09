@@ -1,38 +1,9 @@
 import SwiftUI
 import WordwayShared
 
-/// Duolingo-inspired single-decision first-run onboarding wizard (CanvasCream, glossy 3D progress bar,
-/// Bé Cam poses + speech bubbles, split Level/Persona steps, Camera/Mic permission pre-primers,
-/// non-blocking AI setup, and optional Moments 16+ vs. Offline choice gated by `enableMoments`).
-struct WordwayOnboardingView: View {
-    var store: WordwayStore
-    var enableMoments: Bool
-    var onFinished: () -> Void
-    var onFinishToMomentsAuth: (Bool) -> Void
-
-    @State private var draft: IosOnboardingDraft
-    @State private var didPlayWelcomeAudio: Bool = false
-    @State private var showCloudConsentDialog: Bool = false
-
-    init(
-        store: WordwayStore,
-        enableMoments: Bool = false,
-        onFinished: @escaping () -> Void,
-        onFinishToMomentsAuth: @escaping (Bool) -> Void = { _ in }
-    ) {
-        self.store = store
-        self.enableMoments = enableMoments
-        self.onFinished = onFinished
-        self.onFinishToMomentsAuth = onFinishToMomentsAuth
-        _draft = State(initialValue: IosOnboardingDraft(enableMoments: enableMoments))
-    }
-
-    private var hapticsEnabled: Bool {
-        store.learnerState.learner.hapticsEnabled
-    }
-
-    private var selectedTargetLanguage: TargetLanguageCode {
-        switch draft.targetLanguage {
+extension IosOnboardingLanguage {
+    var domainTargetLanguage: TargetLanguageCode {
+        switch self {
         case .en: return .en
         case .ja: return .ja
         case .ko: return .ko
@@ -40,9 +11,11 @@ struct WordwayOnboardingView: View {
         case .fr: return .fr
         }
     }
+}
 
-    private var selectedLevel: Level {
-        switch draft.level {
+extension IosOnboardingLevel {
+    var domainLevel: Level {
+        switch self {
         case .a1: return .a1
         case .a2: return .a2
         case .b1: return .b1
@@ -50,21 +23,56 @@ struct WordwayOnboardingView: View {
         case .c1: return .c1
         }
     }
+}
 
-    private var selectedPersona: Persona {
-        switch draft.persona {
+extension IosOnboardingPersona {
+    var domainPersona: Persona {
+        switch self {
         case .buddy: return .buddy
         case .coach: return .coach
         case .traveler: return .traveler
         }
     }
+}
 
-    private func domainPersona(for option: IosOnboardingPersona) -> Persona {
-        switch option {
-        case .buddy: return .buddy
-        case .coach: return .coach
-        case .traveler: return .traveler
-        }
+extension IosOnboardingDraft {
+    var domainTargetLanguage: TargetLanguageCode { targetLanguage.domainTargetLanguage }
+    var domainLevel: Level { level.domainLevel }
+    var domainPersona: Persona { persona.domainPersona }
+}
+
+/// Duolingo-inspired single-decision first-run onboarding wizard (CanvasCream, glossy 3D progress bar,
+/// Bé Cam poses + speech bubbles, split Level/Persona steps, Camera/Mic permission pre-primers,
+/// non-blocking AI setup, and optional Moments vs. Offline choice gated by `enableMoments`).
+struct WordwayOnboardingView: View {
+    var store: WordwayStore
+    @Binding var draft: IosOnboardingDraft
+    var enableMoments: Bool
+    var isAuthOverlayPresented: Bool = false
+    var onFinished: () -> Void
+    var onOpenPreOnboardingAuth: () -> Void
+
+    @State private var didPlayWelcomeAudio: Bool = false
+    @State private var showCloudConsentDialog: Bool = false
+
+    init(
+        store: WordwayStore,
+        draft: Binding<IosOnboardingDraft>,
+        enableMoments: Bool = false,
+        isAuthOverlayPresented: Bool = false,
+        onFinished: @escaping () -> Void,
+        onOpenPreOnboardingAuth: @escaping () -> Void = {}
+    ) {
+        self.store = store
+        self._draft = draft
+        self.enableMoments = enableMoments
+        self.isAuthOverlayPresented = isAuthOverlayPresented
+        self.onFinished = onFinished
+        self.onOpenPreOnboardingAuth = onOpenPreOnboardingAuth
+    }
+
+    private var hapticsEnabled: Bool {
+        store.learnerState.learner.hapticsEnabled
     }
 
     private var isCameraGranted: Bool {
@@ -96,9 +104,9 @@ struct WordwayOnboardingView: View {
     private func finishOnboarding() {
         store.setBackgroundMusicActive(false)
         let ok = store.completeOnboarding(
-            targetLanguage: selectedTargetLanguage,
-            level: selectedLevel,
-            persona: selectedPersona,
+            targetLanguage: draft.domainTargetLanguage,
+            level: draft.domainLevel,
+            persona: draft.domainPersona,
             dailyGoalMinutes: draft.dailyGoalMinutes
         )
         guard ok else { return }
@@ -107,18 +115,11 @@ struct WordwayOnboardingView: View {
         onFinished()
     }
 
-    private func finishOnboardingToMoments(openSignIn: Bool) {
+    private func openPreOnboardingAuth() {
         store.setBackgroundMusicActive(false)
-        let ok = store.completeOnboarding(
-            targetLanguage: selectedTargetLanguage,
-            level: selectedLevel,
-            persona: selectedPersona,
-            dailyGoalMinutes: draft.dailyGoalMinutes
-        )
-        guard ok else { return }
         store.playSoundEffect(.tap)
         WordwayHaptics.selection(enabled: hapticsEnabled)
-        onFinishToMomentsAuth(openSignIn)
+        onOpenPreOnboardingAuth()
     }
 
     var body: some View {
@@ -222,7 +223,12 @@ struct WordwayOnboardingView: View {
                 didPlayWelcomeAudio = true
                 store.playSoundEffect(.onboardingWelcome)
             }
-            store.setBackgroundMusicActive(true)
+            if !isAuthOverlayPresented {
+                store.setBackgroundMusicActive(true)
+            }
+        }
+        .onChange(of: isAuthOverlayPresented) { _, presented in
+            store.setBackgroundMusicActive(!presented)
         }
         .onDisappear {
             store.setBackgroundMusicActive(false)
@@ -384,7 +390,7 @@ struct WordwayOnboardingView: View {
 
         VStack(spacing: 10) {
             ForEach(IosOnboardingPersona.allCases) { item in
-                let persona = domainPersona(for: item)
+                let persona = item.domainPersona
                 let selected = draft.persona == item
                 OnboardingSelectionCard(selected: selected) {
                     store.playSoundEffect(.tap)
@@ -697,7 +703,7 @@ struct WordwayOnboardingView: View {
     private func accountChoiceStepContent() -> some View {
         mascotSpeechHeader(
             pose: .friends,
-            message: "Gần xong rồi! Bạn muốn học ngoại tuyến ngay hay tạo tài khoản Moments (16+) để chia sẻ thẻ với bạn thân?"
+            message: "Gần xong rồi! Bạn muốn học ngoại tuyến ngay hay kết nối tài khoản Moments để chia sẻ thẻ với bạn thân?"
         )
 
         VStack(spacing: 12) {
@@ -719,8 +725,8 @@ struct WordwayOnboardingView: View {
             }
 
             OnboardingChoiceActionCard(
-                badgeText: "Tùy chọn · Từ 16 tuổi",
-                title: "Tạo tài khoản Moments (16+)",
+                badgeText: "Tùy chọn · Vòng bạn bè",
+                title: "Đăng nhập hoặc tạo Moments",
                 subtitle: "Chia sẻ ảnh từ vựng lên widget của nhóm bạn thân (tối đa 20 bạn). Hoàn toàn tách biệt với bộ thẻ ngoại tuyến.",
                 icon: .heart,
                 palette: OnboardingChoicePalette(
@@ -732,7 +738,7 @@ struct WordwayOnboardingView: View {
                     iconTint: WordwayColors.actionOrangePrimary
                 )
             ) {
-                finishOnboardingToMoments(openSignIn: false)
+                openPreOnboardingAuth()
             }
         }
     }
@@ -757,7 +763,7 @@ struct WordwayOnboardingView: View {
                     WordwayPrimaryButton(text: "Bắt đầu", icon: .forward, tone: .tangerine, action: goNext)
                     if enableMoments {
                         WordwayGhostButton(text: "Đã có tài khoản? Đăng nhập") {
-                            finishOnboardingToMoments(openSignIn: true)
+                            openPreOnboardingAuth()
                         }
                     }
                 case .dailyGoal:
@@ -791,7 +797,7 @@ struct WordwayOnboardingView: View {
                     }
                 case .accountChoice:
                     WordwayGhostButton(text: "Đã có tài khoản? Đăng nhập") {
-                        finishOnboardingToMoments(openSignIn: true)
+                        openPreOnboardingAuth()
                     }
                 default:
                     WordwayPrimaryButton(

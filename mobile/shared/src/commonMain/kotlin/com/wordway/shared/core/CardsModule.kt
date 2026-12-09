@@ -36,6 +36,7 @@ import com.wordway.shared.core.progress.DailyGoal
 import com.wordway.shared.core.progress.ProgressSnapshot
 import com.wordway.shared.core.progress.ProgressTracker
 import com.wordway.shared.core.progress.WindowRetentionMetric
+import com.wordway.shared.core.progress.XpProgress
 import com.wordway.shared.core.review.PronunciationAttemptRecord
 import com.wordway.shared.core.review.RecallRecord
 import com.wordway.shared.core.review.ReviewScheduler
@@ -98,7 +99,11 @@ class CardsModule internal constructor(
                 resolution = resolution,
             )
         if (result is CoreResult.Success && result.value !is SaveCardOutcome.DuplicateMatch) {
-            invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK)
+            if (result.value is SaveCardOutcome.Created) {
+                invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK, DomainChange.XP)
+            } else {
+                invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK)
+            }
         }
         return when (result) {
             is CoreResult.Success -> CardSaveOutcome.Saved(result.value)
@@ -120,7 +125,7 @@ class CardsModule internal constructor(
                 tripId = tripId,
             )
         if (result is CoreResult.Success && result.value is AutoSaveOutcome.AutoSaved) {
-            invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK)
+            invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK, DomainChange.XP)
         }
         return when (result) {
             is CoreResult.Success -> AutoSaveEvaluationOutcome.Evaluated(result.value)
@@ -139,7 +144,11 @@ class CardsModule internal constructor(
                 resolution = resolution,
             )
         if (result is CoreResult.Success && result.value !is SaveCardOutcome.DuplicateMatch) {
-            invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK)
+            if (result.value is SaveCardOutcome.Created) {
+                invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK, DomainChange.XP)
+            } else {
+                invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK)
+            }
         }
         return when (result) {
             is CoreResult.Success -> CardSaveOutcome.Saved(result.value)
@@ -154,7 +163,7 @@ class CardsModule internal constructor(
                 input = input,
             )
         if (result is CoreResult.Success) {
-            invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK)
+            invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK, DomainChange.XP)
         }
         return when (result) {
             is CoreResult.Success -> CardMutationOutcome.Succeeded(result.value)
@@ -407,7 +416,9 @@ class CardsModule internal constructor(
                 source = source,
                 passed = passed,
             )
-        if (result is CoreResult.Success ||
+        if (result is CoreResult.Success && passed) {
+            invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK, DomainChange.XP)
+        } else if (result is CoreResult.Success ||
             (result is CoreResult.Failure && result.error is CoreError.ClockRollbackDetected)
         ) {
             invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK)
@@ -435,9 +446,9 @@ class CardsModule internal constructor(
                 assessment = assessment,
                 audioUri = audioUri,
             )
-        if ((result is CoreResult.Success && result.value.recallOutcome != null) ||
-            (result is CoreResult.Failure && result.error is CoreError.ClockRollbackDetected)
-        ) {
+        if (result is CoreResult.Success && result.value.recallOutcome != null) {
+            invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK, DomainChange.XP)
+        } else if (result is CoreResult.Failure && result.error is CoreError.ClockRollbackDetected) {
             invalidator.invalidate(DomainChange.CARDS, DomainChange.STREAK)
         }
         return when (result) {
@@ -566,12 +577,17 @@ class CardsModule internal constructor(
         }
     }
 
-    fun dailyGoal(): DailyGoal = progressTracker.currentDailyGoal()
+    fun dailyGoal(): DailyGoal = progressTracker.currentDailyGoal(currentLearner().dailyGoalMinutes)
 
-    fun updateDailyGoal(goal: DailyGoal): DailyGoal = progressTracker.updateDailyGoal(goal)
+    fun updateDailyGoal(goal: DailyGoal): DailyGoal =
+        progressTracker.updateDailyGoal(
+            goal = goal,
+            currentDailyGoalMinutes = currentLearner().dailyGoalMinutes,
+        )
 
     fun progressSnapshot(): ProgressSnapshot =
         progressTracker.snapshot(
+            learner = currentLearner(),
             activeTrack = activeTrack(),
             trackCards = collection(),
             trackTrips = trips(),
@@ -636,7 +652,61 @@ class CardsModule internal constructor(
     fun submitMinigameAnswer(
         question: MinigameQuestion,
         correct: Boolean,
-    ): MinigameAnswerOutcome = minigameEngine.submitAnswer(question = question, correct = correct)
+    ): MinigameAnswerOutcome {
+        val outcome = minigameEngine.submitAnswer(question = question, correct = correct)
+        if (question.isDemoRound && correct && outcome.pointsAwarded > 0) {
+            awardLearnerXp(outcome.pointsAwarded)
+        }
+        return outcome
+    }
+
+    fun completeMinigameRound(
+        gameTitleVi: String,
+        totalQuestions: Int,
+        correctCount: Int,
+        elapsedSeconds: Int,
+    ): LearningSessionSummary {
+        val summary =
+            LearningSessionSummary.fromMinigame(
+                gameTitleVi = gameTitleVi,
+                totalQuestions = totalQuestions,
+                correctCount = correctCount,
+                elapsedSeconds = elapsedSeconds,
+                streakDays = currentStreak().currentCount,
+            )
+        if (totalQuestions > 0 && correctCount >= totalQuestions) {
+            awardLearnerXp(XpProgress.XP_PERFECT_ROUND_BONUS)
+        }
+        return summary
+    }
+
+    fun completeReviewSession(
+        reviewedCount: Int,
+        passedCount: Int,
+        elapsedSeconds: Int,
+    ): LearningSessionSummary {
+        val summary =
+            LearningSessionSummary.fromReview(
+                reviewedCount = reviewedCount,
+                passedCount = passedCount,
+                elapsedSeconds = elapsedSeconds,
+                streakDays = currentStreak().currentCount,
+            )
+        if (reviewedCount > 0 && passedCount >= reviewedCount) {
+            awardLearnerXp(XpProgress.XP_PERFECT_ROUND_BONUS)
+        }
+        return summary
+    }
+
+    private fun awardLearnerXp(delta: Int) {
+        if (delta <= 0) return
+        database.learnerProfileQueries.addLearnerXp(
+            total_xp = delta.toLong(),
+            updated_at_utc_ms = clock.utcMs,
+            id = learnerId,
+        )
+        invalidator.invalidate(DomainChange.XP)
+    }
 
     fun stepArcadeBlitz(
         state: ArcadeBlitzState,
@@ -717,7 +787,10 @@ class CardsModule internal constructor(
             )
 
         val bumpRevision =
-            DomainChange.CARDS in changes || DomainChange.TRIPS in changes || trackChanged
+            DomainChange.CARDS in changes ||
+                DomainChange.TRIPS in changes ||
+                DomainChange.XP in changes ||
+                trackChanged
         val nextRevision = if (bumpRevision) current.revision + 1L else current.revision
 
         val updated =

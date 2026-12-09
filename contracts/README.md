@@ -14,7 +14,7 @@ Canonical cross-stack schemas, OpenAPI 3.1 API contracts, and golden validation 
   - `pronunciation-assessment.schema.json` — `F-62` phoneme-level `PronunciationAssessment` (`overall`, `band` `GOOD`/`CLOSE`/`NEEDS_PRACTICE`, `confidence`, `model_version`, `words`, `phonemes`, error types `omission`/`substitution`/`insertion`), strictly decoupled from ASR.
 - `openapi/` — Canonical OpenAPI 3.1 specifications:
   - `cloud-v1.yaml` — `/api/cloud/v1` accountless stateless Cloud API (`ADR-0003`: `X-Device-Id`, `X-App-Version`, `X-App-Attestation`, `Idempotency-Key`, `GET /config`, SSE `POST /asks`, `DELETE /asks/{askId}`, `POST /pronunciation-assessments`, `POST /feedback`, and `ADMIN` `/admin/config` & `/admin/metrics`).
-  - `moments-v1.yaml` — `/api/moments/v1` Moments & Discover API (`ADR-0004`: Email OTP/Google/Apple auth + 16+ age gate, symmetric `/friends/*` capped at 20, square-photo-only `/media/uploads`, `ManualCard`-excluded `PUBLIC` moments, 50-item cursor `GET /discover`, and `MODERATOR` endpoints).
+  - `moments-v1.yaml` — `/api/moments/v1` Moments & Discover API (`ADR-0004`, `ADR-0012`: unified find-or-create Email OTP/Google/Apple auth, symmetric `/friends/*` capped at 20, square-photo-only `/media/uploads`, `ManualCard`-excluded `PUBLIC` moments, 50-item cursor `GET /discover`, and `MODERATOR` endpoints).
 - `fixtures/` — Shared golden valid and negative (`invalid`) JSON payloads for `response`, `card-candidate`, and `pronunciation-assessment`.
 
 ## Verification

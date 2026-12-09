@@ -34,8 +34,8 @@ final class IosKeychainSecureTokenBridge: NSObject, IosSecureTokenStorageBridge 
 }
 
 /// Outcome returned by native iOS Apple and Google authentication adapters.
-enum IosNativeAuthResult: Equatable {
-    case success(idToken: String, rawNonce: String)
+enum IosNativeAuthResult: Equatable, Sendable {
+    case success(idToken: String, rawNonce: String, displayName: String? = nil)
     case cancelled
     case unavailable(messageVi: String)
     case failed(messageVi: String)
@@ -95,7 +95,12 @@ private final class IosAppleSignInCoordinator: NSObject, ASAuthorizationControll
             finish(with: .failed(messageVi: "Apple không trả về mã xác thực hợp lệ. Vui lòng thử lại."))
             return
         }
-        finish(with: .success(idToken: idToken, rawNonce: rawNonce))
+        let formattedFullName: String? = credential.fullName.flatMap { components in
+            let formatted = PersonNameComponentsFormatter.localizedString(from: components, style: .default)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return formatted.isEmpty ? nil : formatted
+        }
+        finish(with: .success(idToken: idToken, rawNonce: rawNonce, displayName: formattedFullName))
     }
 
     func authorizationController(
@@ -265,7 +270,7 @@ final class IosGoogleSignInAdapter {
         guard let idToken = exchangedIdToken, !idToken.isEmpty else {
             return .failed(messageVi: "Không thể hoàn tất xác thực với máy chủ Google. Vui lòng kiểm tra mạng và thử lại.")
         }
-        return .success(idToken: idToken, rawNonce: rawNonce)
+        return .success(idToken: idToken, rawNonce: rawNonce, displayName: nil)
         #else
         return .unavailable(messageVi: "Đăng nhập bằng Google chỉ khả dụng trên thiết bị iOS.")
         #endif

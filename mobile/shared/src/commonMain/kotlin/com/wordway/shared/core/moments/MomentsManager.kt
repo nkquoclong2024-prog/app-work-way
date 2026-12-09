@@ -11,7 +11,6 @@ import com.wordway.shared.core.CoreResult
 import com.wordway.shared.core.IdGenerator
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.Level
-import com.wordway.shared.core.MomentsSignUpEligibilityOutcome
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.Track
 import com.wordway.shared.core.cards.Card
@@ -42,8 +41,9 @@ internal data class MomentsInitialSnapshot(
 )
 
 /**
- * Coordinates M4 Direct Moments, 16+ Age Gate lockout, symmetric Circle, offline retry outbox,
- * local `moments_cache` widget feed, and safety actions (Report / Block + sender anonymization).
+ * Coordinates M4 Direct Moments, unified one-step authentication (ADR-0012), symmetric Circle,
+ * offline retry outbox, local `moments_cache` widget feed, and safety actions (Report / Block +
+ * sender anonymization).
  */
 internal class MomentsManager(
     private val database: WordwayDatabase,
@@ -153,7 +153,7 @@ internal class MomentsManager(
 
     private fun reconcileAccountRow(): Moments_account? {
         val row = loadAccountRowAndMigrateLegacyTokens() ?: return null
-        if (row.account_id != null && row.age_gate_blocked == 0L && !hasStoredAccessToken()) {
+        if (row.account_id != null && !hasStoredAccessToken()) {
             clearLocalMomentsAccountState()
             return row.copy(
                 account_id = null,
@@ -171,7 +171,6 @@ internal class MomentsManager(
     private fun rehydrateLocalDemoSessionIfPresent() {
         val net = transport ?: return
         val row = loadAccountRowAndMigrateLegacyTokens() ?: return
-        if (row.age_gate_blocked != 0L) return
         val accountId = row.account_id?.takeIf { it.isNotBlank() } ?: return
         val tokens = secureTokenStorage.read() ?: return
         val accessToken = tokens.accessToken.takeIf { it.isNotBlank() } ?: return
@@ -251,9 +250,6 @@ internal class MomentsManager(
 
     private fun requireAccessToken(): CoreResult<String> {
         val row = loadAccountRowAndMigrateLegacyTokens()
-        if (row?.age_gate_blocked == 1L) {
-            return CoreResult.Failure(CoreError.MomentsAgeGateLocked)
-        }
         val token = secureTokenStorage.read()?.accessToken?.takeIf { it.isNotBlank() }
         if (token == null) {
             if (row?.account_id != null) {
@@ -466,48 +462,7 @@ internal class MomentsManager(
         }
     }
 
-    fun validateSignUpEligibility(
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Boolean,
-    ): MomentsSignUpEligibilityOutcome {
-        val existingRow = database.momentsQueries.selectMomentsAccount(learnerId).executeAsOneOrNull()
-        if (existingRow?.age_gate_blocked == 1L) {
-            return MomentsSignUpEligibilityOutcome.LockedUnder16()
-        }
-        val trimmedName = displayName.trim()
-        if (trimmedName.isEmpty()) {
-            return MomentsSignUpEligibilityOutcome.InvalidInput(
-                "Vui lòng nhập tên hiển thị (tối đa 50 ký tự).",
-            )
-        }
-        if (trimmedName.length > MAX_DISPLAY_NAME_LENGTH) {
-            return MomentsSignUpEligibilityOutcome.InvalidInput(
-                "Tên hiển thị tối đa 50 ký tự.",
-            )
-        }
-        val ageYears =
-            MomentsAgeCalculator.completedAgeYearsIct(dateOfBirth, clock.utcMs)
-                ?: return MomentsSignUpEligibilityOutcome.InvalidInput(
-                    "Ngày sinh cần theo định dạng YYYY-MM-DD (ví dụ 2003-05-15).",
-                )
-        if (ageYears < MomentsAccountState.MINIMUM_AGE_YEARS) {
-            lockDeviceUnder16()
-            return MomentsSignUpEligibilityOutcome.LockedUnder16()
-        }
-        if (!ageAttested16Plus) {
-            return MomentsSignUpEligibilityOutcome.InvalidInput(
-                "Vui lòng đánh dấu xác nhận bạn từ đủ 16 tuổi trở lên.",
-            )
-        }
-        return MomentsSignUpEligibilityOutcome.Eligible
-    }
-
     suspend fun requestEmailOtp(email: String): CoreResult<EmailOtpChallengePayload> {
-        val existingRow = database.momentsQueries.selectMomentsAccount(learnerId).executeAsOneOrNull()
-        if (existingRow?.age_gate_blocked == 1L) {
-            return CoreResult.Failure(CoreError.MomentsAgeGateLocked)
-        }
         val trimmedEmail = email.trim()
         if (!EMAIL_REGEX.matches(trimmedEmail)) {
             return CoreResult.Failure(CoreError.InvalidMomentInput("Vui lòng nhập địa chỉ email hợp lệ."))
@@ -523,27 +478,15 @@ internal class MomentsManager(
         }
     }
 
-    suspend fun createMomentsAccount(
+    suspend fun signInWithProvider(
         provider: MomentAuthProvider,
         providerToken: String,
-        displayName: String,
-        dateOfBirth: String,
-        ageAttested16Plus: Boolean,
         providerNonce: String? = null,
+        displayName: String? = null,
     ): CoreResult<MomentsAccountState> {
-        when (
-            val eligibility =
-                validateSignUpEligibility(
-                    displayName = displayName,
-                    dateOfBirth = dateOfBirth,
-                    ageAttested16Plus = ageAttested16Plus,
-                )
-        ) {
-            MomentsSignUpEligibilityOutcome.Eligible -> Unit
-            is MomentsSignUpEligibilityOutcome.LockedUnder16 ->
-                return CoreResult.Failure(CoreError.MomentsAgeGateLocked)
-            is MomentsSignUpEligibilityOutcome.InvalidInput ->
-                return CoreResult.Failure(CoreError.InvalidMomentInput(eligibility.messageVi))
+        val normalizedDisplayName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedDisplayName != null && normalizedDisplayName.length > MAX_DISPLAY_NAME_LENGTH) {
+            return CoreResult.Failure(CoreError.InvalidMomentInput("Tên hiển thị tối đa 50 ký tự."))
         }
         val net =
             when (val t = requireTransport()) {
@@ -552,43 +495,13 @@ internal class MomentsManager(
             }
         return when (
             val res =
-                net.createAccount(
+                net.createSession(
                     provider = provider,
                     providerToken = providerToken,
-                    displayName = displayName.trim(),
-                    dateOfBirth = dateOfBirth.trim(),
-                    ageAttested16Plus = ageAttested16Plus,
                     providerNonce = providerNonce,
+                    displayName = normalizedDisplayName,
                 )
         ) {
-            is MomentsTransportResult.Failure -> {
-                if (res.failure is MomentsTransportFailure.AgeGateUnder16) {
-                    lockDeviceUnder16()
-                }
-                CoreResult.Failure(mapTransportFailure(res.failure))
-            }
-            is MomentsTransportResult.Success -> {
-                persistSession(res.value)
-                CoreResult.Success(currentAccountState())
-            }
-        }
-    }
-
-    suspend fun signInMomentsAccount(
-        provider: MomentAuthProvider,
-        providerToken: String,
-        providerNonce: String? = null,
-    ): CoreResult<MomentsAccountState> {
-        val existingRow = database.momentsQueries.selectMomentsAccount(learnerId).executeAsOneOrNull()
-        if (existingRow?.age_gate_blocked == 1L) {
-            return CoreResult.Failure(CoreError.MomentsAgeGateLocked)
-        }
-        val net =
-            when (val t = requireTransport()) {
-                is CoreResult.Success -> t.value
-                is CoreResult.Failure -> return t
-            }
-        return when (val res = net.createSession(provider, providerToken, providerNonce)) {
             is MomentsTransportResult.Failure -> CoreResult.Failure(mapTransportFailure(res.failure))
             is MomentsTransportResult.Success -> {
                 persistSession(res.value)
@@ -626,9 +539,6 @@ internal class MomentsManager(
         }
 
     private fun clearLocalMomentsAccountState() {
-        val existing = database.momentsQueries.selectMomentsAccount(learnerId).executeAsOneOrNull()
-        val ageGateBlocked = existing?.age_gate_blocked ?: 0L
-        val ageGateBlockedAt = existing?.age_gate_blocked_at_utc_ms
         database.transaction {
             database.momentsQueries.upsertMomentsAccount(
                 learner_id = learnerId,
@@ -638,8 +548,6 @@ internal class MomentsManager(
                 access_token = null,
                 expires_at_utc_ms = null,
                 discover_enabled = 0L,
-                age_gate_blocked = ageGateBlocked,
-                age_gate_blocked_at_utc_ms = ageGateBlockedAt,
                 updated_at_utc_ms = clock.utcMs,
             )
             database.momentsQueries.deleteAllCircleFriends()
@@ -941,7 +849,6 @@ internal class MomentsManager(
             is CoreResult.Failure -> {
                 if (isSessionTerminalError(friendsRes.error) ||
                     friendsRes.error == CoreError.MomentsAccountRequired ||
-                    friendsRes.error == CoreError.MomentsAgeGateLocked ||
                     friendsRes.error == CoreError.MomentsTransportNotConfigured
                 ) {
                     return friendsRes
@@ -1219,8 +1126,6 @@ internal class MomentsManager(
                         access_token = null,
                         expires_at_utc_ms = existing.expires_at_utc_ms,
                         discover_enabled = if (res.value) 1L else 0L,
-                        age_gate_blocked = existing.age_gate_blocked,
-                        age_gate_blocked_at_utc_ms = existing.age_gate_blocked_at_utc_ms,
                         updated_at_utc_ms = clock.utcMs,
                     )
                 }
@@ -1296,9 +1201,7 @@ internal class MomentsManager(
         val track = activeTrack() ?: return CoreResult.Failure(CoreError.NoActiveTrack)
         val account = currentAccountState()
         if (!account.isSignedIn) {
-            return CoreResult.Failure(
-                if (account.ageGateLockedUnder16) CoreError.MomentsAgeGateLocked else CoreError.MomentsAccountRequired,
-            )
+            return CoreResult.Failure(CoreError.MomentsAccountRequired)
         }
         if (!account.discoverEnabled) {
             return CoreResult.Failure(CoreError.DiscoverNotEnabled)
@@ -1464,23 +1367,6 @@ internal class MomentsManager(
         return result
     }
 
-    private fun lockDeviceUnder16() {
-        val now = clock.utcMs
-        secureTokenStorage.clear()
-        database.momentsQueries.upsertMomentsAccount(
-            learner_id = learnerId,
-            account_id = null,
-            display_name = null,
-            auth_provider = null,
-            access_token = null,
-            expires_at_utc_ms = null,
-            discover_enabled = 0L,
-            age_gate_blocked = 1L,
-            age_gate_blocked_at_utc_ms = now,
-            updated_at_utc_ms = now,
-        )
-    }
-
     private fun persistSession(
         session: MomentsSessionPayload,
         preserveExistingProvider: Boolean = false,
@@ -1508,8 +1394,6 @@ internal class MomentsManager(
             access_token = null,
             expires_at_utc_ms = session.expiresAtUtcMs,
             discover_enabled = if (session.discoverEnabled) 1L else 0L,
-            age_gate_blocked = 0L,
-            age_gate_blocked_at_utc_ms = null,
             updated_at_utc_ms = clock.utcMs,
         )
     }
@@ -1579,7 +1463,6 @@ internal class MomentsManager(
         when (failure) {
             MomentsTransportFailure.NetworkUnavailable ->
                 CoreError.MomentsRequestFailed("NETWORK_UNAVAILABLE", "Network unavailable")
-            is MomentsTransportFailure.AgeGateUnder16 -> CoreError.MomentsAgeGateLocked
             is MomentsTransportFailure.AccountSuspended ->
                 CoreError.MomentsAccountSuspended(failure.message)
             is MomentsTransportFailure.AccountNotFound ->
@@ -1616,13 +1499,12 @@ private fun Moments_account.toState(
     circleCount: Int,
     hasValidToken: Boolean,
 ): MomentsAccountState {
-    val active = hasValidToken && age_gate_blocked == 0L && !account_id.isNullOrBlank()
+    val active = hasValidToken && !account_id.isNullOrBlank()
     return MomentsAccountState(
         accountId = if (active) account_id else null,
         displayName = if (active) display_name else null,
         authProvider = if (active) auth_provider?.let { MomentAuthProvider.valueOf(it) } else null,
         discoverEnabled = if (active) discover_enabled != 0L else false,
-        ageGateLockedUnder16 = age_gate_blocked != 0L,
         circleCount = if (active) circleCount else 0,
         circleLimit = MomentsAccountState.CIRCLE_LIMIT,
     )

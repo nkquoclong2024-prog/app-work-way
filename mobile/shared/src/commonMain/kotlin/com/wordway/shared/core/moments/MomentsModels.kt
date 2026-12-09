@@ -6,7 +6,6 @@ import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.CardOrigin
-import com.wordway.shared.core.cards.LocalDateCodec
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -80,16 +79,14 @@ data class MomentsAccountState(
     val displayName: String? = null,
     val authProvider: MomentAuthProvider? = null,
     val discoverEnabled: Boolean = false,
-    val ageGateLockedUnder16: Boolean = false,
     val circleCount: Int = 0,
     val circleLimit: Int = CIRCLE_LIMIT,
 ) {
     val isSignedIn: Boolean
-        get() = accountId != null && !ageGateLockedUnder16
+        get() = accountId != null
 
     companion object {
         const val CIRCLE_LIMIT: Int = 20
-        const val MINIMUM_AGE_YEARS: Int = 16
     }
 }
 
@@ -130,7 +127,7 @@ private val emailOtpTokenJson =
 
 /**
  * Encodes structured JSON `provider_token` for `MomentAuthProvider.EMAIL_OTP` matching
- * `/api/moments/v1/accounts` and `/api/moments/v1/sessions` (ADR-0009).
+ * `/api/moments/v1/sessions` (ADR-0009, ADR-0012).
  */
 fun encodeEmailOtpToken(
     email: String,
@@ -415,31 +412,4 @@ sealed interface SaveDiscoverMomentOutcome {
         val momentId: String,
         val noticeVi: String,
     ) : SaveDiscoverMomentOutcome
-}
-
-internal object MomentsAgeCalculator {
-    private const val ICT_OFFSET_MINUTES: Int = 7 * 60
-
-    fun completedAgeYearsIct(
-        dateOfBirth: String,
-        nowUtcMs: Long,
-    ): Int? {
-        val trimmed = dateOfBirth.trim()
-        if (!LocalDateCodec.isValidIsoDate(trimmed)) {
-            return null
-        }
-        val todayIso = LocalDateCodec.localDateString(nowUtcMs, ICT_OFFSET_MINUTES)
-        val birthYear = trimmed.substring(0, 4).toInt()
-        val birthMonth = trimmed.substring(5, 7).toInt()
-        val birthDay = trimmed.substring(8, 10).toInt()
-        val nowYear = todayIso.substring(0, 4).toInt()
-        val nowMonth = todayIso.substring(5, 7).toInt()
-        val nowDay = todayIso.substring(8, 10).toInt()
-
-        var age = nowYear - birthYear
-        if (nowMonth < birthMonth || (nowMonth == birthMonth && nowDay < birthDay)) {
-            age -= 1
-        }
-        return if (age >= 0) age else null
-    }
 }

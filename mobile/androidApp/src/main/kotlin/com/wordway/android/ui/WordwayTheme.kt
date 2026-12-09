@@ -976,78 +976,6 @@ fun WordwayToggle(
 }
 
 /**
- * Custom rounded tactile checkbox replacing Material Checkbox.
- */
-@Composable
-fun WordwayCheckboxRow(
-    checked: Boolean,
-    label: String,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(9.dp)
-    Row(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .toggleable(
-                    value = checked,
-                    role = Role.Checkbox,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onValueChange = { next ->
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onCheckedChange(next)
-                    },
-                ).padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(modifier = Modifier.size(width = 26.dp, height = 28.dp)) {
-            Box(
-                modifier =
-                    Modifier
-                        .size(26.dp)
-                        .align(Alignment.BottomCenter)
-                        .clip(shape)
-                        .background(if (checked) WordwayColors.ActionGreenLip else WordwayColors.LipNeutral),
-            )
-            Box(
-                modifier =
-                    Modifier
-                        .size(26.dp)
-                        .align(Alignment.TopCenter)
-                        .clip(shape)
-                        .background(if (checked) WordwayColors.ActionGreenPrimary else WordwayColors.SurfaceElevated)
-                        .border(
-                            width = 2.dp,
-                            color = if (checked) WordwayColors.ActionGreenPrimary else WordwayColors.BorderInputRest,
-                            shape = shape,
-                        ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (checked) {
-                    WordwayIcon(
-                        glyph = WordwayIconGlyph.CHECK,
-                        tint = WordwayColors.InkOnDark,
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.6.dp,
-                    )
-                }
-            }
-        }
-        WordwayText(
-            text = label,
-            style = WordwayDesign.typography.bodyMedium,
-            color = WordwayColors.InkPrimary,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-/**
  * Chunky Duolingo-style glossy candy progress bar (12dp tall + upper highlight stripe).
  */
 @Composable
@@ -1615,11 +1543,23 @@ fun WordwaySegmentedBar(
                             ),
                     contentAlignment = Alignment.Center,
                 ) {
+                    val labelStyle =
+                        if (options.size >= 3) {
+                            WordwayDesign.typography.labelButton.copy(
+                                fontSize = 13.5.sp,
+                                fontFeatureSettings = "tnum",
+                            )
+                        } else {
+                            WordwayDesign.typography.labelButton.copy(fontFeatureSettings = "tnum")
+                        }
                     WordwayText(
                         text = label,
-                        style = WordwayDesign.typography.labelButton,
+                        style = labelStyle,
                         color = if (selected) WordwayColors.ActionOrangePrimary else WordwayColors.InkSecondary,
                         maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 4.dp),
                     )
                 }
             }
@@ -2099,9 +2039,10 @@ private fun decodeRemotePhotoThumbnail(
     }.getOrNull()
 
 /**
- * Duolingo-inspired edge-to-edge docked bottom bar (`ADR-0011`):
+ * Duolingo-inspired edge-to-edge docked bottom bar (`ADR-0011`, `ADR-0012`):
  * Full-width flat surface with a crisp 2dp top divider border, 62dp compact content height above
- * `navigationBarsPadding()`, 5 equal generously wide columns, chunky multi-tone Wordway icons,
+ * `navigationBarsPadding()`, 5 equal columns when Moments is enabled (`Trang chủ` · `Học tập` ·
+ * `Chụp` · `Moments` · `Cài đặt`) or 4 equal columns when disabled, chunky multi-tone Wordway icons,
  * and 2dp bordered rounded-square active tiles (translucent dark glass on Camera).
  */
 @Composable
@@ -2116,13 +2057,7 @@ fun WordwayBottomNavBar(
     val haptic = LocalHapticFeedback.current
     val visibleTabs =
         remember(enableMoments) {
-            listOf(
-                WordwayNavTab.HOME,
-                WordwayNavTab.CARDS,
-                WordwayNavTab.CAMERA,
-                WordwayNavTab.PLAY,
-                if (enableMoments) WordwayNavTab.MOMENTS else WordwayNavTab.SETTINGS,
-            )
+            WordwayNavigationPolicy.visibleBottomTabs(enableMoments)
         }
 
     val barSurface = if (isDarkSurface) Color(0xE614100D) else WordwayColors.SurfaceElevated
@@ -2219,7 +2154,7 @@ fun WordwayBottomNavBar(
                                         isDarkSurface = isDarkSurface,
                                         modifier = Modifier.size(26.dp),
                                     )
-                                WordwayNavTab.CARDS ->
+                                WordwayNavTab.LEARN ->
                                     WordwayTabReviewIcon(
                                         selected = selected,
                                         isDarkSurface = isDarkSurface,
@@ -2227,12 +2162,6 @@ fun WordwayBottomNavBar(
                                     )
                                 WordwayNavTab.CAMERA ->
                                     WordwayTabCameraIcon(
-                                        selected = selected,
-                                        isDarkSurface = isDarkSurface,
-                                        modifier = Modifier.size(26.dp),
-                                    )
-                                WordwayNavTab.PLAY ->
-                                    WordwayTabPlayIcon(
                                         selected = selected,
                                         isDarkSurface = isDarkSurface,
                                         modifier = Modifier.size(26.dp),
@@ -2250,7 +2179,7 @@ fun WordwayBottomNavBar(
                                         modifier = Modifier.size(26.dp),
                                     )
                             }
-                            if (tab == WordwayNavTab.CARDS && dueReviewCount > 0) {
+                            if (tab == WordwayNavTab.LEARN && dueReviewCount > 0) {
                                 Box(
                                     modifier =
                                         Modifier

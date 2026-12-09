@@ -25,6 +25,15 @@ enum class AskInputStyle(
     TEXT(labelVi = "Nhập"),
 }
 
+@Serializable
+enum class ThinkingStage {
+    PREPARING_MEDIA,
+    RUNNING_ON_DEVICE,
+    CONTACTING_CLOUD,
+    OBJECT_DETECTED,
+    BUILDING_CARDS,
+}
+
 data class DetectedObjectPreview(
     val term: String,
     val senseVi: String,
@@ -45,6 +54,7 @@ sealed interface AskPhase {
     data class Thinking(
         val askId: String?,
         val askedQuestion: String?,
+        val stage: ThinkingStage = ThinkingStage.PREPARING_MEDIA,
         val detectedObject: DetectedObjectPreview? = null,
         val streamedSegments: List<ResponseSegment> = emptyList(),
     ) : AskPhase
@@ -110,6 +120,9 @@ data class AskSessionState(
 
     val isThinkingBeforeCard: Boolean
         get() = phase is AskPhase.Thinking
+
+    val thinkingStage: ThinkingStage?
+        get() = (phase as? AskPhase.Thinking)?.stage
 
     val askedQuestion: String?
         get() =

@@ -157,12 +157,10 @@ class WordwayEndpointWiringTest {
                 // Demo Moments transport works out of the box without any backend server.
                 val account =
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.EMAIL_OTP,
                             providerToken = "demo@wordway.app",
                             displayName = "Minh",
-                            dateOfBirth = "2000-01-15",
-                            ageAttested16Plus = true,
                         ),
                     ).account
                 assertTrue(account.isSignedIn)
@@ -382,21 +380,19 @@ class WordwayEndpointWiringTest {
                     "Every Cloud HTTP request (ask, pronunciation, cancel) must send X-Attestation-Platform",
                 )
 
-                // Moments uses HttpMomentsTransport hitting https://moments.wordway.app/api/moments/v1/accounts.
+                // Moments uses HttpMomentsTransport hitting https://moments.wordway.app/api/moments/v1/sessions.
                 val account =
                     assertIs<MomentsAccountOutcome.Connected>(
-                        core.moments.createAccount(
+                        core.moments.signInWithProvider(
                             provider = MomentAuthProvider.APPLE,
                             providerToken = "apple-id-token",
                             displayName = "Lan",
-                            dateOfBirth = "1998-06-20",
-                            ageAttested16Plus = true,
                         ),
                     ).account
                 assertEquals("acc_live_1", account.accountId)
                 assertEquals(1, momentsRequests.size)
                 assertEquals(
-                    "https://moments.wordway.app/api/moments/v1/accounts",
+                    "https://moments.wordway.app/api/moments/v1/sessions",
                     momentsRequests.single().url,
                 )
                 core.close()
@@ -419,9 +415,9 @@ class WordwayEndpointWiringTest {
                     override suspend fun execute(request: MomentsRawHttpRequest): MomentsRawHttpResponse {
                         sequence.add("${request.method} ${request.url}")
                         return when {
-                            request.url.endsWith("/accounts") ->
+                            request.url.endsWith("/sessions") ->
                                 MomentsRawHttpResponse.Http(
-                                    201,
+                                    200,
                                     """
                                     {
                                       "access_token": "tok_pub",
@@ -514,12 +510,10 @@ class WordwayEndpointWiringTest {
                     )
                 assertIs<TrackMutationOutcome.Succeeded>(core.learner.createTrack(TargetLanguage.EN, Level.A2))
                 assertIs<MomentsAccountOutcome.Connected>(
-                    core.moments.createAccount(
+                    core.moments.signInWithProvider(
                         provider = MomentAuthProvider.EMAIL_OTP,
                         providerToken = "lan@wordway.app",
                         displayName = "Lan",
-                        dateOfBirth = "1998-06-20",
-                        ageAttested16Plus = true,
                     ),
                 )
 

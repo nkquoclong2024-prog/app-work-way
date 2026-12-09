@@ -358,6 +358,13 @@ internal class AskEngineCoordinator(
                             throw CancellationException("Cloud consent withdrawn")
                         }
                         when (event) {
+                            is EngineAskEvent.StageChanged ->
+                                send(
+                                    AskStreamEvent.StageChanged(
+                                        askId = askId,
+                                        stage = event.stage,
+                                    ),
+                                )
                             is EngineAskEvent.ObjectDetected ->
                                 send(
                                     AskStreamEvent.ObjectDetected(
