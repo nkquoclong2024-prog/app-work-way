@@ -499,6 +499,20 @@ describe("@wordway/cloud /speech/transcribe & /speech/synthesize endpoints", () 
     expect(badLangTts.status).toBe(422);
     expect(((await badLangTts.json()) as CloudErrorResponse).code).toBe("LANGUAGE_NOT_CALIBRATED");
 
+    // supertonic3 rejects zh with 422 LANGUAGE_NOT_CALIBRATED and refunds speech quota (ADR-0014).
+    const badSupertonicZh = await fetch(`${baseUrl}/api/cloud/v1/speech/synthesize`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-supertonic-zh-1"),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ text: "你好", language: "zh", tts_backend: "supertonic3" }),
+    });
+    expect(badSupertonicZh.status).toBe(422);
+    expect(((await badSupertonicZh.json()) as CloudErrorResponse).code).toBe(
+      "LANGUAGE_NOT_CALIBRATED",
+    );
+
     const cfgAfter422 = (await (
       await fetch(`${baseUrl}/api/cloud/v1/config`, { headers: deviceHeaders(DEVICE_A) })
     ).json()) as CloudConfigResponse;
