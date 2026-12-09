@@ -39,11 +39,12 @@ private func assertNil<T>(_ value: T?, _ label: String) {
 struct VerifyIosGuidedUx {
     static func main() {
         verifyOnboardingStepsAndDraft()
+        verifyV1LanguagesAndProficiencyScales()
         verifyPreOnboardingAuthFlow()
         verifyCameraCapturePlanner()
         verifySoundResourceCatalog()
         verifyFibonacciSphereProjector()
-        print("iOS Guided UX onboarding, pre-onboarding auth flow, 3-style camera planner, sound catalog & 3D Fibonacci sphere checks passed.")
+        print("iOS Guided UX onboarding, v1.0 languages & native proficiency scales, pre-onboarding auth flow, 3-style camera planner, sound catalog & 3D Fibonacci sphere checks passed.")
     }
 
     private static func verifyOnboardingStepsAndDraft() {
@@ -235,6 +236,72 @@ struct VerifyIosGuidedUx {
             .accountChoice,
             "Moments advance() clamps at accountChoice"
         )
+    }
+
+    private static func verifyV1LanguagesAndProficiencyScales() {
+        let supported = IosOnboardingLanguage.supportedV1Languages
+        assertEqual(
+            supported,
+            [.en, .ja, .ko, .fr],
+            "IosOnboardingLanguage.supportedV1Languages must contain strictly [.en, .ja, .ko, .fr] (ADR-0014)"
+        )
+        assertEqual(supported.count, 4, "supportedV1Languages must expose strictly 4 v1.0 languages")
+        assertFalse(
+            supported.contains(.zh),
+            "supportedV1Languages must exclude unsupported .zh in v1.0 learner pickers (ADR-0014)"
+        )
+
+        let expectedScales: [(IosOnboardingLanguage, String, [(IosOnboardingLevel, String)])] = [
+            (
+                .en,
+                "CEFR",
+                [(.a1, "A1"), (.a2, "A2"), (.b1, "B1"), (.b2, "B2"), (.c1, "C1")]
+            ),
+            (
+                .fr,
+                "CEFR",
+                [(.a1, "A1"), (.a2, "A2"), (.b1, "B1"), (.b2, "B2"), (.c1, "C1")]
+            ),
+            (
+                .ja,
+                "JLPT",
+                [(.a1, "N5"), (.a2, "N4"), (.b1, "N3"), (.b2, "N2"), (.c1, "N1")]
+            ),
+            (
+                .ko,
+                "TOPIK",
+                [(.a1, "TOPIK 1"), (.a2, "TOPIK 2"), (.b1, "TOPIK 3"), (.b2, "TOPIK 4"), (.c1, "TOPIK 5–6")]
+            ),
+        ]
+
+        for (lang, expectedScaleName, expectedLevels) in expectedScales {
+            assertEqual(
+                IosProficiencyScale.levelScaleName(for: lang),
+                expectedScaleName,
+                "IosProficiencyScale.levelScaleName(for: \(lang))"
+            )
+            for (level, expectedCode) in expectedLevels {
+                assertEqual(
+                    IosProficiencyScale.levelCode(for: lang, level: level),
+                    expectedCode,
+                    "IosProficiencyScale.levelCode(for: \(lang), level: \(level))"
+                )
+                assertEqual(
+                    level.nativeCode(for: lang),
+                    expectedCode,
+                    "IosOnboardingLevel.\(level).nativeCode(for: \(lang))"
+                )
+                assertEqual(
+                    IosProficiencyScale.trackBadge(for: lang, level: level),
+                    "\(lang.badgeText) · \(expectedCode)",
+                    "IosProficiencyScale.trackBadge(for: \(lang), level: \(level))"
+                )
+                assertTrue(
+                    level.titleVi(for: lang).hasPrefix("\(expectedCode) · "),
+                    "IosOnboardingLevel.\(level).titleVi(for: \(lang)) must begin with '\(expectedCode) · '"
+                )
+            }
+        }
     }
 
     private static func verifyCameraCapturePlanner() {
@@ -510,10 +577,16 @@ struct VerifyIosGuidedUx {
     }
 
     private static func verifyFibonacciSphereProjector() {
+        assertEqual(
+            IosFibonacciSphereProjector.defaultPointCount,
+            144,
+            "IosFibonacciSphereProjector.defaultPointCount must be 144 (ADR-0014)"
+        )
         let unitPoints = IosFibonacciSphereProjector.unitPoints()
-        assertTrue(
-            unitPoints.count >= 120,
-            "IosFibonacciSphereProjector.unitPoints() must provide >= 120 points for smooth sphere density (got \(unitPoints.count))"
+        assertEqual(
+            unitPoints.count,
+            144,
+            "IosFibonacciSphereProjector.unitPoints() default count must match 144 (got \(unitPoints.count))"
         )
         assertTrue(
             IosFibonacciSphereProjector.unitPoints(count: 0).isEmpty,
