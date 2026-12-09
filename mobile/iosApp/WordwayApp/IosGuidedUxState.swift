@@ -75,11 +75,11 @@ enum IosOnboardingLanguage: String, CaseIterable, Identifiable, Equatable, Senda
 
     var subtitleVi: String {
         switch self {
-        case .en: return "Giao tiếp hằng ngày, công việc và du lịch"
-        case .ja: return "Từ vựng đời sống kèm phiên âm dễ đọc"
-        case .ko: return "Giao tiếp tự nhiên, ẩm thực và văn hóa"
-        case .zh: return "Học qua đồ vật thực tế kèm Pinyin"
-        case .fr: return "Giao tiếp thanh lịch và du lịch"
+        case .en: return "Giao tiếp, công việc, du lịch"
+        case .ja: return "Đời sống & phiên âm dễ đọc"
+        case .ko: return "Giao tiếp, ẩm thực, văn hóa"
+        case .zh: return "Đồ vật thực tế kèm Pinyin"
+        case .fr: return "Giao tiếp & du lịch"
         }
     }
 }
@@ -115,11 +115,11 @@ enum IosOnboardingLevel: String, CaseIterable, Identifiable, Equatable, Sendable
 
     var subtitleVi: String {
         switch self {
-        case .a1: return "Từ vựng quen thuộc và câu ngắn dễ nhớ"
-        case .a2: return "Giao tiếp tình huống đời sống hằng ngày"
-        case .b1: return "Mở rộng diễn đạt tự nhiên và ví dụ thực tế"
-        case .b2: return "Phân biệt sắc thái từ và cách nói bản xứ"
-        case .c1: return "Ngữ cảnh chuyên sâu và cụm từ tinh tế"
+        case .a1: return "Từ quen thuộc, câu ngắn"
+        case .a2: return "Giao tiếp hằng ngày"
+        case .b1: return "Diễn đạt tự nhiên hơn"
+        case .b2: return "Sắc thái từ bản xứ"
+        case .c1: return "Ngữ cảnh chuyên sâu"
         }
     }
 

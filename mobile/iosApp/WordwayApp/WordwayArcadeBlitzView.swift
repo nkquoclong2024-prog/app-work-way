@@ -38,13 +38,9 @@ struct ArcadeBlitzHeroCard: View {
                     Text("Phản xạ 60s")
                         .font(WordwayFonts.headlineSmall)
                         .foregroundColor(WordwayColors.inkPrimary)
-                    Text(
-                        savedCardCount > 0
-                            ? "Nhìn ảnh vật thể quanh bạn và chọn đúng từ trước khi hết 60 giây."
-                            : "Chơi ngay với bộ từ khởi động trong 60 giây."
-                    )
-                    .font(WordwayFonts.bodySmall)
-                    .foregroundColor(WordwayColors.inkSecondary)
+                    Text("Chọn nhanh từ đúng trong 60 giây.")
+                        .font(WordwayFonts.bodySmall)
+                        .foregroundColor(WordwayColors.inkSecondary)
                 }
             }
             WordwayPrimaryButton(

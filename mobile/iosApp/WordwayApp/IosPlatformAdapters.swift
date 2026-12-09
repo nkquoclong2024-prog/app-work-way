@@ -73,7 +73,6 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
     private let lock = NSLock()
     private var activeGeneration: UInt64 = 0
     private var pendingCompletions: [ObjectIdentifier: () -> Void] = [:]
-    var speechRate: Float = AVSpeechUtteranceDefaultSpeechRate
     var autoPlay: Bool = true
     private var _missingVoiceWarnings: [String] = []
     var missingVoiceWarnings: [String] {
@@ -135,8 +134,8 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
         } else {
             utterance.voice = AVSpeechSynthesisVoice(language: tag)
         }
-        let scaledRate = AVSpeechUtteranceDefaultSpeechRate * speechRate
-        utterance.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, scaledRate))
+        // Single standard 1.0x playback rate across Wordway (ADR-0015).
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         let key = ObjectIdentifier(utterance)
 
         synthesizerQueue.async { [weak self] in
@@ -157,7 +156,7 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
         }
     }
 
-    func speak(text: String, language: LanguageCode, slow: Bool = false) {
+    func speak(text: String, language: LanguageCode) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -171,11 +170,11 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
             let stillCurrent = self.activeGeneration == myGeneration
             self.lock.unlock()
             guard stillCurrent else { return }
-            self.enqueueUtteranceOnSerialQueue(trimmed, language: language, slow: slow)
+            self.enqueueUtteranceOnSerialQueue(trimmed, language: language)
         }
     }
 
-    func speakResponse(_ response: Response, slow: Bool = false) {
+    func speakResponse(_ response: Response) {
         let (myGeneration, staleCallbacks) = claimNextGenerationAndDrain()
         staleCallbacks.forEach { $0() }
         let segments = response.segments
@@ -187,7 +186,7 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
             self.lock.unlock()
             guard stillCurrent else { return }
             for segment in segments {
-                self.enqueueUtteranceOnSerialQueue(segment.text, language: segment.lang, slow: slow)
+                self.enqueueUtteranceOnSerialQueue(segment.text, language: segment.lang)
             }
         }
     }
@@ -204,7 +203,7 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
             self.lock.unlock()
             guard stillCurrent else { return }
             for token in tokens {
-                self.enqueueUtteranceOnSerialQueue(token, language: language, slow: true)
+                self.enqueueUtteranceOnSerialQueue(token, language: language)
             }
         }
     }
@@ -217,7 +216,7 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
         }
     }
 
-    private func enqueueUtteranceOnSerialQueue(_ rawText: String, language: LanguageCode, slow: Bool) {
+    private func enqueueUtteranceOnSerialQueue(_ rawText: String, language: LanguageCode) {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -234,7 +233,7 @@ final class IosTextToSpeechAdapter: NSObject, IosTextToSpeechBridge, AVSpeechSyn
 
         let utterance = AVSpeechUtterance(string: trimmed)
         utterance.voice = AVSpeechSynthesisVoice(language: tag)
-        utterance.rate = slow ? (AVSpeechUtteranceDefaultSpeechRate * 0.75) : speechRate
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         synthesizer.speak(utterance)
     }
 
@@ -498,6 +497,59 @@ enum IosPhotoCompressor {
             )
             return destination
         } catch {
+            return nil
+        }
+    }
+
+    /// Pre-crops the zoomed spotlight region (+25% context margin) into a temporary upright JPEG
+    /// for focused Vision foreground segmentation (`ADR-0015`). Caller must delete the returned URL.
+    static func cropSpotlightForSticker(
+        sourceUrl: URL,
+        centerX: CGFloat,
+        centerY: CGFloat,
+        zoom: CGFloat,
+        contextMargin: CGFloat = 0.25
+    ) -> URL? {
+        guard let image = UIImage(contentsOfFile: sourceUrl.path) else { return nil }
+        let clampedZoom = max(1.0, min(4.0, zoom))
+        let imgW = max(1, image.size.width)
+        let imgH = max(1, image.size.height)
+        let shortEdge = min(imgW, imgH)
+        let spotlightSide = max(1, shortEdge / clampedZoom)
+        let expandedSide = spotlightSide * (1.0 + max(0, contextMargin))
+        let cropW = min(imgW, expandedSide)
+        let cropH = min(imgH, expandedSide)
+        let cx = max(0, min(1, centerX)) * imgW
+        let cy = max(0, min(1, centerY)) * imgH
+        let originX = max(0, min(imgW - cropW, cx - cropW * 0.5))
+        let originY = max(0, min(imgH - cropH, cy - cropH * 0.5))
+
+        let maxOutEdge: CGFloat = 1280
+        let longCropEdge = max(cropW, cropH)
+        let scale = longCropEdge > maxOutEdge ? (maxOutEdge / longCropEdge) : 1.0
+        let outW = max(1, (cropW * scale).rounded())
+        let outH = max(1, (cropH * scale).rounded())
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: outW, height: outH), format: format)
+        let cropped = renderer.image { _ in
+            image.draw(
+                in: CGRect(
+                    x: -originX * scale,
+                    y: -originY * scale,
+                    width: imgW * scale,
+                    height: imgH * scale
+                )
+            )
+        }
+        guard let data = cropped.jpegData(compressionQuality: 0.92) else { return nil }
+        let tempUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wordway-spotlight-\(UUID().uuidString).jpg")
+        do {
+            try data.write(to: tempUrl, options: .atomic)
+            return tempUrl
+        } catch {
+            NSLog("[WordwaySticker] Failed writing spotlight pre-crop temp JPEG: %@", error.localizedDescription)
             return nil
         }
     }
@@ -3352,11 +3404,94 @@ final class IosImageResizerAdapter: NSObject, ImageResizerPort {
 /// white contour (`sticker-obj-<uuid>.png`) matching Android `AndroidMagicTouchStickerProcessor`.
 enum IosMagicTouchStickerProcessor {
     static func isStickerPhotoUri(_ uri: String?) -> Bool {
-        guard let normalized = uri?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+        guard let trimmed = uri?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
             return false
         }
-        return normalized.contains("sticker-obj-") && normalized.hasSuffix(".png")
+        let lower = trimmed.lowercased()
+        let fileName = (URL(string: trimmed)?.lastPathComponent ?? (trimmed as NSString).lastPathComponent)
+            .lowercased()
+        return (fileName.hasPrefix("sticker-") || lower.contains("sticker-obj-")) && lower.hasSuffix(".png")
     }
+
+    #if canImport(UIKit) && canImport(Vision) && canImport(CoreImage)
+    private static func cgOrientation(for orientation: UIImage.Orientation) -> CGImagePropertyOrientation {
+        switch orientation {
+        case .up: return .up
+        case .down: return .down
+        case .left: return .left
+        case .right: return .right
+        case .upMirrored: return .upMirrored
+        case .downMirrored: return .downMirrored
+        case .leftMirrored: return .leftMirrored
+        case .rightMirrored: return .rightMirrored
+        @unknown default: return .up
+        }
+    }
+
+    private static func computeMaskBounds(
+        maskBuffer: CVPixelBuffer,
+        extent: CGRect
+    ) -> CGRect? {
+        CVPixelBufferLockBaseAddress(maskBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(maskBuffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(maskBuffer) else { return nil }
+        let width = CVPixelBufferGetWidth(maskBuffer)
+        let height = CVPixelBufferGetHeight(maskBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(maskBuffer)
+        guard width > 0, height > 0 else { return nil }
+
+        let pixelFormat = CVPixelBufferGetPixelFormatType(maskBuffer)
+        let step = max(1, min(width, height) / 512)
+        var minX = width
+        var minY = height
+        var maxX = -1
+        var maxY = -1
+
+        if pixelFormat == kCVPixelFormatType_OneComponent32Float {
+            for y in stride(from: 0, to: height, by: step) {
+                let rowPtr = base.advanced(by: y * bytesPerRow)
+                    .assumingMemoryBound(to: Float32.self)
+                for x in stride(from: 0, to: width, by: step) {
+                    if rowPtr[x] > 0.15 {
+                        if x < minX { minX = x }
+                        if x > maxX { maxX = x }
+                        if y < minY { minY = y }
+                        if y > maxY { maxY = y }
+                    }
+                }
+            }
+        } else if pixelFormat == kCVPixelFormatType_OneComponent8 {
+            for y in stride(from: 0, to: height, by: step) {
+                let rowPtr = base.advanced(by: y * bytesPerRow)
+                    .assumingMemoryBound(to: UInt8.self)
+                for x in stride(from: 0, to: width, by: step) {
+                    if rowPtr[x] > 38 {
+                        if x < minX { minX = x }
+                        if x > maxX { maxX = x }
+                        if y < minY { minY = y }
+                        if y > maxY { maxY = y }
+                    }
+                }
+            }
+        } else {
+            NSLog("[WordwaySticker] Unsupported mask pixel format: %u", pixelFormat)
+            return nil
+        }
+
+        guard maxX >= minX, maxY >= minY else { return nil }
+        let scaleX = extent.width / CGFloat(width)
+        let scaleY = extent.height / CGFloat(height)
+        let ciX = extent.origin.x + CGFloat(minX) * scaleX
+        let ciW = CGFloat(min(width, maxX + step) - minX) * scaleX
+        let topY = CGFloat(minY) * scaleY
+        let bottomY = CGFloat(min(height, maxY + step)) * scaleY
+        let ciY = extent.origin.y + (extent.height - bottomY)
+        let ciH = max(1, bottomY - topY)
+        let rect = CGRect(x: ciX, y: ciY, width: ciW, height: ciH).intersection(extent)
+        return rect.isEmpty ? nil : rect
+    }
+    #endif
 
     static func segmentToSticker(
         sourceUriString: String?,
@@ -3370,6 +3505,11 @@ enum IosMagicTouchStickerProcessor {
             return nil
         }
 
+        if isStickerPhotoUri(raw) {
+            NSLog("[WordwaySticker] Skipping re-segmentation on existing sticker PNG")
+            return raw
+        }
+
         #if canImport(UIKit) && canImport(Vision) && canImport(CoreImage)
         guard #available(iOS 17.0, *) else { return nil }
         return await Task.detached(priority: .userInitiated) {
@@ -3379,20 +3519,54 @@ enum IosMagicTouchStickerProcessor {
                 return nil
             }()
             guard let url = fileUrl,
-                  let sourceImage = UIImage(contentsOfFile: url.path),
-                  let ciSource = CIImage(image: sourceImage) else {
+                  let sourceImage = UIImage(contentsOfFile: url.path) else {
+                NSLog("[WordwaySticker] Unable to load source UIImage from URI")
                 return nil
             }
 
+            let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+            let ciSource: CIImage
+            let handler: VNImageRequestHandler
+            if sourceImage.imageOrientation == .up, let uprightCg = sourceImage.cgImage {
+                ciSource = CIImage(cgImage: uprightCg)
+                handler = VNImageRequestHandler(cgImage: uprightCg, orientation: .up, options: [:])
+            } else {
+                guard let rawCi = CIImage(image: sourceImage) else {
+                    NSLog("[WordwaySticker] Failed to construct CIImage for %@", url.lastPathComponent)
+                    return nil
+                }
+                let orientedCi = rawCi.oriented(Self.cgOrientation(for: sourceImage.imageOrientation))
+                let zeroedCi = orientedCi.extent.origin == .zero
+                    ? orientedCi
+                    : orientedCi.transformed(
+                        by: CGAffineTransform(
+                            translationX: -orientedCi.extent.origin.x,
+                            y: -orientedCi.extent.origin.y
+                        )
+                    )
+                if let uprightCg = ciContext.createCGImage(zeroedCi, from: zeroedCi.extent) {
+                    ciSource = CIImage(cgImage: uprightCg)
+                    handler = VNImageRequestHandler(cgImage: uprightCg, orientation: .up, options: [:])
+                } else {
+                    ciSource = zeroedCi
+                    handler = VNImageRequestHandler(ciImage: zeroedCi, options: [:])
+                }
+            }
+
             let request = VNGenerateForegroundInstanceMaskRequest()
-            let handler = VNImageRequestHandler(ciImage: ciSource, options: [:])
             do {
                 try handler.perform([request])
-                guard let observation = request.results?.first else { return nil }
+                guard let observation = request.results?.first else {
+                    NSLog("[WordwaySticker] Vision returned no foreground mask observation for %@", url.lastPathComponent)
+                    return nil
+                }
                 let allInstances = observation.allInstances
-                guard !allInstances.isEmpty else { return nil }
+                guard !allInstances.isEmpty else {
+                    NSLog("[WordwaySticker] Vision found 0 foreground instances for %@", url.lastPathComponent)
+                    return nil
+                }
 
-                // Prefer the instance directly under the learner's focus tap point (0.5, 0.5 default)
+                // Prefer the instance under the learner's upright focus tap point (0.5, 0.5 default).
                 let chosenInstances: IndexSet = {
                     let instanceMap = observation.instanceMask
                     CVPixelBufferLockBaseAddress(instanceMap, .readOnly)
@@ -3401,11 +3575,21 @@ enum IosMagicTouchStickerProcessor {
                     let h = CVPixelBufferGetHeight(instanceMap)
                     if let base = CVPixelBufferGetBaseAddress(instanceMap), w > 0, h > 0 {
                         let px = max(0, min(w - 1, Int(tapNormalizedX * CGFloat(w))))
-                        let py = max(0, min(h - 1, Int((1.0 - tapNormalizedY) * CGFloat(h))))
+                        let py = max(0, min(h - 1, Int(tapNormalizedY * CGFloat(h))))
                         let rowBytes = CVPixelBufferGetBytesPerRow(instanceMap)
-                        let label = Int(base.load(fromByteOffset: py * rowBytes + px, as: UInt8.self))
-                        if label > 0 && allInstances.contains(label) {
-                            return IndexSet(integer: label)
+                        let radius = max(1, min(w, h) / 20)
+                        let probes = [
+                            (px, py),
+                            (max(0, px - radius), py),
+                            (min(w - 1, px + radius), py),
+                            (px, max(0, py - radius)),
+                            (px, min(h - 1, py + radius)),
+                        ]
+                        for (sx, sy) in probes {
+                            let label = Int(base.load(fromByteOffset: sy * rowBytes + sx, as: UInt8.self))
+                            if label > 0 && allInstances.contains(label) {
+                                return IndexSet(integer: label)
+                            }
                         }
                     }
                     return allInstances
@@ -3414,6 +3598,10 @@ enum IosMagicTouchStickerProcessor {
                 let maskBuffer = try observation.generateScaledMaskForImage(forInstances: chosenInstances, from: handler)
                 let ciMask = CIImage(cvPixelBuffer: maskBuffer)
                 let extent = ciSource.extent
+                guard let subjectBounds = Self.computeMaskBounds(maskBuffer: maskBuffer, extent: extent) else {
+                    NSLog("[WordwaySticker] Foreground mask had empty bounds for %@", url.lastPathComponent)
+                    return nil
+                }
 
                 // Isolate subject pixels with transparent background
                 guard let blend = CIFilter(name: "CIBlendWithMask") else { return nil }
@@ -3422,8 +3610,9 @@ enum IosMagicTouchStickerProcessor {
                 blend.setValue(ciMask, forKey: kCIInputMaskImageKey)
                 guard let cutoutCi = blend.outputImage?.cropped(to: extent) else { return nil }
 
-                // Build crisp white die-cut outline behind the cutout via morphology dilation
-                let borderRadius = max(6.0, min(18.0, min(extent.width, extent.height) * 0.028))
+                // Build crisp white die-cut outline behind the cutout proportional to subject size
+                let subjectMaxDim = max(subjectBounds.width, subjectBounds.height)
+                let borderRadius = max(6.0, min(22.0, subjectMaxDim * 0.032))
                 let dilatedMask: CIImage = {
                     guard let morph = CIFilter(name: "CIMorphologyMaximum") else { return ciMask }
                     morph.setValue(ciMask, forKey: kCIInputImageKey)
@@ -3440,8 +3629,14 @@ enum IosMagicTouchStickerProcessor {
                 }()
                 let stickerCi = cutoutCi.composited(over: whiteBorder)
 
-                let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-                guard let cgSticker = ciContext.createCGImage(stickerCi, from: extent) else { return nil }
+                // Tight-crop around the foreground subject plus white outline/shadow padding
+                let pad = ceil(borderRadius * 1.45) + 4.0
+                let tightCropRect = subjectBounds.insetBy(dx: -pad, dy: -pad).intersection(extent)
+                guard !tightCropRect.isEmpty,
+                      let cgSticker = ciContext.createCGImage(stickerCi, from: tightCropRect) else {
+                    NSLog("[WordwaySticker] Failed rendering tight-cropped sticker CGImage for %@", url.lastPathComponent)
+                    return nil
+                }
                 let fullSticker = UIImage(cgImage: cgSticker)
 
                 let sidePx: CGFloat = batterySaver ? 384 : 512
@@ -3451,8 +3646,9 @@ enum IosMagicTouchStickerProcessor {
                 let renderer = UIGraphicsImageRenderer(size: CGSize(width: sidePx, height: sidePx), format: format)
                 let finalPngImage = renderer.image { _ in
                     let aspect = fullSticker.size.width / max(1, fullSticker.size.height)
-                    let drawW: CGFloat = aspect >= 1 ? sidePx * 0.88 : sidePx * 0.88 * aspect
-                    let drawH: CGFloat = aspect >= 1 ? sidePx * 0.88 / aspect : sidePx * 0.88
+                    let fillSpan = sidePx * 0.90
+                    let drawW: CGFloat = aspect >= 1 ? fillSpan : fillSpan * aspect
+                    let drawH: CGFloat = aspect >= 1 ? fillSpan / aspect : fillSpan
                     let rect = CGRect(
                         x: (sidePx - drawW) / 2,
                         y: (sidePx - drawH) / 2,
@@ -3461,7 +3657,10 @@ enum IosMagicTouchStickerProcessor {
                     )
                     fullSticker.draw(in: rect)
                 }
-                guard let pngData = finalPngImage.pngData() else { return nil }
+                guard let pngData = finalPngImage.pngData() else {
+                    NSLog("[WordwaySticker] Failed PNG encoding for %@", url.lastPathComponent)
+                    return nil
+                }
                 let dir = try IosMediaStorage.photosDirectory()
                 let outUrl = dir.appendingPathComponent("sticker-obj-\(UUID().uuidString).png")
                 try pngData.write(to: outUrl, options: .atomic)
@@ -3473,6 +3672,7 @@ enum IosMagicTouchStickerProcessor {
                 )
                 return outUrl.absoluteString
             } catch {
+                NSLog("[WordwaySticker] Vision segmentation failed for %@: %@", url.lastPathComponent, error.localizedDescription)
                 return nil
             }
         }.value

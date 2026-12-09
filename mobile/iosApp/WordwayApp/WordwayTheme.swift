@@ -1000,13 +1000,13 @@ struct WordwayCloudConsentDialog: View {
 
     var body: some View {
         WordwayDialogOverlay(
-            title: "Bật xử lý AI đám mây?",
-            message: "Ảnh đã nén và câu hỏi được gửi tạm tới máy chủ Wordway để trả lời nhanh hơn, không lưu lại lịch sử ảnh của bạn.",
+            title: "Bật AI đám mây?",
+            message: "Ảnh nén và câu hỏi được gửi tạm để trả lời nhanh hơn, không lưu lại.",
             confirmText: "Đồng ý bật",
             confirmTone: .burntOrange,
             dismissText: "Giữ ngoại tuyến",
             headerTint: WordwayColors.heroPeachBg,
-            highlightNote: "Ảnh xóa ngay sau khi xử lý · Có thể đổi lại bất kỳ lúc nào",
+            highlightNote: "Xóa ngay sau khi xử lý · Đổi lại bất kỳ lúc nào",
             onConfirm: onConfirm,
             onDismiss: onDismiss
         )

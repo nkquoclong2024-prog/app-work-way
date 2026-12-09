@@ -245,57 +245,27 @@ struct WordwayOnboardingView: View {
             WordwayMascotView(pose: .celebrate, height: 164, animated: true, showShadow: true, showSparkles: true)
 
             OnboardingSpeechBubble(
-                text: "Chào bạn! Mình là Bé Cam. Hãy cùng thiết lập lộ trình học ngoại ngữ quanh bạn chỉ trong vài chạm nhé!"
+                text: "Chào bạn! Mình là Bé Cam. Học ngoại ngữ ngay từ đồ vật quanh bạn nhé!"
             )
 
-            VStack(spacing: 10) {
-                welcomeHighlightRow(
+            HStack(spacing: 10) {
+                WordwayPillTag(
+                    text: "Chụp & hỏi ngay",
                     icon: .camera,
-                    title: "Chụp đồ vật thật quanh bạn",
-                    subtitle: "Hướng camera vào đồ vật hoặc chữ viết để hiểu nghĩa và cách dùng tự nhiên."
+                    background: WordwayColors.heroPeachBg,
+                    foreground: WordwayColors.actionOrangeInk,
+                    borderColor: WordwayColors.borderTonal
                 )
-                welcomeHighlightRow(
-                    icon: .mic,
-                    title: "Hỏi bằng tiếng Việt, nghe phát âm chuẩn",
-                    subtitle: "Tự do chụp, nói hoặc nhập câu hỏi mà vẫn giữ trọn quyền riêng tư trên máy."
-                )
-                welcomeHighlightRow(
-                    icon: .gamepad,
-                    title: "Lưu thẻ và ôn qua trò chơi ngắn",
-                    subtitle: "Nhớ từ lâu hơn nhờ lịch ôn tập giãn cách và minigame phản xạ mỗi ngày."
+                WordwayPillTag(
+                    text: "Học ngoại tuyến",
+                    icon: .check,
+                    background: WordwayColors.actionGreenSoft,
+                    foreground: WordwayColors.pamGoodInk,
+                    borderColor: WordwayColors.actionGreenPrimary.opacity(0.35)
                 )
             }
         }
         .frame(maxWidth: .infinity)
-    }
-
-    @ViewBuilder
-    private func welcomeHighlightRow(icon: WordwayIconGlyph, title: String, subtitle: String) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(WordwayColors.heroPeachBg)
-                    .frame(width: 42, height: 42)
-                    .overlay(Circle().stroke(WordwayColors.borderTonal, lineWidth: 1.5))
-                WordwayIcon(glyph: icon, tint: WordwayColors.actionOrangePrimary, size: 20)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(WordwayFonts.titleSmall)
-                    .foregroundColor(WordwayColors.inkPrimary)
-                Text(subtitle)
-                    .font(WordwayFonts.bodySmall)
-                    .foregroundColor(WordwayColors.inkSecondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(14)
-        .background(WordwayColors.surfaceElevated)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
-        )
     }
 
     // MARK: - Step 2: Target Language
@@ -304,7 +274,7 @@ struct WordwayOnboardingView: View {
     private func languageStepContent() -> some View {
         mascotSpeechHeader(
             pose: .explore,
-            message: "Bạn muốn học ngôn ngữ nào trước? Bạn có thể thêm ngôn ngữ khác bất cứ lúc nào."
+            message: "Bạn muốn học ngôn ngữ nào?"
         )
 
         WordwayPillTag(
@@ -352,7 +322,7 @@ struct WordwayOnboardingView: View {
         let scaleName = IosProficiencyScale.levelScaleName(for: draft.targetLanguage)
         mascotSpeechHeader(
             pose: .book,
-            message: "Trình độ \(draft.targetLanguage.titleVi) hiện tại của bạn đang ở mức nào? Bé Cam sẽ điều chỉnh độ khó lời giải thích vừa vặn nhất."
+            message: "Trình độ hiện tại của bạn?"
         )
 
         WordwayPillTag(
@@ -395,7 +365,7 @@ struct WordwayOnboardingView: View {
     private func personaStepContent() -> some View {
         mascotSpeechHeader(
             pose: .thinking,
-            message: "Bạn thích phong cách gia sư nào đồng hành cùng mình? Bạn luôn có thể đổi lại sau."
+            message: "Chọn phong cách gia sư"
         )
 
         VStack(spacing: 10) {
@@ -426,15 +396,15 @@ struct WordwayOnboardingView: View {
     @ViewBuilder
     private func dailyGoalStepContent() -> some View {
         let goals: [(minutes: Int, title: String, subtitle: String, recommended: Bool)] = [
-            (5, "5 phút / ngày", "Nhẹ nhàng — duy trì thói quen mỗi ngày", false),
-            (10, "10 phút / ngày", "Đều đặn — vừa đủ để nhớ từ bền vững", true),
-            (15, "15 phút / ngày", "Nghiêm túc — mở rộng vốn từ rõ rệt mỗi tuần", false),
-            (20, "20 phút / ngày", "Tăng tốc — luyện tập sâu cùng minigame", false),
+            (5, "5 phút / ngày", "Thư giãn", false),
+            (10, "10 phút / ngày", "Đều đặn", true),
+            (15, "15 phút / ngày", "Nghiêm túc", false),
+            (20, "20 phút / ngày", "Tăng tốc", false),
         ]
 
         mascotSpeechHeader(
             pose: .arcade,
-            message: "Đặt mục tiêu ngắn mỗi ngày giúp bạn giữ chuỗi học tập thật dễ dàng!"
+            message: "Mục tiêu mỗi ngày?"
         )
 
         VStack(spacing: 10) {
@@ -478,7 +448,7 @@ struct WordwayOnboardingView: View {
     private func permissionsStepContent() -> some View {
         mascotSpeechHeader(
             pose: .mic,
-            message: "Cho phép Camera và Micro để Bé Cam giúp bạn chụp đồ vật và hỏi bài bằng giọng nói nhé."
+            message: "Cấp quyền Camera và Micro để chụp vật và hỏi bằng giọng nói."
         )
 
         WordwayCard(cornerRadius: 22, padding: 16, showBottomLip: true) {
@@ -494,10 +464,10 @@ struct WordwayOnboardingView: View {
                     )
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Quyền Camera")
+                    Text("Camera")
                         .font(WordwayFonts.titleMedium)
                         .foregroundColor(WordwayColors.inkPrimary)
-                    Text("Dùng để chụp đồ vật và bảng hiệu quanh bạn. Ảnh được xử lý ưu tiên ngay trên máy.")
+                    Text("Chụp đồ vật quanh bạn ngay trên máy.")
                         .font(WordwayFonts.bodySmall)
                         .foregroundColor(WordwayColors.inkSecondary)
                 }
@@ -539,10 +509,10 @@ struct WordwayOnboardingView: View {
                     )
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Quyền Micro & Nhận dạng giọng nói")
+                    Text("Micro & Giọng nói")
                         .font(WordwayFonts.titleMedium)
                         .foregroundColor(WordwayColors.inkPrimary)
-                    Text("Dùng khi bạn chạm Nói để đặt câu hỏi tiếng Việt hoặc luyện phát âm từ vựng.")
+                    Text("Hỏi bằng giọng nói và luyện phát âm.")
                         .font(WordwayFonts.bodySmall)
                         .foregroundColor(WordwayColors.inkSecondary)
                 }
@@ -584,7 +554,7 @@ struct WordwayOnboardingView: View {
 
         mascotSpeechHeader(
             pose: .thinking,
-            message: "Sẵn sàng rồi! Bạn có thể tải ngầm gói AI ngoại tuyến qua Wi-Fi hoặc vào học ngay với bộ thẻ mẫu."
+            message: "Tải chạy nền qua Wi-Fi — bạn có thể vào học ngay."
         )
 
         WordwayCard(
@@ -670,7 +640,7 @@ struct WordwayOnboardingView: View {
                 }
             }
 
-            Text("Bạn không cần chờ tải xong — quá trình tải chạy nền và bạn có thể đổi lựa chọn trong Cài đặt.")
+            Text("Tải chạy nền · Đổi lại bất cứ lúc nào trong Cài đặt.")
                 .font(WordwayFonts.labelNav)
                 .foregroundColor(WordwayColors.inkTertiary)
         }
@@ -692,10 +662,10 @@ struct WordwayOnboardingView: View {
         if !displaySpeechItems.isEmpty || optionalAsrItem != nil {
             WordwayCard(cornerRadius: 22, padding: 16, showBottomLip: true) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Giọng nói ngoại tuyến (TTS & ASR)")
+                    Text("Giọng nói ngoại tuyến")
                         .font(WordwayFonts.titleMedium)
                         .foregroundColor(WordwayColors.inkPrimary)
-                    Text("Tùy chọn tải giọng đọc đa ngôn ngữ (Supertonic 3) và nhận dạng giọng nói (Zipformer / Whisper) để học không cần mạng.")
+                    Text("Nghe và luyện nói không cần mạng.")
                         .font(WordwayFonts.bodySmall)
                         .foregroundColor(WordwayColors.inkSecondary)
                 }
@@ -716,10 +686,10 @@ struct WordwayOnboardingView: View {
             WordwayCard(cornerRadius: 20, padding: 14) {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Muốn dùng ngay không cần tải gói nặng?")
+                        Text("Dùng ngay với AI đám mây")
                             .font(WordwayFonts.titleSmall)
                             .foregroundColor(WordwayColors.inkPrimary)
-                        Text("Bạn có thể bật AI đám mây (không lưu ảnh) rồi tải gói ngoại tuyến sau.")
+                        Text("Không cần tải gói nặng · không lưu ảnh.")
                             .font(WordwayFonts.bodySmall)
                             .foregroundColor(WordwayColors.inkSecondary)
                     }
@@ -758,35 +728,26 @@ struct WordwayOnboardingView: View {
         isOptionalExtra: Bool = false
     ) -> some View {
         let desc = item.descriptor
-        let isAsr = desc.packRole == ModelPackRole.speechAsr
         let title = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: desc.id)
+        let subtitle = WordwayDisplayLabels.shared.offlinePackFriendlySubtitleVi(packId: desc.id)
         let sizeText = WordwayDisplayLabels.shared.formatBytesVi(bytes: desc.sizeBytes)
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
+                    if isOptionalExtra {
                         WordwayPillTag(
-                            text: isAsr ? "Nhận dạng ASR" : "Giọng đọc TTS",
-                            icon: isAsr ? .mic : .speaker,
-                            background: WordwayColors.heroMintBg,
-                            foreground: WordwayColors.pamGoodInk,
-                            borderColor: nil
+                            text: "Tùy chọn · Luyện nói đa ngôn ngữ",
+                            background: WordwayColors.surfaceTonal,
+                            foreground: WordwayColors.actionOrangeInk,
+                            borderColor: WordwayColors.borderTonal
                         )
-                        if isOptionalExtra {
-                            WordwayPillTag(
-                                text: "Tùy chọn · Luyện nói",
-                                background: WordwayColors.surfaceTonal,
-                                foreground: WordwayColors.actionOrangeInk,
-                                borderColor: WordwayColors.borderTonal
-                            )
-                        }
                     }
                     Text(title)
                         .font(WordwayFonts.titleSmall)
                         .foregroundColor(WordwayColors.inkPrimary)
-                    Text(sizeText)
-                        .font(WordwayFonts.labelChip)
+                    Text("\(sizeText) · \(subtitle)")
+                        .font(WordwayFonts.labelNav)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.inkSecondary)
                 }
@@ -912,14 +873,14 @@ struct WordwayOnboardingView: View {
     private func accountChoiceStepContent() -> some View {
         mascotSpeechHeader(
             pose: .friends,
-            message: "Gần xong rồi! Bạn muốn học ngoại tuyến ngay hay kết nối tài khoản Moments để chia sẻ thẻ với bạn thân?"
+            message: "Học ngay trên máy hay kết nối bạn bè?"
         )
 
         VStack(spacing: 12) {
             OnboardingChoiceActionCard(
-                badgeText: "Khuyên dùng · Riêng tư",
+                badgeText: "Khuyên dùng",
                 title: "Chạy ngoại tuyến ngay",
-                subtitle: "Không cần tài khoản. Toàn bộ Camera hỏi đáp, Bộ sưu tập, Ôn tập và Trò chơi hoạt động riêng tư ngay trên máy.",
+                subtitle: "Học ngay trên máy, không cần tài khoản.",
                 icon: .camera,
                 palette: OnboardingChoicePalette(
                     badgeBg: WordwayColors.actionGreenSoft,
@@ -934,9 +895,9 @@ struct WordwayOnboardingView: View {
             }
 
             OnboardingChoiceActionCard(
-                badgeText: "Tùy chọn · Vòng bạn bè",
+                badgeText: "Tùy chọn",
                 title: "Đăng nhập hoặc tạo Moments",
-                subtitle: "Chia sẻ ảnh từ vựng lên widget của nhóm bạn thân (tối đa 20 bạn). Hoàn toàn tách biệt với bộ thẻ ngoại tuyến.",
+                subtitle: "Chia sẻ thẻ từ vựng với nhóm bạn thân.",
                 icon: .heart,
                 palette: OnboardingChoicePalette(
                     badgeBg: WordwayColors.surfaceWarmActive,
