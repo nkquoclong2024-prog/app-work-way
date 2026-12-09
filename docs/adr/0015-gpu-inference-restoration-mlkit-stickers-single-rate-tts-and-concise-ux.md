@@ -1,0 +1,29 @@
+# GPU Inference Restoration, ML Kit Subject Stickers, Single-Rate TTS, Balanced Card Detail & Concise Consumer UX
+
+We restore full GPU-first LiteRT-LM execution speed while preserving zero-flash camera transitions, upgrade Android `ObjectSticker` extraction to Google ML Kit Subject Segmentation with hardened `magic_touch.tflite` fallback and iOS EXIF/tight-crop fixes, remove all TTS speed controls (Settings speed picker and inline `0.75x` slow buttons) in favor of a single clean `1.0×` pronunciation action, rebalance Card Detail button geometry and footer alignment across Android and iOS, and tighten verbose/jargon-heavy UI copy across Model Packs and all learning screens.
+
+## Considered Options
+
+- **Keep `ADR-0014` MediaTek/Mali GPU blacklist, `THREAD_PRIORITY_LESS_FAVORABLE` engine init, and live 30 fps CameraX during Thinking**: Forces Gemma 4 + SigLIP Vision onto CPU with native XNNPACK threads permanently demoted to `nice = +1` (steered to Cortex-A55 LITTLE cores) while competing against 30 fps `TextureView` ISP uploads, causing a 2×–5× inference slowdown on mid-range Android phones.
+- **Keep Gen-1 `magic_touch.tflite` as the sole Android sticker segmenter**: A single blind center point `(0.5, 0.5)` on a 2023 6 MB interactive point model (`--output=segment_back`) fails coverage or inverts foreground/background on cluttered real-world photos, unlike ML Kit Subject Segmentation which matches iOS 17 `VNGenerateForegroundInstanceMaskRequest` salient-subject detection.
+- **Keep global `"Tốc độ đọc TTS"` or inline `0.75x` slow-turtle buttons**: Adds UI clutter and mismatched circle-vs-capsule geometry in Card Detail and Ask Result when learners prefer one clear, predictable `1.0×` speak action.
+- **Keep technical jargon (`ONNX`, `TTS & ASR`, `FSRS`, SPDX badges, raw model names) and multi-sentence helper copy**: Overwhelms consumer learners across Model Pack cards, Onboarding, Settings toggles, Camera guidance, and Moments dialogs.
+
+## Consequences
+
+- **Restored Fast GPU Inference + Zero-Flash Camera Pause (Refines `ADR-0014`)**:
+  - `GoogleAiEdgeLiteRtAdapter` restores GPU-first `Backend.GPU()` for both LLM and vision (skipping GPU only on emulators `ranchu`/`goldfish`/`cutf`, falling back cleanly to `Backend.CPU()` only if `engine.initialize()` throws) and removes `runAtLowerThreadPriority` so native LiteRT-LM threads run at normal foreground priority on big cores.
+  - Android pauses/unbinds live CameraX preview streaming during `AskPhase.Thinking` while keeping the Frame-0 `instantSnapshotBitmap` frozen behind the 144-dot draw-only `WordwayThinkingSphereOverlay` (zero black flash AND zero 30 fps ISP/GPU contention during inference).
+  - `LiteRtBilingualPromptCodec` drops unused `NEXT:` generation instructions from the on-device prompt and `LiteRtIncrementalStreamParser` emits `CardCandidatesReady` immediately upon completing the primary `CARD:` line rather than waiting for `parser.finish()`.
+- **Reliable `ObjectSticker` Segmentation Across Android & iOS**:
+  - Android adds Google ML Kit Subject Segmentation (`com.google.android.gms:play-services-mlkit-subject-segmentation`, auto-downloaded once via Play Services and offline thereafter, ~250 KB APK overhead) as primary salient foreground extractor feeding `MagicTouchStickerCompositor`, falling back automatically to hardened `magic_touch.tflite` (diagnostic logging, no permanent `initFailed` latch, single-channel `segment_back` polarity verification, multi-point/scribble retry, wider `0.005..0.985` coverage bounds).
+  - `WordwayPhotoCropSheet` (Android & iOS) fixes portrait aspect-ratio pan coordinate math (`ContentScale.Crop` / `.scaledToFill`), pre-crops to the zoomed spotlight region (+25% context margin) whenever `zoom > 1.15f`, and avoids re-segmenting already-transparent sticker PNGs.
+  - iOS `IosMagicTouchStickerProcessor` normalizes EXIF orientation before `VNImageRequestHandler`, tight-crops the die-cut sticker to the subject bounding box, and logs diagnostic failures instead of swallowing errors silently.
+- **Single Standard `1.0×` TTS (Zero Speed Pickers or `0.75x` Turtle Buttons)**:
+  - Removes Settings `"Tốc độ đọc TTS"` (`0.75×`/`1.0×`/`1.25×`) and all 12 inline `0.75x` slow-turtle buttons (`WordwayTurtleSlowButton` / `WordwayTurtleGlyph`) across Ask Result, Card Detail, Review, and Play on both Android and iOS; locks playback rate to `1.0f` (`LearnerProfile` column retained for backward compatibility with a `7.sqm` reset to `1.0` and `setTtsAutoPlay` API in `LearnerModule`).
+- **Balanced Card Detail Geometry (Android & iOS Parity)**:
+  - Moves `"Đổi ảnh"` onto a clean circular edit badge anchored at the bottom-end corner of the `96×96` photo/monogram tile (matching Ask Result, keeping full `>= 44dp/pt` tap access without hanging a mismatched `34dp` pill underneath).
+  - Places one crisp fixed-width `44dp/pt` `"Nghe"` button in the right hero column (zero horizontal layout jitter while speaking).
+  - Balances the sheet footer with equal-height `46dp/pt` Tactile Crisp controls (outlined danger `"Xóa thẻ"` + full-width `weight(1f)` `"Gửi bạn"` / `"Đóng"`) and removes `"Tiến độ ôn tập FSRS"` jargon on iOS in favor of 2 compact retention chips.
+- **Concise Consumer-Friendly Copy Across Model Packs & All 9 UI Surfaces**:
+  - Shortens Model Pack names and subtitles to 1-line scannable consumer Vietnamese (`"AI Tiêu chuẩn"`, `"AI Cao cấp"`, `"Giọng đọc ngoại tuyến"`, `"Nghe giọng Việt"`, `"Nghe đa ngôn ngữ"`), drops `(ONNX)` / `(TTS & ASR)` / SPDX badges from learner cards (preserving full license attributions in Settings Open Source Licenses & `THIRD_PARTY_NOTICE.txt`), trims iOS toggle subtitles and verbose multi-sentence copy across Onboarding, Settings, Camera, Home, Collection, Review, Play, and Moments, and updates release-readiness & KMP tests in lockstep.
