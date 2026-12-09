@@ -10,6 +10,7 @@ import {
   createDeterministicBackend,
   createHmacAttestationVerifier,
   createHttpWorkerBackend,
+  formatNativeLevel,
   parseCloudEnv,
   signTestAttestationToken,
 } from "../src/index.js";
@@ -1064,6 +1065,35 @@ describe("@wordway/cloud stateless /api/cloud/v1 HTTP server", () => {
     expect(forwardedBodies).toHaveLength(2);
     for (const payload of forwardedBodies) {
       expect("scenario_id" in payload).toBe(false);
+    }
+  });
+
+  it("formats native JLPT, TOPIK, HSK, and CEFR levels in deterministic Ask copy while keeping canonical difficulty (ADR-0014)", async () => {
+    const deterministic = createDeterministicBackend();
+    const cases = [
+      { lang: "ja", level: "A1", expectedLabel: "JLPT N5" },
+      { lang: "ja", level: "C1", expectedLabel: "JLPT N1" },
+      { lang: "ko", level: "A1", expectedLabel: "TOPIK 1" },
+      { lang: "ko", level: "C1", expectedLabel: "TOPIK 5–6" },
+      { lang: "en", level: "A1", expectedLabel: "A1" },
+      { lang: "fr", level: "B2", expectedLabel: "B2" },
+      { lang: "zh", level: "A2", expectedLabel: "HSK 2" },
+    ] as const;
+
+    for (const entry of cases) {
+      expect(formatNativeLevel(entry.lang, entry.level)).toBe(entry.expectedLabel);
+      const out = await deterministic.runAsk({
+        askId: `ask-scale-${entry.lang}-${entry.level}`,
+        nativeLanguage: "vi",
+        targetLanguage: entry.lang,
+        level: entry.level,
+        questionText: "Cái này là gì?",
+        batterySaver: false,
+      });
+      expect(out.response.segments[0]?.text).toBe(
+        `Ở trình độ ${entry.expectedLabel}, từ phù hợp nhất là`,
+      );
+      expect(out.cardCandidates[0]?.difficulty).toBe(entry.level);
     }
   });
 });

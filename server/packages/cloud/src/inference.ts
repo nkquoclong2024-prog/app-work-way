@@ -3,6 +3,7 @@ import type {
   CardCandidateContract,
   ContractValidator,
   LanguageCode,
+  Level,
   PronunciationAssessmentContract,
   ResponseContract,
   TargetLanguageCode,
@@ -105,6 +106,20 @@ const MULTILINGUAL_DEFAULTS: Readonly<Record<TargetLanguageCode, TargetWordFixtu
     topic: "Cafe",
   },
 };
+
+const NATIVE_LEVEL_LABELS: Readonly<
+  Record<TargetLanguageCode, Readonly<Record<Level, string>>>
+> = {
+  en: { A1: "A1", A2: "A2", B1: "B1", B2: "B2", C1: "C1" },
+  fr: { A1: "A1", A2: "A2", B1: "B1", B2: "B2", C1: "C1" },
+  ja: { A1: "JLPT N5", A2: "JLPT N4", B1: "JLPT N3", B2: "JLPT N2", C1: "JLPT N1" },
+  ko: { A1: "TOPIK 1", A2: "TOPIK 2", B1: "TOPIK 3", B2: "TOPIK 4", C1: "TOPIK 5–6" },
+  zh: { A1: "HSK 1", A2: "HSK 2", B1: "HSK 3", B2: "HSK 4", C1: "HSK 5" },
+};
+
+export function formatNativeLevel(targetLanguage: TargetLanguageCode, level: Level): string {
+  return NATIVE_LEVEL_LABELS[targetLanguage][level];
+}
 
 const POLICY_BLOCK_TERMS = ["[policy-violation]", "malware", "exploit"] as const;
 
@@ -255,7 +270,8 @@ export function createDeterministicBackend(
         const fixture = MULTILINGUAL_DEFAULTS[input.targetLanguage];
         const targetLangCode: LanguageCode = input.targetLanguage;
         const responseId = `cloud-resp-${input.askId}`;
-        const responseLead = `Ở trình độ ${input.level}, từ phù hợp nhất là`;
+        const nativeLevel = formatNativeLevel(input.targetLanguage, input.level);
+        const responseLead = `Ở trình độ ${nativeLevel}, từ phù hợp nhất là`;
 
         const response: ResponseContract = validator.parseResponse({
           response_id: responseId,
@@ -400,6 +416,13 @@ export function createDeterministicBackend(
         );
       }
       const backendKind: TtsBackendKind = input.ttsBackend ?? "supertonic3";
+      if (backendKind === "supertonic3" && input.language === "zh") {
+        throw new CloudInferenceError(
+          422,
+          "LANGUAGE_NOT_CALIBRATED",
+          "TTS backend 'supertonic3' supports ['vi', 'en', 'ja', 'ko', 'fr'], not 'zh'.",
+        );
+      }
       if (
         backendKind === "vieneu_nano" &&
         input.language !== "vi" &&

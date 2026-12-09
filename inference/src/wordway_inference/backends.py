@@ -220,7 +220,8 @@ class FixtureInferenceBackend:
     ) -> BackendAskResult:
         fixture = _MULTILINGUAL_FIXTURES[request.target_language]
         response_id = f"worker-resp-{request.ask_id}"
-        lead = f"Ở trình độ {request.level}, từ phù hợp là"
+        native_level = format_native_level(request.target_language, request.level)
+        lead = f"Ở trình độ {native_level}, từ phù hợp là"
         response_payload: dict[str, Any] = {
             "response_id": response_id,
             "ask_id": request.ask_id,
@@ -293,6 +294,117 @@ _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
 _TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
 _SAFE_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
 _GEMINI_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+_NATIVE_LEVEL_LABELS: dict[str, dict[str, str]] = {
+    "en": {"A1": "A1", "A2": "A2", "B1": "B1", "B2": "B2", "C1": "C1"},
+    "fr": {"A1": "A1", "A2": "A2", "B1": "B1", "B2": "B2", "C1": "C1"},
+    "ja": {
+        "A1": "JLPT N5",
+        "A2": "JLPT N4",
+        "B1": "JLPT N3",
+        "B2": "JLPT N2",
+        "C1": "JLPT N1",
+    },
+    "ko": {
+        "A1": "TOPIK 1",
+        "A2": "TOPIK 2",
+        "B1": "TOPIK 3",
+        "B2": "TOPIK 4",
+        "C1": "TOPIK 5–6",
+    },
+    "zh": {
+        "A1": "HSK 1",
+        "A2": "HSK 2",
+        "B1": "HSK 3",
+        "B2": "HSK 4",
+        "C1": "HSK 5",
+    },
+}
+
+_CEFR_DIFFICULTY_MAP: dict[str, Difficulty] = {
+    "A1": "A1",
+    "A2": "A2",
+    "B1": "B1",
+    "B2": "B2",
+    "C1": "C1",
+    "C2": "C2",
+}
+_JLPT_DIFFICULTY_MAP: dict[str, Difficulty] = {
+    "N5": "A1",
+    "N4": "A2",
+    "N3": "B1",
+    "N2": "B2",
+    "N1": "C1",
+    "N1+": "C2",
+}
+_TOPIK_DIFFICULTY_MAP: dict[str, Difficulty] = {
+    "1": "A1",
+    "2": "A2",
+    "3": "B1",
+    "4": "B2",
+    "5": "C1",
+    "5-6": "C1",
+    "6": "C2",
+}
+_HSK_DIFFICULTY_MAP: dict[str, Difficulty] = {
+    "1": "A1",
+    "2": "A2",
+    "3": "B1",
+    "4": "B2",
+    "5": "C1",
+    "6": "C2",
+}
+
+_CEFR_TOKEN_RE = re.compile(r"^(?:CEFR[\s_-]*)?(A1|A2|B1|B2|C1|C2)$")
+_JLPT_TOKEN_RE = re.compile(r"^(?:JLPT[\s_-]*)?(N1\+|N[1-5])$")
+_TOPIK_TOKEN_RE = re.compile(r"^TOPIK[\s_-]*(5[\s_-]*6|[1-6])(?:급)?$")
+_HSK_TOKEN_RE = re.compile(r"^HSK[\s_-]*([1-6])$")
+
+
+def format_native_level(target_language: str, level: str) -> str:
+    """Project canonical Level (A1..C1) onto the Track's native proficiency label."""
+    canonical = level.strip().upper()
+    lang_map = _NATIVE_LEVEL_LABELS.get(target_language.strip().lower())
+    if lang_map is None:
+        return canonical
+    return lang_map.get(canonical, canonical)
+
+
+def _format_prompt_level(target_language: str, level: str) -> str:
+    canonical = level.strip().upper()
+    native = format_native_level(target_language, canonical)
+    if native == canonical:
+        return f"CEFR {canonical}"
+    return f"{native} (canonical {canonical})"
+
+
+def normalize_difficulty_token(raw: str) -> Difficulty | None:
+    """Normalize canonical CEFR or native JLPT/TOPIK/HSK difficulty tokens to A1..C2."""
+    cleaned = re.sub(r"\s+", " ", raw.strip()).replace("\u2013", "-").replace("\u2014", "-").upper()
+    if not cleaned:
+        return None
+    if "(" in cleaned and cleaned.endswith(")"):
+        cleaned = cleaned.split("(", 1)[0].strip()
+
+    cefr_match = _CEFR_TOKEN_RE.fullmatch(cleaned)
+    if cefr_match:
+        return _CEFR_DIFFICULTY_MAP[cefr_match.group(1)]
+
+    jlpt_match = _JLPT_TOKEN_RE.fullmatch(cleaned)
+    if jlpt_match:
+        return _JLPT_DIFFICULTY_MAP[jlpt_match.group(1)]
+
+    topik_match = _TOPIK_TOKEN_RE.fullmatch(cleaned)
+    if topik_match:
+        group = topik_match.group(1)
+        key = "5-6" if "5" in group and "6" in group else group
+        return _TOPIK_DIFFICULTY_MAP[key]
+
+    hsk_match = _HSK_TOKEN_RE.fullmatch(cleaned)
+    if hsk_match:
+        return _HSK_DIFFICULTY_MAP[hsk_match.group(1)]
+
+    return None
 
 
 def _validate_base_url(raw_url: str, *, label: str) -> str:
@@ -425,11 +537,12 @@ def _build_ask_system_prompt(request: InferAskRequest) -> str:
         if request.battery_saver
         else "Keep explanations clear, natural, and learner-friendly."
     )
+    prompt_level = _format_prompt_level(request.target_language, request.level)
     return (
         "You are Wordway's contextual bilingual language tutor. "
         f"The learner's native language is '{request.native_language}', "
         f"active target language is '{request.target_language}', "
-        f"and CEFR Level is '{request.level}'. "
+        f"and proficiency Level is '{prompt_level}'. "
         f"{brevity} "
         "Return ONLY valid JSON with top-level keys 'response' and 'card_candidates'. "
         "'response' MUST include: confidence (0.0-1.0), is_low_confidence (boolean), "
@@ -440,7 +553,7 @@ def _build_ask_system_prompt(request: InferAskRequest) -> str:
         "term, canonical_term (trimmed lowercase), part_of_speech (one of noun, verb, adjective, "
         "adverb, phrase, interjection, preposition, conjunction, pronoun, numeral, other), "
         "sense (in native_language), phonetic, example ({target, native}), topic, "
-        "difficulty (A1-C2), and optional confidence (0.0-1.0). "
+        "difficulty (canonical A1-C2 enum), and optional confidence (0.0-1.0). "
         "If the photo or question is unclear, set is_low_confidence=true and explain uncertainty "
         "instead of fabricating an answer."
     )
@@ -451,7 +564,7 @@ def _build_ask_user_prompt(request: InferAskRequest, has_photo: bool, has_audio:
         f"ask_id: {request.ask_id}",
         f"native_language: {request.native_language}",
         f"target_language: {request.target_language}",
-        f"level: {request.level}",
+        f"level: {_format_prompt_level(request.target_language, request.level)}",
     ]
     if request.session_context:
         lines.append(f"session_context: {request.session_context}")
@@ -634,11 +747,14 @@ def _normalize_ask(
         raw_example = item.get("example")
         if not isinstance(raw_example, dict):
             raise ValueError(f"{prefix}.example: object_type")
-        difficulty = (
-            _require_str(item, "difficulty", f"{prefix}.difficulty").upper()
-            if "difficulty" in item
-            else request.level
-        )
+        if "difficulty" in item:
+            raw_difficulty = _require_str(item, "difficulty", f"{prefix}.difficulty")
+            normalized_diff = normalize_difficulty_token(raw_difficulty)
+            difficulty: str = (
+                normalized_diff if normalized_diff is not None else raw_difficulty.upper()
+            )
+        else:
+            difficulty = request.level
 
         cand_payload: dict[str, Any] = {
             "term": term,
