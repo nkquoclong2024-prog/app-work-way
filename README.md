@@ -44,7 +44,7 @@ Core design principles enforced across the entire codebase:
 
 | Area | Highlights |
 | :--- | :--- |
-| **Multimodal Ask & Scenarios** | Camera + voice bilingual streaming responses, 12 curated roleplay scenarios (`en/ja/ko/zh/fr`), offline demo bundle, and offline Cloud retry queue (`QueuedAsk`). |
+| **Multimodal Ask & On-Device Speech** | Camera + voice bilingual streaming responses, 3 real on-device ONNX speech packs on Android (`Supertonic 3` 4-model flow-matching TTS across 6 languages, `Zipformer-vi` 80-mel Kaldi Fbank RNN-T Vietnamese ASR, and `Whisper-base` 80-mel Log-Mel KV-cache multilingual ASR with RMS-VAD auto-endpointing, `ADR-0013`), offline demo bundle, and offline Cloud retry queue (`QueuedAsk`). |
 | **Collection & FSRS-5 Review** | Deduplicated `Card`s, `ManualCard` & `IncompleteCard` support, multi-photo rotation, Trip/Topic filters, FSRS-5 scheduler, and clock-rollback-safe Streak tracking. |
 | **Progress, Minigames & PAM** | Persisted cumulative XP levels (`Cấp 1, 2, 3...`), dynamic tiered milestones aligned to `Track.level` (`A1`–`C1`), `dailyGoalMinutes`-driven daily goal, 7 real-photo minigames, offline `WordCheck`, and calibrated English Pronunciation Assessment (Band feedback without penalizing Mastery). |
 | **Direct Moments & Widgets** | Unified single-step auth (Email OTP / Google / Apple, `ADR-0012`), 20-friend symmetric Circle, immutable snapshots (no Mastery/audio), TTL `24h/7d/30d`, 24h hard media purge on withdrawal/deletion, on-device square crop + privacy blur, Android `AppWidgetProvider` & iOS `WidgetKit`. |
@@ -152,18 +152,18 @@ adb install -r mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk
 
 ### 1. Mobile App (Android & iOS)
 
-Both Android (`mobile/androidApp`) and iOS (`mobile/iosApp`) share the same **5-tab docked bottom bar** (`Trang chủ · Học tập · Chụp · Moments · Cài đặt`, or 4 equal tabs `Trang chủ · Học tập · Chụp · Cài đặt` in Wave 1 default builds where `WORDWAY_ENABLE_MOMENTS=false`), backed directly by KMP `WordwayCore`'s 5 scoped modules (`learner`, `modelPacks`, `ask`, `cards`, `moments`) and `StateFlow` slices (`ADR-0008`, `ADR-0012`):
+Both Android (`mobile/androidApp`) and iOS (`mobile/iosApp`) share the same **5-tab docked bottom bar** with a prominent elevated `54×54 dp/pt` burnt-orange 3D **`Chụp`** hero button protruding `10 dp/pt` above the bar (`Trang chủ · Học tập · Chụp · Moments · Cài đặt`, or 4 tabs `Trang chủ · Học tập · Chụp · Cài đặt` in Wave 1 default builds where `WORDWAY_ENABLE_MOMENTS=false`), backed directly by KMP `WordwayCore`'s 5 scoped modules (`learner`, `modelPacks`, `ask`, `cards`, `moments`) and `StateFlow` slices (`ADR-0008`, `ADR-0012`, `ADR-0013`):
 
 1. **Trang chủ (`Home`)**: View persisted cumulative XP levels (`Cấp 1, 2, 3...`), learning streaks, daily goals derived from `dailyGoalMinutes`, dynamic tiered milestones aligned to your Track `Level` (`A1`–`C1`), and weakest topic suggestions.
 2. **Học tập (`Learn` Hub — 3-segment switcher: `Bộ thẻ` | `Ôn tập` | `Trò chơi`)**:
-   - **Bộ thẻ (`Collection`)**: Browse saved cards, filter by `Mastery` / `Trip` / `Incomplete`, create a `ManualCard`, inspect the compact `96×96` horizontal hero Card Detail sheet with tap-to-zoom photo lightbox, listen to local TTS, or tap **"Gửi bạn"** (`F-73`) to share directly to friends.
+   - **Bộ thẻ (`Collection`)**: Browse saved cards, filter by `Mastery` / `Trip` / `Incomplete`, create a `ManualCard`, inspect the compact `96×96` horizontal hero Card Detail sheet with tap-to-zoom photo lightbox, in-place **"Đổi ảnh"** photo/gallery/camera replacement + **"Tách nhãn dán vật thể"** (`ObjectSticker`) cutout parity (`ADR-0013`), listen to local TTS, or tap **"Gửi bạn"** (`F-73`) to share directly to friends.
    - **Ôn tập (`Review`)**: Study due cards using the FSRS-5 queue, practice English pronunciation via **WordCheck** or calibrated **PAM** (Band feedback only), and mark recalls to earn XP and advance your Streak.
-   - **Trò chơi (`Play`)**: Play 7 real-photo **Minigames** (or demo cards before saving 4 cards) and launch the **12 Curated Scenarios (`Hội thoại tình huống`)** (`F-14`).
-3. **Chụp (`Camera / Ask`, default center tab)**: 3-style `AskInputStyle` (`Chụp` · `Nói` · `Nhập`), **Offline Demo** prompts (`F-30`), Gemini-style warm edge glow thinking animation driven by live `ThinkingStage` emissions, streamlined 1-card 2-action Ask Results (`"Hỏi ảnh mới"` and `"Lưu vào Bộ thẻ"` / `"Đã lưu ✓"`), and offline Cloud retry queue (`QueuedAsk`).
+   - **Trò chơi (`Play`)**: Play 7 real-photo **Minigames** (or demo cards before saving 4 cards) backed by audible gapless background music (`0.45` / soft `0.10` TTS ducking, `ADR-0013`).
+3. **Chụp (`Camera / Ask`, default center focal tab)**: 3-style `AskInputStyle` (`Chụp` · `Nói` · `Nhập`), **Offline Demo** prompts (`F-30`), centered 60 fps **3D Fibonacci dotted-sphere thinking orb** (`WordwayThinkingSphereOverlay`) driven by live `ThinkingStage` emissions with Reduce Motion fallback (`ADR-0013`), streamlined 1-card 2-action Ask Results (`"Hỏi ảnh mới"` and `"Lưu vào Bộ thẻ"` / `"Đã lưu ✓"`), and offline Cloud retry queue (`QueuedAsk`).
 4. **Moments** *(Wave 2 opt-in, `WORDWAY_ENABLE_MOMENTS=true`)*:
    - Unified single-screen authentication (`EMAIL_OTP`, `GOOGLE`, or `APPLE` on iOS) with atomic find-or-create via `POST /api/moments/v1/sessions` (zero manual DOB/16+ gate; non-destructive pre-onboarding overlay with `← Quay lại`; Wave 2 targets a non-child 16+/17+ store age rating per `ADR-0012`).
    - Manage your 20-friend symmetric **Circle**, send **DirectMoments** (square EXIF-stripped photo, TTL `24h/7d/30d`, optional privacy blur), save received Moments (prompting to create missing language Tracks automatically), Report/Block senders (anonymizing `source_sender` on saved cards), or opt into **Discover** (disabled by default; ranked locally on device).
-5. **Cài đặt (`Settings`, permanent Slot 5)**: 5-group settings (`Học tập`, `Âm thanh & Trải nghiệm`, `AI & Gói ngoại tuyến`, `Moments & Quyền riêng tư`, `Thông tin & Pháp lý`), `DeviceTier` assessment, Gemma 4 & direct-HF ONNX speech packs, and explicit opt-in **Cloud Mode** (`F-34`).
+5. **Cài đặt (`Settings`, permanent Slot 5)**: 5-group settings (`Học tập`, `Âm thanh & Trải nghiệm`, `AI & Gói ngoại tuyến`, `Moments & Quyền riêng tư`, `Thông tin & Pháp lý`), `DeviceTier` assessment, Gemma 4 & the 3 direct-HF ONNX speech packs (`Supertonic 3`, `Zipformer-vi`, `Whisper-base`) with auto-activation and **"Nghe thử"** TTS verification (`ADR-0013`), and explicit opt-in **Cloud Mode** (`F-34`).
 
 ### 2. Local Backend Stack (`pnpm dev:stack`)
 
@@ -277,7 +277,7 @@ inference/.venv/bin/python scripts/verify-release-readiness.py
 - **Product Spec**: [`PRD-WordWay.md`](./PRD-WordWay.md)
 - **Domain Ubiquitous Language**: [`GLOSSARY.md`](./GLOSSARY.md)
 - **Coding Standards**: [`CODING_STANDARDS.md`](./CODING_STANDARDS.md)
-- **Architecture Decision Records**: [`docs/adr/`](./docs/adr/) (`ADR-0001` through `ADR-0012`)
+- **Architecture Decision Records**: [`docs/adr/`](./docs/adr/) (`ADR-0001` through `ADR-0013`)
 - **Cross-Stack Contracts**: [`contracts/schemas/`](./contracts/schemas/) & [`contracts/openapi/`](./contracts/openapi/)
 - **Physical Device Benchmark Kit (M0 HITL)**: [`docs/benchmarks/m0-device-benchmark.md`](./docs/benchmarks/m0-device-benchmark.md)
 - **Store Compliance & Launch Runbooks (M6)**:
