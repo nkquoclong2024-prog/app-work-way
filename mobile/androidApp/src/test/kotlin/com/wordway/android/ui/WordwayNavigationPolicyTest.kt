@@ -142,16 +142,37 @@ class WordwayNavigationPolicyTest {
         assertFalse(CardPhotoEditPolicy.canEditExistingCoverPhoto("demo://coffee"))
         assertFalse(CardPhotoEditPolicy.canEditExistingCoverPhoto("https://cdn.wordway.app/card.jpg"))
         assertFalse(CardPhotoEditPolicy.canEditExistingCoverPhoto("http://example.com/card.jpg"))
+
+        // When cover is already a transparent sticker PNG, prefer a non-sticker source photo if retained
+        val stickerUri = "file:///data/user/0/files/photos/sticker-obj-1.png"
+        val originalUri = "file:///data/user/0/files/photos/photo-1.webp"
+        assertEquals(
+            originalUri,
+            CardPhotoEditPolicy.resolveEditableSourcePhotoUri(
+                coverPhotoUri = stickerUri,
+                allPhotoUris = listOf(stickerUri, originalUri),
+            ),
+        )
+        assertEquals(
+            stickerUri,
+            CardPhotoEditPolicy.resolveEditableSourcePhotoUri(
+                coverPhotoUri = stickerUri,
+                allPhotoUris = listOf(stickerUri),
+            ),
+        )
     }
 
     @Test
-    fun `settings TTS sample phrases and engine labels map Supertonic 3 and system cleanly`() {
+    fun `settings TTS sample phrases and engine labels use concise Vietnamese without internal jargon`() {
         LanguageCode.entries.forEach { lang ->
             assertTrue(WordwayDisplayLabels.ttsSamplePhrase(lang).isNotBlank(), "Missing TTS sample phrase for $lang")
         }
 
-        assertEquals("ONNX Supertonic 3", ttsEngineDisplayLabelVi(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID))
-        assertEquals("Hệ thống", ttsEngineDisplayLabelVi(CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS))
+        val offlineLabel = ttsEngineDisplayLabelVi(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID)
+        assertEquals("Giọng ngoại tuyến", offlineLabel)
+        assertFalse(offlineLabel.orEmpty().contains("ONNX", ignoreCase = true))
+        assertFalse(offlineLabel.orEmpty().contains("Supertonic", ignoreCase = true))
+        assertEquals("Giọng hệ thống", ttsEngineDisplayLabelVi(CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS))
         assertNull(ttsEngineDisplayLabelVi(null))
     }
 

@@ -303,7 +303,6 @@ final class WordwayStore {
 
     private func syncPlatformPreferences(from learner: Learner) {
         WordwayHaptics.isEnabled = learner.hapticsEnabled
-        tts.speechRate = AVSpeechUtteranceDefaultSpeechRate * learner.ttsSpeechRate
         tts.autoPlay = learner.ttsAutoPlay
     }
 
@@ -371,12 +370,13 @@ final class WordwayStore {
         syncPlatformPreferences(from: updated)
     }
 
-    func setTtsPreferences(speechRate: Float, autoPlay: Bool) {
-        let updated = core.learner.setTtsPreferences(
-            speechRate: speechRate,
-            autoPlay: autoPlay
-        )
-        syncPlatformPreferences(from: updated)
+    func setTtsAutoPlay(_ enabled: Bool) {
+        switch onEnum(of: core.learner.setTtsAutoPlay(enabled: enabled)) {
+        case .succeeded(let succeeded):
+            syncPlatformPreferences(from: succeeded.learner)
+        case .failed(let failed):
+            lastErrorMessage = failed.messageVi
+        }
     }
 
     func setHandsFree(_ enabled: Bool) {
@@ -429,52 +429,51 @@ final class WordwayStore {
         askState.ttsState
     }
 
-    func speakText(_ text: String, language: LanguageCode, slow: Bool = false) {
-        core.ask.speakText(text: text, language: language, slow: slow)
+    func speakText(_ text: String, language: LanguageCode) {
+        core.ask.speakText(text: text, language: language)
     }
 
-    func speakTerm(_ term: String, slow: Bool = false) {
+    func speakTerm(_ term: String) {
         let iso = learnerState.activeTrack?.targetLanguage.isoCode ?? "en"
         let lang = LanguageCode.companion.fromIsoCode(isoCode: iso)
-        core.ask.speakText(text: term, language: lang, slow: slow)
+        core.ask.speakText(text: term, language: lang)
     }
 
-    func isUtteranceActive(text: String, language: LanguageCode, slow: Bool = false) -> Bool {
+    func isUtteranceActive(text: String, language: LanguageCode) -> Bool {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return false }
         let state = askState.ttsState
         guard state.isSpeaking || state.isSynthesizing else { return false }
         let key = TtsOrchestrator.companion.utteranceKey(
             text: cleaned,
-            language: language,
-            slow: slow
+            language: language
         )
         return state.activeUtteranceKey == key
     }
 
-    func isTermSpeaking(_ term: String, slow: Bool = false) -> Bool {
+    func isTermSpeaking(_ term: String) -> Bool {
         let iso = learnerState.activeTrack?.targetLanguage.isoCode ?? "en"
         let lang = LanguageCode.companion.fromIsoCode(isoCode: iso)
-        return isUtteranceActive(text: term, language: lang, slow: slow)
+        return isUtteranceActive(text: term, language: lang)
     }
 
-    func isResponseReplayActive(responseId: String, slow: Bool = false) -> Bool {
+    func isResponseReplayActive(responseId: String) -> Bool {
         let state = askState.ttsState
         guard state.isSpeaking || state.isSynthesizing else { return false }
-        return state.activeUtteranceKey == "response|\(responseId)|\(slow)"
+        return state.activeUtteranceKey == "response|\(responseId)"
     }
 
     func isPreviewTtsActive() -> Bool {
         let lang = learnerState.activeTrack?.targetLanguage.languageCode ?? LanguageCode.vi
         let sampleText = WordwayDisplayLabels.shared.ttsSamplePhrase(language: lang)
-        return isUtteranceActive(text: sampleText, language: lang, slow: false)
+        return isUtteranceActive(text: sampleText, language: lang)
     }
 
     func previewInstalledTtsPack(packId: String) {
         _ = core.learner.setPreferredTtsPackId(packId: packId)
         let lang = learnerState.activeTrack?.targetLanguage.languageCode ?? LanguageCode.vi
         let sampleText = WordwayDisplayLabels.shared.ttsSamplePhrase(language: lang)
-        core.ask.speakText(text: sampleText, language: lang, slow: false)
+        core.ask.speakText(text: sampleText, language: lang)
     }
 
     func setPersona(_ persona: Persona) {

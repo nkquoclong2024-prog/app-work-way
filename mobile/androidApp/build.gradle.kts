@@ -215,6 +215,7 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.mlkit.face.detection)
+    implementation(libs.mlkit.subject.segmentation)
     implementation(libs.play.integrity)
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)

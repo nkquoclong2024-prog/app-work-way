@@ -4,11 +4,16 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
 import android.util.Log
+import com.google.android.gms.tasks.Tasks
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.ByteBufferExtractor
 import com.google.mediapipe.tasks.components.containers.NormalizedKeypoint
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.interactivesegmenterlegacy.InteractiveSegmenterLegacy
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmenter
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
 import com.wordway.shared.core.ask.ObjectCutoutPort
 import com.wordway.shared.core.ask.ObjectStickerResult
 import kotlinx.coroutines.CancellationException
@@ -17,7 +22,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteOrder
+import java.nio.FloatBuffer
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -28,6 +35,20 @@ data class StickerMask(
     val width: Int,
     val height: Int,
     val foregroundConfidence: FloatArray,
+)
+
+data class SubjectCandidateMask(
+    val startX: Int,
+    val startY: Int,
+    val width: Int,
+    val height: Int,
+    val confidenceMask: FloatArray,
+)
+
+internal data class MaskDiagnosticStats(
+    val tapConfidence: Float,
+    val borderMean: Float,
+    val coverage: Float,
 )
 
 data class ComposedStickerBuffer(
@@ -49,10 +70,10 @@ data class StickerCutoutResult(
  * sticker contour, and a soft warm contact shadow (O(W*H) exact Euclidean distance transform).
  */
 object MagicTouchStickerCompositor {
-    private const val MIN_FOREGROUND_COVERAGE = 0.012f
-    private const val MAX_FOREGROUND_COVERAGE = 0.96f
-    private const val SOFT_ALPHA_LOW = 0.34f
-    private const val SOFT_ALPHA_HIGH = 0.68f
+    private const val MIN_FOREGROUND_COVERAGE = 0.005f
+    private const val MAX_FOREGROUND_COVERAGE = 0.985f
+    private const val SOFT_ALPHA_LOW = 0.25f
+    private const val SOFT_ALPHA_HIGH = 0.60f
     private const val SHADOW_RED = 43
     private const val SHADOW_GREEN = 27
     private const val SHADOW_BLUE = 18
@@ -61,6 +82,194 @@ object MagicTouchStickerCompositor {
     fun isStickerPhotoUri(uri: String?): Boolean {
         val normalized = uri?.trim()?.lowercase() ?: return false
         return normalized.contains("sticker-obj-") && normalized.endsWith(".png")
+    }
+
+    private fun sampleTapMeanConfidence(
+        mask: FloatArray,
+        width: Int,
+        height: Int,
+        centerX: Int,
+        centerY: Int,
+    ): Float {
+        if (width <= 0 || height <= 0 || mask.size < width * height) return 0f
+        var sum = 0f
+        var count = 0
+        for (dy in -1..1) {
+            val py = (centerY + dy).coerceIn(0, height - 1)
+            for (dx in -1..1) {
+                val px = (centerX + dx).coerceIn(0, width - 1)
+                sum += mask[py * width + px]
+                count++
+            }
+        }
+        return if (count > 0) sum / count else 0f
+    }
+
+    internal fun computeMaskDiagnostics(
+        rawMask: FloatArray,
+        width: Int,
+        height: Int,
+        tapNormalizedX: Float,
+        tapNormalizedY: Float,
+    ): MaskDiagnosticStats {
+        if (width <= 0 || height <= 0 || rawMask.size < width * height) {
+            return MaskDiagnosticStats(tapConfidence = 0f, borderMean = 0f, coverage = 0f)
+        }
+        val tx = (tapNormalizedX.coerceIn(0f, 1f) * (width - 1)).roundToInt()
+        val ty = (tapNormalizedY.coerceIn(0f, 1f) * (height - 1)).roundToInt()
+        val tapConf = sampleTapMeanConfidence(rawMask, width, height, tx, ty)
+
+        val borderIndices =
+            intArrayOf(
+                0,
+                width - 1,
+                (height - 1) * width,
+                (height - 1) * width + (width - 1),
+                width / 2,
+                (height - 1) * width + width / 2,
+                (height / 2) * width,
+                (height / 2) * width + (width - 1),
+            )
+        var borderSum = 0f
+        for (idx in borderIndices) {
+            borderSum += rawMask[idx.coerceIn(0, rawMask.lastIndex)]
+        }
+        val borderMean = borderSum / borderIndices.size
+
+        val total = width * height
+        var fgPixels = 0
+        for (i in 0 until total) {
+            if (rawMask[i] >= 0.42f) fgPixels++
+        }
+        val coverage = fgPixels.toFloat() / total.toFloat()
+        return MaskDiagnosticStats(
+            tapConfidence = tapConf,
+            borderMean = borderMean,
+            coverage = coverage,
+        )
+    }
+
+    /**
+     * Guards single-channel `magic_touch.tflite` (`--output=segment_back`) masks against
+     * inverted polarity by checking border corners against the tapped object region.
+     */
+    fun resolveForegroundConfidenceMask(
+        rawMask: FloatArray,
+        width: Int,
+        height: Int,
+        tapNormalizedX: Float,
+        tapNormalizedY: Float,
+        channelCount: Int = 1,
+    ): FloatArray {
+        if (width <= 0 || height <= 0 || rawMask.size < width * height) return rawMask
+        if (channelCount > 1) return rawMask
+        val stats =
+            computeMaskDiagnostics(
+                rawMask = rawMask,
+                width = width,
+                height = height,
+                tapNormalizedX = tapNormalizedX,
+                tapNormalizedY = tapNormalizedY,
+            )
+        return if (stats.borderMean > 0.65f && stats.tapConfidence < 0.35f) {
+            FloatArray(rawMask.size) { i -> (1f - rawMask[i]).coerceIn(0f, 1f) }
+        } else {
+            rawMask
+        }
+    }
+
+    /**
+     * Selects the ML Kit [SubjectCandidateMask] whose bounding box and confidence mask best
+     * cover `(tapNormalizedX, tapNormalizedY)`, projecting it onto full-image dimensions, or
+     * falls back to the combined foreground mask when the tap lies outside individual subjects.
+     */
+    fun selectAndProjectSubjectMask(
+        imageWidth: Int,
+        imageHeight: Int,
+        tapNormalizedX: Float,
+        tapNormalizedY: Float,
+        subjects: List<SubjectCandidateMask>,
+        foregroundMask: FloatArray?,
+    ): StickerMask? {
+        if (imageWidth <= 0 || imageHeight <= 0) return null
+        val tapX = (tapNormalizedX.coerceIn(0f, 1f) * (imageWidth - 1)).roundToInt()
+        val tapY = (tapNormalizedY.coerceIn(0f, 1f) * (imageHeight - 1)).roundToInt()
+
+        var bestSubject: SubjectCandidateMask? = null
+        var bestTapConf = -1f
+        var bestArea = Int.MAX_VALUE
+
+        for (subject in subjects) {
+            if (subject.width <= 0 || subject.height <= 0) continue
+            if (subject.confidenceMask.size < subject.width * subject.height) continue
+            val inX = tapX in subject.startX until (subject.startX + subject.width)
+            val inY = tapY in subject.startY until (subject.startY + subject.height)
+            if (!inX || !inY) continue
+
+            val localX = tapX - subject.startX
+            val localY = tapY - subject.startY
+            val tapConf =
+                sampleTapMeanConfidence(
+                    mask = subject.confidenceMask,
+                    width = subject.width,
+                    height = subject.height,
+                    centerX = localX,
+                    centerY = localY,
+                )
+            val area = subject.width * subject.height
+            val beatsCurrent =
+                tapConf > bestTapConf + 0.05f ||
+                    (tapConf >= bestTapConf - 0.05f && area < bestArea)
+            if (tapConf >= 0.20f && beatsCurrent) {
+                bestSubject = subject
+                bestTapConf = tapConf
+                bestArea = area
+            }
+        }
+
+        if (bestSubject != null) {
+            return projectSubjectToFullMask(bestSubject, imageWidth, imageHeight)
+        }
+
+        if (foregroundMask != null && foregroundMask.size >= imageWidth * imageHeight) {
+            return StickerMask(
+                width = imageWidth,
+                height = imageHeight,
+                foregroundConfidence = foregroundMask,
+            )
+        }
+
+        val nearestSubject =
+            subjects
+                .filter { it.width > 0 && it.height > 0 && it.confidenceMask.size >= it.width * it.height }
+                .minByOrNull { s ->
+                    val cx = s.startX + s.width * 0.5f
+                    val cy = s.startY + s.height * 0.5f
+                    val dx = cx - tapX
+                    val dy = cy - tapY
+                    dx * dx + dy * dy
+                }
+        return nearestSubject?.let { projectSubjectToFullMask(it, imageWidth, imageHeight) }
+    }
+
+    private fun projectSubjectToFullMask(
+        subject: SubjectCandidateMask,
+        imageWidth: Int,
+        imageHeight: Int,
+    ): StickerMask {
+        val full = FloatArray(imageWidth * imageHeight)
+        for (sy in 0 until subject.height) {
+            val dstY = subject.startY + sy
+            if (dstY !in 0 until imageHeight) continue
+            val srcRow = sy * subject.width
+            val dstRow = dstY * imageWidth
+            for (sx in 0 until subject.width) {
+                val dstX = subject.startX + sx
+                if (dstX !in 0 until imageWidth) continue
+                full[dstRow + dstX] = subject.confidenceMask[srcRow + sx].coerceIn(0f, 1f)
+            }
+        }
+        return StickerMask(width = imageWidth, height = imageHeight, foregroundConfidence = full)
     }
 
     fun composeDieCutSticker(
@@ -398,20 +607,45 @@ object MagicTouchStickerCompositor {
 }
 
 /**
- * On-device Google MediaPipe MagicTouch (`magic_touch.tflite`) interactive object segmenter
- * producing transparent die-cut PNG stickers centered around the learner's focus point.
+ * On-device salient `ObjectSticker` segmenter using Google ML Kit Subject Segmentation as primary
+ * extractor with hardened MediaPipe MagicTouch (`magic_touch.tflite`) fallback (`ADR-0015`).
  */
 class AndroidMagicTouchStickerProcessor(
     private val context: Context,
 ) : AutoCloseable {
+    private val mlKitLock = Any()
+    private var mlKitSegmenter: SubjectSegmenter? = null
+
     private val segmenterLock = Any()
     private var segmenter: InteractiveSegmenterLegacy? = null
-    private var initFailed: Boolean = false
+
+    private fun getOrCreateMlKitSegmenter(): SubjectSegmenter? =
+        synchronized(mlKitLock) {
+            mlKitSegmenter?.let { return it }
+            runCatching {
+                val subjectOptions =
+                    SubjectSegmenterOptions.SubjectResultOptions
+                        .Builder()
+                        .enableConfidenceMask()
+                        .build()
+                val options =
+                    SubjectSegmenterOptions
+                        .Builder()
+                        .enableForegroundConfidenceMask()
+                        .enableMultipleSubjects(subjectOptions)
+                        .build()
+                SubjectSegmentation.getClient(options)
+            }.onFailure { err ->
+                Log.w(TAG, "ML Kit SubjectSegmenter init failed: ${err.javaClass.simpleName}: ${err.message}", err)
+            }.getOrNull()
+                ?.also { created ->
+                    mlKitSegmenter = created
+                }
+        }
 
     private fun getOrCreateSegmenter(): InteractiveSegmenterLegacy? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
         synchronized(segmenterLock) {
-            if (initFailed) return null
             segmenter?.let { return it }
             return runCatching {
                 val baseOptions =
@@ -428,8 +662,7 @@ class AndroidMagicTouchStickerProcessor(
                         .build()
                 InteractiveSegmenterLegacy.createFromOptions(context, options)
             }.onFailure { err ->
-                initFailed = true
-                Log.w(TAG, "MagicTouch segmenter unavailable: ${err.javaClass.simpleName}: ${err.message}", err)
+                Log.w(TAG, "MagicTouch segmenter init failed: ${err.javaClass.simpleName}: ${err.message}", err)
             }.getOrNull()
                 ?.also { created ->
                     segmenter = created
@@ -438,8 +671,8 @@ class AndroidMagicTouchStickerProcessor(
     }
 
     /**
-     * Runs MagicTouch around `(tapNormalizedX, tapNormalizedY)` (defaults to center `(0.5, 0.5)`)
-     * and writes a transparent die-cut PNG sticker (`files/photos/sticker-obj-*.png`).
+     * Extracts a salient object sticker around `(tapNormalizedX, tapNormalizedY)` using ML Kit
+     * Subject Segmentation first and falling back automatically to hardened `magic_touch.tflite`.
      */
     suspend fun segmentToSticker(
         sourceUriString: String,
@@ -452,48 +685,12 @@ class AndroidMagicTouchStickerProcessor(
             if (trimmed.isEmpty() || trimmed.startsWith("demo://", ignoreCase = true)) {
                 return@withContext StickerCutoutResult(stickerUri = null, usedMagicTouch = false)
             }
-            val activeSegmenter =
-                getOrCreateSegmenter()
-                    ?: return@withContext StickerCutoutResult(stickerUri = null, usedMagicTouch = false)
 
             val workingBitmap =
                 decodeWorkingBitmap(trimmed, maxLongEdgePx = MAGIC_TOUCH_INPUT_MAX_EDGE_PX)
                     ?: return@withContext StickerCutoutResult(stickerUri = null, usedMagicTouch = false)
 
             try {
-                val roi =
-                    InteractiveSegmenterLegacy.RegionOfInterest.create(
-                        NormalizedKeypoint.create(
-                            tapNormalizedX.coerceIn(0.05f, 0.95f),
-                            tapNormalizedY.coerceIn(0.05f, 0.95f),
-                        ),
-                    )
-                val result =
-                    synchronized(segmenterLock) {
-                        runCatching {
-                            activeSegmenter.segment(BitmapImageBuilder(workingBitmap).build(), roi)
-                        }.getOrNull()
-                    } ?: return@withContext StickerCutoutResult(stickerUri = null, usedMagicTouch = false)
-
-                val masks = result.confidenceMasks().orElse(emptyList())
-                val fgMaskImage =
-                    when {
-                        masks.size > 1 -> masks[1]
-                        masks.size == 1 -> masks[0]
-                        else -> null
-                    } ?: return@withContext StickerCutoutResult(stickerUri = null, usedMagicTouch = false)
-
-                val maskWidth = fgMaskImage.width
-                val maskHeight = fgMaskImage.height
-                val rawBuffer =
-                    ByteBufferExtractor
-                        .extract(fgMaskImage)
-                        .asReadOnlyBuffer()
-                        .order(ByteOrder.nativeOrder())
-                val floatBuffer = rawBuffer.asFloatBuffer()
-                val maskFloats = FloatArray(floatBuffer.remaining())
-                floatBuffer.get(maskFloats)
-
                 val srcPixels = IntArray(workingBitmap.width * workingBitmap.height)
                 workingBitmap.getPixels(
                     srcPixels,
@@ -504,47 +701,294 @@ class AndroidMagicTouchStickerProcessor(
                     workingBitmap.width,
                     workingBitmap.height,
                 )
-
                 val outSize = if (batterySaver) STICKER_OUTPUT_BATTERY_SAVER_PX else STICKER_OUTPUT_SIZE_PX
+                val clampedX = tapNormalizedX.coerceIn(0.05f, 0.95f)
+                val clampedY = tapNormalizedY.coerceIn(0.05f, 0.95f)
+
                 val composed =
-                    MagicTouchStickerCompositor.composeDieCutSticker(
-                        sourcePixels = srcPixels,
-                        sourceWidth = workingBitmap.width,
-                        sourceHeight = workingBitmap.height,
-                        mask = StickerMask(width = maskWidth, height = maskHeight, foregroundConfidence = maskFloats),
+                    segmentWithMlKit(
+                        workingBitmap = workingBitmap,
+                        srcPixels = srcPixels,
+                        tapNormalizedX = clampedX,
+                        tapNormalizedY = clampedY,
+                        outputSizePx = outSize,
+                    ) ?: segmentWithMagicTouch(
+                        workingBitmap = workingBitmap,
+                        srcPixels = srcPixels,
+                        tapNormalizedX = clampedX,
+                        tapNormalizedY = clampedY,
                         outputSizePx = outSize,
                     ) ?: return@withContext StickerCutoutResult(stickerUri = null, usedMagicTouch = false)
 
-                val stickerBitmap =
-                    Bitmap.createBitmap(
-                        composed.argbPixels,
-                        composed.width,
-                        composed.height,
-                        Bitmap.Config.ARGB_8888,
-                    )
-                val photosDir = File(context.filesDir, "photos").apply { mkdirs() }
-                val outFile = File(photosDir, "sticker-obj-${UUID.randomUUID()}.png")
-                try {
-                    FileOutputStream(outFile).use { out ->
-                        stickerBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                    }
-                    StickerCutoutResult(
-                        stickerUri = outFile.toURI().toString(),
-                        usedMagicTouch = true,
-                        foregroundCoverage = composed.foregroundCoverage,
-                    )
-                } finally {
-                    stickerBitmap.recycle()
-                }
+                writeStickerPng(composed)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Throwable) {
-                Log.w(TAG, "MagicTouch segmentation failed: ${err.javaClass.simpleName}: ${err.message}", err)
+                Log.w(TAG, "ObjectSticker segmentation failed: ${err.javaClass.simpleName}: ${err.message}", err)
                 StickerCutoutResult(stickerUri = null, usedMagicTouch = false)
             } finally {
                 workingBitmap.recycle()
             }
         }
+
+    private suspend fun segmentWithMlKit(
+        workingBitmap: Bitmap,
+        srcPixels: IntArray,
+        tapNormalizedX: Float,
+        tapNormalizedY: Float,
+        outputSizePx: Int,
+    ): ComposedStickerBuffer? {
+        val activeMlKit = getOrCreateMlKitSegmenter() ?: return null
+        val inputImage = InputImage.fromBitmap(workingBitmap, 0)
+        val result =
+            try {
+                withContext(Dispatchers.IO) {
+                    val task =
+                        synchronized(mlKitLock) {
+                            if (mlKitSegmenter !== activeMlKit) return@synchronized null
+                            activeMlKit.process(inputImage)
+                        } ?: return@withContext null
+                    Tasks.await(task, ML_KIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                } ?: return null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CancellationException("ML Kit SubjectSegmentation interrupted", interrupted)
+            } catch (err: Throwable) {
+                Log.w(
+                    TAG,
+                    "ML Kit SubjectSegmentation failed/timed out (${err.javaClass.simpleName}: ${err.message}); " +
+                        "falling back to magic_touch.tflite",
+                    err,
+                )
+                return null
+            }
+
+        val subjects =
+            result.subjects.mapNotNull { subject ->
+                val floats = copyFloatBuffer(subject.confidenceMask) ?: return@mapNotNull null
+                SubjectCandidateMask(
+                    startX = subject.startX,
+                    startY = subject.startY,
+                    width = subject.width,
+                    height = subject.height,
+                    confidenceMask = floats,
+                )
+            }
+        val fgFloats = copyFloatBuffer(result.foregroundConfidenceMask)
+        val selectedMask =
+            MagicTouchStickerCompositor.selectAndProjectSubjectMask(
+                imageWidth = workingBitmap.width,
+                imageHeight = workingBitmap.height,
+                tapNormalizedX = tapNormalizedX,
+                tapNormalizedY = tapNormalizedY,
+                subjects = subjects,
+                foregroundMask = fgFloats,
+            )
+        if (selectedMask == null) {
+            Log.w(
+                TAG,
+                "ML Kit SubjectSegmentation returned empty mask (subjects=${subjects.size}, " +
+                    "hasFg=${fgFloats != null}); falling back to magic_touch.tflite",
+            )
+            return null
+        }
+
+        val composed =
+            MagicTouchStickerCompositor.composeDieCutSticker(
+                sourcePixels = srcPixels,
+                sourceWidth = workingBitmap.width,
+                sourceHeight = workingBitmap.height,
+                mask = selectedMask,
+                outputSizePx = outputSizePx,
+            )
+        if (composed == null) {
+            val stats =
+                MagicTouchStickerCompositor.computeMaskDiagnostics(
+                    rawMask = selectedMask.foregroundConfidence,
+                    width = selectedMask.width,
+                    height = selectedMask.height,
+                    tapNormalizedX = tapNormalizedX,
+                    tapNormalizedY = tapNormalizedY,
+                )
+            Log.w(
+                TAG,
+                "ML Kit mask rejected by compositor (subjects=${subjects.size}, " +
+                    "confAtTap=${stats.tapConfidence}, borderMean=${stats.borderMean}, " +
+                    "coverage=${stats.coverage}); falling back to magic_touch.tflite",
+            )
+        }
+        return composed
+    }
+
+    private fun segmentWithMagicTouch(
+        workingBitmap: Bitmap,
+        srcPixels: IntArray,
+        tapNormalizedX: Float,
+        tapNormalizedY: Float,
+        outputSizePx: Int,
+    ): ComposedStickerBuffer? {
+        val activeSegmenter = getOrCreateSegmenter() ?: return null
+        val pointRoi =
+            InteractiveSegmenterLegacy.RegionOfInterest.create(
+                NormalizedKeypoint.create(tapNormalizedX, tapNormalizedY),
+            )
+        val pointComposed =
+            runMagicTouchRoi(
+                activeSegmenter = activeSegmenter,
+                workingBitmap = workingBitmap,
+                srcPixels = srcPixels,
+                roi = pointRoi,
+                roiLabel = "point",
+                tapNormalizedX = tapNormalizedX,
+                tapNormalizedY = tapNormalizedY,
+                outputSizePx = outputSizePx,
+            )
+        if (pointComposed != null) return pointComposed
+
+        val delta = 0.04f
+        val scribblePoints =
+            listOf(
+                NormalizedKeypoint.create((tapNormalizedX - delta).coerceIn(0.05f, 0.95f), tapNormalizedY),
+                NormalizedKeypoint.create(tapNormalizedX, tapNormalizedY),
+                NormalizedKeypoint.create((tapNormalizedX + delta).coerceIn(0.05f, 0.95f), tapNormalizedY),
+                NormalizedKeypoint.create(tapNormalizedX, (tapNormalizedY - delta).coerceIn(0.05f, 0.95f)),
+                NormalizedKeypoint.create(tapNormalizedX, (tapNormalizedY + delta).coerceIn(0.05f, 0.95f)),
+            )
+        val scribbleRoi = InteractiveSegmenterLegacy.RegionOfInterest.create(scribblePoints)
+        return runMagicTouchRoi(
+            activeSegmenter = activeSegmenter,
+            workingBitmap = workingBitmap,
+            srcPixels = srcPixels,
+            roi = scribbleRoi,
+            roiLabel = "scribble",
+            tapNormalizedX = tapNormalizedX,
+            tapNormalizedY = tapNormalizedY,
+            outputSizePx = outputSizePx,
+        )
+    }
+
+    private fun runMagicTouchRoi(
+        activeSegmenter: InteractiveSegmenterLegacy,
+        workingBitmap: Bitmap,
+        srcPixels: IntArray,
+        roi: InteractiveSegmenterLegacy.RegionOfInterest,
+        roiLabel: String,
+        tapNormalizedX: Float,
+        tapNormalizedY: Float,
+        outputSizePx: Int,
+    ): ComposedStickerBuffer? {
+        val result =
+            synchronized(segmenterLock) {
+                if (segmenter !== activeSegmenter) return null
+                try {
+                    activeSegmenter.segment(BitmapImageBuilder(workingBitmap).build(), roi)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Throwable) {
+                    Log.w(
+                        TAG,
+                        "MagicTouch ($roiLabel) segment threw ${err.javaClass.simpleName}: ${err.message}",
+                        err,
+                    )
+                    return null
+                }
+            }
+
+        val masks = result.confidenceMasks().orElse(emptyList())
+        val fgMaskImage =
+            when {
+                masks.size > 1 -> masks[1]
+                masks.size == 1 -> masks[0]
+                else -> {
+                    Log.w(TAG, "MagicTouch ($roiLabel) returned empty confidence masks (masks.size=0)")
+                    return null
+                }
+            }
+
+        val maskWidth = fgMaskImage.width
+        val maskHeight = fgMaskImage.height
+        val rawBuffer =
+            ByteBufferExtractor
+                .extract(fgMaskImage)
+                .asReadOnlyBuffer()
+                .order(ByteOrder.nativeOrder())
+        val floatBuffer = rawBuffer.asFloatBuffer()
+        val rawFloats = FloatArray(floatBuffer.remaining())
+        floatBuffer.get(rawFloats)
+
+        val resolvedFloats =
+            MagicTouchStickerCompositor.resolveForegroundConfidenceMask(
+                rawMask = rawFloats,
+                width = maskWidth,
+                height = maskHeight,
+                tapNormalizedX = tapNormalizedX,
+                tapNormalizedY = tapNormalizedY,
+                channelCount = masks.size,
+            )
+
+        val composed =
+            MagicTouchStickerCompositor.composeDieCutSticker(
+                sourcePixels = srcPixels,
+                sourceWidth = workingBitmap.width,
+                sourceHeight = workingBitmap.height,
+                mask = StickerMask(width = maskWidth, height = maskHeight, foregroundConfidence = resolvedFloats),
+                outputSizePx = outputSizePx,
+            )
+        if (composed == null) {
+            val stats =
+                MagicTouchStickerCompositor.computeMaskDiagnostics(
+                    rawMask = resolvedFloats,
+                    width = maskWidth,
+                    height = maskHeight,
+                    tapNormalizedX = tapNormalizedX,
+                    tapNormalizedY = tapNormalizedY,
+                )
+            Log.w(
+                TAG,
+                "MagicTouch ($roiLabel) rejected (masks.size=${masks.size}, " +
+                    "confAtTap=${stats.tapConfidence}, borderMean=${stats.borderMean}, " +
+                    "coverage=${stats.coverage})",
+            )
+        }
+        return composed
+    }
+
+    private fun writeStickerPng(composed: ComposedStickerBuffer): StickerCutoutResult {
+        val stickerBitmap =
+            Bitmap.createBitmap(
+                composed.argbPixels,
+                composed.width,
+                composed.height,
+                Bitmap.Config.ARGB_8888,
+            )
+        val photosDir = File(context.filesDir, "photos").apply { mkdirs() }
+        val outFile = File(photosDir, "sticker-obj-${UUID.randomUUID()}.png")
+        return try {
+            FileOutputStream(outFile).use { out ->
+                stickerBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            StickerCutoutResult(
+                stickerUri = outFile.toURI().toString(),
+                usedMagicTouch = true,
+                foregroundCoverage = composed.foregroundCoverage,
+            )
+        } finally {
+            stickerBitmap.recycle()
+        }
+    }
+
+    private fun copyFloatBuffer(buffer: FloatBuffer?): FloatArray? {
+        if (buffer == null) return null
+        val dup = buffer.duplicate()
+        dup.rewind()
+        val count = dup.remaining()
+        if (count <= 0) return null
+        val out = FloatArray(count)
+        dup.get(out)
+        return out
+    }
 
     fun pruneOrphanedStickers(
         retainedUris: Set<String>,
@@ -630,6 +1074,10 @@ class AndroidMagicTouchStickerProcessor(
         }
 
     override fun close() {
+        synchronized(mlKitLock) {
+            runCatching { mlKitSegmenter?.close() }
+            mlKitSegmenter = null
+        }
         synchronized(segmenterLock) {
             runCatching { segmenter?.close() }
             segmenter = null
@@ -640,6 +1088,7 @@ class AndroidMagicTouchStickerProcessor(
         private const val TAG = "WordwayMagicTouch"
         const val MAGIC_TOUCH_ASSET_PATH = "magic_touch.tflite"
         private const val STICKER_FILE_PREFIX = "sticker-obj-"
+        private const val ML_KIT_TIMEOUT_SECONDS = 4L
         private const val MAX_ORPHAN_STICKER_FILES = 40
         private const val MAGIC_TOUCH_INPUT_MAX_EDGE_PX = 512
         private const val STICKER_OUTPUT_SIZE_PX = 512

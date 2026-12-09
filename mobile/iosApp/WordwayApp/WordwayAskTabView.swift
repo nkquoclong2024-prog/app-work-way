@@ -540,7 +540,7 @@ struct AskTabView: View {
             if let dup = askState.pendingDuplicate {
                 WordwayDialogOverlay(
                     title: "Từ '\(dup.existingTerm)' đã có trong Bộ thẻ",
-                    message: "Thẻ hiện có mang nghĩa '\(dup.existingSense)'. Bạn muốn tạo thẻ riêng cho nghĩa '\(dup.candidate.sense)' hay gộp ảnh vào thẻ cũ?",
+                    message: "Thẻ cũ có nghĩa '\(dup.existingSense)'. Tạo thẻ nghĩa mới hay gộp ảnh?",
                     confirmText: "Tạo thẻ nghĩa mới",
                     confirmTone: .burntOrange,
                     dismissText: "Hủy",
@@ -946,7 +946,7 @@ struct AskTabView: View {
                         .animation(.easeOut(duration: 0.08), value: activeVoiceLevel)
                     Text(
                         activeTranscriptPreview.isEmpty
-                            ? "Đang lắng nghe... hãy hỏi về vật trước mặt"
+                            ? "Đang nghe câu hỏi của bạn..."
                             : activeTranscriptPreview
                     )
                     .font(WordwayFonts.bodyMedium)
@@ -964,11 +964,11 @@ struct AskTabView: View {
                 let helperText: String = {
                     switch inputStyle {
                     case .photo:
-                        return "Chạm Chụp hoặc chọn Ảnh thư viện để hỏi ngay"
+                        return "Đưa vật vào khung rồi chụp"
                     case .voice:
-                        return "Chạm Micro để giữ khung hình và nói câu hỏi tiếng Việt"
+                        return "Chạm Micro để nói câu hỏi"
                     default:
-                        return "Nhập câu hỏi kèm ảnh vật thể"
+                        return "Hướng camera rồi nhập câu hỏi"
                     }
                 }()
                 Text(helperText)
@@ -1505,80 +1505,40 @@ struct AskTabView: View {
                         .font(WordwayFonts.titleSmall)
                         .foregroundColor(WordwayColors.actionOrangeInk)
 
-                    let isSpeakingNormal = store.isUtteranceActive(
+                    let isSpeaking = store.isUtteranceActive(
                         text: candidate.term,
-                        language: targetLang,
-                        slow: false
+                        language: targetLang
                     )
-                    let isSpeakingSlow = store.isUtteranceActive(
-                        text: candidate.term,
-                        language: targetLang,
-                        slow: true
-                    )
-                    HStack(spacing: 8) {
-                        Button {
-                            WordwayHaptics.selection(enabled: hapticsEnabled)
-                            store.core.ask.speakText(text: candidate.term, language: targetLang, slow: false)
-                        } label: {
-                            HStack(spacing: 5) {
-                                WordwayIcon(glyph: .speaker, tint: WordwayColors.inkPrimary, size: 14)
-                                Text("Nghe")
-                                    .font(WordwayFonts.labelChip)
-                                    .foregroundColor(WordwayColors.inkPrimary)
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 36)
-                            .background(WordwayColors.brandTangerine)
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule().stroke(
-                                    isSpeakingNormal ? WordwayColors.actionOrangePrimary : WordwayColors.brandTangerineBorder,
-                                    lineWidth: isSpeakingNormal ? 2 : 1.2
-                                )
-                            )
-                            .overlay(
-                                WordwayTtsPulseRing(
-                                    active: isSpeakingNormal,
-                                    shape: Capsule(),
-                                    tint: WordwayColors.actionOrangePrimary
-                                )
-                            )
+                    Button {
+                        WordwayHaptics.selection(enabled: hapticsEnabled)
+                        store.core.ask.speakText(text: candidate.term, language: targetLang)
+                    } label: {
+                        HStack(spacing: 5) {
+                            WordwayIcon(glyph: .speaker, tint: WordwayColors.inkPrimary, size: 14)
+                            Text("Nghe")
+                                .font(WordwayFonts.labelChip)
+                                .foregroundColor(WordwayColors.inkPrimary)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Nghe phát âm")
-
-                        Button {
-                            WordwayHaptics.selection(enabled: hapticsEnabled)
-                            store.core.ask.speakText(text: candidate.term, language: targetLang, slow: true)
-                        } label: {
-                            HStack(spacing: 5) {
-                                WordwayTurtleGlyph(width: 19, height: 12)
-                                Text("0.75x")
-                                    .font(WordwayFonts.labelChip)
-                                    .monospacedDigit()
-                                    .foregroundColor(WordwayColors.inkWarmBrown)
-                            }
-                            .padding(.horizontal, 11)
-                            .frame(minHeight: 36)
-                            .background(isSpeakingSlow ? WordwayColors.surfaceWarmActive : WordwayColors.surfaceTonal)
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule().stroke(
-                                    isSpeakingSlow ? WordwayColors.actionOrangePrimary : WordwayColors.borderTonal,
-                                    lineWidth: isSpeakingSlow ? 2 : 1.2
-                                )
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background(WordwayColors.brandTangerine)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(
+                                isSpeaking ? WordwayColors.actionOrangePrimary : WordwayColors.brandTangerineBorder,
+                                lineWidth: isSpeaking ? 2 : 1.2
                             )
-                            .overlay(
-                                WordwayTtsPulseRing(
-                                    active: isSpeakingSlow,
-                                    shape: Capsule(),
-                                    tint: WordwayColors.actionOrangePrimary
-                                )
+                        )
+                        .overlay(
+                            WordwayTtsPulseRing(
+                                active: isSpeaking,
+                                shape: Capsule(),
+                                tint: WordwayColors.actionOrangePrimary
                             )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Nghe phát âm chậm 0.75x")
+                        )
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Nghe phát âm")
                     .padding(.top, 4)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1642,57 +1602,35 @@ struct AskTabView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             if let response {
-                let isReplayingNormal = store.isResponseReplayActive(responseId: response.responseId, slow: false)
-                let isReplayingSlow = store.isResponseReplayActive(responseId: response.responseId, slow: true)
+                let isReplaying = store.isResponseReplayActive(responseId: response.responseId)
                 HStack(spacing: 8) {
-                    Button { store.core.ask.replayResponse(slow: false) } label: {
+                    Button { store.core.ask.replayResponse() } label: {
                         HStack(spacing: 5) {
                             WordwayIcon(glyph: .speaker, tint: WordwayColors.inkPrimary, size: 14)
                             Text("Nghe")
                                 .font(WordwayFonts.labelChip)
                                 .foregroundColor(WordwayColors.inkPrimary)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
                         .background(WordwayColors.brandTangerine)
                         .clipShape(Capsule())
                         .overlay(
-                            WordwayTtsPulseRing(
-                                active: isReplayingNormal,
-                                shape: Capsule(),
-                                tint: WordwayColors.actionOrangePrimary
-                            )
-                        )
-                    }
-                    .buttonStyle(.plain)
-
-                    Button { store.core.ask.replayResponse(slow: true) } label: {
-                        HStack(spacing: 5) {
-                            WordwayTurtleGlyph(width: 19, height: 12)
-                            Text("0.75x")
-                                .font(WordwayFonts.labelChip)
-                                .monospacedDigit()
-                                .foregroundColor(WordwayColors.inkWarmBrown)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(isReplayingSlow ? WordwayColors.surfaceWarmActive : WordwayColors.surfaceTonal)
-                        .clipShape(Capsule())
-                        .overlay(
                             Capsule().stroke(
-                                isReplayingSlow ? WordwayColors.actionOrangePrimary : WordwayColors.borderTonal,
-                                lineWidth: isReplayingSlow ? 2 : 1
+                                isReplaying ? WordwayColors.actionOrangePrimary : WordwayColors.brandTangerineBorder,
+                                lineWidth: isReplaying ? 2 : 1.2
                             )
                         )
                         .overlay(
                             WordwayTtsPulseRing(
-                                active: isReplayingSlow,
+                                active: isReplaying,
                                 shape: Capsule(),
                                 tint: WordwayColors.actionOrangePrimary
                             )
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Nghe phản hồi")
 
                     Spacer()
                 }
@@ -1743,8 +1681,8 @@ struct AskTabView: View {
         let currentPersona = store.learnerState.learner.persona
         let personas: [Persona] = [.buddy, .coach, .traveler]
         WordwayBottomSheetOverlay(
-            title: "Phong cách giải thích",
-            subtitle: "Chọn giọng điệu phù hợp khi Wordway giải thích từ vựng",
+            title: "Phong cách gia sư",
+            subtitle: "Chọn giọng điệu giải thích",
             badgePose: .thinking,
             headerTint: WordwayColors.heroPeachBg,
             onDismiss: { showPersonaSheet = false }
@@ -1833,11 +1771,11 @@ struct AskTabView: View {
                 let friendlyPackTitle = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: banner.packId)
                 onboardingCardContainer {
                     WordwayMascotView(pose: .camera, height: 78, animated: false, showShadow: false)
-                    Text("Tải gói AI để học ngoại tuyến")
+                    Text("Tải AI để hỏi ngoại tuyến")
                         .font(WordwayFonts.titleMedium)
                         .foregroundColor(WordwayColors.inkPrimary)
                         .multilineTextAlignment(.center)
-                    Text("Tải \(friendlyPackTitle) (~\(sizeLabel) qua Wi-Fi) một lần để chỉ camera hỏi từ mọi lúc không cần mạng.")
+                    Text("Tải 1 lần qua Wi-Fi (\(friendlyPackTitle) · ~\(sizeLabel)) để hỏi từ ngoại tuyến.")
                         .font(WordwayFonts.bodySmall)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.inkSecondary)

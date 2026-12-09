@@ -46,7 +46,7 @@ import kotlinx.coroutines.launch
  *   `CardCandidatesReady`, `RuntimeFallback`, `Queued`, `Failed`)
  * - Monotonic `photoEpoch` + `turnEpoch` stale-result protection under non-suspending [SessionLock]
  * - Linearizable [ObjectSticker] cutout <-> `AutoSave` cover-photo upgrade (respecting pinned manual crops)
- * - Non-blocking bilingual [TtsOrchestrator] playback + replay/slow/word-by-word controls
+ * - Non-blocking bilingual [TtsOrchestrator] playback + replay/word-by-word controls
  * - `AutoSave`, manual save, `DuplicateMatch` resolution, and offline queue
  */
 class AskSession internal constructor(
@@ -363,9 +363,9 @@ class AskSession internal constructor(
                 val targetCardId = selectedCandidate?.let { savedCardIdsByTermInPhotoEpoch[it.term] }
                 val notice =
                     if (targetCardId != null) {
-                        "Đã tách sticker MagicTouch mới cho thẻ '${selectedCandidate.term}'."
+                        "Đã tách nhãn dán mới cho thẻ '${selectedCandidate.term}'."
                     } else {
-                        "Đã tách vật thể thành sticker MagicTouch."
+                        "Đã tách vật thể thành nhãn dán."
                     }
                 _state.value =
                     current.copy(
@@ -900,7 +900,7 @@ class AskSession internal constructor(
                                             ttsOrchestrator.preferences.value.autoPlay
                                         ) {
                                             launchTtsControlJob {
-                                                ttsOrchestrator.replayResponse(response = finalResp, slow = false)
+                                                ttsOrchestrator.replayResponse(response = finalResp)
                                             }
                                         }
                                     }
@@ -1360,29 +1360,28 @@ class AskSession internal constructor(
         }
     }
 
-    fun replayResponse(slow: Boolean = false) {
+    fun replayResponse() {
         val response = lock.withLock { _state.value.completedResponse } ?: return
         val orchestrator = ttsOrchestrator ?: return
         launchTtsControlJob {
-            orchestrator.replayResponse(response = response, slow = slow)
+            orchestrator.replayResponse(response = response)
         }
     }
 
     fun speakText(
         text: String,
         language: LanguageCode,
-        slow: Boolean = false,
     ) {
         val orchestrator = ttsOrchestrator ?: return
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
-        val key = TtsOrchestrator.utteranceKey(text = cleaned, language = language, slow = slow)
+        val key = TtsOrchestrator.utteranceKey(text = cleaned, language = language)
         val currentTts = orchestrator.state.value
         if ((currentTts.isSpeaking || currentTts.isSynthesizing) && currentTts.activeUtteranceKey == key) {
             return
         }
         launchTtsControlJob {
-            orchestrator.speakText(text = cleaned, language = language, slow = slow)
+            orchestrator.speakText(text = cleaned, language = language)
         }
     }
 
@@ -1406,13 +1405,11 @@ class AskSession internal constructor(
     }
 
     fun updateTtsPreferences(
-        speechRate: Float? = null,
         autoPlay: Boolean? = null,
         voiceForLanguage: Pair<LanguageCode, String?>? = null,
     ): TtsPreferences {
         val orchestrator = ttsOrchestrator ?: return _state.value.ttsPreferences
         return orchestrator.updatePreferences(
-            speechRate = speechRate,
             autoPlay = autoPlay,
             voiceForLanguage = voiceForLanguage,
         )

@@ -4,7 +4,6 @@ import WordwayShared
 /// Pinned hero card at the top of the Play tab launching the 60-second Arcade Blitz minigame.
 struct ArcadeBlitzHeroCard: View {
     let bestScore: Int
-    let savedCardCount: Int
     var onStartArcade: () -> Void
 
     var body: some View {
@@ -38,13 +37,9 @@ struct ArcadeBlitzHeroCard: View {
                     Text("Phản xạ 60s")
                         .font(WordwayFonts.headlineSmall)
                         .foregroundColor(WordwayColors.inkPrimary)
-                    Text(
-                        savedCardCount > 0
-                            ? "Nhìn ảnh vật thể quanh bạn và chọn đúng từ trước khi hết 60 giây."
-                            : "Chơi ngay với bộ từ khởi động trong 60 giây."
-                    )
-                    .font(WordwayFonts.bodySmall)
-                    .foregroundColor(WordwayColors.inkSecondary)
+                    Text("Chọn nhanh từ đúng trong 60 giây.")
+                        .font(WordwayFonts.bodySmall)
+                        .foregroundColor(WordwayColors.inkSecondary)
                 }
             }
             WordwayPrimaryButton(

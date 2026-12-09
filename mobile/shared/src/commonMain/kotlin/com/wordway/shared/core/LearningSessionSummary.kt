@@ -52,12 +52,10 @@ data class LearningSessionSummary(
                     else -> "Cố gắng tuyệt vời! Ôn thêm một chút nữa nhé!"
                 }
             val subtitle =
-                when {
-                    safeTotal == 0 -> "Hãy thêm vài thẻ mới rồi quay lại ôn tập cùng Bé Cam nhé."
-                    safeStreak > 0 ->
-                        "Bạn nhớ $safePassed/$safeTotal thẻ và giữ vững chuỗi $safeStreak ngày học."
-                    else ->
-                        "Bạn nhớ $safePassed/$safeTotal thẻ trong phiên này. Tiếp tục phát huy nhé!"
+                if (safeTotal == 0) {
+                    "Hãy thêm vài thẻ mới rồi quay lại ôn tập cùng Bé Cam nhé."
+                } else {
+                    "Nhớ $safePassed/$safeTotal thẻ trong phiên này!"
                 }
             return LearningSessionSummary(
                 completedCount = safeTotal,
@@ -101,12 +99,10 @@ data class LearningSessionSummary(
                     else -> "Tốt lắm! Thử lại $cleanTitle để phá kỷ lục nhé!"
                 }
             val subtitle =
-                when {
-                    safeTotal == 0 -> "Chọn thêm thẻ từ vựng để bắt đầu $cleanTitle cùng Bé Cam."
-                    safeStreak > 0 ->
-                        "Đúng $safeCorrect/$safeTotal câu · Chuỗi $safeStreak ngày học liên tiếp."
-                    else ->
-                        "Đúng $safeCorrect/$safeTotal câu. Mỗi lượt chơi giúp bạn nhớ từ lâu hơn!"
+                if (safeTotal == 0) {
+                    "Chọn thêm thẻ từ vựng để bắt đầu $cleanTitle cùng Bé Cam."
+                } else {
+                    "Đúng $safeCorrect/$safeTotal câu!"
                 }
             return LearningSessionSummary(
                 completedCount = safeTotal,

@@ -158,7 +158,7 @@ class MomentsNativeAuthAndSessionTest {
     @Test
     fun `SQLite v2 to v3 migration scrubs plaintext tokens while preserving account metadata and cards`() =
         runTest {
-            assertEquals(7L, WordwayDatabase.Schema.version)
+            assertEquals(8L, WordwayDatabase.Schema.version)
             val properties = Properties().apply { put("foreign_keys", "true") }
             JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, properties).use { driver ->
                 WordwayDatabase.Schema.create(driver)

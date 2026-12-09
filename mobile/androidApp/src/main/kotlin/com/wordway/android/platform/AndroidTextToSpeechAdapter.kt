@@ -184,7 +184,7 @@ class AndroidTextToSpeechAdapter(
         internal fun isLocaleReady(availabilityCode: Int): Boolean = availabilityCode >= TextToSpeech.LANG_AVAILABLE
 
         internal fun missingLocaleMessageVi(language: LanguageCode): String =
-            "Máy chưa có gói giọng hệ thống cho ${WordwayDisplayLabels.languageNameVi(language)}. " +
-                "Hãy tải gói giọng đọc Supertonic 3 trong Cài đặt."
+            "Máy chưa có giọng hệ thống cho ${WordwayDisplayLabels.languageNameVi(language)}. " +
+                "Hãy tải gói Giọng đọc ngoại tuyến trong Cài đặt."
     }
 }

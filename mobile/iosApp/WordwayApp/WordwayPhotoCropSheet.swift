@@ -118,8 +118,8 @@ struct WordwayPhotoCropSheet: View {
                             .foregroundColor(WordwayColors.inkOnDark)
                         Text(
                             onApplyStickerUri != nil
-                                ? "Đặt đồ vật vào giữa vòng tròn rồi tách nhãn dán vật thể hoặc cắt ảnh tròn"
-                                : "Kéo & chụm để đưa vật thể vào giữa vòng tròn"
+                                ? "Đưa vật vào vòng tròn để tách nhãn dán hoặc cắt ảnh"
+                                : "Kéo & chụm để đưa vật vào vòng tròn"
                         )
                             .font(WordwayFonts.bodySmall)
                             .foregroundColor(WordwayColors.inkOnDark.opacity(0.75))
@@ -213,11 +213,45 @@ struct WordwayPhotoCropSheet: View {
             loadedImage = await IosAsyncImageCache.shared.loadImage(uriString: sourcePhotoUri)
         }
         #endif
+        .onChange(of: zoom) { _, nextZoom in
+            let clamped = clampedPanOffset(panOffset, for: nextZoom)
+            panOffset = clamped
+            lastPanOffset = clamped
+        }
+    }
+
+    private static let viewportBoxSize: CGFloat = 264
+
+    /// Computes rendered dimensions of `.scaledToFill()` inside the square `264×264` viewport
+    /// accounting for portrait/landscape aspect ratios so pan and crop stay 1:1 aligned (`ADR-0015`).
+    private func viewportScaledSize(for currentZoom: CGFloat) -> CGSize {
+        let box = Self.viewportBoxSize
+        let safeZoom = max(1.0, currentZoom)
+        #if canImport(UIKit)
+        if let image = loadedImage, image.size.width > 0, image.size.height > 0 {
+            let shortSide = min(image.size.width, image.size.height)
+            let fittedW = box * (image.size.width / shortSide)
+            let fittedH = box * (image.size.height / shortSide)
+            return CGSize(width: fittedW * safeZoom, height: fittedH * safeZoom)
+        }
+        #endif
+        return CGSize(width: box * safeZoom, height: box * safeZoom)
+    }
+
+    private func clampedPanOffset(_ proposed: CGSize, for currentZoom: CGFloat) -> CGSize {
+        let box = Self.viewportBoxSize
+        let scaled = viewportScaledSize(for: currentZoom)
+        let maxPanX = max(0, (scaled.width - box) * 0.5)
+        let maxPanY = max(0, (scaled.height - box) * 0.5)
+        return CGSize(
+            width: max(-maxPanX, min(maxPanX, proposed.width)),
+            height: max(-maxPanY, min(maxPanY, proposed.height))
+        )
     }
 
     @ViewBuilder
     private func cropViewport() -> some View {
-        let boxSize: CGFloat = 264
+        let boxSize: CGFloat = Self.viewportBoxSize
         ZStack {
             #if canImport(UIKit)
             if let image = loadedImage {
@@ -231,10 +265,11 @@ struct WordwayPhotoCropSheet: View {
                     .gesture(
                         DragGesture()
                             .onChanged { value in
-                                let maxPan = boxSize * (zoom - 1.0) * 0.5
-                                let nx = max(-maxPan, min(maxPan, lastPanOffset.width + value.translation.width))
-                                let ny = max(-maxPan, min(maxPan, lastPanOffset.height + value.translation.height))
-                                panOffset = CGSize(width: nx, height: ny)
+                                let proposed = CGSize(
+                                    width: lastPanOffset.width + value.translation.width,
+                                    height: lastPanOffset.height + value.translation.height
+                                )
+                                panOffset = clampedPanOffset(proposed, for: zoom)
                             }
                             .onEnded { _ in
                                 lastPanOffset = panOffset
@@ -271,11 +306,20 @@ struct WordwayPhotoCropSheet: View {
     }
 
     private func normalizedFocusCenter() -> (x: CGFloat, y: CGFloat) {
-        let boxSize: CGFloat = 264
-        let currentZoom = max(1.0, zoom)
-        let centerX = max(0.05, min(0.95, 0.5 - (panOffset.width / max(1, boxSize * currentZoom))))
-        let centerY = max(0.05, min(0.95, 0.5 - (panOffset.height / max(1, boxSize * currentZoom))))
+        let scaled = viewportScaledSize(for: zoom)
+        let centerX = max(0.05, min(0.95, 0.5 - (panOffset.width / max(1, scaled.width))))
+        let centerY = max(0.05, min(0.95, 0.5 - (panOffset.height / max(1, scaled.height))))
         return (x: centerX, y: centerY)
+    }
+
+    private func resolveLocalFileUrl(from raw: String) -> URL? {
+        if let url = URL(string: raw), url.isFileURL {
+            return url
+        }
+        if FileManager.default.fileExists(atPath: raw) {
+            return URL(fileURLWithPath: raw)
+        }
+        return nil
     }
 
     private func applyStickerCutout() {
@@ -284,16 +328,52 @@ struct WordwayPhotoCropSheet: View {
             cropError = "Ảnh minh họa không hỗ trợ tách nhãn dán. Hãy chọn hoặc chụp ảnh thật."
             return
         }
+        guard !IosMagicTouchStickerProcessor.isStickerPhotoUri(sourcePhotoUri) else {
+            cropError = "Ảnh này đã là nhãn dán vật thể rồi."
+            return
+        }
         let focus = normalizedFocusCenter()
+        let currentZoom = zoom
         let source = sourcePhotoUri
         let saver = batterySaver
         isSegmentingSticker = true
         cropError = nil
         Task {
+            var tempSpotlightUrl: URL? = nil
+            defer {
+                if let tempUrl = tempSpotlightUrl {
+                    try? FileManager.default.removeItem(at: tempUrl)
+                }
+            }
+
+            var targetUri = source
+            var tapX = focus.x
+            var tapY = focus.y
+
+            #if canImport(UIKit)
+            if currentZoom > 1.15, let sourceUrl = resolveLocalFileUrl(from: source) {
+                let spotlight = await Task.detached(priority: .userInitiated) {
+                    IosPhotoCompressor.cropSpotlightForSticker(
+                        sourceUrl: sourceUrl,
+                        centerX: focus.x,
+                        centerY: focus.y,
+                        zoom: currentZoom,
+                        contextMargin: 0.25
+                    )
+                }.value
+                if let spotlight {
+                    tempSpotlightUrl = spotlight.url
+                    targetUri = spotlight.url.absoluteString
+                    tapX = spotlight.tapNormalizedX
+                    tapY = spotlight.tapNormalizedY
+                }
+            }
+            #endif
+
             let stickerUri = await IosMagicTouchStickerProcessor.segmentToSticker(
-                sourceUriString: source,
-                tapNormalizedX: focus.x,
-                tapNormalizedY: focus.y,
+                sourceUriString: targetUri,
+                tapNormalizedX: tapX,
+                tapNormalizedY: tapY,
                 batterySaver: saver
             )
             await MainActor.run {
@@ -313,16 +393,7 @@ struct WordwayPhotoCropSheet: View {
             onApplyCroppedUri(sourcePhotoUri)
             return
         }
-        let sourceUrl: URL? = {
-            if let url = URL(string: sourcePhotoUri), url.isFileURL {
-                return url
-            }
-            if FileManager.default.fileExists(atPath: sourcePhotoUri) {
-                return URL(fileURLWithPath: sourcePhotoUri)
-            }
-            return nil
-        }()
-        guard let url = sourceUrl else {
+        guard let url = resolveLocalFileUrl(from: sourcePhotoUri) else {
             cropError = "Không tìm thấy ảnh gốc để cắt."
             return
         }

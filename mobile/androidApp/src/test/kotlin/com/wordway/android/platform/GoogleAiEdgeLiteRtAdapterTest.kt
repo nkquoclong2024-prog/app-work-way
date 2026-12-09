@@ -387,37 +387,63 @@ class GoogleAiEdgeLiteRtAdapterTest {
         }
 
     @Test
-    fun liteRtBackendPolicyCapsCpuThreadsAndAvoidsWeakMidRangeGpus() {
+    fun liteRtBackendPolicyRestoresGpuOnRealDevicesAndSkipsEmulatorsOnly() {
         assertEquals(4, LiteRtBackendPolicy.computeCpuThreadCount(availableCores = 8))
         assertEquals(4, LiteRtBackendPolicy.computeCpuThreadCount(availableCores = 6))
         assertEquals(2, LiteRtBackendPolicy.computeCpuThreadCount(availableCores = 4))
         assertEquals(2, LiteRtBackendPolicy.computeCpuThreadCount(availableCores = 2))
 
-        // Vivo V2116 (MediaTek Helio G96 mt6781, Mali-G57 MC2) must bypass GPU straight to capped CPU
-        assertTrue(
+        // Vivo V2116 (MediaTek Helio G96 mt6781, Mali-G57 MC2) MUST attempt GPU first (ADR-0015)
+        assertFalse(
             LiteRtBackendPolicy.shouldAvoidGpuBackend(
                 hardware = "mt6781",
                 socModel = "MT6781V/CD",
                 board = "k6781v1_64",
-                hasOpenClLib = true,
             ),
         )
-        // Missing OpenCL library avoids GPU init regardless of SoC
-        assertTrue(
+        assertFalse(
             LiteRtBackendPolicy.shouldAvoidGpuBackend(
-                hardware = "qcom",
-                socModel = "SM8650",
-                board = "pineapple",
-                hasOpenClLib = false,
+                hardware = "mt6893",
+                socModel = "Helio Mali-G57",
+                board = "mali-g57",
             ),
         )
-        // Flagship Qualcomm Adreno with OpenCL can still attempt GPU
+        // Flagship Qualcomm Adreno attempts GPU first
         assertFalse(
             LiteRtBackendPolicy.shouldAvoidGpuBackend(
                 hardware = "qcom",
                 socModel = "SM8650",
                 board = "pineapple",
-                hasOpenClLib = true,
+            ),
+        )
+        // Android emulators skip GPU cleanly to avoid broken virtual GPU delegates
+        assertTrue(
+            LiteRtBackendPolicy.shouldAvoidGpuBackend(
+                hardware = "ranchu",
+                socModel = "",
+                board = "goldfish_arm64",
+            ),
+        )
+        assertTrue(
+            LiteRtBackendPolicy.shouldAvoidGpuBackend(
+                hardware = "goldfish",
+                socModel = "",
+                board = "ranchu",
+            ),
+        )
+        assertTrue(
+            LiteRtBackendPolicy.shouldAvoidGpuBackend(
+                hardware = "cutf_cvm",
+                socModel = "",
+                board = "vsoc_arm64",
+            ),
+        )
+        assertTrue(
+            LiteRtBackendPolicy.shouldAvoidGpuBackend(
+                hardware = "generic",
+                socModel = "",
+                board = "generic",
+                product = "sdk_gphone64_arm64",
             ),
         )
     }

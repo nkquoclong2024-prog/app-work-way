@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -297,7 +296,7 @@ fun ProgressAndPlayScreen(
                                     learnerState.activeTrack?.targetLanguage?.isoCode?.let {
                                         LanguageCode.fromIsoCode(it)
                                     } ?: LanguageCode.EN
-                                scope.launch { ttsOrchestrator.speakText(term, lang, slow = false) }
+                                scope.launch { ttsOrchestrator.speakText(term, lang) }
                             },
                             onSubmitAnswer = { q, isCorrect ->
                                 core.cards.submitMinigameAnswer(q, isCorrect)
@@ -397,12 +396,12 @@ fun ProgressAndPlayScreen(
                             onToggleHint = { showHint = !showHint },
                             onLetterScrambleHint = core.cards::letterScramblePrefixHint,
                             onEvaluateLetterScramble = core.cards::evaluateLetterScramble,
-                            onSpeakTerm = { term, slow ->
+                            onSpeakTerm = { term ->
                                 val lang =
                                     learnerState.activeTrack?.targetLanguage?.isoCode?.let {
                                         LanguageCode.fromIsoCode(it)
                                     } ?: LanguageCode.EN
-                                scope.launch { ttsOrchestrator.speakText(term, lang, slow = slow) }
+                                scope.launch { ttsOrchestrator.speakText(term, lang) }
                             },
                             onAnswer = { q, isCorrect ->
                                 if (pendingFeedback != null) return@MinigameArenaStage
@@ -459,7 +458,6 @@ fun ProgressAndPlayScreen(
                 item {
                     ArcadeBlitzHeroCard(
                         bestScore = learnerState.activeTrack?.arcadeBestScore ?: 0,
-                        savedCardCount = cardsState.savedCardCount,
                         onStartArcade = {
                             launchGame(kind = MinigameKind.ARCADE_BLITZ, useDemoCards = false)
                         },
@@ -514,7 +512,7 @@ fun ProgressAndPlayScreen(
                                     style = WordwayDesign.typography.titleMedium,
                                 )
                                 WordwayText(
-                                    text = minigameSubtitleVi(entry.kind),
+                                    text = WordwayDisplayLabels.minigameSubtitleVi(entry.kind),
                                     style = WordwayDesign.typography.bodySmall,
                                     color = WordwayColors.InkSecondary,
                                 )
@@ -546,7 +544,7 @@ fun ProgressAndPlayScreen(
                             )
                             if (needsWhisperOfflineCta) {
                                 WordwaySecondaryButton(
-                                    text = "Tải Whisper để luyện nói ngoại tuyến",
+                                    text = "Tải gói nghe nói ngoại tuyến",
                                     icon = WordwayIconGlyph.MIC,
                                     onClick = onOpenSettings,
                                     compact = true,
@@ -568,7 +566,7 @@ fun ProgressAndPlayScreen(
                                 )
                             ) {
                                 WordwaySecondaryButton(
-                                    text = "Tải Whisper để luyện nói ngoại tuyến",
+                                    text = "Tải gói nghe nói ngoại tuyến",
                                     icon = WordwayIconGlyph.MIC,
                                     onClick = onOpenSettings,
                                     compact = true,
@@ -648,7 +646,7 @@ fun ProgressAndPlayScreen(
             headerTint = WordwayColors.HeroPeachBg,
         ) {
             WordwayText(
-                text = "Các câu bạn đã trả lời vẫn được lưu vào lịch ôn tập.",
+                text = "Tiến độ các câu đã làm vẫn được lưu.",
                 style = WordwayDesign.typography.bodyMedium,
                 color = WordwayColors.InkSecondary,
             )
@@ -681,7 +679,7 @@ private fun MinigameArenaStage(
         targetTerm: String,
         selectedIndices: List<Int>,
     ) -> LetterScrambleEvaluation,
-    onSpeakTerm: (String, Boolean) -> Unit,
+    onSpeakTerm: (String) -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
     onSkip: () -> Unit,
     onRequestExit: () -> Unit,
@@ -784,19 +782,11 @@ private fun MinigameArenaStage(
                 }
             }
         } else {
-            val isSpeakingNormal =
+            val isSpeaking =
                 isTtsUtteranceActive(
                     ttsState = ttsState,
                     text = question.targetTerm,
                     language = targetLanguage.languageCode,
-                    slow = false,
-                )
-            val isSpeakingSlow =
-                isTtsUtteranceActive(
-                    ttsState = ttsState,
-                    text = question.targetTerm,
-                    language = targetLanguage.languageCode,
-                    slow = true,
                 )
             when (question.kind) {
                 MinigameKind.SAY_THE_WORD ->
@@ -805,23 +795,21 @@ private fun MinigameArenaStage(
                         targetLanguage = targetLanguage,
                         pamAvailable = pamAvailable,
                         isQuestionLocked = isQuestionLocked,
-                        isSpeakingSlow = isSpeakingSlow,
+                        isSpeaking = isSpeaking,
                         audioRecorder = audioRecorder,
                         speechRecognizer = speechRecognizer,
                         onOpenSettings = onOpenSettings,
                         onMicrophoneActiveChanged = onMicrophoneActiveChanged,
                         onEvaluatePronunciation = onEvaluatePronunciation,
-                        onSpeakSlow = { onSpeakTerm(question.targetTerm, true) },
+                        onSpeak = { onSpeakTerm(question.targetTerm) },
                         onAnswer = onAnswer,
                         onSkip = onSkip,
                     )
                 MinigameKind.LISTEN_AND_PICK ->
                     ListenAndPickArena(
                         question = question,
-                        isSpeakingNormal = isSpeakingNormal,
-                        isSpeakingSlow = isSpeakingSlow,
-                        onSpeakNormal = { onSpeakTerm(question.targetTerm, false) },
-                        onSpeakSlow = { onSpeakTerm(question.targetTerm, true) },
+                        isSpeaking = isSpeaking,
+                        onSpeak = { onSpeakTerm(question.targetTerm) },
                         onAnswer = onAnswer,
                     )
                 MinigameKind.MATCH_PHOTO_TERM, MinigameKind.MEMORY_FLIP ->
@@ -829,18 +817,18 @@ private fun MinigameArenaStage(
                         question = question,
                         streakCount = streakCount,
                         showHint = showHint,
-                        isSpeaking = isSpeakingNormal,
+                        isSpeaking = isSpeaking,
                         onToggleHint = onToggleHint,
-                        onSpeak = { onSpeakTerm(question.targetTerm, false) },
+                        onSpeak = { onSpeakTerm(question.targetTerm) },
                         onAnswer = onAnswer,
                     )
                 MinigameKind.LETTER_SCRAMBLE ->
                     LetterScrambleArena(
                         question = question,
-                        isSpeaking = isSpeakingNormal,
+                        isSpeaking = isSpeaking,
                         onPrefixHint = onLetterScrambleHint,
                         onEvaluateScramble = onEvaluateLetterScramble,
-                        onSpeak = { onSpeakTerm(question.targetTerm, false) },
+                        onSpeak = { onSpeakTerm(question.targetTerm) },
                         onAnswer = onAnswer,
                         onSkip = onSkip,
                     )
@@ -998,10 +986,8 @@ private fun MatchAndFlipArena(
 @Composable
 private fun ListenAndPickArena(
     question: MinigameQuestion,
-    isSpeakingNormal: Boolean,
-    isSpeakingSlow: Boolean,
-    onSpeakNormal: () -> Unit,
-    onSpeakSlow: () -> Unit,
+    isSpeaking: Boolean,
+    onSpeak: () -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
 ) {
     Column(
@@ -1017,22 +1003,13 @@ private fun ListenAndPickArena(
             borderColor = WordwayColors.BorderTonal,
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Spacer(Modifier.width(56.dp))
-            WordwayPulsingOrb(
-                glyph = WordwayIconGlyph.SPEAKER,
-                isPulsing = isSpeakingNormal,
-                onClick = onSpeakNormal,
-                orbSize = 86.dp,
-                contentDescription = "Nghe từ",
-            )
-            Spacer(Modifier.width(10.dp))
-            WordwayTurtleSlowButton(isActive = isSpeakingSlow, onClick = onSpeakSlow)
-        }
+        WordwayPulsingOrb(
+            glyph = WordwayIconGlyph.SPEAKER,
+            isPulsing = isSpeaking,
+            onClick = onSpeak,
+            orbSize = 86.dp,
+            contentDescription = "Nghe từ",
+        )
 
         val rows = question.choices.chunked(2)
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1098,13 +1075,13 @@ private fun SayTheWordArena(
     targetLanguage: TargetLanguage,
     pamAvailable: Boolean,
     isQuestionLocked: Boolean,
-    isSpeakingSlow: Boolean,
+    isSpeaking: Boolean,
     audioRecorder: AndroidAudioRecorder,
     speechRecognizer: SpeechRecognizerPort,
     onOpenSettings: () -> Unit,
     onMicrophoneActiveChanged: (Boolean) -> Unit,
     onEvaluatePronunciation: suspend (MinigameQuestion, String) -> SayWordEvalOutcome,
-    onSpeakSlow: () -> Unit,
+    onSpeak: () -> Unit,
     onAnswer: (MinigameQuestion, Boolean) -> Unit,
     onSkip: () -> Unit,
 ) {
@@ -1179,8 +1156,7 @@ private fun SayTheWordArena(
                             feedbackIsError = true
                             asrUnavailable = true
                             feedbackNotice =
-                                "Thiết bị chưa có nhận diện giọng nói ngoại tuyến cho ngôn ngữ này. " +
-                                "Hãy tải gói Whisper trong Cài đặt hoặc bỏ qua câu này."
+                                "Chưa có nhận giọng cho ngôn ngữ này. Tải trong Cài đặt hoặc bỏ qua."
                         }
                         is SpeechRecognitionResult.Failed -> {
                             feedbackIsError = true
@@ -1369,7 +1345,7 @@ private fun SayTheWordArena(
             }
             if (asrUnavailable) {
                 WordwaySecondaryButton(
-                    text = "Tải Whisper trong Cài đặt",
+                    text = "Tải gói nghe nói ngoại tuyến",
                     icon = WordwayIconGlyph.MIC,
                     onClick = onOpenSettings,
                     compact = true,
@@ -1382,7 +1358,18 @@ private fun SayTheWordArena(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            WordwayTurtleSlowButton(compact = true, isActive = isSpeakingSlow, onClick = onSpeakSlow)
+            WordwayIconButton(
+                glyph = WordwayIconGlyph.SPEAKER,
+                size = 48.dp,
+                cornerRadius = 24.dp,
+                faceColor = if (isSpeaking) WordwayColors.SurfaceWarmActive else WordwayColors.SurfaceTonal,
+                borderColor = if (isSpeaking) WordwayColors.ActionOrangePrimary else WordwayColors.BorderTonal,
+                lipColor = if (isSpeaking) WordwayColors.ActionOrangeLip else WordwayColors.BorderCrisp,
+                tint = WordwayColors.ActionOrangeInk,
+                contentDescription = "Nghe mẫu",
+                isPulsing = isSpeaking,
+                onClick = onSpeak,
+            )
             Box(
                 modifier = Modifier.scale(if (isListeningAny) 1f + liveLevel * 0.14f else 1f),
                 contentAlignment = Alignment.Center,
@@ -1864,18 +1851,6 @@ private fun cleanMinigameTitle(kind: MinigameKind): String =
         MinigameKind.LETTER_SCRAMBLE -> "Xếp chữ"
         MinigameKind.FILL_IN_THE_BLANK -> "Điền vào chỗ trống"
         MinigameKind.OBJECT_HUNT -> "Săn đồ vật quanh bạn"
-    }
-
-private fun minigameSubtitleVi(kind: MinigameKind): String =
-    when (kind) {
-        MinigameKind.ARCADE_BLITZ -> "60 giây · 3 tim · Chọn nhanh từ đúng với ảnh vật thể."
-        MinigameKind.MATCH_PHOTO_TERM -> "Ghép từ đúng với ảnh bạn đã chụp."
-        MinigameKind.LISTEN_AND_PICK -> "Nghe phát âm chậm và chọn đúng ảnh."
-        MinigameKind.SAY_THE_WORD -> "Nhìn ảnh và đọc to từ để luyện phát âm."
-        MinigameKind.MEMORY_FLIP -> "Lật cặp ảnh và từ vựng trùng nhau."
-        MinigameKind.LETTER_SCRAMBLE -> "Sắp xếp lại chữ cái thành từ hoàn chỉnh."
-        MinigameKind.FILL_IN_THE_BLANK -> "Điền từ còn thiếu trong câu ví dụ."
-        MinigameKind.OBJECT_HUNT -> "Hướng camera tìm đúng vật thật ngoài đời."
     }
 
 @Composable

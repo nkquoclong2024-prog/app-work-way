@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Looper
+import android.util.Log
 import android.view.ViewGroup
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -13,6 +15,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -77,6 +80,51 @@ class AndroidCameraController(
     @Volatile
     private var boundPreviewView: PreviewView? = null
 
+    @Volatile
+    private var boundLifecycleOwner: LifecycleOwner? = null
+
+    @Volatile
+    private var boundCameraSelector: CameraSelector? = null
+
+    @Volatile
+    private var boundPreviewUseCase: Preview? = null
+
+    @Volatile
+    private var boundStatusCallback: ((CameraAvailabilityState) -> Unit)? = null
+
+    @Volatile
+    private var previewPaused: Boolean = false
+
+    private fun runOnMainThread(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            ContextCompat.getMainExecutor(context).execute(block)
+        }
+    }
+
+    private fun bindUseCases(
+        provider: ProcessCameraProvider,
+        lifecycleOwner: LifecycleOwner,
+        selector: CameraSelector,
+        previewView: PreviewView,
+    ) {
+        val previewUseCase =
+            Preview.Builder().build().also { preview ->
+                preview.surfaceProvider = previewView.surfaceProvider
+            }
+        val captureUseCase =
+            ImageCapture
+                .Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .build()
+
+        provider.unbindAll()
+        provider.bindToLifecycle(lifecycleOwner, selector, previewUseCase, captureUseCase)
+        boundPreviewUseCase = previewUseCase
+        imageCapture = captureUseCase
+    }
+
     fun hasCameraPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
@@ -106,6 +154,8 @@ class AndroidCameraController(
     ) {
         applyCompatiblePreview(previewView)
         boundPreviewView = previewView
+        boundLifecycleOwner = lifecycleOwner
+        boundStatusCallback = onStatusChanged
         if (!hasCameraHardware()) {
             onStatusChanged(CameraAvailabilityState.UNAVAILABLE)
             return
@@ -124,6 +174,9 @@ class AndroidCameraController(
         providerFuture.addListener(
             {
                 runCatching {
+                    if (boundPreviewView !== previewView || boundLifecycleOwner !== lifecycleOwner) {
+                        return@runCatching
+                    }
                     val provider = providerFuture.get()
                     cameraProvider = provider
 
@@ -137,32 +190,77 @@ class AndroidCameraController(
                         }
 
                     if (selector == null) {
+                        boundCameraSelector = null
+                        boundPreviewUseCase = null
                         imageCapture = null
                         onStatusChanged(CameraAvailabilityState.UNAVAILABLE)
                         return@runCatching
                     }
 
-                    val previewUseCase =
-                        Preview.Builder().build().also { preview ->
-                            preview.surfaceProvider = previewView.surfaceProvider
-                        }
-                    val captureUseCase =
-                        ImageCapture
-                            .Builder()
-                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                            .build()
-
-                    provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, selector, previewUseCase, captureUseCase)
-                    imageCapture = captureUseCase
+                    boundCameraSelector = selector
+                    if (previewPaused) {
+                        provider.unbindAll()
+                        boundPreviewUseCase = null
+                        imageCapture = null
+                    } else {
+                        bindUseCases(
+                            provider = provider,
+                            lifecycleOwner = lifecycleOwner,
+                            selector = selector,
+                            previewView = previewView,
+                        )
+                    }
                     onStatusChanged(CameraAvailabilityState.LIVE_READY)
                 }.onFailure {
+                    boundPreviewUseCase = null
                     imageCapture = null
                     onStatusChanged(CameraAvailabilityState.UNAVAILABLE)
                 }
             },
             ContextCompat.getMainExecutor(context),
         )
+    }
+
+    /**
+     * Unbinds CameraX preview/capture streaming during Thinking/Result overlays so 30 fps ISP/GPU
+     * uploads never contend with Gemma 4 inference while keeping the TextureView mounted (`ADR-0015`).
+     */
+    fun pausePreview() {
+        previewPaused = true
+        runOnMainThread {
+            if (!previewPaused) return@runOnMainThread
+            runCatching { cameraProvider?.unbindAll() }
+            boundPreviewUseCase = null
+            imageCapture = null
+        }
+    }
+
+    /**
+     * Rebinds CameraX preview/capture onto the mounted TextureView when returning to Viewfinder.
+     */
+    fun resumePreview() {
+        previewPaused = false
+        runOnMainThread {
+            if (previewPaused || boundPreviewUseCase != null) return@runOnMainThread
+            val provider = cameraProvider ?: return@runOnMainThread
+            val owner = boundLifecycleOwner ?: return@runOnMainThread
+            val selector = boundCameraSelector ?: return@runOnMainThread
+            val previewView = boundPreviewView ?: return@runOnMainThread
+            if (!hasCameraPermission()) return@runOnMainThread
+            runCatching {
+                bindUseCases(
+                    provider = provider,
+                    lifecycleOwner = owner,
+                    selector = selector,
+                    previewView = previewView,
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to rebind CameraX preview on resume: ${err.message}", err)
+                boundPreviewUseCase = null
+                imageCapture = null
+                boundStatusCallback?.invoke(CameraAvailabilityState.UNAVAILABLE)
+            }
+        }
     }
 
     suspend fun capturePhoto(batterySaver: Boolean = false): CameraCaptureResult {
@@ -259,7 +357,12 @@ class AndroidCameraController(
     }
 
     fun unbind() {
+        previewPaused = false
         boundPreviewView = null
+        boundLifecycleOwner = null
+        boundCameraSelector = null
+        boundPreviewUseCase = null
+        boundStatusCallback = null
         runCatching { cameraProvider?.unbindAll() }
         imageCapture = null
     }
@@ -270,6 +373,7 @@ class AndroidCameraController(
     }
 
     companion object {
+        private const val TAG = "WordwayCamera"
         private const val CAMERA_CAPTURE_CACHE_DIR = "camera_captures"
         private const val CAMERA_CAPTURE_PREFIX = "capture-"
         private const val MAX_CAMERA_CAPTURE_FILES = 8
@@ -282,6 +386,7 @@ fun WordwayLiveCameraPreview(
     controller: AndroidCameraController,
     onAvailabilityChanged: (CameraAvailabilityState) -> Unit,
     modifier: Modifier = Modifier,
+    isPaused: Boolean = false,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -305,6 +410,14 @@ fun WordwayLiveCameraPreview(
         )
         onDispose {
             controller.unbind()
+        }
+    }
+
+    LaunchedEffect(controller, isPaused) {
+        if (isPaused) {
+            controller.pausePreview()
+        } else {
+            controller.resumePreview()
         }
     }
 

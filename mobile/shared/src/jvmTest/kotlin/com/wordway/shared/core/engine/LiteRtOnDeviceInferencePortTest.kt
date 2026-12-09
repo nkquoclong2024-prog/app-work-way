@@ -285,8 +285,9 @@ class LiteRtOnDeviceInferencePortTest {
             val completed =
                 assertIs<EngineAskEvent.ResponseCompleted>(liveEvents.first { it is EngineAskEvent.ResponseCompleted })
             assertEquals("gemma-4-e2b-litert-lm", completed.response.modelVersion)
-            val cards = assertIs<EngineAskEvent.CardCandidatesReady>(liveEvents.last())
+            val cards = liveEvents.filterIsInstance<EngineAskEvent.CardCandidatesReady>().single()
             assertEquals("kettle", cards.candidates.single().canonicalTerm)
+            assertTrue(liveEvents.indexOf(cards) < liveEvents.indexOf(completed))
 
             // Case 2: Native runtime returns full text without calling onChunk -> trailing flush still emits everything!
             val batchRuntime =

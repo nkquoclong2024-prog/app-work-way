@@ -598,4 +598,38 @@ class AskInputFlowCoordinatorTest {
         )
         assertTrue(AskInputFlowPolicy.shouldInterceptBack(AskOverlayPresentation.NOTICE_ONLY, isListening = false))
     }
+
+    @Test
+    fun pausesLiveCameraPreviewOnlyWhenOverlayVisibleAndCaptureComplete() {
+        assertFalse(
+            AskInputFlowPolicy.shouldPauseLiveCameraPreview(
+                presentation = AskOverlayPresentation.NONE,
+                isCapturingPhoto = false,
+            ),
+        )
+        assertFalse(
+            AskInputFlowPolicy.shouldPauseLiveCameraPreview(
+                presentation = AskOverlayPresentation.THINKING_SPHERE,
+                isCapturingPhoto = true,
+            ),
+        )
+        assertTrue(
+            AskInputFlowPolicy.shouldPauseLiveCameraPreview(
+                presentation = AskOverlayPresentation.THINKING_SPHERE,
+                isCapturingPhoto = false,
+            ),
+        )
+        assertTrue(
+            AskInputFlowPolicy.shouldPauseLiveCameraPreview(
+                presentation = AskOverlayPresentation.SINGLE_VOCAB_RESULT,
+                isCapturingPhoto = false,
+            ),
+        )
+        assertTrue(
+            AskInputFlowPolicy.shouldPauseLiveCameraPreview(
+                presentation = AskOverlayPresentation.NOTICE_ONLY,
+                isCapturingPhoto = false,
+            ),
+        )
+    }
 }

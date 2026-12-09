@@ -11,6 +11,7 @@ activity-compose = "1.10.1"
 lifecycle-runtime-compose = "2.9.0"
 camerax = "1.4.2"
 mlkit-face-detection = "16.1.7"
+mlkit-subject-segmentation = "16.0.0-beta1"
 play-integrity = "1.4.0"
 androidx-credentials = "1.5.0"
 googleid = "1.1.1"
@@ -37,6 +38,7 @@ androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.r
 androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
 androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
 mlkit-face-detection = { module = "com.google.mlkit:face-detection", version.ref = "mlkit-face-detection" }
+mlkit-subject-segmentation = { module = "com.google.android.gms:play-services-mlkit-subject-segmentation", version.ref = "mlkit-subject-segmentation" }
 play-integrity = { module = "com.google.android.play:integrity", version.ref = "play-integrity" }
 androidx-credentials = { module = "androidx.credentials:credentials", version.ref = "androidx-credentials" }
 androidx-credentials-play-services-auth = { module = "androidx.credentials:credentials-play-services-auth", version.ref = "androidx-credentials" }
