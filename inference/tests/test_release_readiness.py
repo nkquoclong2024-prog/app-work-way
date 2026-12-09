@@ -1530,7 +1530,7 @@ def test_onnx_speech_compliance_rejects_missing_settings_speech_packs_and_licens
     settings_kt.write_text(
         settings_kt.read_text(encoding="utf-8")
         .replace("speechPackItems", "removedSpeechPacks")
-        .replace("Gói giọng nói ngoại tuyến (ONNX)", "Gói cũ"),
+        .replace("Giọng nói ngoại tuyến", "Gói cũ"),
         encoding="utf-8",
     )
 
@@ -1539,7 +1539,7 @@ def test_onnx_speech_compliance_rejects_missing_settings_speech_packs_and_licens
     tabs_swift.write_text(
         tabs_swift.read_text(encoding="utf-8")
         .replace("speechPackItems", "removedSpeechPacks")
-        .replace("Gói giọng nói ngoại tuyến (ONNX)", "Gói cũ")
+        .replace("Giọng nói ngoại tuyến", "Gói cũ")
         .replace("speechRecognizer.isAvailable(", "legacyOsAsrCheck("),
         encoding="utf-8",
     )
@@ -1582,15 +1582,13 @@ def test_onnx_speech_compliance_rejects_missing_settings_speech_packs_and_licens
         errors
     )
     assert any(
-        "PacksAndSettingsScreen.kt" in err and "Gói giọng nói ngoại tuyến (ONNX)" in err
-        for err in errors
+        "PacksAndSettingsScreen.kt" in err and "Giọng nói ngoại tuyến" in err for err in errors
     ), errors
     assert any("WordwayTabsView.swift" in err and "speechPackItems" in err for err in errors), (
         errors
     )
     assert any(
-        "WordwayTabsView.swift" in err and "Gói giọng nói ngoại tuyến (ONNX)" in err
-        for err in errors
+        "WordwayTabsView.swift" in err and "Giọng nói ngoại tuyến" in err for err in errors
     ), errors
     assert any(
         "WordwayTabsView.swift" in err and "speechRecognizer.isAvailable(" in err for err in errors
@@ -1629,7 +1627,7 @@ def test_onnx_speech_compliance_rejects_missing_pipes_silent_catch_and_mobile_vi
     runtime_text = runtime_text.replace("} catch (err: Throwable) {", "} catch (_: Throwable) {")
     runtime_kt.write_text(runtime_text, encoding="utf-8")
 
-    # 3. Strip Settings "Nghe thử" & Onboarding "Giọng nói ngoại tuyến (TTS & ASR)" on both OSes
+    # 3. Strip Settings "Nghe thử" & Onboarding "Giọng nói ngoại tuyến" on both OSes
     settings_kt = (
         root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt"
     )
@@ -1641,9 +1639,7 @@ def test_onnx_speech_compliance_rejects_missing_pipes_silent_catch_and_mobile_vi
         root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/OnboardingFlowScreen.kt"
     )
     onboarding_kt.write_text(
-        onboarding_kt.read_text(encoding="utf-8").replace(
-            "Giọng nói ngoại tuyến (TTS & ASR)", "Âm thanh"
-        ),
+        onboarding_kt.read_text(encoding="utf-8").replace("Giọng nói ngoại tuyến", "Âm thanh"),
         encoding="utf-8",
     )
     tabs_swift = root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
@@ -1653,9 +1649,7 @@ def test_onnx_speech_compliance_rejects_missing_pipes_silent_catch_and_mobile_vi
     )
     onboarding_swift = root / "mobile/iosApp/WordwayApp/WordwayOnboardingView.swift"
     onboarding_swift.write_text(
-        onboarding_swift.read_text(encoding="utf-8").replace(
-            "Giọng nói ngoại tuyến (TTS & ASR)", "Âm thanh"
-        ),
+        onboarding_swift.read_text(encoding="utf-8").replace("Giọng nói ngoại tuyến", "Âm thanh"),
         encoding="utf-8",
     )
 
@@ -1688,12 +1682,10 @@ def test_onnx_speech_compliance_rejects_missing_pipes_silent_catch_and_mobile_vi
     assert any("PacksAndSettingsScreen.kt" in err and "Nghe thử" in err for err in errors), errors
     assert any("WordwayTabsView.swift" in err and "Nghe thử" in err for err in errors), errors
     assert any(
-        "OnboardingFlowScreen.kt" in err and "Giọng nói ngoại tuyến (TTS & ASR)" in err
-        for err in errors
+        "OnboardingFlowScreen.kt" in err and "Giọng nói ngoại tuyến" in err for err in errors
     ), errors
     assert any(
-        "WordwayOnboardingView.swift" in err and "Giọng nói ngoại tuyến (TTS & ASR)" in err
-        for err in errors
+        "WordwayOnboardingView.swift" in err and "Giọng nói ngoại tuyến" in err for err in errors
     ), errors
     assert any("androidApp" in err and "VieNeu-TTS" in err for err in errors), errors
     assert any("iosApp" in err and "VieNeu-TTS" in err for err in errors), errors
@@ -2607,3 +2599,252 @@ def test_adr0014_rejects_zh_exposure_in_android_and_ios_language_pickers(tmp_pat
         "WordwayTabsView.swift" in err and "supportedV1TargetLanguages" in err for err in errors
     ), errors
     assert any("WordwayTabsView.swift" in err and ".zh" in err for err in errors), errors
+
+
+def _clone_adr0015_tree(tmp_path: Path) -> Path:
+    """Copy all files inspected by verify_adr0015_parity into tmp_path."""
+    rel_paths = [
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+        "GoogleAiEdgeLiteRtAdapter.kt",
+        "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/engine/"
+        "LiteRtBilingualPromptCodec.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+        "AndroidMagicTouchStickerProcessor.kt",
+        "mobile/androidApp/build.gradle.kts",
+        "mobile/androidApp/src/main/AndroidManifest.xml",
+        "THIRD_PARTY_NOTICE.txt",
+        "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt",
+        "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt",
+        "docs/release/third-party-licenses.md",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt",
+        "mobile/iosApp/WordwayApp/WordwayTabsView.swift",
+        "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/7.sqm",
+    ]
+    for rel in rel_paths:
+        src = REPO_ROOT / rel
+        assert src.is_file(), f"Expected source file missing: {rel}"
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    return tmp_path
+
+
+def test_adr0015_missing_fails(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    assert verifier.verify_adr0015_parity(REPO_ROOT) == []
+
+    missing_errors = verifier.verify_adr0015_parity(tmp_path)
+    for expected in (
+        "GoogleAiEdgeLiteRtAdapter.kt",
+        "LiteRtBilingualPromptCodec.kt",
+        "AndroidMagicTouchStickerProcessor.kt",
+        "build.gradle.kts",
+        "AndroidManifest.xml",
+        "THIRD_PARTY_NOTICE.txt",
+        "third-party-licenses.md",
+        "mobile/androidApp/src/main",
+        "mobile/iosApp/WordwayApp",
+        "PacksAndSettingsScreen.kt",
+        "WordwayTabsView.swift",
+        "7.sqm",
+    ):
+        assert any(expected in err for err in missing_errors), (expected, missing_errors)
+
+
+def test_adr0015_gpu_and_prompt(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    clean_root = _clone_adr0015_tree(tmp_path / "clean")
+    assert verifier.verify_adr0015_parity(clean_root) == []
+
+    root = _clone_adr0015_tree(tmp_path / "regressed")
+    adapter_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+        "GoogleAiEdgeLiteRtAdapter.kt"
+    )
+    adapter_text = adapter_kt.read_text(encoding="utf-8")
+    adapter_text = (
+        adapter_text.replace('"ranchu",', '"mt67", "mali-g57",').replace(
+            "BackendStrategy.GPU,\n                        BackendStrategy.CPU_WITH_AUDIO,",
+            "BackendStrategy.CPU_WITH_AUDIO,\n                        BackendStrategy.GPU,",
+        )
+        + '\nprivate fun runAtLowerThreadPriority() { File("/vendor/lib64/libOpenCL.so") }\n'
+    )
+    adapter_kt.write_text(adapter_text, encoding="utf-8")
+
+    codec_kt = (
+        root / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/engine/"
+        "LiteRtBilingualPromptCodec.kt"
+    )
+    codec_text = codec_kt.read_text(encoding="utf-8")
+    codec_text = (
+        codec_text.replace(
+            'lines.add("Example:")',
+            'lines.add("NEXT: <follow up>")\n        lines.add("Example:")',
+        )
+        .replace("emitCardImmediately = true", "emitCardImmediately = false")
+        .replace(
+            "EngineAskEvent.CardCandidatesReady(\n"
+            "                                    askId = request.askId,\n"
+            "                                    responseId = responseId,\n"
+            "                                    candidates = deduped,\n"
+            "                                ),",
+            "",
+        )
+    )
+    codec_kt.write_text(codec_text, encoding="utf-8")
+
+    errors = verifier.verify_adr0015_parity(root)
+    assert any("runAtLowerThreadPriority" in err for err in errors), errors
+    assert any("libOpenCL.so" in err for err in errors), errors
+    assert any("mt67" in err for err in errors), errors
+    assert any("mali-g57" in err for err in errors), errors
+    assert any('"ranchu"' in err for err in errors), errors
+    assert any("BackendStrategy.GPU" in err for err in errors), errors
+    assert any("NEXT:" in err for err in errors), errors
+    assert any("CardCandidatesReady" in err for err in errors), errors
+    assert any("emitCardImmediately = true" in err for err in errors), errors
+
+
+def test_adr0015_mlkit_stickers(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    root = _clone_adr0015_tree(tmp_path / "mlkit_regressed")
+
+    proc_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+        "AndroidMagicTouchStickerProcessor.kt"
+    )
+    proc_text = proc_kt.read_text(encoding="utf-8")
+    proc_text = (
+        proc_text.replace("SubjectSegmentation.getClient(", "LegacySeg.getClient(")
+        .replace("segmentWithMlKit(", "legacySegment(")
+        .replace(
+            "MagicTouchStickerCompositor.resolveForegroundConfidenceMask(",
+            "bypassPolarityGuard(",
+        )
+        + "\nprivate var initFailed = false\n"
+    )
+    proc_kt.write_text(proc_text, encoding="utf-8")
+
+    gradle_kt = root / "mobile/androidApp/build.gradle.kts"
+    gradle_kt.write_text(
+        gradle_kt.read_text(encoding="utf-8").replace(
+            "play-services-mlkit-subject-segmentation", "removed-seg-dep"
+        ),
+        encoding="utf-8",
+    )
+    manifest_xml = root / "mobile/androidApp/src/main/AndroidManifest.xml"
+    manifest_xml.write_text(
+        manifest_xml.read_text(encoding="utf-8").replace("subject_segmentation", "removed_dep"),
+        encoding="utf-8",
+    )
+
+    for rel in (
+        "THIRD_PARTY_NOTICE.txt",
+        "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt",
+        "docs/release/third-party-licenses.md",
+    ):
+        doc_path = root / rel
+        doc_path.write_text(
+            doc_path.read_text(encoding="utf-8").replace(
+                "play-services-mlkit-subject-segmentation", "removed-seg-notice"
+            ),
+            encoding="utf-8",
+        )
+
+    ios_notice = root / "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt"
+    ios_notice.write_text(
+        ios_notice.read_text(encoding="utf-8") + "\nplay-services-mlkit-subject-segmentation\n",
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_adr0015_parity(root)
+    assert any("SubjectSegmentation" in err for err in errors), errors
+    assert any("segmentWithMlKit" in err for err in errors), errors
+    assert any("resolveForegroundConfidenceMask" in err for err in errors), errors
+    assert any("initFailed" in err for err in errors), errors
+    assert any(
+        "build.gradle.kts" in err and "play-services-mlkit-subject-segmentation" in err
+        for err in errors
+    ), errors
+    assert any("AndroidManifest.xml" in err and "subject_segmentation" in err for err in errors), (
+        errors
+    )
+    assert any("THIRD_PARTY_NOTICE.txt" in err and "missing" in err for err in errors), errors
+    assert any("third-party-licenses.md" in err and "missing" in err for err in errors), errors
+    assert any(
+        "iOS THIRD_PARTY_NOTICE.txt" in err and "play-services-mlkit-subject-segmentation" in err
+        for err in errors
+    ), errors
+
+    # Also verify verify_ios_store_metadata catches Android-only ML Kit leak via ANDROID_ONLY_NOTICE_TOKENS
+    ios_store_root = _clone_ios_release_tree(tmp_path / "ios_store_mlkit")
+    store_ios_notice = ios_store_root / "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt"
+    store_ios_notice.write_text(
+        store_ios_notice.read_text(encoding="utf-8")
+        + "\ncom.google.android.gms:play-services-mlkit-subject-segmentation\n",
+        encoding="utf-8",
+    )
+    store_errors = verifier.verify_ios_store_metadata(ios_store_root)
+    assert any(
+        "play-services-mlkit-subject-segmentation" in err and "iOS THIRD_PARTY_NOTICE.txt" in err
+        for err in store_errors
+    ), store_errors
+
+
+def test_adr0015_tts_and_copy(tmp_path: Path) -> None:
+    verifier = _load_verifier()
+    root = _clone_adr0015_tree(tmp_path / "tts_copy_regressed")
+
+    settings_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt"
+    )
+    settings_kt.write_text(
+        settings_kt.read_text(encoding="utf-8").replace("setTtsAutoPlay(", "setTtsPreferences(")
+        + '\nprivate const val LEGACY_SPEED = "Tốc độ đọc TTS"\n'
+        + "private fun WordwayTurtleSlowButton() = Unit\n"
+        + "private fun WordwayTurtleGlyph() = Unit\n"
+        + 'private const val LEGACY_ONNX = "Gói giọng nói ngoại tuyến (ONNX)"\n'
+        + 'private const val LEGACY_ASR = "Giọng nói ngoại tuyến (TTS & ASR)"\n',
+        encoding="utf-8",
+    )
+
+    tabs_swift = root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
+    tabs_swift.write_text(
+        tabs_swift.read_text(encoding="utf-8").replace("setTtsAutoPlay(", "setTtsPreferences(")
+        + '\nprivate let legacySpeed = "Tốc độ đọc TTS"\n'
+        + "private struct WordwayTurtleSlowButton {}\n"
+        + "private struct WordwayTurtleGlyph {}\n"
+        + 'private let legacyFsrs = "Tiến độ ôn tập FSRS"\n'
+        + 'private let legacyOnnx = "Gói giọng nói ngoại tuyến (ONNX)"\n'
+        + 'private let legacyAsr = "Giọng nói ngoại tuyến (TTS & ASR)"\n',
+        encoding="utf-8",
+    )
+
+    mig_7 = root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/7.sqm"
+    mig_7.write_text("SELECT 1;\n", encoding="utf-8")
+
+    errors = verifier.verify_adr0015_parity(root)
+    for token in (
+        "Tốc độ đọc TTS",
+        "WordwayTurtleSlowButton",
+        "WordwayTurtleGlyph",
+        "setTtsPreferences",
+        "Gói giọng nói ngoại tuyến (ONNX)",
+        "Giọng nói ngoại tuyến (TTS & ASR)",
+    ):
+        assert any("PacksAndSettingsScreen.kt" in err and token in err for err in errors), (
+            token,
+            errors,
+        )
+        assert any("WordwayTabsView.swift" in err and token in err for err in errors), (
+            token,
+            errors,
+        )
+    assert any("WordwayTabsView.swift" in err and "Tiến độ ôn tập FSRS" in err for err in errors), (
+        errors
+    )
+    assert any("PacksAndSettingsScreen.kt" in err and "setTtsAutoPlay" in err for err in errors), (
+        errors
+    )
+    assert any("WordwayTabsView.swift" in err and "setTtsAutoPlay" in err for err in errors), errors
+    assert any("7.sqm" in err and "tts_speech_rate" in err for err in errors), errors

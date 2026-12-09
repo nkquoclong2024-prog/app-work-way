@@ -313,6 +313,7 @@ def verify_release_docs(repo_root: Path = REPO_ROOT) -> list[str]:
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 ANDROID_ONLY_NOTICE_TOKENS = (
     "com.google.mlkit:face-detection",
+    "play-services-mlkit-subject-segmentation",
     "com.google.android.play:integrity",
     "com.google.ai.edge.litertlm",
     "com.google.mediapipe:tasks-vision",
@@ -1820,8 +1821,8 @@ ANDROID_ONNX_PIPE_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 SILENT_THROW_CATCH_RE = re.compile(r"catch\s*\(\s*_\s*:\s*Throwable\s*\)")
 
-SPEECH_SETTINGS_HEADING = "Gói giọng nói ngoại tuyến (ONNX)"
-ONBOARDING_SPEECH_HEADING = "Giọng nói ngoại tuyến (TTS & ASR)"
+SPEECH_SETTINGS_HEADING = "Giọng nói ngoại tuyến"
+ONBOARDING_SPEECH_HEADING = "Giọng nói ngoại tuyến"
 
 
 def _verify_zero_mobile_espeak(repo_root: Path, errors: list[str]) -> None:
@@ -2071,7 +2072,7 @@ def _verify_speech_packs_settings_ui_parity(repo_root: Path, errors: list[str]) 
             )
         if SPEECH_SETTINGS_HEADING not in android_text:
             errors.append(
-                f"PacksAndSettingsScreen.kt missing ONNX speech packs heading: "
+                f"PacksAndSettingsScreen.kt missing offline speech packs heading: "
                 f"{SPEECH_SETTINGS_HEADING}"
             )
         if '"Nghe thử"' not in android_text:
@@ -2091,7 +2092,7 @@ def _verify_speech_packs_settings_ui_parity(repo_root: Path, errors: list[str]) 
     elif ONBOARDING_SPEECH_HEADING not in onboarding_kt.read_text(encoding="utf-8"):
         errors.append(
             f"OnboardingFlowScreen.kt missing Onboarding speech heading: "
-            f"{ONBOARDING_SPEECH_HEADING} (ADR-0013)"
+            f"{ONBOARDING_SPEECH_HEADING} (ADR-0015)"
         )
 
     tabs_swift = repo_root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
@@ -2112,7 +2113,7 @@ def _verify_speech_packs_settings_ui_parity(repo_root: Path, errors: list[str]) 
             )
         if SPEECH_SETTINGS_HEADING not in ios_settings_text:
             errors.append(
-                f"WordwayTabsView.swift Settings missing ONNX speech packs heading: "
+                f"WordwayTabsView.swift Settings missing offline speech packs heading: "
                 f"{SPEECH_SETTINGS_HEADING}"
             )
         if '"Nghe thử"' not in ios_settings_text:
@@ -2134,7 +2135,7 @@ def _verify_speech_packs_settings_ui_parity(repo_root: Path, errors: list[str]) 
     elif ONBOARDING_SPEECH_HEADING not in onboarding_swift.read_text(encoding="utf-8"):
         errors.append(
             f"WordwayOnboardingView.swift missing Onboarding speech heading: "
-            f"{ONBOARDING_SPEECH_HEADING} (ADR-0013)"
+            f"{ONBOARDING_SPEECH_HEADING} (ADR-0015)"
         )
 
 
@@ -3243,6 +3244,283 @@ def verify_adr0014_parity(repo_root: Path = REPO_ROOT) -> list[str]:
     return errors
 
 
+# ---------------------------------------------------------------------------
+# Spec #117 (ADR-0015): GPU Restore, ML Kit Stickers, Single 1.0x TTS & Concise UX
+# ---------------------------------------------------------------------------
+
+MLKIT_SEG_DEP = "play-services-mlkit-subject-segmentation"
+FORBIDDEN_GPU_TOKENS: tuple[str, ...] = ("runAtLowerThreadPriority", "libOpenCL.so")
+FORBIDDEN_GPU_SOC_MARKERS: tuple[str, ...] = ("mt67", "mt68", "mali-g57")
+REQUIRED_EMULATOR_MARKERS: tuple[str, ...] = ('"ranchu"', '"goldfish"', '"cutf"')
+FORBIDDEN_TTS_SPEED_TOKENS: tuple[str, ...] = (
+    "Tốc độ đọc TTS",
+    "WordwayTurtleSlowButton",
+    "WordwayTurtleGlyph",
+    "setTtsPreferences",
+)
+FORBIDDEN_JARGON_COPY: tuple[str, ...] = (
+    "Tiến độ ôn tập FSRS",
+    "Gói giọng nói ngoại tuyến (ONNX)",
+    "Giọng nói ngoại tuyến (TTS & ASR)",
+)
+
+
+def _check_adr15_gpu_and_prompt(repo_root: Path, errors: list[str]) -> None:
+    adapter_path = (
+        repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+        "GoogleAiEdgeLiteRtAdapter.kt"
+    )
+    if not adapter_path.is_file():
+        errors.append(f"Missing {adapter_path.relative_to(repo_root).as_posix()} (ADR-0015)")
+    else:
+        adapter_text = adapter_path.read_text(encoding="utf-8")
+        lower_text = adapter_text.lower()
+        for token in FORBIDDEN_GPU_TOKENS:
+            if token in adapter_text:
+                errors.append(
+                    f"GoogleAiEdgeLiteRtAdapter.kt must not contain removed GPU throttle/check: "
+                    f"{token} (ADR-0015)"
+                )
+        for marker in FORBIDDEN_GPU_SOC_MARKERS:
+            if marker in lower_text:
+                errors.append(
+                    f"GoogleAiEdgeLiteRtAdapter.kt must not blacklist MediaTek/Mali GPU token: "
+                    f"{marker!r} (ADR-0015)"
+                )
+        for emu in REQUIRED_EMULATOR_MARKERS:
+            if emu not in adapter_text:
+                errors.append(
+                    f"GoogleAiEdgeLiteRtAdapter.kt missing emulator-only GPU skip marker {emu} "
+                    "(ADR-0015)"
+                )
+        avoid_body = _extract_function_body(adapter_text, "fun shouldAvoidGpuBackend(")
+        if avoid_body is None or "EMULATOR_MARKERS" not in avoid_body:
+            errors.append(
+                "GoogleAiEdgeLiteRtAdapter.kt shouldAvoidGpuBackend() must check EMULATOR_MARKERS "
+                "(ADR-0015)"
+            )
+        fallback_body = _extract_function_body(
+            adapter_text, "private fun initializeWithBackendFallback("
+        )
+        if fallback_body is None:
+            errors.append(
+                "GoogleAiEdgeLiteRtAdapter.kt missing initializeWithBackendFallback() (ADR-0015)"
+            )
+        else:
+            else_idx = fallback_body.find("else ->")
+            default_branch = fallback_body[else_idx:] if else_idx != -1 else ""
+            gpu_pos = default_branch.find("BackendStrategy.GPU")
+            cpu_pos = default_branch.find("BackendStrategy.CPU_WITH_AUDIO")
+            if (
+                "Backend.GPU()" not in fallback_body
+                or else_idx == -1
+                or gpu_pos == -1
+                or cpu_pos == -1
+                or gpu_pos >= cpu_pos
+            ):
+                errors.append(
+                    "GoogleAiEdgeLiteRtAdapter.kt must try BackendStrategy.GPU before CPU "
+                    "fallbacks (ADR-0015)"
+                )
+
+    codec_path = (
+        repo_root / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/engine/"
+        "LiteRtBilingualPromptCodec.kt"
+    )
+    if not codec_path.is_file():
+        errors.append(f"Missing {codec_path.relative_to(repo_root).as_posix()} (ADR-0015)")
+    else:
+        codec_text = codec_path.read_text(encoding="utf-8")
+        prompt_body = _extract_function_body(codec_text, "fun buildStreamingAskPrompt(")
+        if prompt_body is None:
+            errors.append(
+                "LiteRtBilingualPromptCodec.kt missing fun buildStreamingAskPrompt( (ADR-0015)"
+            )
+        if "NEXT:" in codec_text:
+            errors.append(
+                "LiteRtBilingualPromptCodec.kt must not emit unused NEXT: prompt instructions "
+                "(ADR-0015)"
+            )
+        meta_body = _extract_function_body(codec_text, "private fun handleMetaLine(")
+        if meta_body is None:
+            errors.append(
+                "LiteRtBilingualPromptCodec.kt missing private fun handleMetaLine( (ADR-0015)"
+            )
+        else:
+            card_idx = meta_body.find("MetaTag.CARD ->")
+            next_idx = meta_body.find("MetaTag.NEXT ->", card_idx) if card_idx != -1 else -1
+            card_branch = meta_body[card_idx:next_idx] if card_idx != -1 and next_idx != -1 else ""
+            if "CardCandidatesReady(" not in card_branch:
+                errors.append(
+                    "LiteRtBilingualPromptCodec.kt handleMetaLine(MetaTag.CARD) must emit "
+                    "CardCandidatesReady immediately (ADR-0015)"
+                )
+        push_body = _extract_function_body(codec_text, "fun pushChunk(")
+        if push_body is None or "emitCardImmediately = true" not in push_body:
+            errors.append(
+                "LiteRtBilingualPromptCodec.kt pushChunk() must pass emitCardImmediately = true "
+                "(ADR-0015)"
+            )
+
+
+def _check_adr15_mlkit_stickers(repo_root: Path, errors: list[str]) -> None:
+    proc_path = (
+        repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+        "AndroidMagicTouchStickerProcessor.kt"
+    )
+    if not proc_path.is_file():
+        errors.append(f"Missing {proc_path.relative_to(repo_root).as_posix()} (ADR-0015)")
+    else:
+        proc_text = proc_path.read_text(encoding="utf-8")
+        if "SubjectSegmentation.getClient(" not in proc_text:
+            errors.append(
+                "AndroidMagicTouchStickerProcessor.kt must wire ML Kit SubjectSegmentation "
+                "(ADR-0015)"
+            )
+        if (
+            re.search(
+                r"segmentWithMlKit\s*\(.*?\)\s*\?\:\s*segmentWithMagicTouch\s*\(",
+                proc_text,
+                flags=re.DOTALL,
+            )
+            is None
+        ):
+            errors.append(
+                "AndroidMagicTouchStickerProcessor.kt must run segmentWithMlKit() primary "
+                "before segmentWithMagicTouch() fallback (ADR-0015)"
+            )
+        if "fun resolveForegroundConfidenceMask(" not in proc_text:
+            errors.append(
+                "AndroidMagicTouchStickerProcessor.kt missing resolveForegroundConfidenceMask() "
+                "polarity guard (ADR-0015)"
+            )
+        roi_body = _extract_function_body(proc_text, "private fun runMagicTouchRoi(")
+        if roi_body is None or "resolveForegroundConfidenceMask(" not in roi_body:
+            errors.append(
+                "AndroidMagicTouchStickerProcessor.kt runMagicTouchRoi() must call "
+                "resolveForegroundConfidenceMask() (ADR-0015)"
+            )
+        if "initFailed" in proc_text:
+            errors.append(
+                "AndroidMagicTouchStickerProcessor.kt must not retain permanent initFailed latch "
+                "(ADR-0015)"
+            )
+
+    gradle_path = repo_root / "mobile/androidApp/build.gradle.kts"
+    if not gradle_path.is_file():
+        errors.append("Missing mobile/androidApp/build.gradle.kts (ADR-0015)")
+    elif MLKIT_SEG_DEP not in gradle_path.read_text(encoding="utf-8"):
+        errors.append(f"mobile/androidApp/build.gradle.kts missing {MLKIT_SEG_DEP} (ADR-0015)")
+
+    manifest_path = repo_root / "mobile/androidApp/src/main/AndroidManifest.xml"
+    if not manifest_path.is_file():
+        errors.append("Missing mobile/androidApp/src/main/AndroidManifest.xml (ADR-0015)")
+    elif "subject_segmentation" not in manifest_path.read_text(encoding="utf-8"):
+        errors.append(
+            "mobile/androidApp/src/main/AndroidManifest.xml missing subject_segmentation "
+            "ML Kit dependency metadata (ADR-0015)"
+        )
+
+    for rel in (
+        "THIRD_PARTY_NOTICE.txt",
+        "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt",
+        "docs/release/third-party-licenses.md",
+    ):
+        doc_path = repo_root / rel
+        if not doc_path.is_file():
+            errors.append(f"Missing {rel} for ML Kit Subject Segmentation notice check (ADR-0015)")
+        elif MLKIT_SEG_DEP not in doc_path.read_text(encoding="utf-8"):
+            errors.append(f"{rel} missing Android ML Kit attribution {MLKIT_SEG_DEP} (ADR-0015)")
+
+    ios_notice = repo_root / "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt"
+    if not ios_notice.is_file():
+        errors.append("Missing mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt (ADR-0015)")
+    elif MLKIT_SEG_DEP in ios_notice.read_text(encoding="utf-8"):
+        errors.append(
+            f"iOS THIRD_PARTY_NOTICE.txt must not leak Android-only {MLKIT_SEG_DEP} (ADR-0015)"
+        )
+
+
+def _check_adr15_tts_and_copy(repo_root: Path, errors: list[str]) -> None:
+    scan_roots: tuple[tuple[Path, str, str], ...] = (
+        (repo_root / "mobile/androidApp/src/main", "*.kt", "mobile/androidApp/src/main"),
+        (repo_root / "mobile/iosApp/WordwayApp", "*.swift", "mobile/iosApp/WordwayApp"),
+    )
+    for base_dir, pattern, label in scan_roots:
+        if not base_dir.is_dir():
+            errors.append(f"Missing mobile source directory for ADR-0015 check: {label}")
+            continue
+        src_files = sorted(path for path in base_dir.rglob(pattern) if path.is_file())
+        if not src_files:
+            errors.append(f"Mobile source directory contains 0 {pattern} files: {label}")
+            continue
+        for src_path in src_files:
+            rel_path = src_path.relative_to(repo_root).as_posix()
+            src_text = src_path.read_text(encoding="utf-8")
+            for token in FORBIDDEN_TTS_SPEED_TOKENS:
+                if token in src_text:
+                    errors.append(
+                        f"{rel_path} must not contain removed TTS speed control token: "
+                        f"{token} (ADR-0015)"
+                    )
+            for jargon in FORBIDDEN_JARGON_COPY:
+                if jargon in src_text:
+                    errors.append(
+                        f"{rel_path} must not contain removed verbose/jargon copy: "
+                        f"{jargon} (ADR-0015)"
+                    )
+
+    settings_kt = (
+        repo_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt"
+    )
+    if not settings_kt.is_file():
+        errors.append(f"Missing {settings_kt.relative_to(repo_root).as_posix()} (ADR-0015)")
+    elif "setTtsAutoPlay(" not in settings_kt.read_text(encoding="utf-8"):
+        errors.append("PacksAndSettingsScreen.kt must wire setTtsAutoPlay( (ADR-0015)")
+
+    tabs_swift = repo_root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
+    if not tabs_swift.is_file():
+        errors.append(f"Missing {tabs_swift.relative_to(repo_root).as_posix()} (ADR-0015)")
+    else:
+        settings_blk = _extract_brace_block(
+            tabs_swift.read_text(encoding="utf-8"), "struct PacksSettingsTabView"
+        )
+        if settings_blk is None or "setTtsAutoPlay(" not in settings_blk:
+            errors.append(
+                "WordwayTabsView.swift PacksSettingsTabView must wire setTtsAutoPlay( (ADR-0015)"
+            )
+
+    mig_7 = repo_root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/7.sqm"
+    if not mig_7.is_file():
+        errors.append(
+            "Missing SQLDelight TTS rate reset migration: "
+            "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/7.sqm (ADR-0015)"
+        )
+    else:
+        sql_7 = mig_7.read_text(encoding="utf-8")
+        if (
+            re.search(
+                r"\bUPDATE\s+learner_profile\s+SET\s+tts_speech_rate\s*=\s*1(?:\.0+)?\b",
+                sql_7,
+                flags=re.IGNORECASE,
+            )
+            is None
+        ):
+            errors.append(
+                "SQLDelight 7.sqm must reset tts_speech_rate = 1.0 on learner_profile (ADR-0015)"
+            )
+
+
+def verify_adr0015_parity(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify Spec #117 (ADR-0015) GPU restore, ML Kit stickers, 1.0x TTS & concise UX."""
+    errors: list[str] = []
+    _check_adr15_gpu_and_prompt(repo_root, errors)
+    _check_adr15_mlkit_stickers(repo_root, errors)
+    _check_adr15_tts_and_copy(repo_root, errors)
+    return errors
+
+
 def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
     return [
         *verify_privacy_manifest(repo_root),
@@ -3258,6 +3536,7 @@ def verify_all(repo_root: Path = REPO_ROOT) -> list[str]:
         *verify_hf_audio_ux_parity(repo_root),
         *verify_unified_ux_parity(repo_root),
         *verify_adr0014_parity(repo_root),
+        *verify_adr0015_parity(repo_root),
     ]
 
 

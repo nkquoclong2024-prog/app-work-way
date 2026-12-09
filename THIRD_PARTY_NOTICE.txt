@@ -109,6 +109,8 @@ zero third-party Swift Package Manager dependencies):
 Android Only:
 - Google ML Kit Face Detection (com.google.mlkit:face-detection)
   Subject to the Google APIs Terms of Service and ML Kit Terms.
+- Google ML Kit Subject Segmentation (com.google.android.gms:play-services-mlkit-subject-segmentation)
+  Subject to the Google APIs Terms of Service and ML Kit Terms.
 - Google Play Integrity API (com.google.android.play:integrity)
   Subject to the Google Play Integrity API Terms of Service.
 
