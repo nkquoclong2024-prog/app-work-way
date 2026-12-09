@@ -1164,7 +1164,7 @@ class WordwaySpecBOnnxSpeechModelPackTest {
 
     @Test
     fun `SQLite v4 to v6 migration adds preferred_tts_pack_id and persists TTS selector choice`() {
-        assertEquals(7L, WordwayDatabase.Schema.version)
+        assertEquals(8L, WordwayDatabase.Schema.version)
         val properties = Properties().apply { put("foreign_keys", "true") }
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY, properties).use { driver ->
             WordwayDatabase.Schema.create(driver)
@@ -1261,10 +1261,10 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     ),
                 )
 
-            // Verify canonical GLOSSARY Vietnamese terms for Whisper Base subtitle
+            // Verify canonical GLOSSARY Vietnamese terms for multilingual ASR subtitle
             val whisperSubtitle =
                 WordwayDisplayLabels.offlinePackFriendlySubtitleVi(ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID)
-            assertTrue(whisperSubtitle.contains("Lượt hỏi"))
+            assertTrue(whisperSubtitle.contains("Luyện nói"))
             assertTrue(whisperSubtitle.contains("Kiểm tra nhận từ"))
             assertFalse(whisperSubtitle.contains("WordCheck"))
 

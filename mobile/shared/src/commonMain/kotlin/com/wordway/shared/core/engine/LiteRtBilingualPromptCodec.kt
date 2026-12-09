@@ -69,7 +69,7 @@ object LiteRtBilingualPromptCodec {
             if (req.batterySaver) {
                 "BatterySaver: 1 short sentence per line, max 1 card."
             } else {
-                "Keep answers natural, concise, and tailored to $levelPhrase."
+                "Be concise and match $levelPhrase."
             }
 
         val lines = mutableListOf<String>()
@@ -78,18 +78,17 @@ object LiteRtBilingualPromptCodec {
         )
         lines.add(personaInstruction(req.persona))
         lines.add(brevityLine)
-        lines.add("Reply ONLY in these exact tagged lines (no markdown, no JSON, no extra lines):")
-        lines.add("OBJ: <key $targetIso word/phrase> | <$nativeIso meaning> | <$phoneticGuide>")
-        lines.add("$nativeTag: <1-2 natural $nativeIso sentences answering directly>")
-        lines.add("$targetTag: <key $targetIso phrase — 1 short natural example>")
+        lines.add("Reply ONLY with these tagged lines (no markdown, no JSON, no extra lines):")
+        lines.add("OBJ: <$targetIso term> | <$nativeIso meaning> | <$phoneticGuide>")
+        lines.add("$nativeTag: <1-2 concise $nativeIso sentences>")
+        lines.add("$targetTag: <$targetIso phrase — 1 short example>")
         lines.add(
-            "CARD: <noun|verb|adjective|adverb|phrase|other> | <short $nativeIso topic> | <canonical CEFR A1|A2|B1|B2|C1|C2> | <$targetIso example> | <$nativeIso translation>",
+            "CARD: <noun|verb|adjective|adverb|phrase|other> | <$nativeIso topic> | <CEFR A1|A2|B1|B2|C1|C2> | <$targetIso example> | <$nativeIso translation>",
         )
-        lines.add("NEXT: <1 short $nativeIso follow-up question>")
         lines.add("Example:")
         lines.addAll(fewShotExampleLines(req.targetLanguage, nativeTag))
         lines.add(
-            "Rules: Identify the primary object/text directly right away. Never repeat the question. Emit canonical CEFR A1..C2 in CARD. If the photo is completely unreadable, output LOW_CONFIDENCE: true and $nativeTag: <short apology> without OBJ/CARD. For multi-item photos (e.g. menu), you may add CARD2: <term> | <sense> | <phonetic> | <pos> | <topic> | <CEFR> | <$targetIso example> | <$nativeIso translation>.",
+            "Rules: Identify the main object/text directly. Never repeat the question. Emit CEFR A1..C2 in CARD. If unreadable, output LOW_CONFIDENCE: true and $nativeTag: <short apology> without OBJ/CARD. For multi-item photos, you may add CARD2: <term> | <sense> | <phonetic> | <pos> | <topic> | <CEFR> | <$targetIso example> | <$nativeIso translation>.",
         )
 
         val effectivePhotoUri = input.effectivePhotoUri?.trim()
@@ -140,7 +139,6 @@ object LiteRtBilingualPromptCodec {
                     "$nativeTag: Trong tiếng Anh, cốc sứ có quai gọi là 'mug' (còn 'cup' là cốc nói chung).",
                     "EN: coffee mug — I drink hot tea from a ceramic mug every morning.",
                     "CARD: noun | Đồ dùng | A1 | I drink coffee from a ceramic mug. | Tôi uống cà phê bằng cốc sứ có quai.",
-                    "NEXT: Bạn có muốn học thêm từ về đồ uống không?",
                 )
             TargetLanguage.JA ->
                 listOf(
@@ -148,7 +146,6 @@ object LiteRtBilingualPromptCodec {
                     "$nativeTag: Trong tiếng Nhật, cốc sứ có quai gọi là 'マグカップ' (まぐかっぷ / magukappu).",
                     "JA: マグカップ — 毎朝マグカップで温かいお茶を飲みます。",
                     "CARD: noun | Đồ dùng | A1 | 毎朝マグカップで温かいお茶を飲みます。 | Mỗi sáng tôi uống trà nóng bằng cốc sứ có quai.",
-                    "NEXT: Bạn có muốn học thêm từ về đồ uống tiếng Nhật không?",
                 )
             TargetLanguage.KO ->
                 listOf(
@@ -156,7 +153,6 @@ object LiteRtBilingualPromptCodec {
                     "$nativeTag: Trong tiếng Hàn, cốc sứ có quai gọi là '머그컵' (meo-geu-keop).",
                     "KO: 머그컵 — 매일 아침 머그컵에 따뜻한 커피를 마셔요.",
                     "CARD: noun | Đồ dùng | A1 | 매일 아침 머그컵에 따뜻한 커피를 마셔요. | Mỗi sáng tôi uống cà phê ấm bằng cốc sứ có quai.",
-                    "NEXT: Bạn có muốn học thêm từ về đồ uống tiếng Hàn không?",
                 )
             TargetLanguage.FR ->
                 listOf(
@@ -164,7 +160,6 @@ object LiteRtBilingualPromptCodec {
                     "$nativeTag: Trong tiếng Pháp, tách sứ có quai gọi là 'tasse' (giống cái: une tasse).",
                     "FR: une tasse — Je bois du café chaud dans une tasse chaque matin.",
                     "CARD: noun | Đồ dùng | A1 | Je bois du café chaud dans une tasse chaque matin. | Mỗi sáng tôi uống cà phê nóng bằng tách sứ.",
-                    "NEXT: Bạn có muốn học thêm từ về đồ uống tiếng Pháp không?",
                 )
             TargetLanguage.ZH ->
                 listOf(
@@ -172,18 +167,14 @@ object LiteRtBilingualPromptCodec {
                     "$nativeTag: Trong tiếng Trung, cốc sứ có quai gọi là '马克杯' (mǎkèbēi).",
                     "ZH: 马克杯 — 我每天早上用马克杯喝热茶。",
                     "CARD: noun | Đồ dùng | A1 | 我每天早上用马克杯喝热茶。 | Mỗi sáng tôi uống trà nóng bằng cốc sứ có quai.",
-                    "NEXT: Bạn có muốn học thêm từ về đồ uống tiếng Trung không?",
                 )
         }
 
     private fun personaInstruction(persona: Persona): String =
         when (persona) {
-            Persona.BUDDY ->
-                "Persona (Buddy): speak warmly, encouragingly, and conversationally like a supportive bilingual friend."
-            Persona.COACH ->
-                "Persona (Coach): teach clearly and structurally, highlighting nuance, natural usage, and pronunciation tips."
-            Persona.TRAVELER ->
-                "Persona (Traveler): stay brief, practical, and action-oriented with phrases ready to use immediately in real life."
+            Persona.BUDDY -> "Persona (Buddy): warm, encouraging, conversational."
+            Persona.COACH -> "Persona (Coach): clear, structured, highlight nuance and pronunciation."
+            Persona.TRAVELER -> "Persona (Traveler): brief, practical, ready-to-use phrases."
         }
 
     fun parseAskOutput(
@@ -888,7 +879,9 @@ object LiteRtBilingualPromptCodec {
  * 1. [EngineAskEvent.ObjectDetected] the moment `OBJ: term | sense | phonetic` completes,
  * 2. Real-time [EngineAskEvent.TextDelta] on every token chunk of explanation lines (`VI:` / `EN:` ...),
  * 3. Finalized [EngineAskEvent.Segment] on each completed explanation line (so TTS starts immediately),
- * 4. Contract-validated [EngineAskEvent.ResponseCompleted] + [EngineAskEvent.CardCandidatesReady] on [finish].
+ * 4. Immediate [EngineAskEvent.CardCandidatesReady] as soon as the primary `CARD:` line completes,
+ * 5. Contract-validated [EngineAskEvent.ResponseCompleted] (and updated [EngineAskEvent.CardCandidatesReady]
+ *    only when candidates changed or were synthesized) on [finish].
  *
  * Automatically falls back to legacy JSON (`{...}`) or plain text if the model ignores line tags.
  */
@@ -941,6 +934,7 @@ class LiteRtIncrementalStreamParser internal constructor(
     private var detectedObject: DetectedObjectState? = null
     private val finalizedSegments = mutableListOf<ResponseSegment>()
     private val parsedCandidates = mutableListOf<CardCandidate>()
+    private var lastEmittedCandidates: List<CardCandidate>? = null
     private var followUpSuggestion: String? = null
     private var explicitLowConfidence: Boolean? = null
     private var parsedConfidence: Double? = null
@@ -976,7 +970,7 @@ class LiteRtIncrementalStreamParser internal constructor(
             }
 
             if (ch == '\n') {
-                finalizeCurrentLine(events)
+                finalizeCurrentLine(events, emitCardImmediately = true)
                 idx++
                 continue
             }
@@ -1063,7 +1057,7 @@ class LiteRtIncrementalStreamParser internal constructor(
 
         // Flush any remaining partial line at EOF
         if (pendingLine.isNotEmpty() || lineState !is LineState.Undecided) {
-            finalizeCurrentLine(events)
+            finalizeCurrentLine(events, emitCardImmediately = false)
         }
 
         if (finalizedSegments.isEmpty()) {
@@ -1142,17 +1136,20 @@ class LiteRtIncrementalStreamParser internal constructor(
                             )?.let { collected.add(it) }
                     }
                 }
-                collected.distinctBy { "${it.canonicalTerm}::${it.sense.lowercase()}" }
+                dedupeCandidates(collected)
             }
 
         events.add(EngineAskEvent.ResponseCompleted(validatedResponse))
-        events.add(
-            EngineAskEvent.CardCandidatesReady(
-                askId = request.askId,
-                responseId = validatedResponse.responseId,
-                candidates = finalCandidates,
-            ),
-        )
+        if (finalCandidates != lastEmittedCandidates) {
+            lastEmittedCandidates = finalCandidates
+            events.add(
+                EngineAskEvent.CardCandidatesReady(
+                    askId = request.askId,
+                    responseId = validatedResponse.responseId,
+                    candidates = finalCandidates,
+                ),
+            )
+        }
         return events
     }
 
@@ -1220,7 +1217,10 @@ class LiteRtIncrementalStreamParser internal constructor(
         )
     }
 
-    private fun finalizeCurrentLine(events: MutableList<EngineAskEvent>) {
+    private fun finalizeCurrentLine(
+        events: MutableList<EngineAskEvent>,
+        emitCardImmediately: Boolean,
+    ) {
         when (val mode = lineState) {
             is LineState.Undecided -> {
                 val leftover = pendingLine.toString().trim()
@@ -1238,7 +1238,8 @@ class LiteRtIncrementalStreamParser internal constructor(
                         val value = cleaned.substring(colonIdx + 1).trim()
                         val resolved = resolveTag(rawTag)
                         when (resolved) {
-                            is LineState.BufferingMeta -> handleMetaLine(resolved.tag, value, events)
+                            is LineState.BufferingMeta ->
+                                handleMetaLine(resolved.tag, value, events, emitCardImmediately)
                             is LineState.StreamingSegment -> {
                                 if (value.isNotEmpty()) {
                                     events.add(
@@ -1273,7 +1274,7 @@ class LiteRtIncrementalStreamParser internal constructor(
                 }
             }
             is LineState.BufferingMeta -> {
-                handleMetaLine(mode.tag, mode.content.toString().trim(), events)
+                handleMetaLine(mode.tag, mode.content.toString().trim(), events, emitCardImmediately)
             }
         }
         pendingLine.clear()
@@ -1297,6 +1298,7 @@ class LiteRtIncrementalStreamParser internal constructor(
         tag: MetaTag,
         rawValue: String,
         events: MutableList<EngineAskEvent>,
+        emitCardImmediately: Boolean,
     ) {
         val value = rawValue.trim()
         if (value.isEmpty()) return
@@ -1375,6 +1377,21 @@ class LiteRtIncrementalStreamParser internal constructor(
                     }
                 if (candidate != null) {
                     parsedCandidates.add(candidate)
+                    val isLowConf =
+                        explicitLowConfidence ?: ((parsedConfidence ?: 0.88) < 0.6)
+                    if (emitCardImmediately && lastEmittedCandidates == null && !isLowConf) {
+                        val deduped = dedupeCandidates(parsedCandidates)
+                        if (deduped.isNotEmpty()) {
+                            lastEmittedCandidates = deduped
+                            events.add(
+                                EngineAskEvent.CardCandidatesReady(
+                                    askId = request.askId,
+                                    responseId = responseId,
+                                    candidates = deduped,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
             MetaTag.NEXT -> {
@@ -1388,4 +1405,7 @@ class LiteRtIncrementalStreamParser internal constructor(
             }
         }
     }
+
+    private fun dedupeCandidates(items: List<CardCandidate>): List<CardCandidate> =
+        items.distinctBy { "${it.canonicalTerm}::${it.sense.lowercase()}" }
 }

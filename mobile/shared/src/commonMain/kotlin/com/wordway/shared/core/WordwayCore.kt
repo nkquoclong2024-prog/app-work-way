@@ -158,7 +158,7 @@ class WordwayCore(
                     port = port,
                     initialPreferences =
                         TtsPreferences(
-                            speechRate = initialLearner.ttsSpeechRate,
+                            speechRate = TtsPreferences.DEFAULT_SPEECH_RATE,
                             autoPlay = initialLearner.ttsAutoPlay,
                         ),
                 )
@@ -371,8 +371,8 @@ class WordwayCore(
                         backgroundMusicEnabled = backgroundMusicEnabled,
                     )
                 },
-                onTtsPreferencesChanged = { speechRate, autoPlay ->
-                    ttsOrchestrator?.updatePreferences(speechRate = speechRate, autoPlay = autoPlay)
+                onTtsAutoPlayChanged = { autoPlay ->
+                    ttsOrchestrator?.updatePreferences(autoPlay = autoPlay)
                 },
                 onDailyGoalMinutesChanged = {
                     progressTracker.clearExplicitDailyGoalOverride()

@@ -172,7 +172,7 @@ object ModelPackCatalog {
     const val PAM_CUSTOM_MIRROR_NOTICE_VI =
         "Gói chấm phát âm ngoại tuyến chưa khả dụng; bạn có thể bật AI đám mây."
     const val SPEECH_CUSTOM_MIRROR_NOTICE_VI =
-        "Gói giọng nói ONNX cần máy chủ mirror nội bộ để tải về; ứng dụng tự dùng giọng hệ thống khi chưa tải."
+        "Gói giọng nói ngoại tuyến cần máy chủ mirror để tải; ứng dụng tự dùng giọng hệ thống khi chưa tải."
 
     private const val MEGABYTE = 1024L * 1024L
 
@@ -304,7 +304,7 @@ object ModelPackCatalog {
                 id = CORE_OFFLINE_PACK_ID,
                 tier = ModelPackTier.CORE_OFFLINE,
                 targetLanguage = null,
-                displayName = "Gói AI Tiêu chuẩn · Nhanh & Gọn",
+                displayName = "AI Tiêu chuẩn",
                 version = "1.0.0",
                 sizeBytes = 2_588_147_712L,
                 checksumSha256 = "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
@@ -320,7 +320,7 @@ object ModelPackCatalog {
                 id = CORE_OFFLINE_E4B_PACK_ID,
                 tier = ModelPackTier.CORE_OFFLINE,
                 targetLanguage = null,
-                displayName = "Gói AI Cao cấp · Chi tiết cao",
+                displayName = "AI Cao cấp",
                 version = "1.0.0",
                 sizeBytes = 3_659_530_240L,
                 checksumSha256 = "0b2a8980ce155fd97673d8e820b4d29d9c7d99b8fa6806f425d969b145bd52e0",
@@ -423,7 +423,7 @@ object ModelPackCatalog {
                 id = SPEECH_TTS_SUPERTONIC3_PACK_ID,
                 tier = ModelPackTier.TARGET_LANGUAGE,
                 targetLanguage = null,
-                displayName = "Giọng đọc đa ngôn ngữ · 5 ngôn ngữ (Supertonic 3)",
+                displayName = "Giọng đọc ngoại tuyến",
                 version = "1.0.0",
                 sizeBytes = 398_944_996L,
                 checksumSha256 = "005fca38c92c25b22678a3ad2ddd8228596c0c0d39490d1df97317f3bb9812f4",
@@ -464,7 +464,7 @@ object ModelPackCatalog {
                 id = SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
                 tier = ModelPackTier.TARGET_LANGUAGE,
                 targetLanguage = null,
-                displayName = "Nhận dạng giọng Việt siêu nhẹ (Zipformer)",
+                displayName = "Nghe giọng Việt",
                 version = "1.0.0",
                 sizeBytes = 77_371_172L,
                 checksumSha256 = "ec1df0ccc9265b95bdbe32026cd15c684cf40ec8eeb201e0ba7867b320615ab0",
@@ -497,7 +497,7 @@ object ModelPackCatalog {
                 id = SPEECH_ASR_WHISPER_BASE_PACK_ID,
                 tier = ModelPackTier.TARGET_LANGUAGE,
                 targetLanguage = null,
-                displayName = "Nhận dạng giọng nói 6 ngôn ngữ (Whisper Base)",
+                displayName = "Nghe đa ngôn ngữ",
                 version = "1.0.0",
                 sizeBytes = 160_609_290L,
                 checksumSha256 = "c60da1c9c86b520adaafdf1788c05998c97d10e7c1355fcb41dbba5f2422c1dc",

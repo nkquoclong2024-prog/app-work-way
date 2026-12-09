@@ -148,29 +148,21 @@ object WordwayDisplayLabels {
 
     fun offlinePackFriendlyTitleVi(packId: String): String =
         when (packId) {
-            ModelPackCatalog.CORE_OFFLINE_PACK_ID -> "Gói AI Tiêu chuẩn · Nhanh & Gọn"
-            ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID -> "Gói AI Cao cấp · Chi tiết cao"
-            ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID ->
-                "Giọng đọc đa ngôn ngữ · 5 ngôn ngữ (Supertonic 3)"
-            ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID ->
-                "Nhận dạng giọng Việt siêu nhẹ (Zipformer)"
-            ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID ->
-                "Nhận dạng giọng nói 6 ngôn ngữ (Whisper Base)"
+            ModelPackCatalog.CORE_OFFLINE_PACK_ID -> "AI Tiêu chuẩn"
+            ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID -> "AI Cao cấp"
+            ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID -> "Giọng đọc ngoại tuyến"
+            ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID -> "Nghe giọng Việt"
+            ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID -> "Nghe đa ngôn ngữ"
             else -> "Gói AI ngoại tuyến"
         }
 
     fun offlinePackFriendlySubtitleVi(packId: String): String =
         when (packId) {
-            ModelPackCatalog.CORE_OFFLINE_PACK_ID ->
-                "Phản hồi nhanh, hỗ trợ ảnh, giọng nói và chữ ngay trên máy"
-            ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID ->
-                "Giải thích sâu sắc hơn, phù hợp thiết bị từ 8 GB RAM"
-            ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID ->
-                "Phát âm ngoại tuyến 5 ngôn ngữ (Việt, Anh, Nhật, Hàn, Pháp; tiếng Trung dùng giọng hệ thống)"
-            ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID ->
-                "Nhận dạng câu hỏi tiếng Việt nhanh và nhẹ khi ngoại tuyến"
-            ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID ->
-                "Nhận dạng phát âm 6 ngôn ngữ cho Lượt hỏi và Kiểm tra nhận từ"
+            ModelPackCatalog.CORE_OFFLINE_PACK_ID -> "Nhanh, gọn nhẹ trên máy"
+            ModelPackCatalog.CORE_OFFLINE_E4B_PACK_ID -> "Giải thích sâu · máy từ 8 GB RAM"
+            ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID -> "Phát âm tự nhiên 5 ngôn ngữ không cần mạng"
+            ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID -> "Hỏi bài bằng tiếng Việt không cần mạng"
+            ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID -> "Luyện nói và Kiểm tra nhận từ không cần mạng"
             else -> "Hỗ trợ học ngoại tuyến riêng tư ngay trên thiết bị"
         }
 

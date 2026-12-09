@@ -1,0 +1,1 @@
+UPDATE learner_profile SET tts_speech_rate = 1.0;
