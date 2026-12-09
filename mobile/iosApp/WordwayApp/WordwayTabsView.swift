@@ -53,6 +53,9 @@ struct WordwayRootView: View {
     @State private var isModalSheetPresented: Bool = false
     @State private var showCreateCardSheet: Bool = false
     @State private var showTripSheet: Bool = false
+    @State private var activeDetailCardId: String? = nil
+    @State private var isCardDetailModalOpen: Bool = false
+    @State private var cardNoticeMessage: String? = nil
     @State private var pendingMomentCardId: String? = nil
     @State private var zoomedPhoto: (uri: String, label: String)? = nil
     private let enableMoments: Bool = WordwayEndpointConfig.isMomentsFeatureEnabled()
@@ -92,6 +95,8 @@ struct WordwayRootView: View {
         let shouldHideBottomNav =
             hideLearnChrome
             || isModalSheetPresented
+            || activeDetailCardId != nil
+            || isCardDetailModalOpen
             || hideCameraBottomBar
             || zoomedPhoto != nil
 
@@ -143,6 +148,16 @@ struct WordwayRootView: View {
                         .padding(.top, 8)
                     }
 
+                    if let notice = cardNoticeMessage, activeTab == .home || activeTab == .learn {
+                        WordwayNoticeBanner(
+                            text: notice,
+                            actionLabel: "Đóng",
+                            onAction: { cardNoticeMessage = nil }
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                    }
+
                     Group {
                         switch activeTab {
                         case .home:
@@ -156,6 +171,9 @@ struct WordwayRootView: View {
                                 onOpenCollection: {
                                     learnSection = .collection
                                     activeTab = .learn
+                                },
+                                onSelectCard: { card in
+                                    activeDetailCardId = card.id
                                 },
                                 onOpenCamera: { activeTab = .camera }
                             )
@@ -175,18 +193,13 @@ struct WordwayRootView: View {
                                 case .collection:
                                     CollectionTabView(
                                         store: store,
-                                        enableMoments: enableMoments,
                                         showManualForm: $showCreateCardSheet,
                                         showTripSheet: $showTripSheet,
+                                        onSelectCard: { card in
+                                            activeDetailCardId = card.id
+                                        },
                                         onStartReview: { learnSection = .review },
                                         onOpenCamera: { activeTab = .camera },
-                                        onShareCardToMoments: { cardId in
-                                            pendingMomentCardId = cardId
-                                            activeTab = .moments
-                                        },
-                                        onInspectPhoto: { uri, label in
-                                            zoomedPhoto = (uri: uri, label: label)
-                                        },
                                         onSheetPresentedChanged: { isModalSheetPresented = $0 }
                                     )
                                 case .review:
@@ -239,14 +252,16 @@ struct WordwayRootView: View {
                                 PacksSettingsTabView(
                                     store: store,
                                     enableMoments: false,
-                                    onOpenMoments: {}
+                                    onOpenMoments: {},
+                                    onSheetPresentedChanged: { isModalSheetPresented = $0 }
                                 )
                             }
                         case .settings:
                             PacksSettingsTabView(
                                 store: store,
                                 enableMoments: enableMoments,
-                                onOpenMoments: { activeTab = .moments }
+                                onOpenMoments: { activeTab = .moments },
+                                onSheetPresentedChanged: { isModalSheetPresented = $0 }
                             )
                         }
                     }
@@ -262,11 +277,38 @@ struct WordwayRootView: View {
                     )
                 }
 
+                WordwayCardDetailOverlay(
+                    store: store,
+                    enableMoments: enableMoments,
+                    detailCardId: $activeDetailCardId,
+                    onShareCardToMoments: { cardId in
+                        pendingMomentCardId = cardId
+                        activeTab = .moments
+                    },
+                    onInspectPhoto: { uri, label in
+                        zoomedPhoto = (uri: uri, label: label)
+                    },
+                    onNotice: { message in
+                        cardNoticeMessage = message
+                    },
+                    onModalPresentedChanged: { open in
+                        isCardDetailModalOpen = open
+                    }
+                )
+
                 if let photo = zoomedPhoto {
                     WordwayPhotoZoomLightbox(photoUri: photo.uri, label: photo.label) {
                         zoomedPhoto = nil
                     }
                 }
+            }
+        }
+        .task(id: cardNoticeMessage) {
+            guard let captured = cardNoticeMessage else { return }
+            try? await Task.sleep(for: .milliseconds(3200))
+            guard !Task.isCancelled else { return }
+            if cardNoticeMessage == captured {
+                cardNoticeMessage = nil
             }
         }
         .onChange(of: activeTab) { _, nextTab in
@@ -424,6 +466,7 @@ struct HomeTabView: View {
     var onOpenSettings: () -> Void
     var onOpenReview: () -> Void
     var onOpenCollection: () -> Void
+    var onSelectCard: (Card) -> Void = { _ in }
     var onOpenCamera: () -> Void
 
     @State private var window: ProgressWindow = .days7
@@ -465,21 +508,23 @@ struct HomeTabView: View {
                         let trackBadge = store.learnerState.activeTrack.map {
                             "\($0.targetLanguage.isoCode.uppercased()) · \($0.level.name)"
                         } ?? "EN · A1"
-                        let aiSuffix = store.learnerState.processingMode == ProcessingMode.offline
-                            ? "Ngoại tuyến"
-                            : "AI đám mây"
+                        let isOffline = store.learnerState.processingMode == ProcessingMode.offline
+                        let aiSuffix = isOffline ? "Ngoại tuyến" : "AI đám mây"
 
                         Button(action: onOpenSettings) {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(
-                                        store.learnerState.processingMode == ProcessingMode.offline
-                                            ? WordwayColors.actionGreenPrimary
-                                            : WordwayColors.actionOrangePrimary
-                                    )
-                                    .frame(width: 7, height: 7)
+                            HStack(spacing: 6) {
+                                WordwayIcon(
+                                    glyph: .library,
+                                    tint: isOffline
+                                        ? WordwayColors.actionGreenPrimary
+                                        : WordwayColors.actionOrangePrimary,
+                                    size: 14,
+                                    filled: false,
+                                    strokeWidth: 1.9
+                                )
                                 Text("\(trackBadge) · \(aiSuffix)")
                                     .font(WordwayFonts.labelChip)
+                                    .monospacedDigit()
                                     .foregroundColor(WordwayColors.inkPrimary)
                                     .lineLimit(1)
                             }
@@ -614,30 +659,37 @@ struct HomeTabView: View {
                                 .fill(WordwayColors.borderCrisp)
                                 .frame(width: 1, height: 104)
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Nhớ sau \(window.labelVi)")
-                                    .font(WordwayFonts.labelNav)
-                                    .foregroundColor(WordwayColors.inkSecondary)
-                                HStack(alignment: .bottom, spacing: 6) {
-                                    VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(alignment: .center, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Nhớ sau \(window.labelVi)")
+                                            .font(WordwayFonts.labelNav)
+                                            .foregroundColor(WordwayColors.inkSecondary)
+                                            .lineLimit(1)
                                         Text("\(retentionPct)%")
                                             .font(WordwayFonts.headlineLarge)
                                             .monospacedDigit()
                                             .foregroundColor(WordwayColors.inkPrimary)
-                                        WordwayProgressBar(
-                                            progress: Double(retentionPct) / 100.0,
-                                            fillColor: WordwayColors.actionGreenPrimary,
-                                            height: 10
-                                        )
-                                        Text("\(activeDays)/\(window.rawValue) ngày")
-                                            .font(WordwayFonts.labelNav)
-                                            .monospacedDigit()
-                                            .foregroundColor(WordwayColors.inkSecondary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
                                     }
-                                    WordwayMascotView(pose: .book, height: 66, animated: false, showShadow: false)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    WordwayMascotView(pose: .book, height: 54, animated: false, showShadow: false)
+                                        .frame(width: 44, height: 54)
+                                        .clipped()
                                 }
+                                WordwayProgressBar(
+                                    progress: Double(retentionPct) / 100.0,
+                                    fillColor: WordwayColors.actionGreenPrimary,
+                                    height: 10
+                                )
+                                Text("\(activeDays)/\(window.rawValue) ngày")
+                                    .font(WordwayFonts.labelNav)
+                                    .monospacedDigit()
+                                    .foregroundColor(WordwayColors.inkSecondary)
+                                    .lineLimit(1)
                             }
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .padding(12)
                         .background(WordwayColors.surfaceElevated)
@@ -696,7 +748,10 @@ struct HomeTabView: View {
                     } else {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
                         ForEach(recentCards, id: \.id) { card in
-                            Button(action: onOpenCollection) {
+                            Button {
+                                WordwayHaptics.selection(enabled: store.learnerState.learner.hapticsEnabled)
+                                onSelectCard(card)
+                            } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     WordwayPhotoVisual(
                                         photoUri: card.coverPhoto?.uri,
@@ -922,13 +977,11 @@ private enum CollectionFilterOption: String, CaseIterable, Identifiable {
 
 struct CollectionTabView: View {
     var store: WordwayStore
-    var enableMoments: Bool = false
     @Binding var showManualForm: Bool
     @Binding var showTripSheet: Bool
+    var onSelectCard: (Card) -> Void = { _ in }
     var onStartReview: () -> Void = {}
     var onOpenCamera: () -> Void = {}
-    var onShareCardToMoments: (String) -> Void = { _ in }
-    var onInspectPhoto: (String, String) -> Void = { _, _ in }
     var onSheetPresentedChanged: (Bool) -> Void = { _ in }
 
     @State private var searchQuery: String = ""
@@ -939,15 +992,6 @@ struct CollectionTabView: View {
     @State private var manualTopic: String = "Đời sống"
     @State private var tripNameDraft: String = ""
     @State private var tripDateDraft: String = ""
-    @State private var detailCardId: String? = nil
-    @State private var photoEditCardId: String? = nil
-    @State private var cropTargetCardId: String? = nil
-    @State private var cropSourcePhotoUri: String? = nil
-    @State private var cardPickedPhotoItem: PhotosPickerItem? = nil
-    @State private var showCardCameraPicker: Bool = false
-    @State private var cameraCaptureTargetCardId: String? = nil
-    @State private var isPreparingCardPhoto: Bool = false
-    @State private var cardPendingDelete: Card? = nil
     @State private var noticeMessage: String? = nil
 
     private var activeFilter: CollectionFilter {
@@ -998,19 +1042,7 @@ struct CollectionTabView: View {
                     || (card.sense ?? "").localizedCaseInsensitiveContains(trimmedQuery)
                     || (card.topic?.name ?? "").localizedCaseInsensitiveContains(trimmedQuery)
             }
-        let detailCard: Card? = detailCardId.flatMap { targetId in
-            allTrackCards.first(where: { $0.id == targetId }) ?? store.core.cards.card(cardId: targetId)
-        }
-        let photoEditCard: Card? = photoEditCardId.flatMap { targetId in
-            allTrackCards.first(where: { $0.id == targetId }) ?? store.core.cards.card(cardId: targetId)
-        }
-        let anyModal = showManualForm
-            || showTripSheet
-            || detailCard != nil
-            || photoEditCard != nil
-            || cropSourcePhotoUri != nil
-            || showCardCameraPicker
-            || cardPendingDelete != nil
+        let anyModal = showManualForm || showTripSheet
 
         ZStack {
             ScrollView {
@@ -1153,31 +1185,6 @@ struct CollectionTabView: View {
             }
             .background(WordwayColors.sunlitCream)
 
-            if let card = detailCard {
-                cardDetailSheet(card)
-            }
-
-            if let card = photoEditCard {
-                cardPhotoSourceSheet(card)
-            }
-
-            if let srcUri = cropSourcePhotoUri, let targetCardId = cropTargetCardId {
-                WordwayPhotoCropSheet(
-                    sourcePhotoUri: srcUri,
-                    batterySaver: store.learnerState.learner.batterySaver,
-                    onApplyCroppedUri: { croppedUri in
-                        applyUpdatedCardPhoto(cardId: targetCardId, newUri: croppedUri, isSticker: false)
-                    },
-                    onApplyStickerUri: { stickerUri in
-                        applyUpdatedCardPhoto(cardId: targetCardId, newUri: stickerUri, isSticker: true)
-                    },
-                    onDismiss: {
-                        cropSourcePhotoUri = nil
-                        cropTargetCardId = nil
-                    }
-                )
-            }
-
             if showManualForm {
                 WordwayBottomSheetOverlay(
                     title: "Tạo thẻ mới",
@@ -1253,27 +1260,6 @@ struct CollectionTabView: View {
             if showTripSheet {
                 tripManagementSheet()
             }
-
-            if let target = cardPendingDelete {
-                WordwayDialogOverlay(
-                    title: "Xóa thẻ '\(target.term)'?",
-                    message: "Thẻ từ vựng và lịch ôn tập của từ này sẽ bị xóa khỏi bộ sưu tập.",
-                    confirmText: "Xóa thẻ",
-                    confirmTone: .danger,
-                    dismissText: "Giữ lại",
-                    headerTint: WordwayColors.dangerSoft,
-                    onConfirm: {
-                        switch onEnum(of: store.core.cards.deleteCard(cardId: target.id)) {
-                        case .deleted:
-                            noticeMessage = "Đã xóa thẻ '\(target.term)'."
-                        case .failed(let failed):
-                            noticeMessage = failed.messageVi
-                        }
-                        cardPendingDelete = nil
-                    },
-                    onDismiss: { cardPendingDelete = nil }
-                )
-            }
         }
         .onChange(of: showTripSheet) { _, presented in
             if presented && tripDateDraft.isEmpty {
@@ -1291,114 +1277,6 @@ struct CollectionTabView: View {
         .onChange(of: anyModal) { _, presented in
             onSheetPresentedChanged(presented)
         }
-        .onChange(of: cardPickedPhotoItem) { _, newItem in
-            guard let newItem else { return }
-            let targetCardId = photoEditCardId ?? detailCardId
-            let batterySaver = store.learnerState.learner.batterySaver
-            isPreparingCardPhoto = true
-            Task {
-                var savedUri: String? = nil
-                if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    #if canImport(UIKit)
-                    savedUri = await Task.detached(priority: .userInitiated) {
-                        guard let uiImage = UIImage(data: data),
-                              let savedUrl = IosPhotoCompressor.compressAndStripExif(
-                                  image: uiImage,
-                                  batterySaver: batterySaver
-                              ) else {
-                            return nil
-                        }
-                        return savedUrl.absoluteString
-                    }.value
-                    #endif
-                }
-                await MainActor.run {
-                    defer {
-                        isPreparingCardPhoto = false
-                        cardPickedPhotoItem = nil
-                    }
-                    guard let savedUri, let targetCardId else {
-                        noticeMessage = "Không đọc được ảnh vừa chọn. Hãy thử ảnh khác."
-                        return
-                    }
-                    photoEditCardId = nil
-                    cropTargetCardId = targetCardId
-                    cropSourcePhotoUri = savedUri
-                }
-            }
-        }
-        #if canImport(UIKit)
-        .fullScreenCover(isPresented: $showCardCameraPicker) {
-            IosCardCameraPickerView(
-                onCapture: { capturedImage in
-                    let targetCardId = cameraCaptureTargetCardId ?? detailCardId
-                    let batterySaver = store.learnerState.learner.batterySaver
-                    showCardCameraPicker = false
-                    isPreparingCardPhoto = true
-                    Task {
-                        let savedUri: String? = await Task.detached(priority: .userInitiated) {
-                            IosPhotoCompressor.compressAndStripExif(
-                                image: capturedImage,
-                                batterySaver: batterySaver
-                            )?.absoluteString
-                        }.value
-                        await MainActor.run {
-                            defer {
-                                isPreparingCardPhoto = false
-                                cameraCaptureTargetCardId = nil
-                            }
-                            guard let savedUri, let targetCardId else {
-                                noticeMessage = "Không thể lưu ảnh vừa chụp. Vui lòng thử lại."
-                                return
-                            }
-                            cropTargetCardId = targetCardId
-                            cropSourcePhotoUri = savedUri
-                        }
-                    }
-                },
-                onCancel: {
-                    showCardCameraPicker = false
-                    cameraCaptureTargetCardId = nil
-                }
-            )
-            .ignoresSafeArea()
-        }
-        #endif
-    }
-
-    private func isEditableLocalPhotoUri(_ raw: String?) -> Bool {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty else {
-            return false
-        }
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("demo://") || lower.hasPrefix("https://") || lower.hasPrefix("http://") {
-            return false
-        }
-        if let url = URL(string: trimmed), url.isFileURL {
-            return FileManager.default.fileExists(atPath: url.path)
-        }
-        return FileManager.default.fileExists(atPath: trimmed)
-    }
-
-    private func applyUpdatedCardPhoto(cardId: String, newUri: String, isSticker: Bool) {
-        let outcome = store.core.cards.addPhotoToCard(
-            cardId: cardId,
-            uri: newUri,
-            setAsCover: true
-        )
-        switch onEnum(of: outcome) {
-        case .succeeded:
-            store.playSoundEffect(.cardSaved)
-            WordwayHaptics.success(enabled: store.learnerState.learner.hapticsEnabled)
-            noticeMessage = isSticker
-                ? "Đã cập nhật nhãn dán vật thể cho thẻ."
-                : "Đã cập nhật ảnh mới cho thẻ."
-        case .failed(let failed):
-            noticeMessage = failed.messageVi
-        }
-        cropSourcePhotoUri = nil
-        cropTargetCardId = nil
     }
 
     @ViewBuilder
@@ -1411,7 +1289,8 @@ struct CollectionTabView: View {
         }
 
         Button {
-            detailCardId = card.id
+            WordwayHaptics.selection(enabled: store.learnerState.learner.hapticsEnabled)
+            onSelectCard(card)
         } label: {
             WordwayCard(cornerRadius: 20, padding: 12, showBottomLip: true, lipDepth: 3) {
                 HStack(spacing: 12) {
@@ -1480,10 +1359,297 @@ struct CollectionTabView: View {
     }
 
     @ViewBuilder
+    private func tripManagementSheet() -> some View {
+        let trips = store.core.cards.trips()
+        WordwayBottomSheetOverlay(
+            title: "Chuyến đi",
+            subtitle: "Gom các từ vựng mới chụp theo từng chuyến đi của bạn",
+            badgePose: .explore,
+            headerTint: WordwayColors.heroPeachBg,
+            onDismiss: { showTripSheet = false }
+        ) {
+            if !trips.isEmpty {
+                Text("Chuyến đi hiện có").font(WordwayFonts.titleSmall)
+                ForEach(trips, id: \.id) { trip in
+                    let isCurrent = store.cardsState.activeTrip?.id == trip.id
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(trip.name).font(WordwayFonts.titleSmall)
+                            Text(isCurrent ? "Đang bật · \(trip.startDate)" : trip.startDate)
+                                .font(WordwayFonts.labelNav)
+                                .foregroundColor(isCurrent ? WordwayColors.actionOrangeInk : WordwayColors.inkSecondary)
+                        }
+                        Spacer()
+                        WordwayTonalChip(text: isCurrent ? "Tắt" : "Bật", selected: isCurrent) {
+                            switch onEnum(of: store.core.cards.setTripActive(tripId: trip.id, active: !isCurrent)) {
+                            case .succeeded:
+                                if isCurrent { filterByActiveTrip = false }
+                            case .failed(let failed):
+                                noticeMessage = failed.messageVi
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(isCurrent ? WordwayColors.heroPeachBg : WordwayColors.canvasCream)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                WordwayDivider()
+            }
+            Text("Tạo chuyến đi mới").font(WordwayFonts.titleSmall)
+            WordwayTextField(label: "Tên chuyến đi", placeholder: "Ví dụ: Đà Lạt cuối tuần", text: $tripNameDraft)
+            WordwayTextField(label: "Ngày bắt đầu", placeholder: store.core.currentLocalDateIso(), text: $tripDateDraft)
+        } footerContent: {
+            VStack(spacing: 0) {
+                WordwayDivider()
+                HStack(spacing: 10) {
+                    WordwaySecondaryButton(text: "Đóng", compact: true) {
+                        showTripSheet = false
+                    }
+                    WordwayPrimaryButton(
+                        text: "Tạo & bật",
+                        icon: .flag,
+                        tone: .burntOrange,
+                        compact: true,
+                        enabled: !tripNameDraft.trimmingCharacters(in: .whitespaces).isEmpty
+                    ) {
+                        let dateVal = tripDateDraft.trimmingCharacters(in: .whitespaces)
+                        let outcome = store.core.cards.createTrip(
+                            name: tripNameDraft.trimmingCharacters(in: .whitespaces),
+                            startDate: dateVal.isEmpty ? store.core.currentLocalDateIso() : dateVal,
+                            endDate: nil,
+                            activate: true
+                        )
+                        switch onEnum(of: outcome) {
+                        case .succeeded(let succeeded):
+                            noticeMessage = "Đã bật chuyến đi '\(succeeded.trip.name)'."
+                            tripNameDraft = ""
+                            showTripSheet = false
+                        case .failed(let failed):
+                            noticeMessage = failed.messageVi
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            }
+        }
+    }
+}
+
+/// Shared Card Detail + Photo/ObjectSticker Editor + Delete Confirmation host mounted at root
+/// so tapping a Card in either Home ("Vừa học gần đây") or Collection opens CardDetailSheet directly.
+private struct WordwayCardDetailOverlay: View {
+    var store: WordwayStore
+    var enableMoments: Bool
+    @Binding var detailCardId: String?
+    var onShareCardToMoments: (String) -> Void
+    var onInspectPhoto: (String, String) -> Void
+    var onNotice: (String) -> Void
+    var onModalPresentedChanged: (Bool) -> Void
+
+    @State private var photoEditCardId: String? = nil
+    @State private var cropTargetCardId: String? = nil
+    @State private var cropSourcePhotoUri: String? = nil
+    @State private var cardPickedPhotoItem: PhotosPickerItem? = nil
+    @State private var showCardCameraPicker: Bool = false
+    @State private var cameraCaptureTargetCardId: String? = nil
+    @State private var isPreparingCardPhoto: Bool = false
+    @State private var cardPendingDelete: Card? = nil
+
+    private func masteryBadge(for card: Card) -> (label: String, bg: Color, ink: Color) {
+        if card.isIncomplete {
+            return ("Chưa đủ nghĩa", WordwayColors.dangerSoft, WordwayColors.dangerInk)
+        }
+        if card.mastery == Mastery.mastered {
+            return ("Đã nhớ", WordwayColors.actionGreenSoft, WordwayColors.pamGoodInk)
+        }
+        if card.mastery == Mastery.learning {
+            return ("Đang học", WordwayColors.surfaceTonal, WordwayColors.actionOrangeInk)
+        }
+        return ("Mới", WordwayColors.surfaceMuted, WordwayColors.inkSecondary)
+    }
+
+    private func isEditableLocalPhotoUri(_ raw: String?) -> Bool {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return false
+        }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("demo://") || lower.hasPrefix("https://") || lower.hasPrefix("http://") {
+            return false
+        }
+        if let url = URL(string: trimmed), url.isFileURL {
+            return FileManager.default.fileExists(atPath: url.path)
+        }
+        return FileManager.default.fileExists(atPath: trimmed)
+    }
+
+    private func applyUpdatedCardPhoto(cardId: String, newUri: String, isSticker: Bool) {
+        let outcome = store.core.cards.addPhotoToCard(
+            cardId: cardId,
+            uri: newUri,
+            setAsCover: true
+        )
+        switch onEnum(of: outcome) {
+        case .succeeded:
+            store.playSoundEffect(.cardSaved)
+            WordwayHaptics.success(enabled: store.learnerState.learner.hapticsEnabled)
+            onNotice(
+                isSticker
+                    ? "Đã cập nhật nhãn dán vật thể cho thẻ."
+                    : "Đã cập nhật ảnh mới cho thẻ."
+            )
+        case .failed(let failed):
+            onNotice(failed.messageVi)
+        }
+        cropSourcePhotoUri = nil
+        cropTargetCardId = nil
+    }
+
+    var body: some View {
+        let _ = store.cardsState.revision
+        let detailCard: Card? = detailCardId.flatMap { store.core.cards.card(cardId: $0) }
+        let photoEditCard: Card? = photoEditCardId.flatMap { store.core.cards.card(cardId: $0) }
+        let anyModalOpen = detailCard != nil
+            || photoEditCard != nil
+            || cropSourcePhotoUri != nil
+            || showCardCameraPicker
+            || cardPendingDelete != nil
+
+        ZStack {
+            if let card = detailCard {
+                cardDetailSheet(card)
+            }
+
+            if let card = photoEditCard {
+                cardPhotoSourceSheet(card)
+            }
+
+            if let srcUri = cropSourcePhotoUri, let targetCardId = cropTargetCardId {
+                WordwayPhotoCropSheet(
+                    sourcePhotoUri: srcUri,
+                    batterySaver: store.learnerState.learner.batterySaver,
+                    onApplyCroppedUri: { croppedUri in
+                        applyUpdatedCardPhoto(cardId: targetCardId, newUri: croppedUri, isSticker: false)
+                    },
+                    onApplyStickerUri: { stickerUri in
+                        applyUpdatedCardPhoto(cardId: targetCardId, newUri: stickerUri, isSticker: true)
+                    },
+                    onDismiss: {
+                        cropSourcePhotoUri = nil
+                        cropTargetCardId = nil
+                    }
+                )
+            }
+
+            if let target = cardPendingDelete {
+                WordwayDialogOverlay(
+                    title: "Xóa thẻ '\(target.term)'?",
+                    message: "Thẻ từ vựng và lịch ôn tập của từ này sẽ bị xóa khỏi bộ sưu tập.",
+                    confirmText: "Xóa thẻ",
+                    confirmTone: .danger,
+                    dismissText: "Giữ lại",
+                    headerTint: WordwayColors.dangerSoft,
+                    onConfirm: {
+                        switch onEnum(of: store.core.cards.deleteCard(cardId: target.id)) {
+                        case .deleted:
+                            onNotice("Đã xóa thẻ '\(target.term)'.")
+                        case .failed(let failed):
+                            onNotice(failed.messageVi)
+                        }
+                        cardPendingDelete = nil
+                    },
+                    onDismiss: { cardPendingDelete = nil }
+                )
+            }
+        }
+        .onChange(of: anyModalOpen) { _, open in
+            onModalPresentedChanged(open)
+        }
+        .onChange(of: cardPickedPhotoItem) { _, newItem in
+            guard let newItem else { return }
+            let targetCardId = photoEditCardId ?? detailCardId
+            let batterySaver = store.learnerState.learner.batterySaver
+            isPreparingCardPhoto = true
+            Task {
+                var savedUri: String? = nil
+                if let data = try? await newItem.loadTransferable(type: Data.self) {
+                    #if canImport(UIKit)
+                    savedUri = await Task.detached(priority: .userInitiated) {
+                        guard let uiImage = UIImage(data: data),
+                              let savedUrl = IosPhotoCompressor.compressAndStripExif(
+                                  image: uiImage,
+                                  batterySaver: batterySaver
+                              ) else {
+                            return nil
+                        }
+                        return savedUrl.absoluteString
+                    }.value
+                    #endif
+                }
+                await MainActor.run {
+                    defer {
+                        isPreparingCardPhoto = false
+                        cardPickedPhotoItem = nil
+                    }
+                    guard let savedUri, let targetCardId else {
+                        onNotice("Không đọc được ảnh vừa chọn. Hãy thử ảnh khác.")
+                        return
+                    }
+                    photoEditCardId = nil
+                    cropTargetCardId = targetCardId
+                    cropSourcePhotoUri = savedUri
+                }
+            }
+        }
+        #if canImport(UIKit)
+        .fullScreenCover(isPresented: $showCardCameraPicker) {
+            IosCardCameraPickerView(
+                onCapture: { capturedImage in
+                    let targetCardId = cameraCaptureTargetCardId ?? detailCardId
+                    let batterySaver = store.learnerState.learner.batterySaver
+                    showCardCameraPicker = false
+                    isPreparingCardPhoto = true
+                    Task {
+                        let savedUri: String? = await Task.detached(priority: .userInitiated) {
+                            IosPhotoCompressor.compressAndStripExif(
+                                image: capturedImage,
+                                batterySaver: batterySaver
+                            )?.absoluteString
+                        }.value
+                        await MainActor.run {
+                            defer {
+                                isPreparingCardPhoto = false
+                                cameraCaptureTargetCardId = nil
+                            }
+                            guard let savedUri, let targetCardId else {
+                                onNotice("Không thể lưu ảnh vừa chụp. Vui lòng thử lại.")
+                                return
+                            }
+                            cropTargetCardId = targetCardId
+                            cropSourcePhotoUri = savedUri
+                        }
+                    }
+                },
+                onCancel: {
+                    showCardCameraPicker = false
+                    cameraCaptureTargetCardId = nil
+                }
+            )
+            .ignoresSafeArea()
+        }
+        #endif
+    }
+
+    @ViewBuilder
     private func cardDetailSheet(_ card: Card) -> some View {
         let badge = masteryBadge(for: card)
         let coverUri = card.coverPhoto?.uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasCoverPhoto = !(coverUri ?? "").isEmpty
+        let hasZoomablePhoto: Bool = {
+            guard let uri = coverUri, !uri.isEmpty else { return false }
+            return !uri.lowercased().hasPrefix("demo://")
+        }()
         let partOfSpeechLabel = WordwayDisplayLabels.shared.partOfSpeechVi(partOfSpeech: card.partOfSpeech)
         let attachedTripName = card.tripId.flatMap { tid in
             store.core.cards.trips().first { $0.id == tid }?.name
@@ -1496,10 +1662,9 @@ struct CollectionTabView: View {
             headerTint: WordwayColors.heroPeachBg,
             onDismiss: { detailCardId = nil }
         ) {
-            // Top Horizontal Hero Row: 96x96 square thumbnail (tap to zoom) + "Đổi ảnh" action + Term/IPA/tags + inline audio
             HStack(alignment: .top, spacing: 14) {
                 VStack(spacing: 6) {
-                    if hasCoverPhoto, let uri = coverUri {
+                    if hasZoomablePhoto, let uri = coverUri {
                         Button {
                             WordwayHaptics.selection(enabled: store.learnerState.learner.hapticsEnabled)
                             onInspectPhoto(uri, card.term)
@@ -1518,17 +1683,8 @@ struct CollectionTabView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Phóng to ảnh của \(card.term)")
                     } else {
-                        let initial = card.term.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "W"
-                        Text(initial)
-                            .font(WordwayFonts.displayMetric)
-                            .foregroundColor(WordwayColors.actionOrangeInk)
+                        WordwayPhotoVisual(photoUri: nil, label: card.term, height: 96, cornerRadius: 20)
                             .frame(width: 96, height: 96)
-                            .background(WordwayColors.heroPeachBg)
-                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .stroke(WordwayColors.borderTonal, lineWidth: 1.5)
-                            )
                     }
 
                     Button {
@@ -1590,7 +1746,7 @@ struct CollectionTabView: View {
                     HStack(spacing: 8) {
                         Button {
                             WordwayHaptics.selection(enabled: store.learnerState.learner.hapticsEnabled)
-                            speakTerm(card.term, slow: false)
+                            store.speakTerm(card.term, slow: false)
                         } label: {
                             HStack(spacing: 5) {
                                 WordwayIcon(glyph: .speaker, tint: WordwayColors.inkPrimary, size: 15)
@@ -1609,7 +1765,7 @@ struct CollectionTabView: View {
 
                         Button {
                             WordwayHaptics.selection(enabled: store.learnerState.learner.hapticsEnabled)
-                            speakTerm(card.term, slow: true)
+                            store.speakTerm(card.term, slow: true)
                         } label: {
                             HStack(spacing: 5) {
                                 WordwayTurtleGlyph(width: 20, height: 13)
@@ -1632,7 +1788,6 @@ struct CollectionTabView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            // Crisp Meaning card
             VStack(alignment: .leading, spacing: 4) {
                 Text("Nghĩa")
                     .font(WordwayFonts.labelChip)
@@ -1647,7 +1802,6 @@ struct CollectionTabView: View {
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(WordwayColors.borderCrisp, lineWidth: 1))
 
-            // Bilingual Example card with left accent bar
             if let ex = card.example {
                 HStack(alignment: .top, spacing: 10) {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
@@ -1672,7 +1826,6 @@ struct CollectionTabView: View {
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(WordwayColors.borderCrisp, lineWidth: 1))
             }
 
-            // FSRS Recall Progress Strip
             VStack(alignment: .leading, spacing: 8) {
                 Text("Tiến độ ôn tập FSRS")
                     .font(WordwayFonts.labelChip)
@@ -1708,26 +1861,15 @@ struct CollectionTabView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                if card.topic?.name != nil || attachedTripName != nil {
-                    WordwayWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                        if let topicName = card.topic?.name, !topicName.isEmpty {
-                            WordwayPillTag(
-                                text: topicName,
-                                background: WordwayColors.surfaceElevated,
-                                foreground: WordwayColors.inkSecondary,
-                                borderColor: WordwayColors.borderCrisp
-                            )
-                        }
-                        if let tripName = attachedTripName, !tripName.isEmpty {
-                            WordwayPillTag(
-                                text: tripName,
-                                icon: .flag,
-                                background: WordwayColors.heroPeachBg,
-                                foreground: WordwayColors.actionOrangeInk,
-                                borderColor: WordwayColors.borderTonal
-                            )
-                        }
-                    }
+                // Topic is already displayed in the sheet header subtitle; only show optional Trip pill here.
+                if let tripName = attachedTripName, !tripName.isEmpty {
+                    WordwayPillTag(
+                        text: tripName,
+                        icon: .flag,
+                        background: WordwayColors.heroPeachBg,
+                        foreground: WordwayColors.actionOrangeInk,
+                        borderColor: WordwayColors.borderTonal
+                    )
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1871,84 +2013,6 @@ struct CollectionTabView: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
         )
-    }
-
-    @ViewBuilder
-    private func tripManagementSheet() -> some View {
-        let trips = store.core.cards.trips()
-        WordwayBottomSheetOverlay(
-            title: "Chuyến đi",
-            subtitle: "Gom các từ vựng mới chụp theo từng chuyến đi của bạn",
-            badgePose: .explore,
-            headerTint: WordwayColors.heroPeachBg,
-            onDismiss: { showTripSheet = false }
-        ) {
-            if !trips.isEmpty {
-                Text("Chuyến đi hiện có").font(WordwayFonts.titleSmall)
-                ForEach(trips, id: \.id) { trip in
-                    let isCurrent = store.cardsState.activeTrip?.id == trip.id
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(trip.name).font(WordwayFonts.titleSmall)
-                            Text(isCurrent ? "Đang bật · \(trip.startDate)" : trip.startDate)
-                                .font(WordwayFonts.labelNav)
-                                .foregroundColor(isCurrent ? WordwayColors.actionOrangeInk : WordwayColors.inkSecondary)
-                        }
-                        Spacer()
-                        WordwayTonalChip(text: isCurrent ? "Tắt" : "Bật", selected: isCurrent) {
-                            switch onEnum(of: store.core.cards.setTripActive(tripId: trip.id, active: !isCurrent)) {
-                            case .succeeded:
-                                if isCurrent { filterByActiveTrip = false }
-                            case .failed(let failed):
-                                noticeMessage = failed.messageVi
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(isCurrent ? WordwayColors.heroPeachBg : WordwayColors.canvasCream)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                WordwayDivider()
-            }
-            Text("Tạo chuyến đi mới").font(WordwayFonts.titleSmall)
-            WordwayTextField(label: "Tên chuyến đi", placeholder: "Ví dụ: Đà Lạt cuối tuần", text: $tripNameDraft)
-            WordwayTextField(label: "Ngày bắt đầu", placeholder: store.core.currentLocalDateIso(), text: $tripDateDraft)
-        } footerContent: {
-            VStack(spacing: 0) {
-                WordwayDivider()
-                HStack(spacing: 10) {
-                    WordwaySecondaryButton(text: "Đóng", compact: true) {
-                        showTripSheet = false
-                    }
-                    WordwayPrimaryButton(
-                        text: "Tạo & bật",
-                        icon: .flag,
-                        tone: .burntOrange,
-                        compact: true,
-                        enabled: !tripNameDraft.trimmingCharacters(in: .whitespaces).isEmpty
-                    ) {
-                        let dateVal = tripDateDraft.trimmingCharacters(in: .whitespaces)
-                        let outcome = store.core.cards.createTrip(
-                            name: tripNameDraft.trimmingCharacters(in: .whitespaces),
-                            startDate: dateVal.isEmpty ? store.core.currentLocalDateIso() : dateVal,
-                            endDate: nil,
-                            activate: true
-                        )
-                        switch onEnum(of: outcome) {
-                        case .succeeded(let succeeded):
-                            noticeMessage = "Đã bật chuyến đi '\(succeeded.trip.name)'."
-                            tripNameDraft = ""
-                            showTripSheet = false
-                        case .failed(let failed):
-                            noticeMessage = failed.messageVi
-                        }
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-            }
-        }
     }
 }
 
@@ -2161,8 +2225,11 @@ struct ReviewTabView: View {
                     .padding(.bottom, 10)
 
                     let hasCardPhoto = !(card.coverPhoto?.uri ?? "").isEmpty
-                    ScrollView {
-                        WordwayCard(cornerRadius: 26, padding: 20, showBottomLip: true, lipDepth: 4) {
+                    GeometryReader { canvasGeo in
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                Spacer(minLength: 16)
+                                WordwayCard(cornerRadius: 26, padding: 20, showBottomLip: true, lipDepth: 4) {
                             HStack {
                                 WordwayPillTag(
                                     text: card.topic?.name ?? "Ôn tập",
@@ -2415,7 +2482,10 @@ struct ReviewTabView: View {
                             if !revealed { revealed = true }
                         }
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 4)
+                                Spacer(minLength: 16)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: canvasGeo.size.height)
+                        }
                     }
 
                     // Pinned bottom decision bar
@@ -2444,7 +2514,7 @@ struct ReviewTabView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
-                    .padding(.bottom, 20)
+                    .padding(.bottom, 28)
                     .background(WordwayColors.sunlitCream)
                 }
             } else {
@@ -3640,6 +3710,7 @@ struct PacksSettingsTabView: View {
     var store: WordwayStore
     var enableMoments: Bool = false
     var onOpenMoments: () -> Void = {}
+    var onSheetPresentedChanged: (Bool) -> Void = { _ in }
 
     @Environment(\.openURL) private var openURL
     @State private var showCloudConsentDialog: Bool = false
@@ -3784,7 +3855,7 @@ struct PacksSettingsTabView: View {
 
                         WordwayDivider()
 
-                        Text("Trình độ (Level)")
+                        Text("Trình độ")
                             .font(WordwayFonts.titleSmall)
                             .foregroundColor(WordwayColors.inkSecondary)
 
@@ -3905,7 +3976,7 @@ struct PacksSettingsTabView: View {
                         WordwayDivider()
 
                         settingsToggleRow(
-                            title: "Rung phản hồi (Haptics)",
+                            title: "Rung phản hồi",
                             subtitle: "Phản hồi xúc giác khi chạm nút, đúng/sai và lưu thẻ",
                             isOn: Binding(
                                 get: { learner.hapticsEnabled },
@@ -4177,18 +4248,19 @@ struct PacksSettingsTabView: View {
                         WordwaySecondaryButton(text: "Giấy phép mã nguồn mở & Mô hình", compact: true) {
                             showOssLicensesSheet = true
                         }
-                        HStack(spacing: 12) {
+                        VStack(spacing: 2) {
                             if let privacyUrl = URL(string: WordwayEndpointConfig.privacyPolicyUrl()) {
-                                WordwayGhostButton(text: "Chính sách bảo mật") {
+                                WordwayGhostButton(text: "Chính sách bảo mật", icon: .forward) {
                                     openURL(privacyUrl)
                                 }
-                                .frame(maxWidth: .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
+                            WordwayDivider()
                             if let termsUrl = URL(string: WordwayEndpointConfig.termsUrl()) {
-                                WordwayGhostButton(text: "Điều khoản sử dụng") {
+                                WordwayGhostButton(text: "Điều khoản sử dụng", icon: .forward) {
                                     openURL(termsUrl)
                                 }
-                                .frame(maxWidth: .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
                     }
@@ -4360,6 +4432,9 @@ struct PacksSettingsTabView: View {
             store.cameraController.refreshAvailability()
             store.audioRecorder.refreshAvailability()
             store.speechRecognizer.refreshAvailability()
+        }
+        .onChange(of: showOssLicensesSheet || showCloudConsentDialog || store.modelPacksState.activePrompt != nil) { _, presented in
+            onSheetPresentedChanged(presented)
         }
     }
 
@@ -4559,16 +4634,24 @@ private struct ModelPackSettingsSectionView: View {
                 }
 
             case .downloading(let dl):
-                let etaRaw = WordwayDisplayLabels.shared.formatEtaVi(etaSeconds: dl.etaSeconds)
-                let etaSuffix = etaRaw.isEmpty ? "" : " · còn \(etaRaw)"
                 let downloadedLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.downloadedBytes)
                 let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.totalBytes)
-                let speedLabel = WordwayDisplayLabels.shared.formatTransferSpeedVi(bytesPerSecond: dl.speedBytesPerSec)
+                let detailText = (dl.statusDetailVi ?? item.statusDetailVi)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let statusTail: String = {
+                    if !detailText.isEmpty {
+                        return detailText
+                    }
+                    let speedLabel = WordwayDisplayLabels.shared.formatTransferSpeedVi(bytesPerSecond: dl.speedBytesPerSec)
+                    let etaRaw = WordwayDisplayLabels.shared.formatEtaVi(etaSeconds: dl.etaSeconds)
+                    let etaSuffix = etaRaw.isEmpty ? "" : " · còn \(etaRaw)"
+                    return "\(speedLabel)\(etaSuffix)"
+                }()
                 WordwayProgressBar(
                     progress: min(1.0, max(0.0, Double(item.progressFraction))),
                     fillColor: WordwayColors.brandTangerine
                 )
-                Text("\(item.percent)% · \(downloadedLabel) / \(totalLabel) · \(speedLabel)\(etaSuffix)")
+                Text("\(item.percent)% · \(downloadedLabel) / \(totalLabel) · \(statusTail)")
                     .font(WordwayFonts.labelChip)
                     .monospacedDigit()
                     .foregroundColor(WordwayColors.inkSecondary)
@@ -4581,7 +4664,12 @@ private struct ModelPackSettingsSectionView: View {
 
             case .verifying(let verifying):
                 let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: verifying.totalBytes)
+                let detailText = (verifying.statusDetailVi ?? item.statusDetailVi)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let verifyPrompt: String = {
+                    if !detailText.isEmpty {
+                        return detailText
+                    }
                     if desc.archiveFormat == ModelPackArchiveFormat.zipArchive {
                         return "Đang xác minh & giải nén (\(totalLabel))..."
                     }

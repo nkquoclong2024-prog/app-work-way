@@ -436,7 +436,7 @@ enum IosFibonacciSphereProjector {
         let sinY = sin(yaw)
         let cosP = cos(pitch)
         let sinP = sin(pitch)
-        let radiusScale = sphereRadius / 92.0
+        let radiusScale = sphereRadius / 104.0
 
         var projected: [IosProjectedSphereDot] = []
         projected.reserveCapacity(unitPoints.count)
@@ -455,8 +455,8 @@ enum IosFibonacciSphereProjector {
             let screenX = centerX + x1 * breath * sphereRadius * perspective
             let screenY = centerY + y2 * breath * sphereRadius * perspective
             let depth = max(0.0, min(1.0, (z2 + 1.0) * 0.5))
-            let dotRadius = (1.65 + 2.65 * pow(depth, 1.35)) * radiusScale
-            let alpha = 0.18 + 0.80 * pow(depth, 1.45)
+            let dotRadius = (0.95 + 2.15 * pow(depth, 1.35)) * radiusScale
+            let alpha = 0.16 + 0.82 * pow(depth, 1.50)
             let shiftedPhase = (pt.colorPhase + colorDrift).truncatingRemainder(dividingBy: 1.0)
             let normalizedPhase = shiftedPhase < 0.0 ? (shiftedPhase + 1.0) : shiftedPhase
 

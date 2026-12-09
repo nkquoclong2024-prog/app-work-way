@@ -16,25 +16,25 @@ struct ArcadeBlitzHeroCard: View {
             showBottomLip: true,
             lipColor: WordwayColors.brandTangerineLip
         ) {
+            WordwayWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                WordwayPillTag(
+                    text: "60s · 3 tim",
+                    icon: .heart,
+                    background: WordwayColors.dangerSoft,
+                    foreground: WordwayColors.dangerInk,
+                    borderColor: nil
+                )
+                WordwayPillTag(
+                    text: "Kỷ lục: \(bestScore)",
+                    icon: .star,
+                    background: WordwayColors.sunGoldSoft,
+                    foreground: WordwayColors.inkWarmBrown,
+                    borderColor: WordwayColors.sunGold
+                )
+            }
             HStack(spacing: 12) {
                 WordwayMascotView(pose: .arcade, height: 80, animated: false, showShadow: false)
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        WordwayPillTag(
-                            text: "60s · 3 tim",
-                            icon: .heart,
-                            background: WordwayColors.dangerSoft,
-                            foreground: WordwayColors.dangerInk,
-                            borderColor: nil
-                        )
-                        WordwayPillTag(
-                            text: "Kỷ lục: \(bestScore)",
-                            icon: .star,
-                            background: WordwayColors.sunGoldSoft,
-                            foreground: WordwayColors.inkWarmBrown,
-                            borderColor: WordwayColors.sunGold
-                        )
-                    }
+                VStack(alignment: .leading, spacing: 4) {
                     Text("Phản xạ 60s")
                         .font(WordwayFonts.headlineSmall)
                         .foregroundColor(WordwayColors.inkPrimary)

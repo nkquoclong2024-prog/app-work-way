@@ -423,7 +423,13 @@ struct WordwayTextField: View {
 
     @ViewBuilder
     private var fieldView: some View {
-        let base = TextField(placeholder, text: $text)
+        let base = TextField(
+            "",
+            text: $text,
+            prompt: Text(placeholder)
+                .font(WordwayFonts.bodyLarge)
+                .foregroundColor(WordwayColors.inkTertiary.opacity(0.52))
+        )
             .font(WordwayFonts.bodyLarge)
             .foregroundColor(WordwayColors.inkPrimary)
             .tint(WordwayColors.actionOrangePrimary)
@@ -512,21 +518,24 @@ struct WordwayProgressBar: View {
     var height: CGFloat = 12
 
     var body: some View {
-        let clamped = min(1.0, max(0.04, progress))
+        let clamped = progress.isFinite ? min(1.0, max(0.0, progress)) : 0.0
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(WordwayColors.surfaceTrack)
                     .overlay(Capsule().stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
-                ZStack(alignment: .top) {
-                    Capsule().fill(fillColor)
-                    Capsule()
-                        .fill(Color.white.opacity(0.38))
-                        .frame(height: 3)
-                        .padding(.horizontal, 6)
-                        .padding(.top, 2.5)
+                if clamped > 0.0 {
+                    let fillWidth = min(geo.size.width, max(height, geo.size.width * clamped))
+                    ZStack(alignment: .top) {
+                        Capsule().fill(fillColor)
+                        Capsule()
+                            .fill(Color.white.opacity(0.38))
+                            .frame(height: 3)
+                            .padding(.horizontal, 6)
+                            .padding(.top, 2.5)
+                    }
+                    .frame(width: fillWidth)
                 }
-                .frame(width: geo.size.width * clamped)
             }
         }
         .frame(height: height)
@@ -725,6 +734,7 @@ struct WordwayBottomSheetOverlay<BodyContent: View, FooterContent: View>: View {
                     }
 
                     footerContent()
+                        .padding(.bottom, 12)
                 }
                 .frame(maxHeight: max(380, proxy.size.height * 0.86), alignment: .bottom)
                 .background(WordwayColors.surfaceElevated)
@@ -746,6 +756,11 @@ struct WordwayBottomSheetOverlay<BodyContent: View, FooterContent: View>: View {
                         style: .continuous
                     )
                     .stroke(WordwayColors.borderCrisp, lineWidth: 1.5)
+                )
+                .background(
+                    WordwayColors.surfaceElevated
+                        .ignoresSafeArea(edges: .bottom)
+                        .padding(.top, 32)
                 )
                 .offset(y: dragOffset)
             }
@@ -1225,25 +1240,37 @@ struct WordwayPhotoVisual: View {
         return url
     }
 
+    private var monogramInitial: String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let firstChar = trimmed.first else { return "W" }
+        return String(firstChar).uppercased()
+    }
+
     @ViewBuilder
     private var placeholderVisual: some View {
-        VStack(spacing: 6) {
-            WordwayIcon(
-                glyph: .photo,
-                tint: isStarterVirtualUri
-                    ? WordwayColors.actionOrangePrimary
-                    : WordwayColors.actionGreenPrimary.opacity(0.72),
-                size: 28
+        let badgeDiameter = min(84, max(36, height * 0.58))
+        let fontSize = min(40, max(20, badgeDiameter * 0.56))
+        ZStack {
+            LinearGradient(
+                colors: [WordwayColors.heroPeachBg, WordwayColors.surfaceTonal],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
             )
-            if !withBottomScrim && !label.isEmpty {
-                Text(label)
-                    .font(WordwayFonts.labelChip)
-                    .foregroundColor(WordwayColors.inkPrimary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-            }
+            Circle()
+                .fill(WordwayColors.surfaceWarmActive.opacity(0.68))
+                .frame(width: badgeDiameter, height: badgeDiameter)
+                .overlay(
+                    Circle()
+                        .stroke(WordwayColors.borderTonal, lineWidth: 1.2)
+                )
+                .overlay(
+                    Text(monogramInitial)
+                        .font(.custom("Nunito-ExtraBold", size: fontSize))
+                        .foregroundColor(WordwayColors.actionOrangeInk)
+                )
+                .offset(y: withBottomScrim ? -height * 0.10 : 0)
         }
-        .padding(.horizontal, 10)
+        .accessibilityHidden(true)
     }
 
     var body: some View {
@@ -1324,26 +1351,26 @@ struct WordwayPhotoVisual: View {
 }
 
 private struct WordwayHeroCameraButtonStyle: ButtonStyle {
-    let isSelected: Bool
-
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.92 : (isSelected ? 1.04 : 1.0))
-            .offset(y: configuration.isPressed ? 2.5 : 0)
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .offset(y: configuration.isPressed ? 2.0 : 0)
             .animation(.spring(response: 0.22, dampingFraction: 0.62), value: configuration.isPressed)
-            .animation(.spring(response: 0.24, dampingFraction: 0.64), value: isSelected)
     }
 }
 
 /// Docked edge-to-edge bottom navigation bar with an elevated 54×54pt 3D burnt-orange `Chụp`
-/// focal hero button protruding 10pt above the 2pt top divider across both 5-tab
+/// focal hero button protruding above the 2pt top divider across both 5-tab
 /// (`Trang chủ · Học tập · [CHỤP] · Moments · Cài đặt`) and 4-tab (`enableMoments == false`)
-/// layouts (`ADR-0011`, `ADR-0012`, `ADR-0013`).
+/// layouts (`ADR-0011`, `ADR-0012`, `ADR-0013`). All 5 labels share one exact baseline.
 struct WordwayBottomTabBar: View {
     @Binding var activeTab: WordwayNavTab
     let dueReviewCount: Int
     var enableMoments: Bool = true
     var isDarkStage: Bool = false
+
+    private let labelRowHeight: CGFloat = 14
+    private let labelBottomInset: CGFloat = 7
 
     private var visibleTabs: [WordwayNavTab] {
         if enableMoments {
@@ -1361,18 +1388,18 @@ struct WordwayBottomTabBar: View {
             : WordwayColors.borderCrisp
 
         ZStack(alignment: .bottom) {
-            // Sleek 62pt docked bar surface + 2pt top divider (leaves top 10pt transparent for Chụp protrusion)
+            // Sleek 64pt docked bar surface + 2pt top divider (leaves upper headroom for Chụp protrusion)
             VStack(spacing: 0) {
                 Rectangle()
                     .fill(topDividerColor)
                     .frame(height: 2)
                 Color.clear
-                    .frame(height: 60)
+                    .frame(height: 62)
             }
             .frame(maxWidth: .infinity)
             .background(barBackground.ignoresSafeArea(edges: .bottom))
 
-            // Interactive tab row (total height 72pt so protruding 54×54pt Chụp hero stays 100% hit-testable)
+            // Interactive tab row (total height 82pt so protruding 54×54pt Chụp hero stays 100% hit-testable)
             HStack(alignment: .bottom, spacing: 4) {
                 ForEach(visibleTabs) { tab in
                     if tab == .camera {
@@ -1383,7 +1410,7 @@ struct WordwayBottomTabBar: View {
                 }
             }
             .padding(.horizontal, 6)
-            .frame(height: 72, alignment: .bottom)
+            .frame(height: 82, alignment: .bottom)
         }
         .frame(maxWidth: .infinity)
     }
@@ -1406,7 +1433,7 @@ struct WordwayBottomTabBar: View {
                 activeTab = .camera
             }
         } label: {
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 ZStack {
                     // Subtle warm glow halo behind the elevated hero button
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -1454,18 +1481,21 @@ struct WordwayBottomTabBar: View {
                     )
                 }
                 .frame(width: 54, height: 57)
+                .scaleEffect(isSelected ? 1.04 : 1.0)
+                .animation(.spring(response: 0.24, dampingFraction: 0.64), value: isSelected)
 
                 Text(WordwayNavTab.camera.shortLabel)
                     .font(.custom("Nunito-ExtraBold", size: 11, relativeTo: .caption2))
                     .foregroundColor(labelColor)
                     .lineLimit(1)
+                    .frame(height: labelRowHeight)
             }
+            .padding(.bottom, labelBottomInset)
             .frame(maxWidth: .infinity)
-            .frame(height: 72, alignment: .bottom)
-            .padding(.bottom, 1)
+            .frame(height: 82, alignment: .bottom)
             .contentShape(Rectangle())
         }
-        .buttonStyle(WordwayHeroCameraButtonStyle(isSelected: isSelected))
+        .buttonStyle(WordwayHeroCameraButtonStyle())
         .accessibilityLabel(WordwayNavTab.camera.shortLabel)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
@@ -1492,6 +1522,7 @@ struct WordwayBottomTabBar: View {
             }
         } label: {
             VStack(spacing: 3) {
+                Spacer(minLength: 0)
                 ZStack(alignment: .topTrailing) {
                     tabMultiToneIcon(for: tab, selected: isSelected)
                         .scaleEffect(isSelected ? 1.07 : 1.0)
@@ -1510,11 +1541,14 @@ struct WordwayBottomTabBar: View {
                             .offset(x: 4, y: -2)
                     }
                 }
+                .frame(height: 26)
                 Text(tab.shortLabel)
                     .font(.custom("Nunito-Bold", size: 11, relativeTo: .caption2))
                     .foregroundColor(labelColor)
                     .lineLimit(1)
+                    .frame(height: labelRowHeight)
             }
+            .padding(.bottom, 3)
             .frame(maxWidth: .infinity)
             .frame(height: 52)
             .background(
@@ -1525,7 +1559,7 @@ struct WordwayBottomTabBar: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(isSelected ? activeTileBorder : Color.clear, lineWidth: 1.8)
             )
-            .padding(.bottom, 4)
+            .padding(.bottom, labelBottomInset - 3)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1772,18 +1806,18 @@ struct WordwayThinkingSphereOverlay: View {
                         Canvas { context, size in
                             let cx = Double(size.width) * 0.5
                             let cy = Double(size.height) * 0.5
-                            let sphereRadius = min(Double(size.width), Double(size.height)) * 0.36
+                            let sphereRadius = min(Double(size.width), Double(size.height)) * 0.388
 
                             // Subtle warm volumetric aura behind the 3D particle lattice
                             let auraRect = CGRect(
-                                x: cx - sphereRadius * 1.45,
-                                y: cy - sphereRadius * 1.45,
-                                width: sphereRadius * 2.9,
-                                height: sphereRadius * 2.9
+                                x: cx - sphereRadius * 1.38,
+                                y: cy - sphereRadius * 1.38,
+                                width: sphereRadius * 2.76,
+                                height: sphereRadius * 2.76
                             )
                             let auraGradient = Gradient(colors: [
-                                Color(hex: 0xF59E0B).opacity(0.24),
-                                Color(hex: 0xEA580C).opacity(0.11),
+                                Color(hex: 0xF59E0B).opacity(0.16),
+                                Color(hex: 0xEA580C).opacity(0.07),
                                 Color.clear,
                             ])
                             context.fill(
@@ -1792,7 +1826,7 @@ struct WordwayThinkingSphereOverlay: View {
                                     auraGradient,
                                     center: CGPoint(x: cx, y: cy),
                                     startRadius: 4,
-                                    endRadius: sphereRadius * 1.45
+                                    endRadius: sphereRadius * 1.38
                                 )
                             )
 
@@ -1808,17 +1842,30 @@ struct WordwayThinkingSphereOverlay: View {
                             for dot in projectedDots {
                                 let baseColor = Self.paletteColor(at: dot.colorPhase)
 
-                                if dot.depth > 0.38 {
-                                    let haloRadius = dot.radius * 2.35
+                                // Delicate luminous glow halo fading to 0 on the back hemisphere (max opacity <= 0.20)
+                                if dot.depth > 0.45 {
+                                    let frontFactor = (dot.depth - 0.45) / 0.55
+                                    let haloOpacity = min(0.20, dot.alpha * frontFactor * 0.20)
+                                    let haloRadius = dot.radius * 2.05
                                     let haloRect = CGRect(
                                         x: dot.x - haloRadius,
                                         y: dot.y - haloRadius,
                                         width: haloRadius * 2.0,
                                         height: haloRadius * 2.0
                                     )
+                                    let haloGradient = Gradient(colors: [
+                                        baseColor.opacity(haloOpacity),
+                                        baseColor.opacity(haloOpacity * 0.35),
+                                        Color.clear,
+                                    ])
                                     context.fill(
                                         Path(ellipseIn: haloRect),
-                                        with: .color(baseColor.opacity(dot.alpha * 0.24))
+                                        with: .radialGradient(
+                                            haloGradient,
+                                            center: CGPoint(x: dot.x, y: dot.y),
+                                            startRadius: 0,
+                                            endRadius: haloRadius
+                                        )
                                     )
                                 }
 
@@ -1833,8 +1880,8 @@ struct WordwayThinkingSphereOverlay: View {
                                     with: .color(baseColor.opacity(dot.alpha))
                                 )
 
-                                if dot.depth > 0.72 {
-                                    let glintRadius = dot.radius * 0.42
+                                if dot.depth > 0.70 {
+                                    let glintRadius = dot.radius * 0.36
                                     let glintRect = CGRect(
                                         x: dot.x - glintRadius,
                                         y: dot.y - glintRadius,
@@ -1843,12 +1890,12 @@ struct WordwayThinkingSphereOverlay: View {
                                     )
                                     context.fill(
                                         Path(ellipseIn: glintRect),
-                                        with: .color(Color.white.opacity(dot.alpha * 0.68))
+                                        with: .color(Color.white.opacity(dot.alpha * 0.72))
                                     )
                                 }
                             }
                         }
-                        .frame(width: 244, height: 244)
+                        .frame(width: 268, height: 268)
                         .allowsHitTesting(false)
                     }
                     .accessibilityHidden(true)
@@ -1901,7 +1948,7 @@ struct WordwayThinkingSphereOverlay: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Hủy xử lý và quay lại")
-                .padding(.bottom, 28)
+                .padding(.bottom, 36)
             }
         }
     }

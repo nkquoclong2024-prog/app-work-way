@@ -423,6 +423,9 @@ struct AskTabView: View {
     private func resetToLiveCamera() {
         store.playSoundEffect(.tap)
         WordwayHaptics.selection(enabled: hapticsEnabled)
+        isTextInputFocused = false
+        showCropSheet = false
+        showPersonaSheet = false
         flashTask?.cancel()
         flashTask = nil
         hasEphemeralLiveVoiceAnchor = false
@@ -457,24 +460,11 @@ struct AskTabView: View {
         let isThinkingOverlayActive = askState.isThinkingBeforeCard
 
         ZStack(alignment: .top) {
-            // 1. Live viewfinder or frozen frame background
+            // 1. Live viewfinder or frozen frame background (ignores keyboard so preview never shifts)
             cameraBackdrop(showLive: showLive)
+                .ignoresSafeArea(.keyboard)
 
-            // 2. Viewfinder reticle OR First-Run Offline Model Onboarding Card (never occludes Camera permission CTA!)
-            if !showResultOverlay {
-                if shouldShowOfflineSetupCard {
-                    firstRunOfflineModelOnboardingCard()
-                } else {
-                    viewfinderReticle(showLive: showLive)
-                }
-            }
-
-            // 3. Top bar: hidden during full-screen 3D dotted-sphere thinking overlay
-            if !isThinkingOverlayActive {
-                topOverlayBar(showLive: showLive)
-            }
-
-            // 4. Main stage: 3D Fibonacci Dotted-Sphere Thinking Orb OR 1-Card Result Overlay OR 3-Style Dock
+            // 2. Main stage: 3D Fibonacci Dotted-Sphere Thinking Orb OR safe-area-bounded Camera / Result VStack
             if isThinkingOverlayActive {
                 let thinkingHasPhoto = anchoredPhotoUri != nil || askState.inputStyle != AskInputStyle.text
                 WordwayThinkingSphereOverlay(
@@ -485,10 +475,33 @@ struct AskTabView: View {
                         resetToLiveCamera()
                     }
                 )
-            } else if showResultOverlay {
-                cleanAskResultOverlayLayer()
             } else {
-                threeStyleControlDock(showLive: showLive)
+                VStack(spacing: 0) {
+                    topOverlayBar(showLive: showLive)
+
+                    if showResultOverlay {
+                        cleanAskResultOverlayLayer()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        Group {
+                            if shouldShowOfflineSetupCard {
+                                firstRunOfflineModelOnboardingCard()
+                            } else {
+                                viewfinderReticle(showLive: showLive)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if isTextInputFocused {
+                                isTextInputFocused = false
+                            }
+                        }
+
+                        threeStyleControlDock(showLive: showLive)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             // 5. Capture flash & card-save celebration burst
@@ -839,45 +852,59 @@ struct AskTabView: View {
 
     @ViewBuilder
     private func viewfinderReticle(showLive: Bool) -> some View {
-        VStack {
-            Spacer()
-            ZStack {
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.50), style: StrokeStyle(lineWidth: 2, dash: [22, 16]))
-                    .frame(width: 248, height: 248)
+        GeometryReader { geo in
+            let availW = max(0, geo.size.width - 56)
+            let availH = max(0, geo.size.height)
+            let shouldDrawReticle = !effectiveKeyboardVisible ? availH >= 100 : availH >= 140
+            let reticleSide = min(244, min(availW, availH))
 
-                if !showLive && anchoredPhotoUri == nil {
-                    VStack(spacing: 10) {
-                        WordwayMascotView(pose: .camera, height: 84, animated: false, showShadow: false)
-                        Text("Đưa vật vào khung")
-                            .font(WordwayFonts.titleSmall)
-                            .foregroundColor(WordwayColors.inkOnDark)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(WordwayColors.cameraGlass)
-                            .clipShape(Capsule())
-                        if cameraController.availability == .permissionRequired ||
-                            cameraController.availability == .permissionDenied {
-                            Button {
-                                store.playSoundEffect(.tap)
-                                cameraController.requestPermission()
-                            } label: {
-                                Text("Bật camera thật")
-                                    .font(WordwayFonts.labelChip)
-                                    .foregroundColor(WordwayColors.inkPrimary)
+            ZStack {
+                if shouldDrawReticle {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 28, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.50), style: StrokeStyle(lineWidth: 2, dash: [22, 16]))
+                            .frame(width: reticleSide, height: reticleSide)
+
+                        if !showLive && anchoredPhotoUri == nil {
+                            VStack(spacing: 10) {
+                                WordwayMascotView(
+                                    pose: .camera,
+                                    height: min(84, reticleSide * 0.36),
+                                    animated: false,
+                                    showShadow: false
+                                )
+                                Text("Đưa vật vào khung")
+                                    .font(WordwayFonts.titleSmall)
+                                    .foregroundColor(WordwayColors.inkOnDark)
                                     .padding(.horizontal, 14)
-                                    .padding(.vertical, 8)
-                                    .background(WordwayColors.brandTangerine)
+                                    .padding(.vertical, 6)
+                                    .background(WordwayColors.cameraGlass)
                                     .clipShape(Capsule())
+                                if cameraController.availability == .permissionRequired ||
+                                    cameraController.availability == .permissionDenied {
+                                    Button {
+                                        store.playSoundEffect(.tap)
+                                        cameraController.requestPermission()
+                                    } label: {
+                                        Text("Bật camera thật")
+                                            .font(WordwayFonts.labelChip)
+                                            .foregroundColor(WordwayColors.inkPrimary)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 8)
+                                            .background(WordwayColors.brandTangerine)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
             }
-            Spacer()
-            Spacer()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .padding(.top, 12)
+        .padding(.bottom, 26)
     }
 
     // MARK: - 3-Style Camera Dock (Chụp · Nói · Nhập)
@@ -885,7 +912,6 @@ struct AskTabView: View {
     @ViewBuilder
     private func threeStyleControlDock(showLive: Bool) -> some View {
         VStack(spacing: 12) {
-            Spacer()
 
             // Live ASR waveform / transcript pill while listening
             if isListeningAny {
@@ -1005,7 +1031,7 @@ struct AskTabView: View {
             // 3-style pill selector stationary at the exact same bottom position across Chụp · Nói · Nhập
             inputStyleSelectorPill()
         }
-        .padding(.bottom, effectiveKeyboardVisible ? 12 : 86)
+        .padding(.bottom, effectiveKeyboardVisible ? 10 : 88)
     }
 
     @ViewBuilder
@@ -1254,7 +1280,7 @@ struct AskTabView: View {
                 )
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 24)
+            .padding(.bottom, 36)
 
         case .failed(let failed):
             VStack(spacing: 14) {
@@ -1270,7 +1296,7 @@ struct AskTabView: View {
                 )
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 24)
+            .padding(.bottom, 36)
 
         case .answered(let answered):
             let candidates = answered.candidates
@@ -1279,8 +1305,6 @@ struct AskTabView: View {
             let displayPhotoUri = askState.activeCardPhotoUri ?? store.selectedPhotoUri
 
             VStack(spacing: 12) {
-                Spacer().frame(height: 68)
-
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if let fallbackNotice = askState.runtimeFallbackNoticeVi, !fallbackNotice.isEmpty {
@@ -1308,10 +1332,11 @@ struct AskTabView: View {
                         }
                     }
                     .padding(.horizontal, 16)
+                    .padding(.top, 10)
                     .padding(.bottom, 12)
                 }
 
-                // Pinned Bottom Action Row with STRICTLY 2 CLEAR CHOICES
+                // Pinned Bottom Action Row with STRICTLY 2 CLEAR CHOICES (+12pt extra safe-area clearance)
                 if let candidate = activeCandidate {
                     let isSaved = askState.savedCardIdsByTerm[candidate.term] != nil
                     HStack(spacing: 10) {
@@ -1321,8 +1346,8 @@ struct AskTabView: View {
                             action: resetToLiveCamera
                         )
                         WordwayPrimaryButton(
-                            text: isSaved ? "Đã lưu ✓" : "Lưu vào Bộ thẻ",
-                            icon: isSaved ? nil : .check,
+                            text: isSaved ? "Đã lưu" : "Lưu vào Bộ thẻ",
+                            icon: .check,
                             tone: .success,
                             enabled: !isSaved
                         ) {
@@ -1334,7 +1359,7 @@ struct AskTabView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 24)
+                    .padding(.bottom, 36)
                 } else {
                     WordwaySecondaryButton(
                         text: "Hỏi ảnh mới",
@@ -1342,7 +1367,7 @@ struct AskTabView: View {
                         action: resetToLiveCamera
                     )
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 24)
+                    .padding(.bottom, 36)
                 }
             }
 
@@ -1385,17 +1410,7 @@ struct AskTabView: View {
     ) -> some View {
         let canRecrop = anchoredPhotoUri != nil
         let targetLang = LanguageCode.companion.fromIsoCode(isoCode: candidate.targetLanguage.isoCode)
-        let explanationNote: String? = {
-            let joined = segments
-                .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
-            guard !joined.isEmpty else { return nil }
-            if joined.caseInsensitiveCompare(candidate.sense) == .orderedSame {
-                return nil
-            }
-            return joined
-        }()
+        let explanationNote = Self.filterAskExplanation(segments: segments, candidate: candidate)
 
         WordwayCard(cornerRadius: 26, padding: 16, showBottomLip: true) {
             if allCandidates.count > 1 {
@@ -1526,11 +1541,8 @@ struct AskTabView: View {
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(WordwayColors.borderCrisp, lineWidth: 1))
 
             if let note = explanationNote {
-                Text(note)
-                    .font(WordwayFonts.bodySmall)
-                    .foregroundColor(WordwayColors.inkSecondary)
-                    .lineLimit(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                ExpandableAskNoteView(text: note)
+                    .id("\(candidate.term)|\(note)")
             }
         }
     }
@@ -1716,8 +1728,18 @@ struct AskTabView: View {
             case .needsDownload(let banner):
                 let totalBytes = max(1, banner.totalBytes)
                 let sizeLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: totalBytes)
-                let progress = min(1.0, max(0.0, Double(banner.downloadedBytes) / Double(totalBytes)))
-                let percent = min(100, max(0, Int((progress * 100.0).rounded())))
+                let progress = Double(
+                    ModelPackUiModelsKt.downloadProgressFraction(
+                        downloadedBytes: banner.downloadedBytes,
+                        totalBytes: banner.totalBytes
+                    )
+                )
+                let percent = Int(
+                    ModelPackUiModelsKt.downloadPercent(
+                        downloadedBytes: banner.downloadedBytes,
+                        totalBytes: banner.totalBytes
+                    )
+                )
                 let ctaLabel: String = {
                     if banner.isResume { return "Tiếp tục tải gói AI" }
                     if banner.errorMessageVi != nil { return "Thử tải lại gói AI" }
@@ -1770,11 +1792,19 @@ struct AskTabView: View {
                     }
                 }
             case .downloading(let banner):
-                let etaRaw = WordwayDisplayLabels.shared.formatEtaVi(etaSeconds: banner.etaSeconds)
-                let etaSuffix = etaRaw.isEmpty ? "" : " · còn \(etaRaw)"
                 let downloadedLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: banner.downloadedBytes)
                 let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: banner.totalBytes)
-                let speedLabel = WordwayDisplayLabels.shared.formatTransferSpeedVi(bytesPerSecond: banner.speedBytesPerSec)
+                let matchingItem = store.modelPacksState.items.first { $0.descriptor.id == banner.packId }
+                let detailText = matchingItem?.statusDetailVi?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let statusTail: String = {
+                    if !detailText.isEmpty {
+                        return detailText
+                    }
+                    let speedLabel = WordwayDisplayLabels.shared.formatTransferSpeedVi(bytesPerSecond: banner.speedBytesPerSec)
+                    let etaRaw = WordwayDisplayLabels.shared.formatEtaVi(etaSeconds: banner.etaSeconds)
+                    let etaSuffix = etaRaw.isEmpty ? "" : " · còn \(etaRaw)"
+                    return "\(speedLabel)\(etaSuffix)"
+                }()
 
                 let friendlyPackTitle = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: banner.packId)
                 onboardingCardContainer {
@@ -1792,7 +1822,7 @@ struct AskTabView: View {
                         progress: min(1.0, max(0.0, Double(banner.progressFraction))),
                         fillColor: WordwayColors.actionOrangePrimary
                     )
-                    Text("\(banner.percent)% · \(downloadedLabel) / \(totalLabel) · \(speedLabel)\(etaSuffix)")
+                    Text("\(banner.percent)% · \(downloadedLabel) / \(totalLabel) · \(statusTail)")
                         .font(WordwayFonts.labelChip)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.inkSecondary)
@@ -1810,6 +1840,8 @@ struct AskTabView: View {
                 }
             case .verifying(let banner):
                 let totalLabel = WordwayDisplayLabels.shared.formatBytesVi(bytes: banner.totalBytes)
+                let matchingItem = store.modelPacksState.items.first { $0.descriptor.id == banner.packId }
+                let detailText = matchingItem?.statusDetailVi?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let friendlyPackTitle = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: banner.packId)
                 onboardingCardContainer {
                     WordwayMascotView(pose: .camera, height: 78, animated: false, showShadow: false)
@@ -1826,7 +1858,7 @@ struct AskTabView: View {
                         progress: 1.0,
                         fillColor: WordwayColors.actionGreenPrimary
                     )
-                    Text("Đang kiểm tra toàn vẹn tệp tải về (\(totalLabel))...")
+                    Text(detailText.isEmpty ? "Đang kiểm tra toàn vẹn tệp tải về (\(totalLabel))..." : detailText)
                         .font(WordwayFonts.labelChip)
                         .monospacedDigit()
                         .foregroundColor(WordwayColors.pamGoodInk)
@@ -1846,8 +1878,7 @@ struct AskTabView: View {
 
     @ViewBuilder
     private func onboardingCardContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack {
-            Spacer()
+        ScrollView {
             VStack(spacing: 10) {
                 content()
             }
@@ -1860,9 +1891,162 @@ struct AskTabView: View {
                     .stroke(WordwayColors.borderCrisp, lineWidth: 2)
             )
             .padding(.horizontal, 20)
-            Spacer()
+            .padding(.vertical, 12)
         }
-        .padding(.bottom, 100)
+    }
+
+    private static func normalizeNoteText(_ raw: String) -> String {
+        let lowered = raw.lowercased()
+        let cleaned = lowered.components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return cleaned
+    }
+
+    private static func filterAskExplanation(
+        segments: [ResponseSegment],
+        candidate: CardCandidate
+    ) -> String? {
+        let exampleTargetNorm = normalizeNoteText(candidate.example.target)
+        let exampleNativeNorm = normalizeNoteText(candidate.example.native)
+        let termNorm = normalizeNoteText(candidate.term)
+        let senseNorm = normalizeNoteText(candidate.sense)
+
+        let redundantNorms = Set(
+            [termNorm, senseNorm, exampleTargetNorm, exampleNativeNorm].filter { !$0.isEmpty }
+        )
+        let combinedExampleNorm = [exampleTargetNorm, exampleNativeNorm]
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        func isRedundantChunk(_ raw: String) -> Bool {
+            let norm = normalizeNoteText(raw)
+            guard !norm.isEmpty else { return true }
+            if redundantNorms.contains(norm) || (!combinedExampleNorm.isEmpty && norm == combinedExampleNorm) {
+                return true
+            }
+            let strippedPrefix = norm
+                .replacingOccurrences(of: "ví dụ ", with: "")
+                .replacingOccurrences(of: "vi du ", with: "")
+                .replacingOccurrences(of: "example ", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            if redundantNorms.contains(strippedPrefix)
+                || (!combinedExampleNorm.isEmpty && strippedPrefix == combinedExampleNorm) {
+                return true
+            }
+            var remainder = strippedPrefix
+            if !exampleTargetNorm.isEmpty {
+                remainder = remainder.replacingOccurrences(of: exampleTargetNorm, with: "")
+            }
+            if !exampleNativeNorm.isEmpty {
+                remainder = remainder.replacingOccurrences(of: exampleNativeNorm, with: "")
+            }
+            remainder = remainder
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            return remainder.isEmpty || remainder == termNorm || remainder == senseNorm
+        }
+
+        let kept = segments
+            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !isRedundantChunk($0) }
+
+        let joined = kept.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !joined.isEmpty, !isRedundantChunk(joined) else { return nil }
+        return joined
+    }
+}
+
+private struct ExpandableAskNoteView: View {
+    let text: String
+    @State private var isExpanded: Bool = false
+    @State private var canExpand: Bool = false
+    @State private var fullHeight: CGFloat = 0
+    @State private var clampedHeight: CGFloat = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(text)
+                .font(WordwayFonts.bodySmall)
+                .foregroundColor(WordwayColors.inkSecondary)
+                .lineLimit(isExpanded ? nil : 3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    ZStack {
+                        Text(text)
+                            .font(WordwayFonts.bodySmall)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background(
+                                GeometryReader { geo in
+                                    Color.clear.onAppear {
+                                        fullHeight = geo.size.height
+                                        if fullHeight > 0 && clampedHeight > 0 {
+                                            canExpand = fullHeight > clampedHeight + 1.5
+                                        }
+                                    }
+                                    .onChange(of: geo.size.height) { _, nextH in
+                                        fullHeight = nextH
+                                        if fullHeight > 0 && clampedHeight > 0 {
+                                            canExpand = fullHeight > clampedHeight + 1.5
+                                        }
+                                    }
+                                }
+                            )
+                        Text(text)
+                            .font(WordwayFonts.bodySmall)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background(
+                                GeometryReader { geo in
+                                    Color.clear.onAppear {
+                                        clampedHeight = geo.size.height
+                                        if fullHeight > 0 && clampedHeight > 0 {
+                                            canExpand = fullHeight > clampedHeight + 1.5
+                                        }
+                                    }
+                                    .onChange(of: geo.size.height) { _, nextH in
+                                        clampedHeight = nextH
+                                        if fullHeight > 0 && clampedHeight > 0 {
+                                            canExpand = fullHeight > clampedHeight + 1.5
+                                        }
+                                    }
+                                }
+                            )
+                    }
+                    .hidden()
+                )
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if canExpand || isExpanded {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isExpanded.toggle()
+                        }
+                    }
+                }
+
+            if canExpand || isExpanded {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(isExpanded ? "Thu gọn" : "Xem thêm")
+                            .font(WordwayFonts.labelChip)
+                            .foregroundColor(WordwayColors.actionOrangePrimary)
+                        WordwayIcon(
+                            glyph: isExpanded ? .chevronUp : .chevronDown,
+                            tint: WordwayColors.actionOrangePrimary,
+                            size: 12
+                        )
+                    }
+                    .padding(.vertical, 2)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
