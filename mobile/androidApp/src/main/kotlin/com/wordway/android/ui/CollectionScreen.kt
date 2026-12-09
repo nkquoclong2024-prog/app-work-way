@@ -1,5 +1,11 @@
 package com.wordway.android.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,10 +66,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.wordway.android.platform.AndroidBitmapLoader
+import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
+import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.WordwayAndroidHaptics
 import com.wordway.shared.contracts.Mastery
 import com.wordway.shared.core.CardDeleteOutcome
+import com.wordway.shared.core.CardMutationOutcome
 import com.wordway.shared.core.CardSaveOutcome
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.TripMutationOutcome
@@ -80,11 +91,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+internal object CardPhotoEditPolicy {
+    fun canEditExistingCoverPhoto(coverPhotoUri: String?): Boolean {
+        val normalized = coverPhotoUri?.trim().orEmpty()
+        if (normalized.isEmpty()) return false
+        if (normalized.startsWith("demo://", ignoreCase = true)) return false
+        if (normalized.startsWith("http://", ignoreCase = true)) return false
+        if (normalized.startsWith("https://", ignoreCase = true)) return false
+        return true
+    }
+}
 
 @Composable
 fun CollectionScreen(
     core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
+    photoCompressor: AndroidPhotoCompressor,
+    stickerProcessor: AndroidMagicTouchStickerProcessor,
     pendingCreateCard: Boolean = false,
     onConsumePendingCreateCard: () -> Unit = {},
     pendingTripSheet: Boolean = false,
@@ -94,19 +120,121 @@ fun CollectionScreen(
     onOpenCamera: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
     val hapticsEnabled = learnerState.learner.hapticsEnabled
+    val batterySaver = learnerState.learner.batterySaver
     var searchQuery by remember { mutableStateOf("") }
     var selectedMastery by remember { mutableStateOf<Mastery?>(null) }
     var onlyIncomplete by remember { mutableStateOf(false) }
     var filterByActiveTrip by remember { mutableStateOf(false) }
     var showManualDialog by remember { mutableStateOf(false) }
     var showTripDialog by remember { mutableStateOf(false) }
-    var detailCard by remember { mutableStateOf<Card?>(null) }
+    var detailCardId by remember { mutableStateOf<String?>(null) }
+    var photoSourceSheetCard by remember { mutableStateOf<Card?>(null) }
+    var pendingCropTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingGalleryCardId by remember { mutableStateOf<String?>(null) }
+    var pendingCameraCapture by remember { mutableStateOf<Pair<String, File>?>(null) }
+    var pendingCameraPermissionCard by remember { mutableStateOf<Card?>(null) }
     var pendingDeleteCard by remember { mutableStateOf<Card?>(null) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    val pickVisualMediaLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            val targetCardId = pendingGalleryCardId
+            pendingGalleryCardId = null
+            if (uri == null || targetCardId == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val compressedUri =
+                    withContext(Dispatchers.IO) {
+                        photoCompressor.compressAndStripExif(
+                            sourceUri = uri,
+                            batterySaver = batterySaver,
+                        )
+                    }
+                if (compressedUri != null) {
+                    pendingCropTarget = targetCardId to compressedUri
+                } else {
+                    statusNotice = "Không đọc được ảnh đã chọn. Hãy thử ảnh khác."
+                }
+            }
+        }
+
+    val takePictureLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+            val pending = pendingCameraCapture
+            pendingCameraCapture = null
+            if (pending == null) return@rememberLauncherForActivityResult
+            val (targetCardId, tempFile) = pending
+            if (!captured || !tempFile.exists() || tempFile.length() == 0L) {
+                runCatching { tempFile.delete() }
+                return@rememberLauncherForActivityResult
+            }
+            scope.launch {
+                val compressedUri =
+                    withContext(Dispatchers.IO) {
+                        try {
+                            photoCompressor.compressAndStripExif(
+                                sourceUri = Uri.fromFile(tempFile),
+                                batterySaver = batterySaver,
+                            )
+                        } finally {
+                            runCatching { tempFile.delete() }
+                        }
+                    }
+                if (compressedUri != null) {
+                    pendingCropTarget = targetCardId to compressedUri
+                } else {
+                    statusNotice = "Không xử lý được ảnh vừa chụp. Hãy thử lại."
+                }
+            }
+        }
+
+    fun launchCameraCaptureForCard(card: Card) {
+        val captureResult =
+            runCatching {
+                val capturesDir = File(context.cacheDir, "card_camera_captures").apply { mkdirs() }
+                val tempFile = File(capturesDir, "card-capture-${UUID.randomUUID()}.jpg")
+                val contentUri =
+                    FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        tempFile,
+                    )
+                pendingCameraCapture = card.id to tempFile
+                takePictureLauncher.launch(contentUri)
+            }
+        if (captureResult.isFailure) {
+            pendingCameraCapture?.second?.let { runCatching { it.delete() } }
+            pendingCameraCapture = null
+            statusNotice = "Không mở được camera trên thiết bị này."
+        }
+    }
+
+    val cameraPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val pendingCard = pendingCameraPermissionCard
+            pendingCameraPermissionCard = null
+            if (granted && pendingCard != null) {
+                launchCameraCaptureForCard(pendingCard)
+            } else if (!granted) {
+                statusNotice = "Cần cấp quyền Camera để chụp ảnh mới cho thẻ."
+            }
+        }
+
+    fun requestCameraCaptureForCard(card: Card) {
+        val granted =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchCameraCaptureForCard(card)
+        } else {
+            pendingCameraPermissionCard = card
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
 
     LaunchedEffect(pendingCreateCard) {
         if (pendingCreateCard) {
@@ -360,7 +488,7 @@ fun CollectionScreen(
                     items(cards, key = { it.id }) { card ->
                         VocabularyCardRow(
                             card = card,
-                            onOpenDetail = { detailCard = card },
+                            onOpenDetail = { detailCardId = card.id },
                             onSpeak = { speakTerm(card.term, slow = false) },
                         )
                     }
@@ -369,7 +497,13 @@ fun CollectionScreen(
         }
     }
 
-    detailCard?.let { card ->
+    val activeDetailCard =
+        remember(detailCardId, allTrackCards, cardsState.revision) {
+            val id = detailCardId ?: return@remember null
+            allTrackCards.firstOrNull { it.id == id } ?: core.cards.card(id)
+        }
+
+    activeDetailCard?.let { card ->
         val tripName = card.tripId?.let { tid -> trackTrips.firstOrNull { it.id == tid }?.name }
         CardDetailSheet(
             card = card,
@@ -377,15 +511,109 @@ fun CollectionScreen(
             canShareToFriends = card.isEligibleForDirectMoment && onShareCardToFriends != null,
             onSpeakNormal = { speakTerm(card.term, slow = false) },
             onSpeakSlow = { speakTerm(card.term, slow = true) },
+            onEditPhoto = { photoSourceSheetCard = card },
             onShare = {
-                detailCard = null
+                detailCardId = null
                 onShareCardToFriends?.invoke(card.id)
             },
             onRequestDelete = {
-                detailCard = null
+                detailCardId = null
                 pendingDeleteCard = card
             },
-            onDismiss = { detailCard = null },
+            onDismiss = { detailCardId = null },
+        )
+    }
+
+    photoSourceSheetCard?.let { card ->
+        val coverPhotoUri = card.coverPhoto?.uri?.takeIf { it.isNotBlank() }
+        val canEditCurrent = CardPhotoEditPolicy.canEditExistingCoverPhoto(coverPhotoUri)
+        WordwayBottomSheet(
+            title = "Đổi ảnh thẻ",
+            subtitle = "Cắt lại, tách nhãn dán vật thể hoặc chọn ảnh mới cho “${card.term}”",
+            headerTint = WordwayColors.HeroPeachBg,
+            badgePose = WordwayMascotPose.CAMERA,
+            onDismissRequest = { photoSourceSheetCard = null },
+            footer = {
+                WordwaySecondaryButton(
+                    text = "Đóng",
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { photoSourceSheetCard = null },
+                )
+            },
+        ) {
+            if (canEditCurrent && coverPhotoUri != null) {
+                WordwayPrimaryButton(
+                    text = "Cắt lại / tách nhãn dán ảnh hiện tại",
+                    icon = WordwayIconGlyph.SPARKLE,
+                    tone = WordwayButtonTone.BURNT_ORANGE,
+                    compact = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        photoSourceSheetCard = null
+                        pendingCropTarget = card.id to coverPhotoUri
+                    },
+                )
+            }
+            WordwaySecondaryButton(
+                text = "Chọn ảnh từ Thư viện",
+                icon = WordwayIconGlyph.PHOTO,
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    photoSourceSheetCard = null
+                    pendingGalleryCardId = card.id
+                    pickVisualMediaLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+            )
+            WordwaySecondaryButton(
+                text = "Chụp ảnh mới",
+                icon = WordwayIconGlyph.CAMERA,
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    photoSourceSheetCard = null
+                    requestCameraCaptureForCard(card)
+                },
+            )
+        }
+    }
+
+    pendingCropTarget?.let { (cardId, sourcePhotoUri) ->
+        WordwayPhotoCropSheet(
+            sourcePhotoUri = sourcePhotoUri,
+            photoCompressor = photoCompressor,
+            batterySaver = batterySaver,
+            stickerProcessor = stickerProcessor,
+            onDismiss = { pendingCropTarget = null },
+            onCropApplied = { croppedUri, _ ->
+                when (val outcome = core.cards.addPhotoToCard(cardId = cardId, uri = croppedUri, setAsCover = true)) {
+                    is CardMutationOutcome.Succeeded -> {
+                        core.playSoundEffect(SoundCue.CARD_SAVED)
+                        WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
+                        statusNotice = "Đã cập nhật ảnh thẻ."
+                    }
+                    is CardMutationOutcome.Failed -> {
+                        statusNotice = outcome.messageVi
+                    }
+                }
+                pendingCropTarget = null
+            },
+            onStickerApplied = { stickerUri, _ ->
+                when (val outcome = core.cards.addPhotoToCard(cardId = cardId, uri = stickerUri, setAsCover = true)) {
+                    is CardMutationOutcome.Succeeded -> {
+                        core.playSoundEffect(SoundCue.CARD_SAVED)
+                        WordwayAndroidHaptics.performSuccess(view, hapticsEnabled)
+                        statusNotice = "Đã tách và lưu nhãn dán vật thể cho thẻ."
+                    }
+                    is CardMutationOutcome.Failed -> {
+                        statusNotice = outcome.messageVi
+                    }
+                }
+                pendingCropTarget = null
+            },
         )
     }
 
@@ -833,6 +1061,7 @@ private fun CardDetailSheet(
     canShareToFriends: Boolean,
     onSpeakNormal: () -> Unit,
     onSpeakSlow: () -> Unit,
+    onEditPhoto: () -> Unit,
     onShare: () -> Unit,
     onRequestDelete: () -> Unit,
     onDismiss: () -> Unit,
@@ -877,87 +1106,120 @@ private fun CardDetailSheet(
             }
         },
     ) {
-        // 1. Compact Horizontal Hero Row: 96dp square tap-to-zoom thumbnail + Term/IPA/metadata/audio
+        // 1. Compact Horizontal Hero Row: 96dp square tap-to-zoom thumbnail + "Đổi ảnh" + Term/IPA/audio
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            if (coverPhotoUri != null) {
-                Box(
-                    modifier =
-                        Modifier
-                            .size(96.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .then(
-                                if (canZoomPhoto) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (coverPhotoUri != null) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(96.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .then(
+                                    if (canZoomPhoto) {
+                                        Modifier
+                                            .semantics { contentDescription = "Phóng to ảnh của thẻ ${card.term}" }
+                                            .clickable { showPhotoZoom = true }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                    ) {
+                        WordwayPhotoVisual(
+                            photoUri = coverPhotoUri,
+                            label = card.term,
+                            modifier = Modifier.fillMaxSize(),
+                            cornerRadius = 20.dp,
+                        )
+                        if (canZoomPhoto) {
+                            Box(
+                                modifier =
                                     Modifier
-                                        .semantics { contentDescription = "Phóng to ảnh của thẻ ${card.term}" }
-                                        .clickable { showPhotoZoom = true }
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                ) {
-                    WordwayPhotoVisual(
-                        photoUri = coverPhotoUri,
-                        label = card.term,
-                        modifier = Modifier.fillMaxSize(),
-                        cornerRadius = 20.dp,
-                    )
-                    if (canZoomPhoto) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(6.dp)
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(WordwayColors.CameraGlass)
-                                    .border(1.dp, WordwayColors.CameraGlassStroke, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            WordwayIcon(
-                                glyph = WordwayIconGlyph.SEARCH,
-                                tint = WordwayColors.InkOnDark,
-                                modifier = Modifier.size(13.dp),
-                                strokeWidth = 2.dp,
-                            )
+                                        .align(Alignment.BottomEnd)
+                                        .padding(6.dp)
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(WordwayColors.CameraGlass)
+                                        .border(1.dp, WordwayColors.CameraGlassStroke, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WordwayIcon(
+                                    glyph = WordwayIconGlyph.SEARCH,
+                                    tint = WordwayColors.InkOnDark,
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            }
                         }
                     }
+                } else {
+                    val initial =
+                        card.term
+                            .trim()
+                            .firstOrNull()
+                            ?.uppercaseChar()
+                            ?.toString() ?: "W"
+                    val tileBg =
+                        if (card.mastery == Mastery.MASTERED) {
+                            WordwayColors.ActionGreenSoft
+                        } else {
+                            WordwayColors.HeroPeachBg
+                        }
+                    val tileInk =
+                        if (card.mastery == Mastery.MASTERED) {
+                            WordwayColors.PamGoodInk
+                        } else {
+                            WordwayColors.ActionOrangeInk
+                        }
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(96.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(tileBg)
+                                .border(1.5.dp, WordwayColors.BorderTonal, RoundedCornerShape(20.dp))
+                                .semantics { contentDescription = "Thêm ảnh cho thẻ ${card.term}" }
+                                .clickable(onClick = onEditPhoto),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WordwayText(
+                            text = initial,
+                            style = WordwayDesign.typography.displayMetric,
+                            color = tileInk,
+                        )
+                    }
                 }
-            } else {
-                val initial =
-                    card.term
-                        .trim()
-                        .firstOrNull()
-                        ?.uppercaseChar()
-                        ?.toString() ?: "W"
-                val tileBg =
-                    if (card.mastery == Mastery.MASTERED) {
-                        WordwayColors.ActionGreenSoft
-                    } else {
-                        WordwayColors.HeroPeachBg
-                    }
-                val tileInk =
-                    if (card.mastery == Mastery.MASTERED) {
-                        WordwayColors.PamGoodInk
-                    } else {
-                        WordwayColors.ActionOrangeInk
-                    }
-                Box(
+                Row(
                     modifier =
                         Modifier
-                            .size(96.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(tileBg)
-                            .border(1.5.dp, WordwayColors.BorderTonal, RoundedCornerShape(20.dp)),
-                    contentAlignment = Alignment.Center,
+                            .width(96.dp)
+                            .heightIn(min = 34.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(WordwayColors.HeroPeachBg)
+                            .border(1.5.dp, WordwayColors.BorderTonal, RoundedCornerShape(999.dp))
+                            .semantics { contentDescription = "Đổi ảnh cho thẻ ${card.term}" }
+                            .clickable(onClick = onEditPhoto)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    WordwayIcon(
+                        glyph = WordwayIconGlyph.CAMERA,
+                        tint = WordwayColors.ActionOrangeInk,
+                        modifier = Modifier.size(13.dp),
+                    )
                     WordwayText(
-                        text = initial,
-                        style = WordwayDesign.typography.displayMetric,
-                        color = tileInk,
+                        text = "Đổi ảnh",
+                        style = WordwayDesign.typography.labelNav,
+                        fontWeight = FontWeight.Bold,
+                        color = WordwayColors.ActionOrangeInk,
                     )
                 }
             }

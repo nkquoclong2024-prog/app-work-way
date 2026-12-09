@@ -5,9 +5,25 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.SoundPool
+import android.util.Log
 import com.wordway.android.R
 import com.wordway.shared.core.speech.SoundCue
 import com.wordway.shared.core.speech.SoundEffectsPort
+
+private const val AUDIO_LOG_TAG = "WordwayAudio"
+
+private fun logAudioWarning(
+    message: String,
+    error: Throwable? = null,
+) {
+    runCatching {
+        if (error != null) {
+            Log.w(AUDIO_LOG_TAG, message, error)
+        } else {
+            Log.w(AUDIO_LOG_TAG, message)
+        }
+    }
+}
 
 internal data class ParsedWavPcm(
     val sampleRateHz: Int,
@@ -41,7 +57,7 @@ internal data class ParsedWavPcm(
 
 /**
  * Pure Kotlin RIFF/WAVE 16-bit PCM parser used to feed hardware zero-gap static [AudioTrack]
- * buffers (`ADR-0011`). Fails closed returning `null` on malformed or unsupported WAV data.
+ * buffers (`ADR-0011`, `ADR-0013`). Fails closed returning `null` on malformed or unsupported WAV data.
  */
 internal fun parseWavPcm(wavBytes: ByteArray): ParsedWavPcm? {
     if (wavBytes.size < WAV_MIN_HEADER_BYTES) return null
@@ -134,6 +150,151 @@ private fun readUint32Le(
         ((bytes[offset + 2].toLong() and 0xFFL) shl 16) or
         ((bytes[offset + 3].toLong() and 0xFFL) shl 24)
 
+/**
+ * Narrow testable abstraction over Android `AudioTrack` (`MODE_STATIC`) so AOSP lifecycle
+ * transitions (`STATE_NO_STATIC_DATA` -> `write()` -> `STATE_INITIALIZED` -> `setLoopPoints` ->
+ * `play()`) are verified deterministically in JVM unit tests (`ADR-0013`).
+ */
+internal interface StaticAudioTrackHandle {
+    val state: Int
+    val playState: Int
+    val bufferSizeInFrames: Int
+
+    fun write(
+        data: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Int
+
+    fun setLoopPoints(
+        startInFrames: Int,
+        endInFrames: Int,
+        loopCount: Int,
+    ): Int
+
+    fun setVolume(gain: Float): Int
+
+    fun play()
+
+    fun pause()
+
+    fun stop()
+
+    fun release()
+}
+
+private class PlatformStaticAudioTrackHandle(
+    private val delegate: AudioTrack,
+) : StaticAudioTrackHandle {
+    override val state: Int
+        get() = delegate.state
+
+    override val playState: Int
+        get() = delegate.playState
+
+    override val bufferSizeInFrames: Int
+        get() = delegate.bufferSizeInFrames
+
+    override fun write(
+        data: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Int = delegate.write(data, offset, length)
+
+    override fun setLoopPoints(
+        startInFrames: Int,
+        endInFrames: Int,
+        loopCount: Int,
+    ): Int = delegate.setLoopPoints(startInFrames, endInFrames, loopCount)
+
+    override fun setVolume(gain: Float): Int = delegate.setVolume(gain)
+
+    override fun play() {
+        delegate.play()
+    }
+
+    override fun pause() {
+        delegate.pause()
+    }
+
+    override fun stop() {
+        delegate.stop()
+    }
+
+    override fun release() {
+        delegate.release()
+    }
+}
+
+/**
+ * Executes the exact AOSP `AudioTrack.MODE_STATIC` initialization sequence (`ADR-0013`):
+ * 1. Rejects only [AudioTrack.STATE_UNINITIALIZED] before writing (accepting
+ *    [AudioTrack.STATE_NO_STATIC_DATA], which is the normal initial state of a static track).
+ * 2. Writes all PCM bytes into the static buffer.
+ * 3. Verifies the track transitioned to [AudioTrack.STATE_INITIALIZED] AFTER writing.
+ * 4. Configures gapless infinite looping with `minOf(parsed.totalFrames, track.bufferSizeInFrames)`.
+ * 5. Sets volume and starts playback, verifying [AudioTrack.PLAYSTATE_PLAYING].
+ */
+internal fun initializeAndStartStaticLoopTrack(
+    track: StaticAudioTrackHandle,
+    parsed: ParsedWavPcm,
+    volume: Float,
+): Boolean {
+    if (track.state == AudioTrack.STATE_UNINITIALIZED) {
+        logAudioWarning("Static BGM AudioTrack uninitialized before write (state=${track.state})")
+        runCatching { track.release() }
+        return false
+    }
+    var writtenTotal = 0
+    while (writtenTotal < parsed.pcmBytes.size) {
+        val written = track.write(parsed.pcmBytes, writtenTotal, parsed.pcmBytes.size - writtenTotal)
+        if (written <= 0) {
+            logAudioWarning(
+                "Static BGM AudioTrack write returned $written at $writtenTotal/${parsed.pcmBytes.size}",
+            )
+            break
+        }
+        writtenTotal += written
+    }
+    if (writtenTotal != parsed.pcmBytes.size) {
+        logAudioWarning("Static BGM AudioTrack incomplete write: $writtenTotal/${parsed.pcmBytes.size}")
+        runCatching { track.release() }
+        return false
+    }
+    if (track.state != AudioTrack.STATE_INITIALIZED) {
+        logAudioWarning(
+            "Static BGM AudioTrack failed to reach STATE_INITIALIZED after write (state=${track.state})",
+        )
+        runCatching { track.release() }
+        return false
+    }
+    val loopEndFrames =
+        if (track.bufferSizeInFrames > 0) {
+            minOf(parsed.totalFrames, track.bufferSizeInFrames)
+        } else {
+            parsed.totalFrames
+        }
+    if (loopEndFrames <= 0) {
+        logAudioWarning("Static BGM AudioTrack invalid loop frame count: $loopEndFrames")
+        runCatching { track.release() }
+        return false
+    }
+    val loopStatus = track.setLoopPoints(0, loopEndFrames, -1)
+    if (loopStatus != AudioTrack.SUCCESS) {
+        logAudioWarning("Static BGM AudioTrack setLoopPoints(0, $loopEndFrames, -1) failed: $loopStatus")
+        runCatching { track.release() }
+        return false
+    }
+    track.setVolume(volume.coerceIn(0f, 1f))
+    track.play()
+    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+        logAudioWarning("Static BGM AudioTrack did not enter PLAYSTATE_PLAYING (playState=${track.playState})")
+        runCatching { track.release() }
+        return false
+    }
+    return true
+}
+
 internal object AndroidSoundCueResources {
     val BGM_LOOP_RAW_RES_ID: Int = R.raw.ww_upbeat_bgm_loop
 
@@ -169,7 +330,7 @@ internal interface AndroidAudioBackend {
 
     fun pauseBgm()
 
-    fun resumeBgm()
+    fun resumeBgm(): Boolean
 
     fun stopBgm()
 
@@ -181,7 +342,9 @@ private class AndroidPlatformAudioBackend(
 ) : AndroidAudioBackend {
     private val lock = Any()
     private var soundPool: SoundPool? = null
-    private var bgmTrack: AudioTrack? = null
+    private var bgmTrack: StaticAudioTrackHandle? = null
+    private var lastBgmRawResId: Int? = null
+    private var lastBgmVolume: Float = AndroidSoundEffectsAdapter.DEFAULT_BGM_VOLUME
     private var released: Boolean = false
 
     @Volatile
@@ -242,33 +405,44 @@ private class AndroidPlatformAudioBackend(
         val clamped = volume.coerceIn(0f, 1f)
         return synchronized(lock) {
             if (released) return@synchronized false
+            lastBgmRawResId = rawResId
+            lastBgmVolume = clamped
             val existing = bgmTrack
             if (existing != null) {
-                runCatching {
-                    existing.setVolume(clamped)
-                    if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                        existing.play()
-                    }
-                    existing.playState == AudioTrack.PLAYSTATE_PLAYING
-                }.getOrDefault(false)
-            } else {
-                val created = createStaticLoopingAudioTrack(rawResId = rawResId, volume = clamped)
-                bgmTrack = created
-                created != null
+                val resumedExisting =
+                    runCatching {
+                        existing.setVolume(clamped)
+                        if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            existing.play()
+                        }
+                        existing.playState == AudioTrack.PLAYSTATE_PLAYING
+                    }.getOrDefault(false)
+                if (resumedExisting) {
+                    return@synchronized true
+                }
+                releaseTrackLocked(existing)
+                bgmTrack = null
             }
+            val created = createStaticLoopingAudioTrack(rawResId = rawResId, volume = clamped)
+            bgmTrack = created
+            created != null
         }
     }
 
     private fun createStaticLoopingAudioTrack(
         rawResId: Int,
         volume: Float,
-    ): AudioTrack? =
+    ): StaticAudioTrackHandle? =
         runCatching {
             val wavBytes =
                 context.resources.openRawResource(rawResId).use { input ->
                     input.readBytes()
                 }
-            val parsed = parseWavPcm(wavBytes) ?: return null
+            val parsed =
+                parseWavPcm(wavBytes) ?: run {
+                    logAudioWarning("Failed to parse WAV PCM for BGM rawResId=$rawResId")
+                    return null
+                }
             val channelMask =
                 if (parsed.channelCount == 1) {
                     AudioFormat.CHANNEL_OUT_MONO
@@ -288,7 +462,7 @@ private class AndroidPlatformAudioBackend(
                     .setSampleRate(parsed.sampleRateHz)
                     .setChannelMask(channelMask)
                     .build()
-            val track =
+            val platformTrack =
                 AudioTrack
                     .Builder()
                     .setAudioAttributes(attrs)
@@ -296,38 +470,25 @@ private class AndroidPlatformAudioBackend(
                     .setBufferSizeInBytes(parsed.pcmBytes.size)
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
+            val handle = PlatformStaticAudioTrackHandle(platformTrack)
             try {
-                if (track.state != AudioTrack.STATE_INITIALIZED) {
-                    track.release()
-                    return null
+                if (initializeAndStartStaticLoopTrack(track = handle, parsed = parsed, volume = volume)) {
+                    handle
+                } else {
+                    null
                 }
-                var writtenTotal = 0
-                while (writtenTotal < parsed.pcmBytes.size) {
-                    val written = track.write(parsed.pcmBytes, writtenTotal, parsed.pcmBytes.size - writtenTotal)
-                    if (written <= 0) break
-                    writtenTotal += written
-                }
-                if (writtenTotal != parsed.pcmBytes.size) {
-                    track.release()
-                    return null
-                }
-                val loopStatus = track.setLoopPoints(0, parsed.totalFrames, -1)
-                if (loopStatus != AudioTrack.SUCCESS) {
-                    track.release()
-                    return null
-                }
-                track.setVolume(volume)
-                track.play()
-                track
             } catch (err: Throwable) {
-                runCatching { track.release() }
+                runCatching { handle.release() }
                 throw err
             }
+        }.onFailure { err ->
+            logAudioWarning("Failed creating static looping BGM AudioTrack", err)
         }.getOrNull()
 
     override fun setBgmVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
         synchronized(lock) {
+            lastBgmVolume = clamped
             runCatching { bgmTrack?.setVolume(clamped) }
         }
     }
@@ -343,30 +504,38 @@ private class AndroidPlatformAudioBackend(
         }
     }
 
-    override fun resumeBgm() {
+    override fun resumeBgm(): Boolean =
         synchronized(lock) {
-            if (released) return
-            runCatching {
-                val track = bgmTrack
-                if (track != null && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    track.play()
+            if (released) return@synchronized false
+            val track = bgmTrack
+            if (track != null) {
+                val ok =
+                    runCatching {
+                        track.setVolume(lastBgmVolume)
+                        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            track.play()
+                        }
+                        track.playState == AudioTrack.PLAYSTATE_PLAYING
+                    }.getOrDefault(false)
+                if (ok) {
+                    return@synchronized true
                 }
+                logAudioWarning("Static BGM AudioTrack stalled on resume — recreating cleanly")
+                releaseTrackLocked(track)
+                bgmTrack = null
             }
+            val resId = lastBgmRawResId ?: return@synchronized false
+            val recreated = createStaticLoopingAudioTrack(rawResId = resId, volume = lastBgmVolume)
+            bgmTrack = recreated
+            recreated != null
         }
-    }
 
     override fun stopBgm() {
         synchronized(lock) {
             val track = bgmTrack
             bgmTrack = null
             if (track != null) {
-                runCatching {
-                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                        track.pause()
-                    }
-                    track.stop()
-                }
-                runCatching { track.release() }
+                releaseTrackLocked(track)
             }
         }
     }
@@ -383,6 +552,16 @@ private class AndroidPlatformAudioBackend(
         }
     }
 
+    private fun releaseTrackLocked(track: StaticAudioTrackHandle) {
+        runCatching {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.pause()
+            }
+            track.stop()
+        }
+        runCatching { track.release() }
+    }
+
     companion object {
         private const val MAX_SFX_STREAMS = 4
         private const val INVALID_SOUND_ID = 0
@@ -392,11 +571,8 @@ private class AndroidPlatformAudioBackend(
 /**
  * Native Android [SoundEffectsPort] backed by low-latency `SoundPool` for 8 musical SFX cues
  * and hardware gapless static [AudioTrack] (`MODE_STATIC`) for optional background music with
- * continuous soft 20% TTS ducking (ADR-0010, ADR-0011).
- *
- * Guards `soundIdByCue`, `loadedSoundIds`, and `pendingPlayVolumes` under a single [stateLock]
- * shared between [playEffect] and the `SoundPool.OnLoadCompleteListener` callback so fast cold
- * loads never drop the first cue and failed loads are never permanently cached.
+ * audible phone-speaker gain (`0.45f`) and continuous soft ~22% TTS ducking (`0.10f`)
+ * (`ADR-0010`, `ADR-0011`, `ADR-0013`).
  */
 class AndroidSoundEffectsAdapter internal constructor(
     private val backend: AndroidAudioBackend,
@@ -481,27 +657,42 @@ class AndroidSoundEffectsAdapter internal constructor(
         }
     }
 
-    override fun setBackgroundMusicPlaying(playing: Boolean) {
+    override fun setBackgroundMusicPlaying(playing: Boolean): Boolean =
         synchronized(stateLock) {
-            if (stopped) return
+            if (stopped) return@synchronized false
             bgmRequested = playing
             val targetVolume = if (bgmDucked) DUCKED_BGM_VOLUME else DEFAULT_BGM_VOLUME
             if (playing) {
                 if (!bgmStarted) {
-                    bgmStarted =
+                    val started =
                         backend.startLoopingBgm(
                             rawResId = AndroidSoundCueResources.BGM_LOOP_RAW_RES_ID,
                             volume = targetVolume,
                         )
+                    bgmStarted = started
+                    started
                 } else {
                     backend.setBgmVolume(targetVolume)
-                    backend.resumeBgm()
+                    val resumed = backend.resumeBgm()
+                    if (resumed) {
+                        true
+                    } else {
+                        val restarted =
+                            backend.startLoopingBgm(
+                                rawResId = AndroidSoundCueResources.BGM_LOOP_RAW_RES_ID,
+                                volume = targetVolume,
+                            )
+                        bgmStarted = restarted
+                        restarted
+                    }
                 }
-            } else if (bgmStarted) {
-                backend.pauseBgm()
+            } else {
+                if (bgmStarted) {
+                    backend.pauseBgm()
+                }
+                true
             }
         }
-    }
 
     override fun duckBackgroundMusic(ducked: Boolean) {
         synchronized(stateLock) {
@@ -509,10 +700,17 @@ class AndroidSoundEffectsAdapter internal constructor(
             bgmDucked = ducked
             val targetVolume = if (ducked) DUCKED_BGM_VOLUME else DEFAULT_BGM_VOLUME
             if (bgmStarted) {
-                // Soft 20% TTS ducking keeps BGM rolling seamlessly without pausing playback.
+                // Soft ~22% TTS ducking keeps BGM rolling seamlessly without pausing playback.
                 backend.setBgmVolume(targetVolume)
                 if (bgmRequested) {
-                    backend.resumeBgm()
+                    val resumed = backend.resumeBgm()
+                    if (!resumed) {
+                        bgmStarted =
+                            backend.startLoopingBgm(
+                                rawResId = AndroidSoundCueResources.BGM_LOOP_RAW_RES_ID,
+                                volume = targetVolume,
+                            )
+                    }
                 }
             } else if (bgmRequested) {
                 bgmStarted =
@@ -541,7 +739,7 @@ class AndroidSoundEffectsAdapter internal constructor(
 
     companion object {
         const val DEFAULT_SFX_VOLUME: Float = 0.88f
-        const val DEFAULT_BGM_VOLUME: Float = 0.25f
-        const val DUCKED_BGM_VOLUME: Float = 0.05f
+        const val DEFAULT_BGM_VOLUME: Float = 0.45f
+        const val DUCKED_BGM_VOLUME: Float = 0.10f
     }
 }

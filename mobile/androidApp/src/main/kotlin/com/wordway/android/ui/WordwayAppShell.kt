@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -69,6 +70,13 @@ enum class LearnSubSection(
 }
 
 object WordwayNavigationPolicy {
+    const val DOCKED_BAR_HEIGHT_DP = 62
+    const val CAMERA_HERO_BUTTON_SIZE_DP = 54
+    const val CAMERA_HERO_PROTRUSION_DP = 10
+    const val CAMERA_HERO_ICON_SIZE_DP = 28
+
+    fun isFocalHeroTab(tab: WordwayNavTab): Boolean = tab == WordwayNavTab.CAMERA
+
     fun visibleBottomTabs(enableMoments: Boolean): List<WordwayNavTab> =
         if (enableMoments) {
             listOf(
@@ -330,6 +338,8 @@ fun WordwayAppShell(
                                             CollectionScreen(
                                                 core = core,
                                                 ttsOrchestrator = ttsOrchestrator,
+                                                photoCompressor = photoCompressor,
+                                                stickerProcessor = stickerProcessor,
                                                 pendingCreateCard = pendingCreateCard,
                                                 onConsumePendingCreateCard = { pendingCreateCard = false },
                                                 pendingTripSheet = pendingTripSheet,
@@ -370,7 +380,6 @@ fun WordwayAppShell(
                                                 ttsOrchestrator = ttsOrchestrator,
                                                 audioRecorder = audioRecorder,
                                                 onImmersiveChanged = { isPlayImmersive = it },
-                                                onOpenScenarioConversation = { activeTab = WordwayNavTab.CAMERA },
                                             )
                                     }
                                 }
@@ -425,25 +434,26 @@ fun WordwayAppShell(
                     }
                 }
 
-                // Docked edge-to-edge bottom nav bar for light tabs
+                // Reserve exact docked bar height on light tabs so the 10.dp protruding Chụp button
+                // floats seamlessly above the 2.dp divider with full touch target coverage.
                 if (!hideBottomBar && !isDarkCameraOverlay) {
-                    WordwayBottomBarHost(
-                        core = core,
-                        activeTab = activeTab,
-                        enableMoments = enableMoments,
-                        isDarkSurface = false,
-                        onSelectTab = { nextTab -> activeTab = nextTab },
+                    Spacer(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .height((WordwayNavigationPolicy.DOCKED_BAR_HEIGHT_DP + 2).dp),
                     )
                 }
             }
 
-            // Translucent dark-glass docked bottom nav bar overlaid on full-bleed Camera viewfinder
-            if (!hideBottomBar && isDarkCameraOverlay) {
+            // Docked bottom bar (light surface on standard tabs; translucent dark glass on Camera)
+            if (!hideBottomBar) {
                 WordwayBottomBarHost(
                     core = core,
                     activeTab = activeTab,
                     enableMoments = enableMoments,
-                    isDarkSurface = useDarkNavSurface,
+                    isDarkSurface = isDarkCameraOverlay && useDarkNavSurface,
                     onSelectTab = { nextTab -> activeTab = nextTab },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
@@ -499,7 +509,7 @@ private fun LearnSegmentedHeader(
         }
     val subtitleText =
         when {
-            selected == LearnSubSection.PLAY -> "Luyện nhớ từ vựng & hội thoại tình huống"
+            selected == LearnSubSection.PLAY -> "Luyện nhớ từ vựng qua trò chơi"
             cardsState.savedCardCount > 0 ->
                 "${cardsState.savedCardCount} thẻ · Đã nhớ ${cardsState.masteredCardCount}"
             activeTrack != null ->

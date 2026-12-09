@@ -282,29 +282,87 @@ class AndroidArchiveStorageAndSpeechTest {
     }
 
     @Test
-    fun `onnx TTS runner caches session, plays PCM, evicts on Gemma 4 start, and falls back on low RAM`() =
+    fun `onnx TTS runner caches 4 Supertonic sessions, runs 5 steps, plays 44kHz PCM, and evicts on Gemma 4`() =
         runBlocking {
             val packDir = Files.createTempDirectory("wordway-onnx-tts-pack").toFile()
             try {
-                File(packDir, "manifest.json").writeText(
-                    """
-                    {
-                      "pack_id": "${ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID}",
-                      "onnx_files": ["supertonic3.onnx"],
-                      "sample_rate_hz": 24000
-                    }
-                    """.trimIndent(),
-                )
-                File(packDir, "supertonic3.onnx").writeBytes(byteArrayOf(0x08, 0x01, 0x12, 0x04))
+                createFakeSupertonic3PackDir(packDir)
 
+                val vectorStepCalls = AtomicInteger(0)
                 val fakeEngine =
-                    FakeOnnxSessionEngine(
-                        floatOutput =
-                            OnnxFloatTensor(
-                                data = floatArrayOf(0.1f, -0.2f, 0.3f, 0.0f),
-                                shape = longArrayOf(1, 4),
-                            ),
-                    )
+                    ScriptedOnnxSessionEngine { modelFile ->
+                        when (modelFile.name) {
+                            "duration_predictor.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames = setOf("text_ids", "style_dp", "text_mask"),
+                                    outputNames = setOf("duration"),
+                                    onRun = { _, _, _ ->
+                                        OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    "duration" to OnnxFloatTensor(floatArrayOf(0.1f), longArrayOf(1L)),
+                                                ),
+                                        )
+                                    },
+                                )
+                            "text_encoder.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames = setOf("text_ids", "style_ttl", "text_mask"),
+                                    outputNames = setOf("text_emb"),
+                                    onRun = { _, int64Inputs, _ ->
+                                        val seqLen = int64Inputs["text_ids"]?.shape?.lastOrNull() ?: 4L
+                                        OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    "text_emb" to
+                                                        OnnxFloatTensor(
+                                                            data = FloatArray((4 * seqLen).toInt()) { 0.25f },
+                                                            shape = longArrayOf(1L, 4L, seqLen),
+                                                        ),
+                                                ),
+                                        )
+                                    },
+                                )
+                            "vector_estimator.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames =
+                                        setOf(
+                                            "noisy_latent",
+                                            "text_emb",
+                                            "style_ttl",
+                                            "latent_mask",
+                                            "text_mask",
+                                            "current_step",
+                                            "total_step",
+                                        ),
+                                    outputNames = setOf("denoised_latent"),
+                                    onRun = { floatInputs, _, _ ->
+                                        vectorStepCalls.incrementAndGet()
+                                        val latent = requireNotNull(floatInputs["noisy_latent"])
+                                        OnnxRunResult(floatOutputs = mapOf("denoised_latent" to latent))
+                                    },
+                                )
+                            "vocoder.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames = setOf("latent"),
+                                    outputNames = setOf("wav_tts"),
+                                    onRun = { _, _, _ ->
+                                        val wav = FloatArray(6_000) { idx -> if (idx % 2 == 0) 0.2f else -0.2f }
+                                        OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    "wav_tts" to
+                                                        OnnxFloatTensor(
+                                                            data = wav,
+                                                            shape = longArrayOf(1L, wav.size.toLong()),
+                                                        ),
+                                                ),
+                                        )
+                                    },
+                                )
+                            else -> error("Unexpected TTS model file ${modelFile.name}")
+                        }
+                    }
                 val fakePlayer = FakePcmAudioPlayer()
                 val osFallback = FakeOsTtsPort()
                 val gate = SpeechMemoryGate(isLowRamConstrained = { true })
@@ -334,46 +392,60 @@ class AndroidArchiveStorageAndSpeechTest {
                         speechMemoryGate = gate,
                     )
 
-                composite.speak("Xin chào", LanguageCode.VI, 1.0f, null)
-                composite.speak("Cà phê sữa", LanguageCode.VI, 1.1f, null)
+                composite.speak("Xin chao", LanguageCode.VI, 1.0f, null)
+                composite.speak("Hello world", LanguageCode.EN, 1.25f, null)
 
-                assertEquals(1, fakeEngine.createdCount.get(), "ONNX session should be cached across TTS calls")
+                assertEquals(
+                    4,
+                    fakeEngine.createdCount.get(),
+                    "4 Supertonic sessions should be cached across TTS calls",
+                )
+                assertEquals(10, vectorStepCalls.get(), "5 denoising steps per utterance across 2 utterances")
                 assertEquals(2, fakePlayer.playedClips.size)
-                assertEquals(24_000, fakePlayer.playedClips[0].second)
+                assertEquals(44_100, fakePlayer.playedClips[0].second)
+                assertEquals(4_410, fakePlayer.playedClips[0].first.size, "0.1s at 44.1kHz trimmed cleanly")
+                assertEquals(3_528, fakePlayer.playedClips[1].first.size, "0.1s / 1.25x speed trimmed cleanly")
+                assertEquals(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID, composite.lastTtsEngineUsed.value)
+                assertNull(composite.lastOnnxTtsFallbackReason.value)
                 assertEquals(0, osFallback.spokenTexts.size)
                 assertEquals(0, fakeEngine.closedCount.get())
 
-                // Gemma 4 inference begins on <= 6 GB RAM device -> evict native OrtSession immediately
+                // Gemma 4 inference begins on <= 6 GB RAM device -> evict all 4 native OrtSessions immediately
                 gate.onBeforeCoreInference()
-                assertEquals(1, fakeEngine.closedCount.get(), "Gemma 4 gate must close cached ONNX TTS sessions")
+                assertEquals(4, fakeEngine.closedCount.get(), "Gemma 4 gate must close all cached ONNX TTS sessions")
 
-                // Mid-inference TTS routes directly to OS fallback without reopening ONNX session
-                composite.speak("Trà đá", LanguageCode.VI, 1.0f, null)
-                assertEquals(listOf("Trà đá"), osFallback.spokenTexts)
-                assertEquals(1, fakeEngine.createdCount.get())
+                // Mid-inference TTS routes directly to OS fallback without reopening ONNX sessions
+                composite.speak("Tra da", LanguageCode.VI, 1.0f, null)
+                assertEquals(listOf("Tra da"), osFallback.spokenTexts)
+                assertEquals(CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS, composite.lastTtsEngineUsed.value)
+                assertNotNull(composite.lastOnnxTtsFallbackReason.value)
+                assertEquals(4, fakeEngine.createdCount.get())
 
-                // After Gemma 4 finishes -> ONNX reloads cleanly
+                // After Gemma 4 finishes -> ONNX reloads all 4 sessions cleanly
                 gate.onAfterCoreInference()
-                composite.speak("Bánh mì", LanguageCode.VI, 1.0f, null)
-                assertEquals(2, fakeEngine.createdCount.get())
+                composite.speak("Banh mi", LanguageCode.VI, 1.0f, null)
+                assertEquals(8, fakeEngine.createdCount.get())
                 assertEquals(3, fakePlayer.playedClips.size)
+                assertEquals(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID, composite.lastTtsEngineUsed.value)
+                assertNull(composite.lastOnnxTtsFallbackReason.value)
             } finally {
                 packDir.deleteRecursively()
             }
         }
 
     @Test
-    fun `onnx TTS runner falls back immediately to OS TTS when manifest or model is missing or session throws`() =
+    fun `onnx TTS runner propagates explicit fallback diagnostic when assets missing or OrtSession throws`() =
         runBlocking {
             val packDir = Files.createTempDirectory("wordway-onnx-tts-fallback").toFile()
             try {
-                // Missing referenced .onnx file
+                // Missing required Supertonic 3 multi-model assets
                 File(packDir, "manifest.json").writeText(
-                    """{"pack_id":"${ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID}","onnx_files":["missing.onnx"],"sample_rate_hz":24000}""",
+                    """{"pack_id":"${ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID}","onnx_files":["onnx/vocoder.onnx"],"sample_rate_hz":44100}""",
                 )
-                val fakeEngine = FakeOnnxSessionEngine(shouldThrowOnCreate = true)
+                val fakeEngine = ScriptedOnnxSessionEngine(shouldThrowOnCreate = true)
                 val fakePlayer = FakePcmAudioPlayer()
                 val osFallback = FakeOsTtsPort()
+                val diagnostics = mutableListOf<String>()
                 val gate = SpeechMemoryGate(isLowRamConstrained = { false })
 
                 val ttsRunner = AndroidOnnxTtsRunner(sessionEngine = fakeEngine, audioPlayer = fakePlayer)
@@ -395,18 +467,21 @@ class AndroidArchiveStorageAndSpeechTest {
                             }
                         },
                         speechMemoryGate = gate,
+                        onFallbackDiagnostic = { diagnostics += it },
                     )
 
                 composite.speak("Bonjour", LanguageCode.FR, 1.0f, null)
                 assertEquals(listOf("Bonjour"), osFallback.spokenTexts)
+                assertEquals(CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS, composite.lastTtsEngineUsed.value)
+                assertNotNull(composite.lastOnnxTtsFallbackReason.value)
                 assertEquals(
                     0,
                     fakeEngine.createdCount.get(),
-                    "Missing .onnx must not even attempt OrtSession creation",
+                    "Missing Supertonic 3 files must fail fast before OrtSession creation",
                 )
 
-                // Present .onnx file, but OrtSession throws -> still falls back seamlessly to OS TTS
-                File(packDir, "missing.onnx").writeBytes(byteArrayOf(0x01, 0x02, 0x03))
+                // Complete 4-model pack present, but OrtSession throws -> explicit error captured & falls back
+                createFakeSupertonic3PackDir(packDir)
                 assertTrue(
                     ttsRunner.supportsPack(
                         ResolvedSpeechPack(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID, packDir.absolutePath),
@@ -415,50 +490,115 @@ class AndroidArchiveStorageAndSpeechTest {
                 composite.speak("Merci", LanguageCode.FR, 1.0f, null)
                 assertEquals(listOf("Bonjour", "Merci"), osFallback.spokenTexts)
                 assertEquals(0, fakePlayer.playedClips.size)
+                assertTrue(
+                    composite.lastOnnxTtsFallbackReason.value
+                        .orEmpty()
+                        .contains("Simulated ORT load failure"),
+                    "Exact OrtException diagnostic must propagate without silent swallow",
+                )
+                assertTrue(diagnostics.isNotEmpty())
             } finally {
                 packDir.deleteRecursively()
             }
         }
 
     @Test
-    fun `onnx ASR runner transcribes PCM via tokens, evicts immediately on low RAM, and falls back when gated`() =
+    fun `onnx ASR Zipformer RNN-T auto-endpoints via VAD, evicts on low RAM, and falls back when gated`() =
         runBlocking {
-            val packDir = Files.createTempDirectory("wordway-onnx-asr-pack").toFile()
+            val packDir = Files.createTempDirectory("wordway-onnx-asr-zipformer").toFile()
             try {
                 File(packDir, "manifest.json").writeText(
                     """
                     {
                       "pack_id": "${ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID}",
-                      "onnx_files": ["encoder.onnx"],
+                      "onnx_files": [
+                        "encoder-epoch-12-avg-8.int8.onnx",
+                        "decoder-epoch-12-avg-8.onnx",
+                        "joiner-epoch-12-avg-8.int8.onnx"
+                      ],
                       "sample_rate_hz": 16000,
                       "tokens_file": "tokens.txt"
                     }
                     """.trimIndent(),
                 )
-                File(packDir, "encoder.onnx").writeBytes(byteArrayOf(0x08, 0x02, 0x10))
+                File(packDir, "encoder-epoch-12-avg-8.int8.onnx").writeBytes(byteArrayOf(0x08, 0x02, 0x10))
+                File(packDir, "decoder-epoch-12-avg-8.onnx").writeBytes(byteArrayOf(0x08, 0x03, 0x10))
+                File(packDir, "joiner-epoch-12-avg-8.int8.onnx").writeBytes(byteArrayOf(0x08, 0x04, 0x10))
                 File(packDir, "tokens.txt").writeText("<blk> 0\n▁xin 1\n▁chào 2\n")
 
-                // 4 frames x 3 vocab logits -> argmax sequence [1, 1, 0, 2] -> CTC collapse "xin chào"
-                val logits =
-                    floatArrayOf(
-                        0.1f,
-                        5.0f,
-                        0.2f,
-                        0.1f,
-                        4.8f,
-                        0.2f,
-                        6.0f,
-                        0.1f,
-                        0.2f,
-                        0.1f,
-                        0.2f,
-                        5.5f,
-                    )
+                val joinerCall = AtomicInteger(0)
                 val fakeEngine =
-                    FakeOnnxSessionEngine(
-                        floatOutput = OnnxFloatTensor(data = logits, shape = longArrayOf(1, 4, 3)),
+                    ScriptedOnnxSessionEngine { modelFile ->
+                        when (modelFile.name) {
+                            "encoder-epoch-12-avg-8.int8.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames = setOf("x", "x_lens"),
+                                    outputNames = setOf("encoder_out", "encoder_out_lens"),
+                                    onRun = { _, _, _ ->
+                                        // 2 output frames x dim 4
+                                        OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    "encoder_out" to
+                                                        OnnxFloatTensor(
+                                                            data = FloatArray(8) { 0.5f },
+                                                            shape = longArrayOf(1L, 2L, 4L),
+                                                        ),
+                                                ),
+                                            int64Outputs =
+                                                mapOf(
+                                                    "encoder_out_lens" to
+                                                        OnnxInt64Tensor(longArrayOf(2L), longArrayOf(1L)),
+                                                ),
+                                        )
+                                    },
+                                )
+                            "decoder-epoch-12-avg-8.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames = setOf("y"),
+                                    outputNames = setOf("decoder_out"),
+                                    inputSpecs =
+                                        mapOf(
+                                            "y" to OnnxTensorSpec(longArrayOf(1L, 2L), OnnxTensorType.INT64),
+                                        ),
+                                    onRun = { _, _, _ ->
+                                        OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    "decoder_out" to
+                                                        OnnxFloatTensor(FloatArray(4) { 0.3f }, longArrayOf(1L, 4L)),
+                                                ),
+                                        )
+                                    },
+                                )
+                            "joiner-epoch-12-avg-8.int8.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames = setOf("encoder_out", "decoder_out"),
+                                    outputNames = setOf("logit"),
+                                    onRun = { _, _, _ ->
+                                        // Frame 0: emit 1 ("▁xin"), then 0 (<blk>)
+                                        // Frame 1: emit 2 ("▁chào"), then 0 (<blk>)
+                                        val logits =
+                                            when (joinerCall.getAndIncrement()) {
+                                                0 -> floatArrayOf(0.1f, 5.0f, 0.2f)
+                                                1 -> floatArrayOf(5.0f, 0.1f, 0.2f)
+                                                2 -> floatArrayOf(0.1f, 0.2f, 5.5f)
+                                                else -> floatArrayOf(5.0f, 0.1f, 0.2f)
+                                            }
+                                        OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf("logit" to OnnxFloatTensor(logits, longArrayOf(1L, 3L))),
+                                        )
+                                    },
+                                )
+                            else -> error("Unexpected Zipformer model ${modelFile.name}")
+                        }
+                    }
+                val fakeCapture =
+                    FakeAsrAudioCapturePort(
+                        pcmSamples = FloatArray(3_200) { idx -> if (idx % 2 == 0) 0.2f else -0.2f },
+                        autoTriggerEndpoint = true,
                     )
-                val fakeCapture = FakeAsrAudioCapturePort(pcmSamples = floatArrayOf(0.2f, -0.1f, 0.3f, 0.15f))
                 val osFallback = FakeOsAsrPort(result = SpeechRecognitionResult.Transcript("os-fallback"))
                 val gate = SpeechMemoryGate(isLowRamConstrained = { true })
 
@@ -483,26 +623,24 @@ class AndroidArchiveStorageAndSpeechTest {
                     )
 
                 val partials = mutableListOf<String>()
-                val deferred =
-                    async {
-                        composite.listenOnce(
-                            languageTag = "vi-VN",
-                            onPartial = { partials.add(it) },
-                        )
-                    }
-                delay(25)
-                composite.stopListening()
-                val outcome = deferred.await()
+                // Completes automatically via VAD endpoint callback without manual stopListening()!
+                val outcome =
+                    composite.listenOnce(
+                        languageTag = "vi-VN",
+                        onPartial = { partials.add(it) },
+                    )
 
                 val transcript = assertIs<SpeechRecognitionResult.Transcript>(outcome)
                 assertEquals("xin chào", transcript.text)
                 assertEquals(listOf("xin chào"), partials)
+                assertEquals(ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID, composite.lastAsrEngineUsed.value)
+                assertNull(composite.lastOnnxAsrFallbackReason.value)
                 assertEquals(0, osFallback.listenCount.get())
-                assertEquals(1, fakeEngine.createdCount.get())
+                assertEquals(3, fakeEngine.createdCount.get())
                 assertEquals(
-                    1,
+                    3,
                     fakeEngine.closedCount.get(),
-                    "<= 6 GB RAM device must evict ONNX ASR session immediately after turn",
+                    "<= 6 GB RAM device must evict all 3 Zipformer ONNX sessions immediately after turn",
                 )
 
                 // Gemma 4 active on <= 6 GB RAM -> falls back directly to OS ASR without opening ONNX or mic
@@ -510,11 +648,12 @@ class AndroidArchiveStorageAndSpeechTest {
                 val gatedOutcome = composite.listenOnce(languageTag = "vi-VN")
                 assertEquals(SpeechRecognitionResult.Transcript("os-fallback"), gatedOutcome)
                 assertEquals(1, osFallback.listenCount.get())
-                assertEquals(1, fakeEngine.createdCount.get())
+                assertEquals(3, fakeEngine.createdCount.get())
+                assertNotNull(composite.lastOnnxAsrFallbackReason.value)
 
-                // Delete model file -> runner returns Unavailable -> instant OS ASR fallback without starting mic
+                // Delete encoder model -> runner returns Unavailable -> instant OS ASR fallback without starting mic
                 gate.onAfterCoreInference()
-                assertTrue(File(packDir, "encoder.onnx").delete())
+                assertTrue(File(packDir, "encoder-epoch-12-avg-8.int8.onnx").delete())
                 val startsBefore = fakeCapture.startCount.get()
                 val missingOutcome = composite.listenOnce(languageTag = "vi-VN")
                 assertEquals(SpeechRecognitionResult.Transcript("os-fallback"), missingOutcome)
@@ -526,28 +665,101 @@ class AndroidArchiveStorageAndSpeechTest {
         }
 
     @Test
-    fun `onnx ASR runner caches on high RAM, evicts on Gemma 4 start, and cancels cleanly`() =
+    fun `onnx ASR Whisper KV-cache caches on high RAM, evicts on Gemma 4 start, and cancels cleanly`() =
         runBlocking {
-            val packDir = Files.createTempDirectory("wordway-onnx-asr-highram").toFile()
+            val packDir = Files.createTempDirectory("wordway-onnx-asr-whisper").toFile()
             try {
                 File(packDir, "manifest.json").writeText(
                     """
                     {
                       "pack_id": "${ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID}",
-                      "onnx_files": ["whisper.onnx"],
+                      "onnx_files": ["base-encoder.int8.onnx", "base-decoder.int8.onnx"],
                       "sample_rate_hz": 16000,
-                      "tokens_file": "tokens.txt"
+                      "tokens_file": "base-tokens.txt"
                     }
                     """.trimIndent(),
                 )
-                File(packDir, "whisper.onnx").writeBytes(byteArrayOf(0x01, 0x02))
-                File(packDir, "tokens.txt").writeText("<blk> 0\n▁coffee 1\n")
+                File(packDir, "base-encoder.int8.onnx").writeBytes(byteArrayOf(0x01, 0x02))
+                File(packDir, "base-decoder.int8.onnx").writeBytes(byteArrayOf(0x03, 0x04))
+                // Base64(" coffee") = "IGNvZmZlZQ=="
+                File(packDir, "base-tokens.txt").writeText("IGNvZmZlZQ== 1\n")
 
+                val decoderStep = AtomicInteger(0)
                 val fakeEngine =
-                    FakeOnnxSessionEngine(
-                        floatOutput = OnnxFloatTensor(data = floatArrayOf(0.1f, 3.0f), shape = longArrayOf(1, 1, 2)),
-                    )
-                val fakeCapture = FakeAsrAudioCapturePort(pcmSamples = floatArrayOf(0.25f, -0.25f))
+                    ScriptedOnnxSessionEngine { modelFile ->
+                        when (modelFile.name) {
+                            "base-encoder.int8.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames = setOf("mel"),
+                                    outputNames = setOf("n_layer_cross_k", "n_layer_cross_v"),
+                                    customMetadata =
+                                        mapOf(
+                                            "n_text_layer" to "1",
+                                            "n_text_ctx" to "8",
+                                            "n_text_state" to "4",
+                                            "sot" to "3",
+                                            "eot" to "2",
+                                            "transcribe" to "5",
+                                            "no_timestamps" to "6",
+                                            "all_language_codes" to "en,vi",
+                                            "all_language_tokens" to "4,7",
+                                        ),
+                                    onRun = { _, _, _ ->
+                                        val cross = OnnxFloatTensor(FloatArray(4), longArrayOf(1L, 1L, 1L, 4L))
+                                        OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    "n_layer_cross_k" to cross,
+                                                    "n_layer_cross_v" to cross,
+                                                ),
+                                        )
+                                    },
+                                )
+                            "base-decoder.int8.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames =
+                                        setOf(
+                                            "tokens",
+                                            "in_n_layer_self_k_cache",
+                                            "in_n_layer_self_v_cache",
+                                            "n_layer_cross_k",
+                                            "n_layer_cross_v",
+                                            "offset",
+                                        ),
+                                    outputNames =
+                                        setOf(
+                                            "logits",
+                                            "out_n_layer_self_k_cache",
+                                            "out_n_layer_self_v_cache",
+                                        ),
+                                    onRun = { floatInputs, int64Inputs, _ ->
+                                        val tokens = requireNotNull(int64Inputs["tokens"])
+                                        val seqLen = tokens.shape[1].toInt()
+                                        val vocab = 8
+                                        val logits = FloatArray(seqLen * vocab) { -1f }
+                                        val step = decoderStep.getAndIncrement() % 2
+                                        val targetToken = if (step == 0) 1 else 2 // 1=" coffee", 2=eot
+                                        logits[(seqLen - 1) * vocab + targetToken] = 9.0f
+                                        OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    "logits" to
+                                                        OnnxFloatTensor(
+                                                            data = logits,
+                                                            shape = longArrayOf(1L, seqLen.toLong(), vocab.toLong()),
+                                                        ),
+                                                    "out_n_layer_self_k_cache" to
+                                                        requireNotNull(floatInputs["in_n_layer_self_k_cache"]),
+                                                    "out_n_layer_self_v_cache" to
+                                                        requireNotNull(floatInputs["in_n_layer_self_v_cache"]),
+                                                ),
+                                        )
+                                    },
+                                )
+                            else -> error("Unexpected Whisper model ${modelFile.name}")
+                        }
+                    }
+                val fakeCapture = FakeAsrAudioCapturePort(pcmSamples = FloatArray(1_600) { 0.1f })
                 val osFallback = FakeOsAsrPort(result = SpeechRecognitionResult.Transcript("os-fallback"))
                 val gate = SpeechMemoryGate(isLowRamConstrained = { false })
 
@@ -577,11 +789,15 @@ class AndroidArchiveStorageAndSpeechTest {
                     composite.stopListening()
                     assertEquals(SpeechRecognitionResult.Transcript("coffee"), job.await())
                 }
-                assertEquals(1, fakeEngine.createdCount.get(), "High RAM device should reuse cached ONNX ASR session")
+                assertEquals(
+                    2,
+                    fakeEngine.createdCount.get(),
+                    "High RAM device should reuse cached Whisper encoder+decoder",
+                )
                 assertEquals(0, fakeEngine.closedCount.get())
 
                 gate.onBeforeCoreInference()
-                assertEquals(1, fakeEngine.closedCount.get(), "Gemma 4 gate must evict cached ASR session")
+                assertEquals(2, fakeEngine.closedCount.get(), "Gemma 4 gate must evict cached Whisper sessions")
                 gate.onAfterCoreInference()
 
                 val cancelledJob = async { composite.listenOnce("en-US") }
@@ -599,7 +815,7 @@ class AndroidArchiveStorageAndSpeechTest {
     fun `speech packs stay separate from onboarding core packs and notice has zero banned strings`() {
         val coreIds = ModelPackCatalog.v1ProductionDescriptors().map { it.id }.toSet()
         val speechIds = ModelPackCatalog.speechPackDescriptors().map { it.id }.toSet()
-        assertEquals(4, speechIds.size)
+        assertEquals(3, speechIds.size)
         assertTrue(coreIds.intersect(speechIds).isEmpty(), "Onboarding core packs must never mix speech packs")
 
         val noticeFile = File("src/main/assets/THIRD_PARTY_NOTICE.txt")
@@ -607,7 +823,8 @@ class AndroidArchiveStorageAndSpeechTest {
         val noticeText = noticeFile.readText(Charsets.UTF_8)
         assertTrue(noticeText.contains("com.microsoft.onnxruntime:onnxruntime-android"))
         assertTrue(noticeText.contains("Supertone/supertonic-3"))
-        assertTrue(noticeText.contains("VieNeu-TTS v3-Nano"))
+        val retiredTtsName = listOf("Vie", "Neu").joinToString("")
+        assertFalse(noticeText.contains(retiredTtsName), "Retired TTS pack must not appear in Android notice")
         assertTrue(noticeText.contains("sherpa-onnx-zipformer-vi-30M-int8"))
         assertTrue(noticeText.contains("Whisper-base INT8"))
         val bannedGplFrontend = listOf("es", "peak").joinToString("")
@@ -647,7 +864,7 @@ class AndroidArchiveStorageAndSpeechTest {
             assertNull(
                 OnnxSpeechManifestLoader.loadAndValidate(
                     packDirectory = packDir,
-                    expectedPackId = ModelPackCatalog.SPEECH_TTS_VIENEU_NANO_PACK_ID,
+                    expectedPackId = ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
                 ),
             )
             File(packDir, "manifest.json").writeText(
@@ -759,14 +976,11 @@ class AndroidArchiveStorageAndSpeechTest {
                             override val inputNames: Set<String> = setOf("input_ids")
                             override val outputNames: Set<String> = setOf("audio")
 
-                            override fun runFloatInference(
-                                inputs: Map<String, OnnxFloatTensor>,
-                            ): Map<String, OnnxFloatTensor> = runInt64Inference(emptyMap(), inputs)
-
-                            override fun runInt64Inference(
-                                int64Inputs: Map<String, OnnxInt64Tensor>,
+                            override fun runInference(
                                 floatInputs: Map<String, OnnxFloatTensor>,
-                            ): Map<String, OnnxFloatTensor> {
+                                int64Inputs: Map<String, OnnxInt64Tensor>,
+                                int32Inputs: Map<String, OnnxInt32Tensor>,
+                            ): OnnxRunResult {
                                 if (closed.get()) {
                                     runAfterCloseDetected.set(true)
                                 }
@@ -777,7 +991,12 @@ class AndroidArchiveStorageAndSpeechTest {
                                 } finally {
                                     inRun.set(false)
                                 }
-                                return mapOf("audio" to OnnxFloatTensor(floatArrayOf(0.1f), longArrayOf(1)))
+                                return OnnxRunResult(
+                                    floatOutputs =
+                                        mapOf(
+                                            "audio" to OnnxFloatTensor(floatArrayOf(0.1f), longArrayOf(1)),
+                                        ),
+                                )
                             }
 
                             override fun close() {
@@ -1134,9 +1353,68 @@ class AndroidArchiveStorageAndSpeechTest {
     }
 }
 
-private class FakeOnnxSessionEngine(
-    private val floatOutput: OnnxFloatTensor = OnnxFloatTensor(floatArrayOf(0.1f, -0.1f), longArrayOf(1, 2)),
+private fun createFakeSupertonic3PackDir(packDir: File) {
+    File(packDir, "onnx").mkdirs()
+    File(packDir, "voice_styles").mkdirs()
+    File(packDir, "manifest.json").writeText(
+        """
+        {
+          "pack_id": "${ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID}",
+          "onnx_files": [
+            "onnx/duration_predictor.onnx",
+            "onnx/text_encoder.onnx",
+            "onnx/vector_estimator.onnx",
+            "onnx/vocoder.onnx"
+          ],
+          "sample_rate_hz": 44100
+        }
+        """.trimIndent(),
+    )
+    File(packDir, "onnx/tts.json").writeText(
+        """
+        {
+          "ae": { "sample_rate": 44100, "base_chunk_size": 512 },
+          "ttl": { "chunk_compress_factor": 6, "latent_dim": 24 }
+        }
+        """.trimIndent(),
+    )
+    val indexer = IntArray(256) { cp -> if (cp in 32..126) cp else -1 }
+    File(packDir, "onnx/unicode_indexer.json").writeText(indexer.joinToString(prefix = "[", postfix = "]"))
+    File(packDir, "voice_styles/F1.json").writeText(
+        """
+        {
+          "style_ttl": { "dims": [1, 2, 4], "data": [[[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]] },
+          "style_dp": { "dims": [1, 1, 4], "data": [[[0.1, 0.2, 0.3, 0.4]]] }
+        }
+        """.trimIndent(),
+    )
+    File(packDir, "onnx/duration_predictor.onnx").writeBytes(byteArrayOf(1, 2, 3))
+    File(packDir, "onnx/text_encoder.onnx").writeBytes(byteArrayOf(4, 5, 6))
+    File(packDir, "onnx/vector_estimator.onnx").writeBytes(byteArrayOf(7, 8, 9))
+    File(packDir, "onnx/vocoder.onnx").writeBytes(byteArrayOf(10, 11, 12))
+}
+
+private data class ScriptedSessionConfig(
+    val inputNames: Set<String>,
+    val outputNames: Set<String>,
+    val inputSpecs: Map<String, OnnxTensorSpec> = emptyMap(),
+    val customMetadata: Map<String, String> = emptyMap(),
+    val onRun: (
+        floatInputs: Map<String, OnnxFloatTensor>,
+        int64Inputs: Map<String, OnnxInt64Tensor>,
+        int32Inputs: Map<String, OnnxInt32Tensor>,
+    ) -> OnnxRunResult,
+)
+
+private class ScriptedOnnxSessionEngine(
     private val shouldThrowOnCreate: Boolean = false,
+    private val factory: (File) -> ScriptedSessionConfig = {
+        ScriptedSessionConfig(
+            inputNames = setOf("input"),
+            outputNames = setOf("output"),
+            onRun = { _, _, _ -> OnnxRunResult(emptyMap()) },
+        )
+    },
 ) : OnnxSessionEngine {
     val createdCount = AtomicInteger(0)
     val closedCount = AtomicInteger(0)
@@ -1146,18 +1424,19 @@ private class FakeOnnxSessionEngine(
         if (shouldThrowOnCreate) {
             throw RuntimeException("Simulated ORT load failure for ${modelFile.name}")
         }
+        val cfg = factory(modelFile)
         return object : OnnxSessionHandle {
             override val modelPath: String = modelFile.absolutePath
-            override val inputNames: Set<String> = setOf("input_ids", "audio", "speech_rate")
-            override val outputNames: Set<String> = setOf("output")
+            override val inputNames: Set<String> = cfg.inputNames
+            override val outputNames: Set<String> = cfg.outputNames
+            override val inputSpecs: Map<String, OnnxTensorSpec> = cfg.inputSpecs
+            override val customMetadata: Map<String, String> = cfg.customMetadata
 
-            override fun runFloatInference(inputs: Map<String, OnnxFloatTensor>): Map<String, OnnxFloatTensor> =
-                mapOf("output" to floatOutput)
-
-            override fun runInt64Inference(
-                int64Inputs: Map<String, OnnxInt64Tensor>,
+            override fun runInference(
                 floatInputs: Map<String, OnnxFloatTensor>,
-            ): Map<String, OnnxFloatTensor> = mapOf("audio" to floatOutput)
+                int64Inputs: Map<String, OnnxInt64Tensor>,
+                int32Inputs: Map<String, OnnxInt32Tensor>,
+            ): OnnxRunResult = cfg.onRun(floatInputs, int64Inputs, int32Inputs)
 
             override fun close() {
                 closedCount.incrementAndGet()
@@ -1204,13 +1483,20 @@ private class FakeOsTtsPort : TextToSpeechPort {
 
 private class FakeAsrAudioCapturePort(
     private val pcmSamples: FloatArray,
+    private val autoTriggerEndpoint: Boolean = false,
 ) : AsrAudioCapturePort {
     val startCount = AtomicInteger(0)
     val cancelCount = AtomicInteger(0)
 
-    override fun startCapture(onRmsChanged: (Float) -> Unit): Boolean {
+    override fun startCapture(
+        onRmsChanged: (Float) -> Unit,
+        onEndpointDetected: () -> Unit,
+    ): Boolean {
         startCount.incrementAndGet()
         onRmsChanged(0.42f)
+        if (autoTriggerEndpoint) {
+            onEndpointDetected()
+        }
         return true
     }
 
