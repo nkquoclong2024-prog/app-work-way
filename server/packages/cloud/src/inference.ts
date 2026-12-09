@@ -230,7 +230,7 @@ export function purgeMediaBuffers(...buffers: ReadonlyArray<Buffer | undefined>)
 
 /**
  * Deterministic multilingual Cloud inference backend supporting all 5 target languages
- * (en/ja/ko/zh/fr), Scenarios (F-14), safety rejection (EC-26), and calibrated English PAM (F-65).
+ * (en/ja/ko/zh/fr), safety rejection (EC-26), and calibrated English PAM (F-65).
  * Validates every emitted contract through @wordway/contracts before returning.
  */
 export function createDeterministicBackend(
@@ -255,9 +255,7 @@ export function createDeterministicBackend(
         const fixture = MULTILINGUAL_DEFAULTS[input.targetLanguage];
         const targetLangCode: LanguageCode = input.targetLanguage;
         const responseId = `cloud-resp-${input.askId}`;
-        const scenarioLead = input.scenarioId
-          ? `Trong hội thoại '${input.scenarioId}', bạn có thể nói:`
-          : `Ở trình độ ${input.level}, từ phù hợp nhất là`;
+        const responseLead = `Ở trình độ ${input.level}, từ phù hợp nhất là`;
 
         const response: ResponseContract = validator.parseResponse({
           response_id: responseId,
@@ -269,12 +267,12 @@ export function createDeterministicBackend(
           is_low_confidence: false,
           model_version: "gemma4-cloud-1.0.0",
           segments: [
-            { seq: 0, lang: input.nativeLanguage, text: scenarioLead },
+            { seq: 0, lang: input.nativeLanguage, text: responseLead },
             { seq: 1, lang: targetLangCode, text: fixture.term },
             { seq: 2, lang: input.nativeLanguage, text: "Ví dụ:" },
             { seq: 3, lang: targetLangCode, text: fixture.exampleTarget },
           ],
-          follow_up_suggestion: "Bạn muốn nghe chậm lại hay hỏi thêm tình huống tương tự không?",
+          follow_up_suggestion: "Bạn muốn nghe chậm lại hay hỏi thêm ví dụ khác không?",
         });
 
         const candidate: CardCandidateContract = validator.parseCardCandidate({
@@ -494,7 +492,6 @@ export function createHttpWorkerBackend(
             target_language: input.targetLanguage,
             level: input.level,
             question_text: input.questionText ?? null,
-            scenario_id: input.scenarioId ?? null,
             session_context: input.sessionContext ?? null,
             battery_saver: input.batterySaver,
             photo_b64: input.photoBuffer ? input.photoBuffer.toString("base64") : null,

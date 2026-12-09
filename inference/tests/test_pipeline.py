@@ -4,6 +4,7 @@ import base64
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from wordway_inference.contracts import TargetLanguageCode
 from wordway_inference.pipeline import (
@@ -31,7 +32,7 @@ def test_ephemeral_media_buffer_zeroes_bytes_even_on_exception() -> None:
 
 
 @pytest.mark.parametrize("target_lang", ["en", "ja", "ko", "zh", "fr"])
-def test_worker_infers_contract_valid_multilingual_asks_and_scenarios(
+def test_worker_infers_contract_valid_multilingual_asks(
     target_lang: TargetLanguageCode,
 ) -> None:
     worker = StatelessInferenceWorker()
@@ -44,14 +45,29 @@ def test_worker_infers_contract_valid_multilingual_asks_and_scenarios(
             target_language=target_lang,
             level="B1",
             question_text="Cái này nói thế nào?",
-            scenario_id="order_restaurant",
             photo_b64=photo_b64,
         )
     )
     assert out.response.processing_mode == "CLOUD"
     assert out.response.target_language == target_lang
+    assert "tình huống" not in out.response.segments[0].text.lower()
     assert len(out.card_candidates) == 1
     assert out.card_candidates[0].target_language == target_lang
+
+
+def test_infer_ask_request_rejects_removed_scenario_id_field() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        InferAskRequest.model_validate(
+            {
+                "ask_id": "ask-removed-scenario-01",
+                "question_text": "Cái này là gì?",
+                "scenario_id": "order_restaurant",
+            }
+        )
+    assert any(
+        err["loc"] == ("scenario_id",) and err["type"] == "extra_forbidden"
+        for err in exc_info.value.errors()
+    )
 
 
 def test_worker_pronunciation_enforces_english_calibration() -> None:

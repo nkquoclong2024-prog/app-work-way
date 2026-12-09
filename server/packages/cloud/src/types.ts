@@ -148,7 +148,6 @@ export interface CloudAskJobInput {
   readonly targetLanguage: TargetLanguageCode;
   readonly level: Level;
   readonly questionText?: string;
-  readonly scenarioId?: string;
   readonly sessionContext?: string;
   readonly batterySaver: boolean;
   readonly photoBuffer?: Buffer;

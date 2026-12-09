@@ -986,4 +986,84 @@ describe("@wordway/cloud stateless /api/cloud/v1 HTTP server", () => {
     expect(malformedPam.status).toBe(400);
     expect(((await malformedPam.json()) as CloudErrorResponse).code).toBe("BAD_REQUEST");
   });
+
+  it("omits removed scenario_id when forwarding asks to the inference worker and returns scenario-free deterministic copy (ADR-0013)", async () => {
+    const deterministic = createDeterministicBackend();
+    const deterministicOut = await deterministic.runAsk({
+      askId: "ask-no-scenario-01",
+      nativeLanguage: "vi",
+      targetLanguage: "en",
+      level: "A2",
+      questionText: "Cái này là gì?",
+      batterySaver: false,
+    });
+    const combinedCopy = [
+      ...deterministicOut.response.segments.map((segment) => segment.text),
+      deterministicOut.response.follow_up_suggestion ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    expect(combinedCopy).not.toContain("tình huống");
+    expect(combinedCopy).not.toContain("hội thoại");
+
+    const forwardedBodies: Array<Record<string, unknown>> = [];
+    const workerBackend = createHttpWorkerBackend("http://worker.internal:8090", undefined, {
+      fetchImpl: async (_input, init) => {
+        forwardedBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            response: deterministicOut.response,
+            card_candidates: deterministicOut.cardCandidates,
+            estimated_cost_usd: 0.0018,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    const service = new CloudService({
+      attestationVerifier: createHmacAttestationVerifier(ATTEST_SECRET),
+      adminAuthVerifier: createStaticStaffBearerVerifier({
+        [ADMIN_TOKEN]: { subject: "admin@wordway.app", role: "ADMIN" },
+      }),
+      backend: workerBackend,
+      clock: () => new Date("2026-12-05T08:00:00Z"),
+    });
+    const baseUrl = await startTestServer(service);
+
+    const form = new FormData();
+    form.append("ask_id", "ask-legacy-mp-01");
+    form.append("native_language", "vi");
+    form.append("target_language", "en");
+    form.append("level", "A2");
+    form.append("question_text", "Cái này là gì?");
+    form.append("scenario_id", "cafe_order");
+    const mpRes = await fetch(`${baseUrl}/api/cloud/v1/asks`, {
+      method: "POST",
+      headers: deviceHeaders(DEVICE_A, "1.0.0", "idem-no-scenario-mp-01"),
+      body: form,
+    });
+    expect(mpRes.status).toBe(200);
+
+    const jsonRes = await fetch(`${baseUrl}/api/cloud/v1/asks`, {
+      method: "POST",
+      headers: {
+        ...deviceHeaders(DEVICE_A, "1.0.0", "idem-no-scenario-json-01"),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ask_id: "ask-legacy-json-01",
+        native_language: "vi",
+        target_language: "en",
+        level: "A2",
+        question_text: "Cái này là gì?",
+        scenario_id: "order_restaurant",
+      }),
+    });
+    expect(jsonRes.status).toBe(200);
+
+    expect(forwardedBodies).toHaveLength(2);
+    for (const payload of forwardedBodies) {
+      expect("scenario_id" in payload).toBe(false);
+    }
+  });
 });

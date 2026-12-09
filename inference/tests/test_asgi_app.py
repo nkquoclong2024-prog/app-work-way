@@ -140,7 +140,6 @@ def test_asgi_infer_ask_serves_multilingual_contract_valid_responses(
                 "target_language": target_lang,
                 "level": "B1",
                 "question_text": "Từ này dùng sao?",
-                "scenario_id": "cafe_order",
                 "photo_b64": photo_b64,
             },
         )
@@ -398,6 +397,22 @@ def test_asgi_rejects_policy_violation_and_malformed_requests_without_leaking_me
         assert secret_photo not in extra_field_res.text
         assert "nope" not in extra_field_res.text
         assert extra_body["errors"] == [{"field": "unexpected_field", "type": "extra_forbidden"}]
+
+        removed_scenario_res = client.post(
+            "/internal/v1/infer/ask",
+            json={
+                "ask_id": "ask-removed-scenario",
+                "question_text": "Cái này là gì?",
+                "scenario_id": "cafe_order",
+            },
+        )
+        assert removed_scenario_res.status_code == 400
+        removed_scenario_body = removed_scenario_res.json()
+        assert removed_scenario_body["code"] == "BAD_REQUEST"
+        assert "cafe_order" not in removed_scenario_res.text
+        assert removed_scenario_body["errors"] == [
+            {"field": "scenario_id", "type": "extra_forbidden"}
+        ]
 
 
 def test_cli_entrypoint_exits_nonzero_when_production_has_fixture_backend(

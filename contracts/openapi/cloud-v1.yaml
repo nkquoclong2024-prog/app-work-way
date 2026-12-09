@@ -52,9 +52,9 @@ paths:
   /asks:
     post:
       operationId: createCloudAsk
-      summary: Submit a stateless multimodal Ask or Scenario turn and stream language-tagged Response segments (F-08) followed by CardCandidates (F-10) over SSE.
+      summary: Submit a stateless multimodal Ask turn and stream language-tagged Response segments (F-08) followed by CardCandidates (F-10) over SSE.
       description: >-
-        Multipart upload containing optional compressed EXIF-stripped photo (re-uploaded by the client on visual follow-ups up to 3 turns per F-13, omitted for Scenario turns up to 10 turns per F-14),
+        Multipart upload containing optional compressed EXIF-stripped photo (re-uploaded by the client on visual follow-ups up to 3 turns per F-13),
         spoken audio or typed question_text, bounded short-lived session_context, Track languages, and Track Level.
         Returns text/event-stream containing ordered F-08 language-tagged Response segments and F-10 CardCandidates.
         Server is strictly stateless and deletes all media immediately after responding (F-41); audio playback uses on-device TTS (PRD 7.4).
@@ -787,14 +787,10 @@ components:
         photo:
           type: string
           contentEncoding: binary
-          description: Compressed (<= 1080px), EXIF-stripped photo (F-36). Omitted for Scenario turns (F-14); re-uploaded on visual follow-ups (F-13, ADR-0003).
-        scenario_id:
-          type: string
-          minLength: 1
-          description: Curated Scenario identifier when Ask is a Scenario turn (F-14, up to 10 turns).
+          description: Compressed (<= 1080px), EXIF-stripped photo (F-36). Re-uploaded on visual follow-ups (F-13, ADR-0003).
         session_context:
           type: string
-          description: JSON-encoded bounded short-lived text history (max 3 visual follow-up turns per F-13, or max 10 turns for Scenario per F-14).
+          description: JSON-encoded bounded short-lived text history (max 3 visual follow-up turns per F-13).
         battery_saver:
           type: boolean
           description: Indicates BatterySaver preference (F-31).
