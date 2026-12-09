@@ -33,14 +33,12 @@ function makeAccount(
   accountId: string,
   subject: string,
   displayName: string,
-  dateOfBirth = "2001-03-10",
 ): PersistedAccountRecord {
   return {
     accountId,
     provider: "EMAIL_OTP",
     providerSubject: subject,
     displayName,
-    dateOfBirth,
     discoverEnabled: false,
     status: "ACTIVE",
     warningCount: 0,
@@ -84,7 +82,7 @@ describe("Docker PostgreSQL & Redis real concurrency + migration invariants (#86
     await Promise.allSettled([poolA.close?.(), poolB.close?.()]);
   });
 
-  it("applies 001 + 002 + 003 migrations concurrently under pg_advisory_lock without 23505 races and enforces hardened schema indexes", async () => {
+  it("applies 001 + 002 + 003 + 004 migrations concurrently under pg_advisory_lock without 23505 races and enforces hardened schema indexes", async () => {
     const [resA, resB] = await Promise.all([
       runMomentsMigrations(poolA),
       runMomentsMigrations(poolB),
@@ -95,6 +93,7 @@ describe("Docker PostgreSQL & Redis real concurrency + migration invariants (#86
       "001_moments_init",
       "002_moments_hardening",
       "003_moments_sessions_refresh",
+      "004_moments_drop_age_gate",
     ]);
 
     // Subsequent run is a clean idempotent no-op
@@ -104,6 +103,7 @@ describe("Docker PostgreSQL & Redis real concurrency + migration invariants (#86
       "001_moments_init",
       "002_moments_hardening",
       "003_moments_sessions_refresh",
+      "004_moments_drop_age_gate",
     ]);
 
     // Verify catalog indexes & constraints from 002_moments_hardening.sql and 003_moments_sessions_refresh.sql
@@ -137,12 +137,22 @@ describe("Docker PostgreSQL & Redis real concurrency + migration invariants (#86
     expect(colNullable.get("rotated_at")).toBe("YES");
 
     const droppedConstraint = await poolA.query<{ conname: string }>(
-      `SELECT conname FROM pg_constraint WHERE conname = 'blocks_unique_pair'`,
+      `SELECT conname FROM pg_constraint WHERE conname IN ('blocks_unique_pair', 'accounts_age_16_plus_check', 'accounts_age_attested_16_plus_check')`,
     );
     expect(droppedConstraint.rows).toHaveLength(0);
+
+    const legacyAgeCols = await poolA.query<{ column_name: string; is_nullable: string }>(
+      `SELECT column_name, is_nullable
+       FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'accounts'
+         AND column_name IN ('date_of_birth', 'age_attested_16_plus')`,
+    );
+    const ageColNullable = new Map(legacyAgeCols.rows.map((r) => [r.column_name, r.is_nullable]));
+    expect(ageColNullable.get("date_of_birth")).toBe("YES");
+    expect(ageColNullable.get("age_attested_16_plus")).toBe("YES");
   });
 
-  it("pings PostgreSQL, maps concurrent 23505 provider races to DUPLICATE_PROVIDER_IDENTITY, and preserves exact date_of_birth under Asia/Ho_Chi_Minh", async () => {
+  it("pings PostgreSQL and maps concurrent 23505 provider races to DUPLICATE_PROVIDER_IDENTITY without DOB fields", async () => {
     expect(await repoA.ping()).toBe(true);
 
     const id1 = randomUUID();
@@ -151,11 +161,11 @@ describe("Docker PostgreSQL & Redis real concurrency + migration invariants (#86
 
     const [r1, r2] = await Promise.all([
       repoA.createAccountWithSession(
-        makeAccount(id1, dupSubject, "Linh One", "2001-03-10"),
+        makeAccount(id1, dupSubject, "Linh One"),
         makeSession(id1, id1.replace(/-/g, "")),
       ),
       repoB.createAccountWithSession(
-        makeAccount(id2, dupSubject, "Linh Two", "2001-03-10"),
+        makeAccount(id2, dupSubject, "Linh Two"),
         makeSession(id2, id2.replace(/-/g, "")),
       ),
     ]);
@@ -168,7 +178,7 @@ describe("Docker PostgreSQL & Redis real concurrency + migration invariants (#86
 
     const winnerId = r1.ok ? id1 : id2;
     const loaded = await repoA.findAccountById(winnerId);
-    expect(loaded?.dateOfBirth).toBe("2001-03-10");
+    expect(loaded?.accountId).toBe(winnerId);
   });
 
   it("prevents double invite redemption and 20-friend Circle cap (EC-40) bypass under concurrent PostgreSQL transactions", async () => {
@@ -469,7 +479,11 @@ describe("Docker PostgreSQL & Redis real concurrency + migration invariants (#86
     ]);
     const winners = results.filter((r) => r !== null);
     expect(winners).toHaveLength(1);
-    expect(winners[0]).toEqual({ provider: "EMAIL_OTP", subject: `email:${email}` });
+    expect(winners[0]).toEqual({
+      provider: "EMAIL_OTP",
+      subject: `email:${email}`,
+      email,
+    });
   });
 
   it("enforces atomic sliding-window rate limits via real Redis Lua EVAL when WORDWAY_TEST_REDIS_URL is set", async () => {
@@ -498,46 +512,18 @@ describe("Docker PostgreSQL & Redis real concurrency + migration invariants (#86
     }
   });
 
-  it("enforces ICT 16+ PostgreSQL CHECK constraint, atomic concurrent session refresh rotation/replay revocation, and single-session DELETE /sessions/me (#92)", async () => {
-    // 1. ICT 16+ CHECK constraint: 2026-12-04T17:30:00Z == 2026-12-05T00:30:00+07:00
-    const ictMidnightPlus30Ms = Date.parse("2026-12-04T17:30:00.000Z");
-    const ictAllowedId = randomUUID();
-    const ictAllowedRes = await repoA.createAccountWithSession(
-      {
-        ...makeAccount(ictAllowedId, `email:ict16-${ictAllowedId}@wordway.app`, "ICT 16", "2010-12-05"),
-        createdAtMs: ictMidnightPlus30Ms,
-        updatedAtMs: ictMidnightPlus30Ms,
-      },
-      {
-        ...makeSession(ictAllowedId, ictAllowedId.replace(/-/g, "")),
-        createdAtMs: ictMidnightPlus30Ms,
-        expiresAtMs: ictMidnightPlus30Ms + 24 * 60 * 60 * 1000,
-        refreshExpiresAtMs: ictMidnightPlus30Ms + 30 * 24 * 60 * 60 * 1000,
-      },
+  it("creates accounts without age gate (migration 004), enforces atomic concurrent session refresh rotation/replay revocation, and supports single-session DELETE /sessions/me (#92, #113)", async () => {
+    const accountId = randomUUID();
+    const createdRes = await repoA.createAccountWithSession(
+      makeAccount(accountId, `email:unified-${accountId}@wordway.app`, "Unified Learner"),
+      makeSession(accountId, accountId.replace(/-/g, "")),
     );
-    expect(ictAllowedRes).toEqual({ ok: true });
+    expect(createdRes).toEqual({ ok: true });
 
-    const ictUnder16Id = randomUUID();
-    await expect(
-      repoA.createAccountWithSession(
-        {
-          ...makeAccount(ictUnder16Id, `email:ict15-${ictUnder16Id}@wordway.app`, "ICT 15", "2010-12-06"),
-          createdAtMs: ictMidnightPlus30Ms,
-          updatedAtMs: ictMidnightPlus30Ms,
-        },
-        {
-          ...makeSession(ictUnder16Id, ictUnder16Id.replace(/-/g, "")),
-          createdAtMs: ictMidnightPlus30Ms,
-          expiresAtMs: ictMidnightPlus30Ms + 24 * 60 * 60 * 1000,
-          refreshExpiresAtMs: ictMidnightPlus30Ms + 30 * 24 * 60 * 60 * 1000,
-        },
-      ),
-    ).rejects.toThrow(/accounts_age_16_plus_check/i);
-
-    // 2. Concurrent refresh race under FOR UPDATE: 1 OK, 1 REPLAY_REVOKED revoking all sessions (including sibling)
-    const siblingSess = makeSession(ictAllowedId, randomUUID().replace(/-/g, ""));
+    // Concurrent refresh race under FOR UPDATE: 1 OK, 1 REPLAY_REVOKED revoking all sessions (including sibling)
+    const siblingSess = makeSession(accountId, randomUUID().replace(/-/g, ""));
     await repoA.saveSession(siblingSess);
-    const raceSess = makeSession(ictAllowedId, randomUUID().replace(/-/g, ""));
+    const raceSess = makeSession(accountId, randomUUID().replace(/-/g, ""));
     await repoA.saveSession(raceSess);
 
     const nextA = {
@@ -575,8 +561,8 @@ describe("Docker PostgreSQL & Redis real concurrency + migration invariants (#86
     expect(await repoA.findActiveSessionWithAccount(nextB.accessTokenHash, FIXED_NOW_MS + 2000)).toBeNull();
 
     // 3. Single-session logout (revokeSessionById) leaves sibling active until logged-out refresh token is replayed
-    const sessC = makeSession(ictAllowedId, randomUUID().replace(/-/g, ""));
-    const sessD = makeSession(ictAllowedId, randomUUID().replace(/-/g, ""));
+    const sessC = makeSession(accountId, randomUUID().replace(/-/g, ""));
+    const sessD = makeSession(accountId, randomUUID().replace(/-/g, ""));
     await repoA.saveSession(sessC);
     await repoA.saveSession(sessD);
 

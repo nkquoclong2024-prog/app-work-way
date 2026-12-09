@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { TZDate } from "@date-fns/tz";
-import { format } from "date-fns";
 import {
   isValidUuid,
   pushBoundedEntry,
@@ -35,7 +33,6 @@ export interface PersistedAccountRecord {
   readonly provider: AuthProvider;
   readonly providerSubject: string;
   readonly displayName: string;
-  readonly dateOfBirth: string;
   readonly discoverEnabled: boolean;
   readonly status: AccountStatus;
   readonly warningCount: number;
@@ -457,15 +454,6 @@ function toNullableIsoString(ms: number | null): string | null {
   return ms === null ? null : new Date(ms).toISOString();
 }
 
-const ICT_TIME_ZONE = "Asia/Ho_Chi_Minh";
-
-function toIsoDateOnly(value: unknown): string {
-  if (value instanceof Date) {
-    return format(new TZDate(value, ICT_TIME_ZONE), "yyyy-MM-dd");
-  }
-  return String(value).slice(0, 10);
-}
-
 function parseBigIntArray(value: unknown): readonly number[] {
   if (!Array.isArray(value)) {
     return [];
@@ -479,7 +467,6 @@ function mapAccountRow(row: Record<string, unknown>): PersistedAccountRecord {
     provider: String(row["provider"]) as AuthProvider,
     providerSubject: String(row["provider_subject"]),
     displayName: String(row["display_name"]),
-    dateOfBirth: toIsoDateOnly(row["date_of_birth"]),
     discoverEnabled: Boolean(row["discover_enabled"]),
     status: String(row["status"]) as AccountStatus,
     warningCount: Number(row["warning_count"] ?? 0),
@@ -1907,11 +1894,11 @@ export class PostgresMomentsRepository implements MomentsRepository {
   private async upsertAccountTx(tx: SqlExecutor, account: PersistedAccountRecord): Promise<void> {
     await tx.query(
       `INSERT INTO accounts (
-         account_id, provider, provider_subject, display_name, date_of_birth,
-         age_attested_16_plus, status, discover_enabled, warning_count,
+         account_id, provider, provider_subject, display_name,
+         status, discover_enabled, warning_count,
          public_posting_suspended_until, recent_rejection_timestamps_ms,
          created_at, updated_at, deleted_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        ON CONFLICT (account_id) DO UPDATE SET
          display_name = EXCLUDED.display_name,
          status = EXCLUDED.status,
@@ -1926,8 +1913,6 @@ export class PostgresMomentsRepository implements MomentsRepository {
         account.provider,
         account.providerSubject,
         account.displayName,
-        account.dateOfBirth,
-        true,
         account.status,
         account.discoverEnabled,
         account.warningCount,
@@ -2087,7 +2072,7 @@ export class PostgresMomentsRepository implements MomentsRepository {
 
   async findAccountById(accountId: string): Promise<PersistedAccountRecord | null> {
     const result = await this.sql.query(
-      `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
+      `SELECT account_id, provider, provider_subject, display_name,
               discover_enabled, status, warning_count, public_posting_suspended_until,
               recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
        FROM accounts
@@ -2103,7 +2088,7 @@ export class PostgresMomentsRepository implements MomentsRepository {
     providerSubject: string,
   ): Promise<PersistedAccountRecord | null> {
     const result = await this.sql.query(
-      `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
+      `SELECT account_id, provider, provider_subject, display_name,
               discover_enabled, status, warning_count, public_posting_suspended_until,
               recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
        FROM accounts
@@ -2718,7 +2703,7 @@ export class PostgresMomentsRepository implements MomentsRepository {
       const session = mapSessionRow(sessRow);
 
       const accRes = await tx.query(
-        `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
+        `SELECT account_id, provider, provider_subject, display_name,
                 discover_enabled, status, warning_count, public_posting_suspended_until,
                 recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
          FROM accounts
@@ -2943,7 +2928,7 @@ export class PostgresMomentsRepository implements MomentsRepository {
   }): Promise<boolean> {
     return runInTransaction(this.sql, async (tx) => {
       const accRes = await tx.query(
-        `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
+        `SELECT account_id, provider, provider_subject, display_name,
                 discover_enabled, status, warning_count, public_posting_suspended_until,
                 recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
          FROM accounts
@@ -3058,7 +3043,7 @@ export class PostgresMomentsRepository implements MomentsRepository {
       const lockedAccounts = new Map<string, PersistedAccountRecord>();
       for (const accountId of [accountA, accountB]) {
         const accRes = await tx.query(
-          `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
+          `SELECT account_id, provider, provider_subject, display_name,
                   discover_enabled, status, warning_count, public_posting_suspended_until,
                   recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
            FROM accounts
@@ -3214,7 +3199,7 @@ export class PostgresMomentsRepository implements MomentsRepository {
           const { accountId, nowMs, strikeWindowMs, strikeThreshold, strikeCaseId } =
             params.rejectionStrike;
           const accRes = await tx.query(
-            `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
+            `SELECT account_id, provider, provider_subject, display_name,
                     discover_enabled, status, warning_count, public_posting_suspended_until,
                     recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
              FROM accounts
@@ -3461,7 +3446,7 @@ export class PostgresMomentsRepository implements MomentsRepository {
         }
       } else {
         const senderRes = await tx.query(
-          `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
+          `SELECT account_id, provider, provider_subject, display_name,
                   discover_enabled, status, warning_count, public_posting_suspended_until,
                   recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
            FROM accounts
@@ -3506,7 +3491,7 @@ export class PostgresMomentsRepository implements MomentsRepository {
   }): Promise<"SUSPENDED" | "NOT_FOUND"> {
     return runInTransaction(this.sql, async (tx) => {
       const accRes = await tx.query(
-        `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
+        `SELECT account_id, provider, provider_subject, display_name,
                 discover_enabled, status, warning_count, public_posting_suspended_until,
                 recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
          FROM accounts
@@ -3577,7 +3562,7 @@ export class PostgresMomentsRepository implements MomentsRepository {
   }): Promise<"UNSUSPENDED" | "NOT_FOUND"> {
     return runInTransaction(this.sql, async (tx) => {
       const accRes = await tx.query(
-        `SELECT account_id, provider, provider_subject, display_name, date_of_birth,
+        `SELECT account_id, provider, provider_subject, display_name,
                 discover_enabled, status, warning_count, public_posting_suspended_until,
                 recent_rejection_timestamps_ms, created_at, updated_at, deleted_at
          FROM accounts

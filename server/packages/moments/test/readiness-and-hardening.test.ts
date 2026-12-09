@@ -215,8 +215,6 @@ describe("@wordway/moments env bootstrap, readiness probes, error sanitization &
           auth_provider: "EMAIL_OTP",
           provider_token: `rl-user-${i}`,
           display_name: `User ${i}`,
-          date_of_birth: "2000-01-01",
-          age_attested_16_plus: true,
         }),
       });
       expect(res.status).toBe(201);
@@ -228,8 +226,6 @@ describe("@wordway/moments env bootstrap, readiness probes, error sanitization &
         auth_provider: "EMAIL_OTP",
         provider_token: "rl-user-3",
         display_name: "User 3",
-        date_of_birth: "2000-01-01",
-        age_attested_16_plus: true,
       }),
     });
     expect(accBlocked.status).toBe(429);

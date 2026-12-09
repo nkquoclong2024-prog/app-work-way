@@ -25,7 +25,6 @@ import type { MomentsRateLimiter } from "./rate-limiter.js";
 import { NoopPushDispatcher } from "./push.js";
 import type { DirectMomentPushPayload, PushDispatcher } from "./push.js";
 import {
-  calculateAgeYears,
   createDefaultProviderTokenVerifier,
   hashSessionToken,
   isValidEmailAddress,
@@ -41,6 +40,7 @@ import type {
   PreparedProviderVerification,
   ProviderTokenVerifier,
   ProviderTokenVerifyOptions,
+  VerifiedProviderIdentity,
 } from "./security.js";
 import type {
   AccountSummary,
@@ -92,7 +92,8 @@ import type {
 } from "./types.js";
 
 const CIRCLE_LIMIT = 20 as const;
-const MINIMUM_AGE_YEARS = 16;
+const DEFAULT_DISPLAY_NAME = "Người học Wordway";
+const MAX_DISPLAY_NAME_LENGTH = 50;
 const ACCESS_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const REFRESH_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -233,6 +234,67 @@ export interface FriendListResponse {
 
 function fail(statusCode: number, code: MomentsErrorCode, message: string): ServiceResult<never> {
   return { statusCode, body: { code, message } };
+}
+
+function clampDisplayName(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return "";
+  }
+  return [...trimmed].slice(0, MAX_DISPLAY_NAME_LENGTH).join("").trim();
+}
+
+export function resolveAccountDisplayName(
+  requested?: string,
+  verified?: VerifiedProviderIdentity,
+): string {
+  const requestedName = requested !== undefined ? clampDisplayName(requested) : "";
+  if (requestedName.length > 0) {
+    return requestedName;
+  }
+
+  const verifiedName = verified?.name !== undefined ? clampDisplayName(verified.name) : "";
+  if (verifiedName.length > 0) {
+    return verifiedName;
+  }
+
+  const email = verified?.email?.trim() ?? "";
+  const atIndex = email.indexOf("@");
+  if (atIndex > 0) {
+    const emailPrefix = clampDisplayName(email.slice(0, atIndex));
+    if (emailPrefix.length > 0) {
+      return emailPrefix;
+    }
+  }
+
+  return DEFAULT_DISPLAY_NAME;
+}
+
+function parseOptionalDisplayName(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly value: string | undefined }
+  | { readonly ok: false; readonly error: ServiceResult<never> } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof raw !== "string") {
+    return {
+      ok: false,
+      error: fail(400, "BAD_REQUEST", "display_name must be a string between 1 and 50 characters"),
+    };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: undefined };
+  }
+  if ([...trimmed].length > MAX_DISPLAY_NAME_LENGTH) {
+    return {
+      ok: false,
+      error: fail(400, "BAD_REQUEST", "display_name must be between 1 and 50 characters"),
+    };
+  }
+  return { ok: true, value: trimmed };
 }
 
 function encodeCursor(offset: number): string {
@@ -610,28 +672,9 @@ export class MomentsService {
       }
       providerNonce = req.provider_nonce.trim();
     }
-    if (
-      typeof req.display_name !== "string" ||
-      req.display_name.trim().length < 1 ||
-      req.display_name.trim().length > 50
-    ) {
-      return fail(400, "BAD_REQUEST", "display_name must be between 1 and 50 characters");
-    }
-    if (typeof req.date_of_birth !== "string") {
-      return fail(400, "BAD_REQUEST", "date_of_birth (YYYY-MM-DD) is required");
-    }
-
-    const now = this.now();
-    const ageYears = calculateAgeYears(req.date_of_birth, now);
-    if (ageYears === null) {
-      return fail(400, "BAD_REQUEST", "date_of_birth must be a valid past YYYY-MM-DD date");
-    }
-    if (ageYears < MINIMUM_AGE_YEARS || req.age_attested_16_plus !== true) {
-      return fail(
-        403,
-        "AGE_GATE_UNDER_16",
-        "Wordway Moments requires learners to be at least 16 years old",
-      );
+    const parsedDisplayName = parseOptionalDisplayName(req.display_name);
+    if (!parsedDisplayName.ok) {
+      return parsedDisplayName.error;
     }
 
     const prepared = await this.prepareProviderAuth(
@@ -662,13 +705,12 @@ export class MomentsService {
     }
 
     const accountId = randomUUID();
-    const nowMs = now.getTime();
+    const nowMs = this.nowMs();
     const account: PersistedAccountRecord = {
       accountId,
       provider: verified.provider,
       providerSubject: verified.subject,
-      displayName: req.display_name.trim(),
-      dateOfBirth: req.date_of_birth.trim(),
+      displayName: resolveAccountDisplayName(parsedDisplayName.value, verified),
       discoverEnabled: false,
       status: "ACTIVE",
       warningCount: 0,
@@ -705,7 +747,11 @@ export class MomentsService {
     }
     const req = payload as Partial<CreateSessionRequest>;
     if (typeof req.auth_provider !== "string" || !ALLOWED_AUTH_PROVIDERS.has(req.auth_provider)) {
-      return fail(400, "BAD_REQUEST", "auth_provider must be EMAIL_OTP, GOOGLE, or APPLE");
+      return fail(
+        400,
+        "BAD_REQUEST",
+        "auth_provider must be EMAIL_OTP, GOOGLE, or APPLE (SMS OTP is not supported)",
+      );
     }
     if (typeof req.provider_token !== "string" || req.provider_token.trim().length === 0) {
       return fail(400, "BAD_REQUEST", "provider_token is required");
@@ -716,6 +762,10 @@ export class MomentsService {
         return fail(400, "BAD_REQUEST", "provider_nonce must be a non-empty string when provided");
       }
       providerNonce = req.provider_nonce.trim();
+    }
+    const parsedDisplayName = parseOptionalDisplayName(req.display_name);
+    if (!parsedDisplayName.ok) {
+      return parsedDisplayName.error;
     }
 
     const prepared = await this.prepareProviderAuth(
@@ -728,14 +778,11 @@ export class MomentsService {
     }
     const verified = prepared.identity;
 
-    const account = await this.repository.findActiveAccountByProvider(
+    const existing = await this.repository.findActiveAccountByProvider(
       verified.provider,
       verified.subject,
     );
-    if (!account || account.status === "DELETED" || account.deletedAtMs !== null) {
-      return fail(404, "ACCOUNT_NOT_FOUND", "No Moments account registered for these credentials");
-    }
-    if (account.status === "SUSPENDED") {
+    if (existing && existing.status === "SUSPENDED") {
       return fail(403, "ACCOUNT_SUSPENDED", "Account is suspended");
     }
 
@@ -745,19 +792,75 @@ export class MomentsService {
     }
 
     const nowMs = this.nowMs();
-    const session = this.createSessionTokens(account.accountId, nowMs);
-    const [, circleCount] = await Promise.all([
-      this.repository.saveSession(session.record),
-      this.repository.countFriendsForAccount(account.accountId),
-    ]);
+    if (existing && existing.status === "ACTIVE" && existing.deletedAtMs === null) {
+      const session = this.createSessionTokens(existing.accountId, nowMs);
+      const [, circleCount] = await Promise.all([
+        this.repository.saveSession(session.record),
+        this.repository.countFriendsForAccount(existing.accountId),
+      ]);
+      return {
+        statusCode: 200,
+        body: {
+          access_token: session.accessToken,
+          refresh_token: session.refreshToken,
+          expires_at_utc: new Date(session.expiresAtMs).toISOString(),
+          account: this.toAccountSummary(existing, circleCount),
+        },
+      };
+    }
 
+    const accountId = randomUUID();
+    const newAccount: PersistedAccountRecord = {
+      accountId,
+      provider: verified.provider,
+      providerSubject: verified.subject,
+      displayName: resolveAccountDisplayName(parsedDisplayName.value, verified),
+      discoverEnabled: false,
+      status: "ACTIVE",
+      warningCount: 0,
+      publicPostingSuspendedUntilMs: null,
+      rejectionTimestampsMs: [],
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+      deletedAtMs: null,
+    };
+    const newSession = this.createSessionTokens(accountId, nowMs);
+    const created = await this.repository.createAccountWithSession(newAccount, newSession.record);
+    if (created.ok) {
+      return {
+        statusCode: 200,
+        body: {
+          access_token: newSession.accessToken,
+          refresh_token: newSession.refreshToken,
+          expires_at_utc: new Date(newSession.expiresAtMs).toISOString(),
+          account: this.toAccountSummary(newAccount, 0),
+        },
+      };
+    }
+
+    const racedAccount = await this.repository.findActiveAccountByProvider(
+      verified.provider,
+      verified.subject,
+    );
+    if (!racedAccount || racedAccount.status === "DELETED" || racedAccount.deletedAtMs !== null) {
+      return fail(401, "UNAUTHORIZED", "Unable to establish session for this sign-in identity");
+    }
+    if (racedAccount.status === "SUSPENDED") {
+      return fail(403, "ACCOUNT_SUSPENDED", "Account is suspended");
+    }
+
+    const fallbackSession = this.createSessionTokens(racedAccount.accountId, nowMs);
+    const [, circleCount] = await Promise.all([
+      this.repository.saveSession(fallbackSession.record),
+      this.repository.countFriendsForAccount(racedAccount.accountId),
+    ]);
     return {
       statusCode: 200,
       body: {
-        access_token: session.accessToken,
-        refresh_token: session.refreshToken,
-        expires_at_utc: new Date(session.expiresAtMs).toISOString(),
-        account: this.toAccountSummary(account, circleCount),
+        access_token: fallbackSession.accessToken,
+        refresh_token: fallbackSession.refreshToken,
+        expires_at_utc: new Date(fallbackSession.expiresAtMs).toISOString(),
+        account: this.toAccountSummary(racedAccount, circleCount),
       },
     };
   }

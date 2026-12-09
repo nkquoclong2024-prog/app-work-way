@@ -4,9 +4,9 @@ info:
   title: Wordway Moments API
   version: 1.0.0
   description: >-
-    Optional social layer API for Wordway Moments and Discover (ADR-0004, PRD Sections 8.2 & 8.3).
-    Strictly separate from offline core learning and Cloud Mode. Accounts require Email OTP, Google,
-    or Apple authentication (no SMS OTP in v1.0) and a mandatory 16+ age gate with no child accounts.
+    Optional social layer API for Wordway Moments and Discover (ADR-0004, ADR-0012, PRD Sections 8.2 & 8.3).
+    Strictly separate from offline core learning and Cloud Mode. Accounts authenticate via Email OTP,
+    Google, or Apple (no SMS OTP in v1.0) with unified atomic find-or-create on POST /sessions.
     Circle is a symmetric two-way friendship graph capped at 20 friends. Media uploads accept square
     photos only (no sender audio; pronunciation is rendered by TTS on the recipient's device).
     Discover fetches 50-item paginated batches filtered solely by targetLanguage for strictly on-device ranking.
@@ -15,7 +15,7 @@ servers:
     description: Wordway Moments API v1
 tags:
   - name: Auth
-    description: Account creation with 16+ age gate, Email/Google/Apple sessions, and account deletion (F-71, F-84, F-85).
+    description: Unified Moments authentication (Email OTP, Google, Apple), rotating sessions, and account deletion (F-71, F-85, ADR-0009, ADR-0012).
   - name: Circle
     description: Symmetric two-way Circle invites and friendship management capped at 20 friends (F-76, EC-40, ADR-0004).
   - name: Media
@@ -60,10 +60,10 @@ paths:
   /accounts:
     post:
       operationId: createMomentsAccount
-      summary: Create a Moments Account via Email OTP, Sign in with Google, or Sign in with Apple with mandatory 16+ age gate (F-71, F-84, ADR-0009).
+      summary: Create a Moments Account via Email OTP, Sign in with Google, or Sign in with Apple (F-71, ADR-0009, ADR-0012).
       description: >-
-        Validates display_name, date_of_birth (evaluated in Asia/Ho_Chi_Minh calendar time), and
-        age_attested_16_plus before consuming credentials. For EMAIL_OTP, account uniqueness is checked
+        Provisions a new Moments Account using optional display_name (falling back to verified OIDC
+        name, email prefix, or default learner label). For EMAIL_OTP, account uniqueness is checked
         before consuming the single-use OTP challenge so returning 409 ACCOUNT_ALREADY_EXISTS preserves
         the code for an immediate switch to POST /sessions.
       tags:
@@ -85,12 +85,6 @@ paths:
           $ref: "#/components/responses/BadRequestError"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
-        "403":
-          description: Rejected by 16+ age gate (AGE_GATE_UNDER_16, F-84, AC-07.4).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MomentsErrorResponse"
         "409":
           description: Account already exists for this sign-in identity (ACCOUNT_ALREADY_EXISTS); Email OTP codes are preserved without consumption.
           content:
@@ -103,10 +97,14 @@ paths:
   /sessions:
     post:
       operationId: createMomentsSession
-      summary: Sign in to an existing Moments Account via Email OTP, Google, or Apple (F-71, ADR-0009).
+      summary: Sign in to an existing Moments Account or provision a new Account atomically via Email OTP, Google, or Apple (F-71, ADR-0009, ADR-0012).
       description: >-
-        Validates provider credentials and checks account existence/status before consuming an Email OTP
-        challenge so 404 ACCOUNT_NOT_FOUND and 403 ACCOUNT_SUSPENDED never burn a single-use code.
+        Unified one-step Moments authentication with atomic find-or-create semantics. Validates
+        provider credentials and checks existing account status before consuming an Email OTP
+        challenge so 403 ACCOUNT_SUSPENDED never burns a single-use code. If an ACTIVE Account
+        exists for the verified provider identity, issues a rotating session; otherwise provisions
+        a new Account automatically using display_name -> verified OIDC name -> email prefix ->
+        default learner label (handling concurrent creation races idempotently).
       tags:
         - Auth
       requestBody:
@@ -117,7 +115,7 @@ paths:
               $ref: "#/components/schemas/CreateSessionRequest"
       responses:
         "200":
-          description: Session established; restores symmetric Circle and active Moments (Collection remains local-only on device).
+          description: Session established (existing Account signed in or new Account provisioned atomically); restores symmetric Circle and active Moments (Collection remains local-only on device).
           content:
             application/json:
               schema:
@@ -127,13 +125,7 @@ paths:
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
-          description: Account suspended by moderation (ACCOUNT_SUSPENDED).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MomentsErrorResponse"
-        "404":
-          description: No active Moments account registered for these verified credentials (ACCOUNT_NOT_FOUND); Email OTP codes are preserved without consumption.
+          description: Account suspended by moderation (ACCOUNT_SUSPENDED); Email OTP codes are preserved without consumption.
           content:
             application/json:
               schema:
@@ -952,7 +944,6 @@ components:
             - NOT_FOUND
             - ACCOUNT_NOT_FOUND
             - ACCOUNT_ALREADY_EXISTS
-            - AGE_GATE_UNDER_16
             - ACCOUNT_SUSPENDED
             - CIRCLE_LIMIT_REACHED
             - MANUAL_CARD_NOT_ELIGIBLE_FOR_DISCOVER
@@ -1002,9 +993,6 @@ components:
       required:
         - auth_provider
         - provider_token
-        - display_name
-        - date_of_birth
-        - age_attested_16_plus
       properties:
         auth_provider:
           $ref: "#/components/schemas/AuthProvider"
@@ -1026,13 +1014,9 @@ components:
           type: string
           minLength: 1
           maxLength: 50
-        date_of_birth:
-          type: string
-          format: date
-          description: Learner date of birth validated server-side and in PostgreSQL against Asia/Ho_Chi_Minh (ICT) calendar date to confirm age >= 16 (F-84, ADR-0004, ADR-0009).
-        age_attested_16_plus:
-          const: true
-          description: Explicit learner self-attestation confirming age 16 or above.
+          description: >-
+            Optional learner display name (1..50 chars). When omitted or blank, resolves from
+            verified OIDC name -> email prefix -> default learner label ("Người học Wordway").
 
     CreateSessionRequest:
       type: object
@@ -1057,6 +1041,14 @@ components:
             Optional client-generated raw cryptographic nonce for GOOGLE or APPLE ID token anti-replay
             (ADR-0009); when supplied, the JWT nonce claim must match hex SHA-256(provider_nonce)
             and is enforced single-use via Redis replay cache.
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 50
+          description: >-
+            Optional learner display name (1..50 chars) used when provisioning a new Account during
+            atomic find-or-create (ADR-0012). Falls back to verified OIDC name -> email prefix ->
+            default learner label ("Người học Wordway").
 
     RefreshSessionRequest:
       type: object
