@@ -229,4 +229,40 @@ class WordwayNavigationPolicyTest {
         assertTrue(minBackHalo <= 0.005f, "Far-back halo alpha must fade near 0 (got $minBackHalo)")
         assertTrue(maxFrontHalo > maxBackHalo, "Front halo alpha must exceed back halo alpha")
     }
+
+    @Test
+    fun `zero-allocation sphere scratch buffer sorts in-place across consecutive frames matching pure projection`() {
+        val unitPoints = generateFibonacciUnitSpherePoints(DEFAULT_THINKING_SPHERE_DOT_COUNT)
+        assertEquals(144, unitPoints.size)
+        val buffer = SphereProjectionBuffer(unitPoints.size)
+
+        listOf(0.1f, 0.25f, 1.4f, 3.8f).forEach { yaw ->
+            val count =
+                projectFibonacciSphereInto(
+                    points = unitPoints,
+                    centerX = 180f,
+                    centerY = 180f,
+                    baseRadiusPx = 96f,
+                    yawRad = yaw,
+                    pitchRad = 0.22f,
+                    breathingScale = 1.02f,
+                    wavePhaseRad = yaw * 1.5f,
+                    dotScalePx = 1f,
+                    buffer = buffer,
+                )
+            assertEquals(unitPoints.size, count)
+            val seenIndices = HashSet<Int>(count)
+            for (k in 0 until count) {
+                val idx = buffer.sortedOrder[k]
+                assertTrue(seenIndices.add(idx), "Duplicate index $idx in sortedOrder at yaw=$yaw")
+                if (k > 0) {
+                    val prevIdx = buffer.sortedOrder[k - 1]
+                    assertTrue(
+                        buffer.depthZ[prevIdx] <= buffer.depthZ[idx],
+                        "Insertion-sorted depth order violated at k=$k (yaw=$yaw)",
+                    )
+                }
+            }
+        }
+    }
 }

@@ -46,6 +46,7 @@ import com.wordway.android.platform.AndroidPhotoCompressor
 import com.wordway.android.platform.AndroidPrivacyBlurProcessor
 import com.wordway.android.platform.AndroidSpeechRecognizerAdapter
 import com.wordway.android.widget.WordwayMomentWidgetStore
+import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.OnboardingCompletionOutcome
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
@@ -134,22 +135,32 @@ fun WordwayAppShell(
     onConsumedRequestedTab: () -> Unit = {},
     enableMoments: Boolean = true,
     isCloudConfigured: Boolean = false,
+    externalNoticeMessage: String? = null,
+    onDismissExternalNotice: () -> Unit = {},
+    onPrewarmTtsTerm: suspend (text: String, language: LanguageCode) -> Unit = { _, _ -> },
 ) {
     val learnerState by core.learner.state.collectAsState()
+    val askState by core.ask.state.collectAsState()
     // Camera is the default launch screen for instant Point & Speak without artificial splash delays.
     var activeTab by remember { mutableStateOf(WordwayNavTab.CAMERA) }
     var learnSubSection by remember { mutableStateOf(LearnSubSection.COLLECTION) }
     var isPlayImmersive by remember { mutableStateOf(false) }
     var isReviewCelebrating by remember { mutableStateOf(false) }
     var isReviewSessionActive by remember { mutableStateOf(false) }
-    var isCameraDarkStage by remember { mutableStateOf(true) }
-    var isCameraSheetOpen by remember { mutableStateOf(false) }
     var isCameraBottomBarHidden by remember { mutableStateOf(false) }
     var pendingShareCardId by remember { mutableStateOf<String?>(null) }
     var pendingCreateCard by remember { mutableStateOf(false) }
     var pendingTripSheet by remember { mutableStateOf(false) }
     var homeDetailCardId by remember { mutableStateOf<String?>(null) }
     var shellNotice by remember { mutableStateOf<ShellNotice?>(null) }
+
+    LaunchedEffect(externalNoticeMessage) {
+        val msg = externalNoticeMessage?.trim()
+        if (!msg.isNullOrEmpty()) {
+            shellNotice = ShellNotice(message = msg, isError = false)
+            onDismissExternalNotice()
+        }
+    }
 
     LaunchedEffect(shellNotice) {
         val current = shellNotice
@@ -202,7 +213,7 @@ fun WordwayAppShell(
 
     WordwayTheme {
         val needsOnboarding = !learnerState.learner.onboardingCompleted
-        val isDarkTop = !needsOnboarding && activeTab == WordwayNavTab.CAMERA && isCameraDarkStage
+        val isDarkTop = !needsOnboarding && activeTab == WordwayNavTab.CAMERA
         val view = LocalView.current
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
@@ -287,9 +298,9 @@ fun WordwayAppShell(
                 )
         val hideBottomBar =
             isLearnFocused ||
-                (activeTab == WordwayNavTab.CAMERA && isCameraBottomBarHidden)
+                (activeTab == WordwayNavTab.CAMERA && (askState.showResultOverlay || isCameraBottomBarHidden))
         val isDarkCameraOverlay = activeTab == WordwayNavTab.CAMERA
-        val useDarkNavSurface = isDarkTop && !isCameraSheetOpen
+        val useDarkNavSurface = isDarkCameraOverlay
 
         Box(
             modifier =
@@ -398,6 +409,7 @@ fun WordwayAppShell(
                                                 ttsOrchestrator = ttsOrchestrator,
                                                 audioRecorder = audioRecorder,
                                                 onImmersiveChanged = { isPlayImmersive = it },
+                                                onOpenSettings = openSettings,
                                             )
                                     }
                                 }
@@ -416,9 +428,8 @@ fun WordwayAppShell(
                                 onPickGalleryPhoto = onPickGalleryPhoto,
                                 onOpenSettings = openSettings,
                                 onShowError = { shellNotice = ShellNotice(message = it, isError = true) },
-                                onDarkStageChanged = { isCameraDarkStage = it },
-                                onResultsSheetOpenChanged = { isCameraSheetOpen = it },
                                 onHideBottomBarChanged = { isCameraBottomBarHidden = it },
+                                onPrewarmTtsTerm = onPrewarmTtsTerm,
                             )
                         WordwayNavTab.MOMENTS ->
                             if (enableMoments) {
@@ -471,7 +482,7 @@ fun WordwayAppShell(
                     core = core,
                     activeTab = activeTab,
                     enableMoments = enableMoments,
-                    isDarkSurface = isDarkCameraOverlay && useDarkNavSurface,
+                    isDarkSurface = useDarkNavSurface,
                     onSelectTab = { nextTab -> activeTab = nextTab },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
@@ -553,7 +564,7 @@ private fun LearnSegmentedHeader(
             activeTrack != null ->
                 "${WordwayDisplayLabels.targetLanguageNameVi(
                     activeTrack.targetLanguage,
-                )} · Trình độ ${activeTrack.level.name}"
+                )} · Trình độ ${WordwayDisplayLabels.levelCode(activeTrack.targetLanguage, activeTrack.level)}"
             else -> "Sổ từ vựng cá nhân"
         }
 

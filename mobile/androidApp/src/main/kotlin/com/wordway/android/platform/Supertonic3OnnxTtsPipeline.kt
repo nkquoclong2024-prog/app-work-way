@@ -215,8 +215,10 @@ object Supertonic3TextProcessor {
             "(?<!Mr\\.)(?<!Mrs\\.)(?<!Ms\\.)(?<!Dr\\.)(?<!Prof\\.)(?<!Sr\\.)(?<!Jr\\.)" +
                 "(?<!Ph\\.D\\.)(?<!etc\\.)(?<!e\\.g\\.)(?<!i\\.e\\.)(?<!vs\\.)(?<!Inc\\.)" +
                 "(?<!Ltd\\.)(?<!Co\\.)(?<!Corp\\.)(?<!St\\.)(?<!Ave\\.)(?<!Blvd\\.)" +
-                "(?<!\\b[A-Z]\\.)(?<=[.!?])\\s+",
+                "(?<!\\b[A-Z]\\.)(?:(?<=[.!?])\\s+|(?<=[。！？])\\s*)",
         )
+
+    private val CLAUSE_SPLIT_REGEX = Regex("(?<=[,、，])\\s*")
 
     private val MULTI_WHITESPACE_REGEX = Regex("\\s+")
 
@@ -299,16 +301,22 @@ object Supertonic3TextProcessor {
             val sentences = SENTENCE_SPLIT_REGEX.split(paragraph).map { it.trim() }.filter { it.isNotEmpty() }
             var current = ""
             for (sentence in sentences) {
+                val sep =
+                    if (langTag == "ja" && current.lastOrNull() in CJK_JOIN_NO_SPACE_CHARS) {
+                        ""
+                    } else {
+                        " "
+                    }
                 if (sentence.length > maxLen) {
                     if (current.isNotEmpty()) {
                         chunks.add(current.trim())
                         current = ""
                     }
-                    splitOversizedSentence(sentence, maxLen, chunks)
+                    splitOversizedSentence(sentence, maxLen, langTag, chunks)
                 } else if (current.isEmpty()) {
                     current = sentence
-                } else if (current.length + 1 + sentence.length <= maxLen) {
-                    current = "$current $sentence"
+                } else if (current.length + sep.length + sentence.length <= maxLen) {
+                    current = "$current$sep$sentence"
                 } else {
                     chunks.add(current.trim())
                     current = sentence
@@ -359,14 +367,23 @@ object Supertonic3TextProcessor {
         )
     }
 
+    private val CJK_JOIN_NO_SPACE_CHARS = setOf('。', '！', '？', '、', '，')
+
     private fun splitOversizedSentence(
         sentence: String,
         maxLen: Int,
+        langTag: String,
         out: MutableList<String>,
     ) {
-        val commaParts = sentence.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val clauseParts = CLAUSE_SPLIT_REGEX.split(sentence).map { it.trim() }.filter { it.isNotEmpty() }
         var current = ""
-        for (part in commaParts) {
+        for (part in clauseParts) {
+            val sep =
+                if (langTag == "ja" && current.lastOrNull() in CJK_JOIN_NO_SPACE_CHARS) {
+                    ""
+                } else {
+                    " "
+                }
             if (part.length > maxLen) {
                 if (current.isNotEmpty()) {
                     out.add(current.trim())
@@ -375,7 +392,18 @@ object Supertonic3TextProcessor {
                 val words = MULTI_WHITESPACE_REGEX.split(part).filter { it.isNotEmpty() }
                 var wordChunk = ""
                 for (word in words) {
-                    if (wordChunk.isNotEmpty() && wordChunk.length + 1 + word.length > maxLen) {
+                    if (word.length > maxLen) {
+                        if (wordChunk.isNotEmpty()) {
+                            out.add(wordChunk.trim())
+                            wordChunk = ""
+                        }
+                        var cursor = 0
+                        while (cursor < word.length) {
+                            val end = (cursor + maxLen).coerceAtMost(word.length)
+                            out.add(word.substring(cursor, end))
+                            cursor = end
+                        }
+                    } else if (wordChunk.isNotEmpty() && wordChunk.length + 1 + word.length > maxLen) {
                         out.add(wordChunk.trim())
                         wordChunk = word
                     } else {
@@ -387,8 +415,8 @@ object Supertonic3TextProcessor {
                 }
             } else if (current.isEmpty()) {
                 current = part
-            } else if (current.length + 2 + part.length <= maxLen) {
-                current = "$current, $part"
+            } else if (current.length + sep.length + part.length <= maxLen) {
+                current = "$current$sep$part"
             } else {
                 out.add(current.trim())
                 current = part
@@ -546,7 +574,8 @@ internal class Supertonic3OnnxTtsPipeline(
                 encResult.floatOutputs.values.firstOrNull()
                     ?: throw OnnxSpeechFallbackException("Supertonic 3 text_encoder trả về rỗng")
 
-            // 3. Gaussian noisy latent + mask + 5-step flow-matching denoising
+            // 3. Gaussian noisy latent + mask + adaptive flow-matching denoising (3 steps for short terms, 5 for sentences)
+            val effectiveSteps = resolveDiffusionSteps(text = text, defaultSteps = totalSteps)
             val sampled =
                 sampleNoisyLatent(
                     durationSec = scaledDurationSec,
@@ -554,8 +583,8 @@ internal class Supertonic3OnnxTtsPipeline(
                     random = random,
                 )
             var xt = sampled.noisyLatent
-            val totalStepTensor = OnnxFloatTensor(floatArrayOf(totalSteps.toFloat()), longArrayOf(1L))
-            for (step in 0 until totalSteps) {
+            val totalStepTensor = OnnxFloatTensor(floatArrayOf(effectiveSteps.toFloat()), longArrayOf(1L))
+            for (step in 0 until effectiveSteps) {
                 if (isCancelled()) {
                     return FloatArray(0) to assets.config.sampleRate
                 }
@@ -671,6 +700,9 @@ internal class Supertonic3OnnxTtsPipeline(
                 vocoderFile = vocoderFile,
             )
         synchronized(assetsLock) {
+            if (assetsByDir.isNotEmpty() && key !in assetsByDir) {
+                assetsByDir.clear()
+            }
             assetsByDir[key] = loaded
         }
         return loaded
@@ -688,9 +720,29 @@ internal class Supertonic3OnnxTtsPipeline(
     }
 
     companion object {
+        const val SHORT_TERM_MAX_CHARS = 25
+        const val SHORT_TERM_DIFFUSION_STEPS = 3
         const val DEFAULT_TOTAL_STEPS = 5
         const val DEFAULT_CHUNK_SILENCE_SEC = 0.3f
         private const val MAX_CHUNK_DURATION_SEC = 30.0f
+
+        /**
+         * Adaptive diffusion step count (`ADR-0014`): uses 3 denoising steps for short single
+         * words/phrases (`<= 25` chars) to cut vector_estimator latency ~40%, and 5 steps for
+         * longer example sentences.
+         */
+        fun resolveDiffusionSteps(
+            text: String,
+            defaultSteps: Int = DEFAULT_TOTAL_STEPS,
+        ): Int {
+            val safeDefault = defaultSteps.coerceAtLeast(1)
+            val trimmed = text.trim()
+            return if (trimmed.length <= SHORT_TERM_MAX_CHARS) {
+                minOf(SHORT_TERM_DIFFUSION_STEPS, safeDefault)
+            } else {
+                safeDefault
+            }
+        }
 
         internal fun hasRequiredAssets(packDirectory: File): Boolean {
             if (!packDirectory.isDirectory) return false

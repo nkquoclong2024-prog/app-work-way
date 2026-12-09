@@ -84,6 +84,11 @@ fun ReviewScreen(
     val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
+    val ttsState by ttsOrchestrator.state.collectAsState()
+    val activeLangCode =
+        learnerState.activeTrack?.targetLanguage?.isoCode?.let {
+            LanguageCode.fromIsoCode(it)
+        } ?: LanguageCode.EN
     val hapticsEnabled = learnerState.learner.hapticsEnabled
     var sessionStartUtcMs by remember { mutableLongStateOf(0L) }
     var reviewedInSession by remember { mutableIntStateOf(0) }
@@ -558,6 +563,20 @@ fun ReviewScreen(
                                     style = WordwayDesign.typography.displayMetric,
                                     textAlign = TextAlign.Center,
                                 )
+                                val isNormalSpeaking =
+                                    isTtsUtteranceActive(
+                                        ttsState = ttsState,
+                                        text = currentCard.term,
+                                        language = activeLangCode,
+                                        slow = false,
+                                    )
+                                val isSlowSpeaking =
+                                    isTtsUtteranceActive(
+                                        ttsState = ttsState,
+                                        text = currentCard.term,
+                                        language = activeLangCode,
+                                        slow = true,
+                                    )
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -566,15 +585,32 @@ fun ReviewScreen(
                                         glyph = WordwayIconGlyph.SPEAKER,
                                         size = 46.dp,
                                         cornerRadius = 15.dp,
-                                        faceColor = WordwayColors.SurfaceTonal,
-                                        borderColor = WordwayColors.BorderTonal,
-                                        lipColor = WordwayColors.BorderCrisp,
+                                        faceColor =
+                                            if (isNormalSpeaking) {
+                                                WordwayColors.SurfaceWarmActive
+                                            } else {
+                                                WordwayColors.SurfaceTonal
+                                            },
+                                        borderColor =
+                                            if (isNormalSpeaking) {
+                                                WordwayColors.ActionOrangePrimary
+                                            } else {
+                                                WordwayColors.BorderTonal
+                                            },
+                                        lipColor =
+                                            if (isNormalSpeaking) {
+                                                WordwayColors.ActionOrangeLip
+                                            } else {
+                                                WordwayColors.BorderCrisp
+                                            },
                                         tint = WordwayColors.ActionOrangeInk,
                                         contentDescription = "Nghe mẫu",
+                                        isPulsing = isNormalSpeaking,
                                         onClick = { speakCurrentTerm(currentCard.term, slow = false) },
                                     )
                                     WordwayTurtleSlowButton(
                                         compact = true,
+                                        isActive = isSlowSpeaking,
                                         onClick = { speakCurrentTerm(currentCard.term, slow = true) },
                                     )
                                 }
@@ -610,6 +646,20 @@ fun ReviewScreen(
                                         }
                                     }
                                 }
+                                val isHeaderNormalSpeaking =
+                                    isTtsUtteranceActive(
+                                        ttsState = ttsState,
+                                        text = currentCard.term,
+                                        language = activeLangCode,
+                                        slow = false,
+                                    )
+                                val isHeaderSlowSpeaking =
+                                    isTtsUtteranceActive(
+                                        ttsState = ttsState,
+                                        text = currentCard.term,
+                                        language = activeLangCode,
+                                        slow = true,
+                                    )
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -618,15 +668,32 @@ fun ReviewScreen(
                                         glyph = WordwayIconGlyph.SPEAKER,
                                         size = 44.dp,
                                         cornerRadius = 14.dp,
-                                        faceColor = WordwayColors.SurfaceTonal,
-                                        borderColor = WordwayColors.BorderTonal,
-                                        lipColor = WordwayColors.BorderCrisp,
+                                        faceColor =
+                                            if (isHeaderNormalSpeaking) {
+                                                WordwayColors.SurfaceWarmActive
+                                            } else {
+                                                WordwayColors.SurfaceTonal
+                                            },
+                                        borderColor =
+                                            if (isHeaderNormalSpeaking) {
+                                                WordwayColors.ActionOrangePrimary
+                                            } else {
+                                                WordwayColors.BorderTonal
+                                            },
+                                        lipColor =
+                                            if (isHeaderNormalSpeaking) {
+                                                WordwayColors.ActionOrangeLip
+                                            } else {
+                                                WordwayColors.BorderCrisp
+                                            },
                                         tint = WordwayColors.ActionOrangeInk,
                                         contentDescription = "Nghe mẫu",
+                                        isPulsing = isHeaderNormalSpeaking,
                                         onClick = { speakCurrentTerm(currentCard.term, slow = false) },
                                     )
                                     WordwayTurtleSlowButton(
                                         compact = true,
+                                        isActive = isHeaderSlowSpeaking,
                                         onClick = { speakCurrentTerm(currentCard.term, slow = true) },
                                     )
                                 }

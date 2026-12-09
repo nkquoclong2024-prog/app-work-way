@@ -1,5 +1,6 @@
 package com.wordway.android
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -55,6 +56,7 @@ import com.wordway.shared.core.engine.LocalEngine
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.speech.CompositeNeuralSpeechRecognizerPort
 import com.wordway.shared.core.speech.CompositeNeuralTextToSpeechPort
+import com.wordway.shared.core.speech.OnnxSpeechPackRouter
 import com.wordway.shared.core.speech.SpeechMemoryGate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +72,7 @@ class MainActivity : ComponentActivity() {
     private var onnxSessionEngine: OrtOnnxSessionEngine? = null
     private var onnxTtsRunner: AndroidOnnxTtsRunner? = null
     private var onnxAsrRunner: AndroidOnnxAsrRunner? = null
+    private var speechMemoryGate: SpeechMemoryGate? = null
     private var liteRtInferencePort: LiteRtOnDeviceInferencePort? = null
     private var cameraController: AndroidCameraController? = null
     private var audioRecorder: AndroidAudioRecorder? = null
@@ -83,6 +86,7 @@ class MainActivity : ComponentActivity() {
     private var prewarmJob: Job? = null
     private val selectedPhotoUriState = mutableStateOf<String?>(null)
     private val requestedTabState = mutableStateOf<WordwayNavTab?>(null)
+    private val ttsNoticeState = mutableStateOf<String?>(null)
     private val momentsFeatureEnabled: Boolean =
         MomentsReleaseGate.isMomentsFeatureEnabled(
             flagEnabled = BuildConfig.WORDWAY_ENABLE_MOMENTS,
@@ -130,9 +134,24 @@ class MainActivity : ComponentActivity() {
         cameraController = camera
         val recorder = AndroidAudioRecorder(applicationContext)
         audioRecorder = recorder
+        val connectivityPort =
+            object : ConnectivityPort {
+                override fun isOffline(): Boolean {
+                    val manager =
+                        applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                            ?: return false
+                    val network = manager.activeNetwork ?: return true
+                    val capabilities = manager.getNetworkCapabilities(network) ?: return true
+                    return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                }
+            }
         val speechAdapter = AndroidSpeechRecognizerAdapter(applicationContext)
         speechRecognizer = speechAdapter
-        val speechPortAdapter = AndroidSpeechRecognizerPortAdapter(speechAdapter)
+        val speechPortAdapter =
+            AndroidSpeechRecognizerPortAdapter(
+                adapter = speechAdapter,
+                isNetworkConnected = { !connectivityPort.isOffline() },
+            )
         val soundEffects = AndroidSoundEffectsAdapter(applicationContext)
         soundEffectsAdapter = soundEffects
         val magicTouchProcessor = AndroidMagicTouchStickerProcessor(applicationContext)
@@ -143,8 +162,13 @@ class MainActivity : ComponentActivity() {
         val isLowRamConstrained = {
             SpeechMemoryGate.isLowRamConstrained(deviceCapabilities.totalRamMb)
         }
-        val speechMemoryGate = SpeechMemoryGate(isLowRamConstrained = isLowRamConstrained)
-        val adapter = AndroidTextToSpeechAdapter(applicationContext)
+        val memoryGate = SpeechMemoryGate(isLowRamConstrained = isLowRamConstrained)
+        speechMemoryGate = memoryGate
+        val adapter =
+            AndroidTextToSpeechAdapter(
+                context = applicationContext,
+                onMissingLocaleMessage = { msg -> runOnUiThread { ttsNoticeState.value = msg } },
+            )
         ttsAdapter = adapter
 
         val endpointConfig =
@@ -159,7 +183,7 @@ class MainActivity : ComponentActivity() {
         modelPackTransferAdapter = transferAdapter
         val storageAdapter = AndroidModelPackStorageAdapter(applicationContext)
 
-        val sessionEngine = OrtOnnxSessionEngine()
+        val sessionEngine = OrtOnnxSessionEngine(cacheDirProvider = { applicationContext.cacheDir })
         onnxSessionEngine = sessionEngine
         val neuralTtsRunner =
             AndroidOnnxTtsRunner(
@@ -187,7 +211,7 @@ class MainActivity : ComponentActivity() {
                 neuralRunner = neuralTtsRunner,
                 fallbackPort = adapter,
                 directoryLookup = speechDirectoryLookup,
-                speechMemoryGate = speechMemoryGate,
+                speechMemoryGate = memoryGate,
                 preferredPackIdProvider = { core?.learner?.current()?.preferredTtsPackId },
                 onFallbackDiagnostic = { reason ->
                     runCatching { Log.w("WordwayOnnxSpeech", "ONNX TTS fallback -> OS: $reason") }
@@ -198,7 +222,7 @@ class MainActivity : ComponentActivity() {
                 neuralRunner = neuralAsrRunner,
                 fallbackPort = speechPortAdapter,
                 directoryLookup = speechDirectoryLookup,
-                speechMemoryGate = speechMemoryGate,
+                speechMemoryGate = memoryGate,
                 onFallbackDiagnostic = { reason ->
                     runCatching { Log.w("WordwayOnnxSpeech", "ONNX ASR fallback -> OS: $reason") }
                 },
@@ -223,8 +247,8 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 },
-                onBeforeNativeInference = { speechMemoryGate.onBeforeCoreInference() },
-                onAfterNativeInference = { speechMemoryGate.onAfterCoreInference() },
+                onBeforeNativeInference = { memoryGate.onBeforeCoreInference() },
+                onAfterNativeInference = { memoryGate.onAfterCoreInference() },
             )
         liteRtInferencePort = inferencePort
 
@@ -269,18 +293,6 @@ class MainActivity : ComponentActivity() {
                 onTransportCreated = { transport -> httpTransports.add(transport) },
             )
 
-        val connectivityPort =
-            object : ConnectivityPort {
-                override fun isOffline(): Boolean {
-                    val manager =
-                        applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                            ?: return false
-                    val network = manager.activeNetwork ?: return true
-                    val capabilities = manager.getNetworkCapabilities(network) ?: return true
-                    return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                }
-            }
-
         val secureTokenStorage = AndroidKeystoreTokenStorage(applicationContext)
         val googleAuthAdapter =
             AndroidGoogleAuthAdapter(
@@ -304,7 +316,7 @@ class MainActivity : ComponentActivity() {
                 onOfflineCoreInstalled = { _, _ -> launchPrewarm() },
                 soundEffectsPort = soundEffects,
                 speechRecognizerPort = compositeAsrPort,
-                speechMemoryGate = speechMemoryGate,
+                speechMemoryGate = memoryGate,
             )
         core = wordwayCore
         readyCheck = { wordwayCore.modelPacks.isOfflineCoreReady() }
@@ -363,6 +375,32 @@ class MainActivity : ComponentActivity() {
                     )
                 },
                 onRequestGoogleSignIn = { googleAuthAdapter.signIn() },
+                externalNoticeMessage = ttsNoticeState.value,
+                onDismissExternalNotice = { ttsNoticeState.value = null },
+                onPrewarmTtsTerm = { term, lang ->
+                    if (memoryGate.tryAcquireSpeechExecution()) {
+                        try {
+                            val resolved =
+                                OnnxSpeechPackRouter.resolveTtsPack(
+                                    language = lang,
+                                    preferredPackId = wordwayCore.learner.current().preferredTtsPackId,
+                                    directoryLookup = speechDirectoryLookup,
+                                )
+                            if (resolved != null) {
+                                val prefs = ttsOrchestrator.preferences.value
+                                neuralTtsRunner.prewarm(
+                                    pack = resolved,
+                                    text = term,
+                                    language = lang,
+                                    speechRate = prefs.speechRate,
+                                    voiceId = prefs.preferredVoices[lang],
+                                )
+                            }
+                        } finally {
+                            memoryGate.releaseSpeechExecution()
+                        }
+                    }
+                },
             )
         }
     }
@@ -394,6 +432,14 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            speechMemoryGate?.evictAll()
+        }
+    }
+
     override fun onDestroy() {
         core?.setBackgroundMusicActive(false)
         activityIoScope.cancel()
@@ -421,6 +467,7 @@ class MainActivity : ComponentActivity() {
         onnxTtsRunner = null
         onnxAsrRunner?.evictSessions()
         onnxAsrRunner = null
+        speechMemoryGate = null
         onnxSessionEngine?.close()
         onnxSessionEngine = null
         speechRecognizer?.shutdown()

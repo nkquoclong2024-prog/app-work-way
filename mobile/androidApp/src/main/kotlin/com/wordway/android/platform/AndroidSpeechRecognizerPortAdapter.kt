@@ -5,10 +5,18 @@ import com.wordway.shared.core.speech.SpeechRecognitionResult
 import com.wordway.shared.core.speech.SpeechRecognizerPort
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.Locale
 import kotlin.coroutines.resume
 
 internal interface SpeechDictationBridge {
     fun currentAvailability(): SpeechRecognitionAvailability
+
+    fun isOnDeviceRecognitionAvailable(): Boolean =
+        currentAvailability() == SpeechRecognitionAvailability.ON_DEVICE_READY
+
+    fun isNetworkConnected(): Boolean = false
+
+    fun deviceDefaultLanguage(): LanguageCode? = LanguageCode.VI
 
     fun startListening(
         localeTag: String,
@@ -24,8 +32,16 @@ internal interface SpeechDictationBridge {
 
 private class AndroidSpeechRecognizerBridge(
     private val adapter: AndroidSpeechRecognizerAdapter,
+    private val isNetworkConnectedProvider: () -> Boolean = { false },
 ) : SpeechDictationBridge {
     override fun currentAvailability(): SpeechRecognitionAvailability = adapter.currentAvailability()
+
+    override fun isOnDeviceRecognitionAvailable(): Boolean = adapter.isOnDeviceRecognitionAvailable()
+
+    override fun isNetworkConnected(): Boolean = runCatching { isNetworkConnectedProvider() }.getOrDefault(false)
+
+    override fun deviceDefaultLanguage(): LanguageCode? =
+        runCatching { LanguageCode.fromIsoCode(Locale.getDefault().language) }.getOrNull()
 
     override fun startListening(
         localeTag: String,
@@ -56,16 +72,21 @@ private class AndroidSpeechRecognizerBridge(
 class AndroidSpeechRecognizerPortAdapter internal constructor(
     private val bridge: SpeechDictationBridge,
 ) : SpeechRecognizerPort {
-    constructor(adapter: AndroidSpeechRecognizerAdapter) : this(AndroidSpeechRecognizerBridge(adapter))
+    constructor(
+        adapter: AndroidSpeechRecognizerAdapter,
+        isNetworkConnected: () -> Boolean = { false },
+    ) : this(AndroidSpeechRecognizerBridge(adapter, isNetworkConnected))
 
     private val lock = Any()
     private var activeContinuation: CancellableContinuation<SpeechRecognitionResult>? = null
 
     override fun isAvailable(language: LanguageCode): Boolean =
         when (bridge.currentAvailability()) {
-            SpeechRecognitionAvailability.ON_DEVICE_READY,
-            SpeechRecognitionAvailability.SYSTEM_READY,
-            -> true
+            SpeechRecognitionAvailability.ON_DEVICE_READY ->
+                (bridge.isOnDeviceRecognitionAvailable() && language == bridge.deviceDefaultLanguage()) ||
+                    bridge.isNetworkConnected()
+            SpeechRecognitionAvailability.SYSTEM_READY ->
+                bridge.isNetworkConnected()
             SpeechRecognitionAvailability.PERMISSION_REQUIRED,
             SpeechRecognitionAvailability.UNAVAILABLE,
             -> false
