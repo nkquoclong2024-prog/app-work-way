@@ -254,17 +254,24 @@ class OnboardingFlowReducerTest {
     }
 
     @Test
-    fun onboardingAiSetupRecommendsSupertonic3ZipformerAndWhisperSpeechPacks() {
+    fun onboardingAiSetupRecommendsStrictlyOneTtsAndOneAsrPackPerTargetLanguage() {
         withFreshCore { core ->
-            val recommended = core.modelPacks.recommendedOnboardingSpeechPackIds(TargetLanguage.EN)
             assertEquals(
                 listOf(
                     ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
                     ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
-                    ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID,
                 ),
-                recommended,
+                core.modelPacks.onboardingSpeechPackIds(TargetLanguage.EN),
             )
+            listOf(TargetLanguage.JA, TargetLanguage.KO, TargetLanguage.ZH, TargetLanguage.FR).forEach { target ->
+                assertEquals(
+                    listOf(
+                        ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                        ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID,
+                    ),
+                    core.modelPacks.onboardingSpeechPackIds(target),
+                )
+            }
         }
     }
 }

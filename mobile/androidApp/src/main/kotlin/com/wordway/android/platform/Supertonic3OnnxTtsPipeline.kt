@@ -125,8 +125,8 @@ data class Supertonic3EncodedText(
 
 /**
  * Verbatim Kotlin port of `supertone-inc/supertonic/main/py/helper.py` text preprocessing,
- * language tag wrapping (`vi`, `en`, `ja`, `ko`, `fr`, and `na` for `zh`), chunking, and
- * `unicode_indexer.json` token encoding.
+ * language tag wrapping (`vi`, `en`, `ja`, `ko`, `fr`; rejecting unsupported `zh` cleanly so
+ * Chinese routes to OS TTS), chunking, and `unicode_indexer.json` token encoding.
  */
 object Supertonic3TextProcessor {
     val AVAILABLE_LANGS: Set<String> =
@@ -162,7 +162,6 @@ object Supertonic3TextProcessor {
             "tr",
             "uk",
             "vi",
-            "na",
         )
 
     private val SYMBOL_REPLACEMENTS: List<Pair<String, String>> =
@@ -228,7 +227,10 @@ object Supertonic3TextProcessor {
             LanguageCode.JA -> "ja"
             LanguageCode.KO -> "ko"
             LanguageCode.FR -> "fr"
-            LanguageCode.ZH -> "na"
+            LanguageCode.ZH ->
+                throw OnnxSpeechFallbackException(
+                    "Supertonic 3 chưa hỗ trợ tiếng Trung (zh) — chuyển sang giọng hệ thống.",
+                )
         }
 
     fun parseUnicodeIndexer(rawJson: String): IntArray {
@@ -240,7 +242,12 @@ object Supertonic3TextProcessor {
         rawText: String,
         langTag: String,
     ): String {
-        val normalizedLang = if (langTag in AVAILABLE_LANGS) langTag else "na"
+        if (langTag !in AVAILABLE_LANGS) {
+            throw OnnxSpeechFallbackException(
+                "Supertonic 3 không hỗ trợ mã ngôn ngữ '$langTag' — chuyển sang giọng hệ thống.",
+            )
+        }
+        val normalizedLang = langTag
         var text = Normalizer.normalize(rawText, Normalizer.Form.NFKD)
 
         // Strip wide Unicode emoji codepoints verbatim per supertone helper.py / Helper.swift
@@ -470,8 +477,8 @@ internal class Supertonic3OnnxTtsPipeline(
         voiceId: String?,
         isCancelled: () -> Boolean = { false },
     ): Pair<FloatArray, Int> {
-        val assets = loadOrGetAssets(packDirectory)
         val langTag = Supertonic3TextProcessor.mapLanguageTag(language)
+        val assets = loadOrGetAssets(packDirectory)
         val chunks = Supertonic3TextProcessor.chunkText(text, langTag)
         if (chunks.isEmpty()) {
             return FloatArray(0) to assets.config.sampleRate

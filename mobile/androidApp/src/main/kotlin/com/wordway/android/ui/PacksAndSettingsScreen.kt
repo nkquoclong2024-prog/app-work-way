@@ -69,16 +69,6 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
-internal fun sampleTtsTestPhrase(targetLanguage: TargetLanguage?): Pair<String, LanguageCode> =
-    when (targetLanguage) {
-        TargetLanguage.EN -> "Hello! Let's practice English together." to LanguageCode.EN
-        TargetLanguage.JA -> "こんにちは、一緒に日本語を練習しましょう。" to LanguageCode.JA
-        TargetLanguage.KO -> "안녕하세요, 함께 한국어를 연습해 봐요." to LanguageCode.KO
-        TargetLanguage.ZH -> "你好，我们一起练习中文吧。" to LanguageCode.ZH
-        TargetLanguage.FR -> "Bonjour ! Pratiquons le français ensemble." to LanguageCode.FR
-        null -> "Xin chào! Cùng Wordway luyện phát âm nhé." to LanguageCode.VI
-    }
-
 internal fun ttsEngineDisplayLabelVi(engineId: String?): String? =
     when (engineId) {
         null -> null
@@ -573,8 +563,9 @@ fun PacksAndSettingsScreen(
                                         if (isTtsPack) {
                                             {
                                                 playTapFeedback()
-                                                val (sampleText, sampleLang) =
-                                                    sampleTtsTestPhrase(activeTrack?.targetLanguage)
+                                                val sampleLang =
+                                                    activeTrack?.targetLanguage?.languageCode ?: LanguageCode.VI
+                                                val sampleText = WordwayDisplayLabels.ttsSamplePhrase(sampleLang)
                                                 scope.launch {
                                                     isTestingTts = true
                                                     try {

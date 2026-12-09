@@ -9,7 +9,9 @@ import com.wordway.shared.core.ModelPackStatus
 import com.wordway.shared.core.ModelPackTier
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayEndpointConfig
+import com.wordway.shared.core.speech.OfflineAsrStrategy
 import com.wordway.shared.core.speech.OnnxSpeechPackManifest
+import com.wordway.shared.core.speech.offlineAsrStrategy
 import com.wordway.shared.db.WordwayDatabase
 import kotlinx.serialization.Serializable
 import kotlin.concurrent.Volatile
@@ -430,7 +432,7 @@ object ModelPackCatalog {
                 id = SPEECH_TTS_SUPERTONIC3_PACK_ID,
                 tier = ModelPackTier.TARGET_LANGUAGE,
                 targetLanguage = null,
-                displayName = "Giọng đọc đa ngôn ngữ · 6 ngôn ngữ (Supertonic 3)",
+                displayName = "Giọng đọc đa ngôn ngữ · 5 ngôn ngữ (Supertonic 3)",
                 version = "1.0.0",
                 sizeBytes = 398_944_996L,
                 checksumSha256 = "005fca38c92c25b22678a3ad2ddd8228596c0c0d39490d1df97317f3bb9812f4",
@@ -449,7 +451,6 @@ object ModelPackCatalog {
                         LanguageCode.EN,
                         LanguageCode.JA,
                         LanguageCode.KO,
-                        LanguageCode.ZH,
                         LanguageCode.FR,
                     ),
                 remoteFiles = supertonic3RemoteFiles,
@@ -562,20 +563,20 @@ object ModelPackCatalog {
 
     /**
      * Ordered ONNX speech pack IDs surfaced in Onboarding `AI_SETUP` (ADR-0013):
-     * 1 multilingual TTS pack (`Supertonic 3`) followed by Vietnamese (`Zipformer-vi`) and
-     * 6-language (`Whisper-base`) ASR packs.
+     * strictly 2 packs (`1 TTS + 1 ASR`) matched to [targetLanguage]:
+     * - `EN` (`LITERT_ON_DEVICE`): `Supertonic 3` TTS + ultra-light `Zipformer-vi` ASR (Gemma 4 handles English audio).
+     * - `JA, KO, ZH, FR`: `Supertonic 3` TTS + 6-language `Whisper-base` ASR.
      */
-    fun recommendedOnboardingSpeechPackIds(targetLanguage: TargetLanguage): List<String> =
-        when (targetLanguage) {
-            TargetLanguage.EN,
-            TargetLanguage.JA,
-            TargetLanguage.KO,
-            TargetLanguage.ZH,
-            TargetLanguage.FR,
-            ->
+    fun onboardingSpeechPackIds(targetLanguage: TargetLanguage): List<String> =
+        when (offlineAsrStrategy(targetLanguage)) {
+            OfflineAsrStrategy.LITERT_ON_DEVICE ->
                 listOf(
                     SPEECH_TTS_SUPERTONIC3_PACK_ID,
                     SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
+                )
+            OfflineAsrStrategy.OS_OFFLINE_OR_KEYBOARD_FALLBACK ->
+                listOf(
+                    SPEECH_TTS_SUPERTONIC3_PACK_ID,
                     SPEECH_ASR_WHISPER_BASE_PACK_ID,
                 )
         }

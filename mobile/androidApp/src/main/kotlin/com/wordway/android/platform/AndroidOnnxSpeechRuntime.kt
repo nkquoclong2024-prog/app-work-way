@@ -101,14 +101,6 @@ interface OnnxSessionHandle : AutoCloseable {
         int64Inputs: Map<String, OnnxInt64Tensor> = emptyMap(),
         int32Inputs: Map<String, OnnxInt32Tensor> = emptyMap(),
     ): OnnxRunResult
-
-    fun runFloatInference(inputs: Map<String, OnnxFloatTensor>): Map<String, OnnxFloatTensor> =
-        runInference(floatInputs = inputs).floatOutputs
-
-    fun runInt64Inference(
-        int64Inputs: Map<String, OnnxInt64Tensor>,
-        floatInputs: Map<String, OnnxFloatTensor> = emptyMap(),
-    ): Map<String, OnnxFloatTensor> = runInference(floatInputs = floatInputs, int64Inputs = int64Inputs).floatOutputs
 }
 
 interface OnnxSessionEngine : AutoCloseable {
@@ -196,6 +188,34 @@ object OnnxSpeechManifestLoader {
     }
 }
 
+internal fun findOnnxModelFile(
+    packDirectory: File,
+    manifest: OnnxSpeechPackManifest,
+    keyword: String,
+): File? {
+    val canonicalRoot =
+        try {
+            packDirectory.canonicalFile
+        } catch (err: Throwable) {
+            logOnnxSpeechWarning("Không đọc được thư mục gói ONNX (${packDirectory.path}): ${err.message}", err)
+            return null
+        }
+    val canonicalPrefix = canonicalRoot.path + File.separator
+    val matchedRelativePath =
+        manifest.orderedOnnxFiles.firstOrNull { relativePath ->
+            File(relativePath).name.contains(keyword, ignoreCase = true)
+        } ?: return null
+    val candidate =
+        try {
+            File(canonicalRoot, matchedRelativePath).canonicalFile
+        } catch (err: Throwable) {
+            logOnnxSpeechWarning("Không giải quyết được tệp ONNX '$matchedRelativePath': ${err.message}", err)
+            return null
+        }
+    if (!candidate.path.startsWith(canonicalPrefix)) return null
+    return candidate.takeIf { it.isFile && it.length() > 0L }
+}
+
 /**
  * MIT-licensed Microsoft ONNX Runtime (`com.microsoft.onnxruntime:onnxruntime-android`) session
  * engine for on-device multi-model neural TTS/ASR execution with strict tensor/result disposal,
@@ -252,7 +272,7 @@ class OrtOnnxSessionEngine(
         private val sessionLock = Any()
         private var closed = false
         private val cachedInputSpecs: Map<String, OnnxTensorSpec> =
-            runCatching {
+            try {
                 val map = linkedMapOf<String, OnnxTensorSpec>()
                 for ((name, nodeInfo) in session.inputInfo) {
                     val tensorInfo = nodeInfo.info as? TensorInfo ?: continue
@@ -266,12 +286,18 @@ class OrtOnnxSessionEngine(
                     map[name] = OnnxTensorSpec(shape = tensorInfo.shape.copyOf(), type = mappedType)
                 }
                 map
-            }.getOrDefault(emptyMap())
+            } catch (err: Throwable) {
+                logOnnxSpeechWarning("Không đọc được inputInfo ONNX ($modelPath): ${err.message}", err)
+                emptyMap()
+            }
 
         private val cachedCustomMetadata: Map<String, String> =
-            runCatching {
+            try {
                 session.metadata.customMetadata.toMap()
-            }.getOrDefault(emptyMap())
+            } catch (err: Throwable) {
+                logOnnxSpeechWarning("Không đọc được customMetadata ONNX ($modelPath): ${err.message}", err)
+                emptyMap()
+            }
 
         override val inputNames: Set<String>
             get() =
@@ -616,7 +642,8 @@ class AndroidAudioTrackPlayer : PcmAudioPlayer {
                 runCatching { track.stop() }
             }
             offset > 0
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            logOnnxSpeechWarning("AudioTrack phát PCM ${sampleRateHz}Hz gặp lỗi: ${err.message}", err)
             false
         } finally {
             synchronized(lock) {
@@ -890,12 +917,15 @@ class AndroidOnnxAsrRunner(
         cancelRequested.set(false)
         val turn = ActiveCaptureTurn(gate = CompletableDeferred())
         val started =
-            runCatching {
+            try {
                 audioCapture.startCapture(
                     onRmsChanged = onRmsChanged,
                     onEndpointDetected = { turn.gate.complete(true) },
                 )
-            }.getOrDefault(false)
+            } catch (err: Throwable) {
+                logOnnxSpeechWarning("Không thể mở thu âm micro ONNX ASR (${pack.packId}): ${err.message}", err)
+                false
+            }
         if (!started) {
             return SpeechRecognitionResult.Unavailable(
                 "Không thể mở micro cho gói nhận dạng giọng nói ONNX.",
@@ -928,7 +958,12 @@ class AndroidOnnxAsrRunner(
         val pcmSamples =
             withContext(ioDispatcher) {
                 if (turn.captureReleased.compareAndSet(false, true)) {
-                    runCatching { audioCapture.stopAndReadPcmFloat() }.getOrNull()
+                    try {
+                        audioCapture.stopAndReadPcmFloat()
+                    } catch (err: Throwable) {
+                        logOnnxSpeechWarning("Không đọc được PCM thu âm ONNX ASR (${pack.packId}): ${err.message}", err)
+                        null
+                    }
                 } else {
                     null
                 }

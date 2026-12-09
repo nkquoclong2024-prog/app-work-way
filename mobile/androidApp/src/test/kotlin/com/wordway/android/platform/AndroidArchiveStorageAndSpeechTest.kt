@@ -410,13 +410,34 @@ class AndroidArchiveStorageAndSpeechTest {
                 assertEquals(0, osFallback.spokenTexts.size)
                 assertEquals(0, fakeEngine.closedCount.get())
 
+                // Chinese (ZH) is excluded from Supertonic 3 -> routes cleanly to OS TTS without invoking ONNX
+                val callsBeforeZh = vectorStepCalls.get()
+                composite.speak("你好", LanguageCode.ZH, 1.0f, null)
+                assertEquals(listOf("你好"), osFallback.spokenTexts)
+                assertEquals(CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS, composite.lastTtsEngineUsed.value)
+                assertNull(composite.lastOnnxTtsFallbackReason.value)
+                assertEquals(callsBeforeZh, vectorStepCalls.get())
+                assertFailsWith<OnnxSpeechFallbackException> {
+                    ttsRunner.speak(
+                        pack =
+                            ResolvedSpeechPack(
+                                packId = ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                                directoryPath = packDir.absolutePath,
+                            ),
+                        text = "你好",
+                        language = LanguageCode.ZH,
+                        speechRate = 1.0f,
+                        voiceId = null,
+                    )
+                }
+
                 // Gemma 4 inference begins on <= 6 GB RAM device -> evict all 4 native OrtSessions immediately
                 gate.onBeforeCoreInference()
                 assertEquals(4, fakeEngine.closedCount.get(), "Gemma 4 gate must close all cached ONNX TTS sessions")
 
                 // Mid-inference TTS routes directly to OS fallback without reopening ONNX sessions
                 composite.speak("Tra da", LanguageCode.VI, 1.0f, null)
-                assertEquals(listOf("Tra da"), osFallback.spokenTexts)
+                assertEquals(listOf("你好", "Tra da"), osFallback.spokenTexts)
                 assertEquals(CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS, composite.lastTtsEngineUsed.value)
                 assertNotNull(composite.lastOnnxTtsFallbackReason.value)
                 assertEquals(4, fakeEngine.createdCount.get())
@@ -576,13 +597,12 @@ class AndroidArchiveStorageAndSpeechTest {
                                     inputNames = setOf("encoder_out", "decoder_out"),
                                     outputNames = setOf("logit"),
                                     onRun = { _, _, _ ->
-                                        // Frame 0: emit 1 ("▁xin"), then 0 (<blk>)
-                                        // Frame 1: emit 2 ("▁chào"), then 0 (<blk>)
+                                        // Modified RNN-T: strictly 1 joiner evaluation per frame!
+                                        // Frame 0: emit 1 ("▁xin"), Frame 1: emit 2 ("▁chào")
                                         val logits =
                                             when (joinerCall.getAndIncrement()) {
                                                 0 -> floatArrayOf(0.1f, 5.0f, 0.2f)
-                                                1 -> floatArrayOf(5.0f, 0.1f, 0.2f)
-                                                2 -> floatArrayOf(0.1f, 0.2f, 5.5f)
+                                                1 -> floatArrayOf(0.1f, 0.2f, 5.5f)
                                                 else -> floatArrayOf(5.0f, 0.1f, 0.2f)
                                             }
                                         OnnxRunResult(
@@ -632,6 +652,7 @@ class AndroidArchiveStorageAndSpeechTest {
 
                 val transcript = assertIs<SpeechRecognitionResult.Transcript>(outcome)
                 assertEquals("xin chào", transcript.text)
+                assertEquals(2, joinerCall.get(), "Modified RNN-T evaluates joiner strictly once per frame")
                 assertEquals(listOf("xin chào"), partials)
                 assertEquals(ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID, composite.lastAsrEngineUsed.value)
                 assertNull(composite.lastOnnxAsrFallbackReason.value)
@@ -1016,7 +1037,7 @@ class AndroidArchiveStorageAndSpeechTest {
             val runDone = CountDownLatch(1)
             val runThread =
                 Thread {
-                    handle.runInt64Inference(
+                    handle.runInference(
                         int64Inputs = mapOf("input_ids" to OnnxInt64Tensor(longArrayOf(65L), longArrayOf(1, 1))),
                     )
                     runDone.countDown()
@@ -1045,7 +1066,7 @@ class AndroidArchiveStorageAndSpeechTest {
 
             // Subsequent run on evicted handle fails closed without touching delegate
             assertFailsWith<IllegalStateException> {
-                handle.runInt64Inference(
+                handle.runInference(
                     int64Inputs = mapOf("input_ids" to OnnxInt64Tensor(longArrayOf(65L), longArrayOf(1, 1))),
                 )
             }

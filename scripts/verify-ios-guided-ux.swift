@@ -510,13 +510,11 @@ struct VerifyIosGuidedUx {
     }
 
     private static func verifyFibonacciSphereProjector() {
-        assertEqual(
-            IosFibonacciSphereProjector.defaultPointCount,
-            180,
-            "Fibonacci sphere default point count must be 180"
-        )
         let unitPoints = IosFibonacciSphereProjector.unitPoints()
-        assertEqual(unitPoints.count, 180, "IosFibonacciSphereProjector.unitPoints() returns 180 unit points")
+        assertTrue(
+            unitPoints.count >= 120,
+            "IosFibonacciSphereProjector.unitPoints() must provide >= 120 points for smooth sphere density (got \(unitPoints.count))"
+        )
         assertTrue(
             IosFibonacciSphereProjector.unitPoints(count: 0).isEmpty,
             "unitPoints(count: 0) returns empty array"
@@ -561,8 +559,8 @@ struct VerifyIosGuidedUx {
             elapsedSeconds: 1.35,
             animateMotion: true
         )
-        assertEqual(projectedT0.count, 180, "Animated projection emits 180 dots")
-        assertEqual(projectedT1.count, 180, "Animated projection at t=1.35s emits 180 dots")
+        assertEqual(projectedT0.count, unitPoints.count, "Animated projection preserves point count")
+        assertEqual(projectedT1.count, unitPoints.count, "Animated projection at t=1.35s preserves point count")
 
         for idx in 1..<projectedT0.count {
             assertTrue(

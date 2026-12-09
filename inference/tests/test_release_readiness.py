@@ -2141,6 +2141,7 @@ def test_unified_ux_parity_passes_repo_and_fails_closed_on_missing_tree(tmp_path
         "004_moments_drop_age_gate.sql",
         "5.sqm",
         "6.sqm",
+        "mobile/shared/src/commonMain",
         "WordwayAppShell.kt",
         "CollectionScreen.kt",
         "WordwayPhotoCropSheet.kt",
@@ -2172,7 +2173,7 @@ def test_unified_ux_parity_rejects_migration_and_nav_detail_regressions(tmp_path
         root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/ScenarioSessions.sq"
     ).write_text("CREATE TABLE scenario_sessions (id TEXT);\n", encoding="utf-8")
     readded_catalog = (
-        root / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/scenario/"
+        root / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/scenarios/"
         "CuratedScenarioCatalog.kt"
     )
     readded_catalog.parent.mkdir(parents=True, exist_ok=True)

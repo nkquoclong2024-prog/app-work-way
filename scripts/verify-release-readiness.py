@@ -2742,10 +2742,16 @@ def _check_adr13_scenario_drop(repo_root: Path, errors: list[str]) -> None:
         errors.append("Deleted SQLDelight schema ScenarioSessions.sq must not reappear (ADR-0013)")
 
     common_main = repo_root / "mobile/shared/src/commonMain"
-    catalog_path = common_main / "kotlin/com/wordway/shared/core/scenario/CuratedScenarioCatalog.kt"
-    if catalog_path.exists() or (
-        common_main.is_dir() and any(common_main.rglob("CuratedScenarioCatalog.kt"))
-    ):
+    if not common_main.is_dir():
+        errors.append(
+            "Missing KMP shared source tree for Scenario drop check: "
+            "mobile/shared/src/commonMain (ADR-0013)"
+        )
+        return
+    catalog_path = (
+        common_main / "kotlin/com/wordway/shared/core/scenarios/CuratedScenarioCatalog.kt"
+    )
+    if catalog_path.exists() or any(common_main.rglob("CuratedScenarioCatalog.kt")):
         errors.append("Deleted KMP CuratedScenarioCatalog.kt must not reappear (ADR-0013)")
 
 

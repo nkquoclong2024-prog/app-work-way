@@ -656,16 +656,13 @@ struct WordwayOnboardingView: View {
                 .foregroundColor(WordwayColors.inkTertiary)
         }
 
-        let recommendedSpeechIds = store.core.modelPacks.recommendedOnboardingSpeechPackIds(
+        let onboardingSpeechIds = store.core.modelPacks.onboardingSpeechPackIds(
             targetLanguage: draft.domainTargetLanguage
         )
         let speechById = Dictionary(
             uniqueKeysWithValues: store.modelPacksState.speechPackItems.map { ($0.descriptor.id, $0) }
         )
-        let onboardingSpeechItems = recommendedSpeechIds.compactMap { speechById[$0] }
-        let displaySpeechItems = onboardingSpeechItems.isEmpty
-            ? store.modelPacksState.speechPackItems
-            : onboardingSpeechItems
+        let displaySpeechItems = onboardingSpeechIds.compactMap { speechById[$0] }
 
         if !displaySpeechItems.isEmpty {
             WordwayCard(cornerRadius: 22, padding: 16, showBottomLip: true) {

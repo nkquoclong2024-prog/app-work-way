@@ -281,7 +281,7 @@ Primary sources emphasize removing chrome around live camera capture:
 1. **Edge-to-Edge Dark Viewfinder (`#14110F`)**: Eliminate the light-cream boxed card around the camera preview. Let the live camera stream fill the viewport (from top status bar down to the shutter dock) with subtle `24dp` rounded preview corners on modern bezel-less devices (matching iOS Camera & Locket framing).
 2. **Top Safe-Area Frosted Floating Chips**: Use translucent dark material (`#14110F @ 58%` + iOS `.ultraThinMaterial` / Android `RenderEffect` blur or dark translucent pill + `1dp` `#FFFFFF @ 16%` hairline, `44pt`/`48dp` hit height) per [Apple HIG — Materials](https://developer.apple.com/design/human-interface-guidelines/materials):
    - Left: Processing mode status pill (`Ngoại tuyến` / `AI Đám mây`, green/orange 8dp indicator dot — zero `F-30`/`F-34` codes).
-   - Right: Flash toggle (`44dp` circle) + **Tình huống (12)** scenario drawer trigger (`44dp` pill).
+   - Right: Flash toggle (`44dp` circle) *(legacy scenario drawer removed per `ADR-0013` to keep the viewfinder uncluttered)*.
 3. **Subtle Reticle & Zero-Clutter Center**: Show at most 4 subtle translucent corner brackets (`24dp` arms, `2dp` stroke, `#FFFFFF @ 55%`) and a quiet single-line floating hint pill above the shutter (`Hướng camera vào vật muốn hỏi`) that auto-fades once the user taps shutter.
 4. **Ergonomic Lower Thumb Dock (Dark Canvas)**:
    - Left (`48×48dp` rounded square `14dp` radius, `1.5dp` `#FFFFFF @ 60%` border): Recent photo gallery picker thumbnail.
@@ -378,7 +378,7 @@ Use this prioritized checklist to guide upcoming Compose (`mobile/androidApp`) a
 
 ### P2 — Camera-First Immersion & Motion Polish
 - [ ] **Rebuild Camera Ask as Full-Bleed Dark Viewfinder + Results Bottom Sheet** (`AskScreen.kt`, `WordwayTabsView.swift`):
-  - Replace the boxed cream camera container with a full-bleed `#14110F` preview, top frosted floating status/scenario chips, ergonomic `76dp` concentric double-ring shutter dock, and draggable `#FFFDF9` results bottom sheet keeping the captured photo pinned above streaming bilingual cards.
+  - Replace the boxed cream camera container with a full-bleed `#14110F` preview, top frosted floating status/flash chips *(legacy scenario chips removed per `ADR-0013`)*, ergonomic `76dp` concentric double-ring shutter dock, and draggable `#FFFDF9` results bottom sheet keeping the captured photo pinned above streaming bilingual cards.
 - [ ] **Self-QA Micro-Craft Pass (Duolingo Dogfooding Standard)**:
   - Verify light-contrast legibility on bright sunlit photos (scrim check), test one-handed thumb reach on 6.1" and 6.7" screens, verify 3-Band PAM chips in greyscale/colorblind simulation (icon + text clarity), and verify zero clipped Vietnamese diacritics at largest system accessibility text sizes.
 

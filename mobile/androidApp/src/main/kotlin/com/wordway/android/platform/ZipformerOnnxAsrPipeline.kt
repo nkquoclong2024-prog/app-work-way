@@ -3,16 +3,17 @@ package com.wordway.android.platform
 import java.io.File
 
 /**
- * Real multi-model offline RNN-T Transducer ASR pipeline for `sherpa-onnx-zipformer-vi-int8`
- * (`ADR-0013`), matching `k2-fsa/sherpa-onnx` `offline-transducer-model.cc` and
- * `offline-transducer-greedy-search-decoder.cc`.
+ * Real multi-model offline modified RNN-T Transducer ASR pipeline for
+ * `sherpa-onnx-zipformer-vi-int8` (`ADR-0013`), matching `k2-fsa/sherpa-onnx`
+ * `offline-transducer-model.cc` and `offline-transducer-greedy-search-decoder.cc`
+ * (`pruned_transducer_stateless7`).
  *
  * Executes:
  * 1. 80-mel Kaldi Fbank extraction (`[1, T, 80]`).
  * 2. `encoder-epoch-12-avg-8.int8.onnx` -> `[1, T_out, D_enc]`.
- * 3. Stateful greedy RNN-T decoding across `decoder-epoch-12-avg-8.onnx` and
- *    `joiner-epoch-12-avg-8.int8.onnx` (context window `[blank_id, blank_id]`, up to
- *    `MAX_SYM_PER_FRAME = 3` symbols per encoder frame).
+ * 3. Modified RNN-T greedy decoding across `decoder-epoch-12-avg-8.onnx` and
+ *    `joiner-epoch-12-avg-8.int8.onnx` (context window `[blank_id, blank_id]`, evaluating joiner
+ *    strictly once per encoder frame `t` and advancing `t` unconditionally after every call).
  * 4. SentencePiece `tokens.txt` decoding (`▁` -> space).
  */
 internal class ZipformerOnnxAsrPipeline(
@@ -34,13 +35,13 @@ internal class ZipformerOnnxAsrPipeline(
         isCancelled: () -> Boolean = { false },
     ): String {
         val encoderFile =
-            findModelFile(packDirectory, resolvedFiles.modelFiles, "encoder-epoch-12-avg-8.int8.onnx", "encoder")
+            findOnnxModelFile(packDirectory, resolvedFiles.manifest, "encoder")
                 ?: throw OnnxSpeechFallbackException("Zipformer thiếu tệp encoder ONNX")
         val decoderFile =
-            findModelFile(packDirectory, resolvedFiles.modelFiles, "decoder-epoch-12-avg-8.onnx", "decoder")
+            findOnnxModelFile(packDirectory, resolvedFiles.manifest, "decoder")
                 ?: throw OnnxSpeechFallbackException("Zipformer thiếu tệp decoder ONNX")
         val joinerFile =
-            findModelFile(packDirectory, resolvedFiles.modelFiles, "joiner-epoch-12-avg-8.int8.onnx", "joiner")
+            findOnnxModelFile(packDirectory, resolvedFiles.manifest, "joiner")
                 ?: throw OnnxSpeechFallbackException("Zipformer thiếu tệp joiner ONNX")
         val tokensFile =
             resolvedFiles.tokensFile
@@ -172,38 +173,35 @@ internal class ZipformerOnnxAsrPipeline(
             )
             val encFrameTensor = OnnxFloatTensor(data = frameSlice, shape = encFrameShape)
 
-            var symCount = 0
-            while (symCount < MAX_SYM_PER_FRAME) {
-                val joinerResult =
-                    joiner.runInference(
-                        floatInputs =
-                            mapOf(
-                                joinerEncName to encFrameTensor,
-                                joinerDecName to decoderOut,
-                            ),
-                    )
-                val logits =
-                    joinerResult.floatOutputs.values
-                        .firstOrNull()
-                        ?.data
-                        ?: throw OnnxSpeechFallbackException("Zipformer joiner trả về rỗng")
-                val bestToken = argmax(logits)
-                if (bestToken < 0 || bestToken == blankId || bestToken == unkId) {
-                    break
-                }
+            val joinerResult =
+                joiner.runInference(
+                    floatInputs =
+                        mapOf(
+                            joinerEncName to encFrameTensor,
+                            joinerDecName to decoderOut,
+                        ),
+                )
+            val logits =
+                joinerResult.floatOutputs.values
+                    .firstOrNull()
+                    ?.data
+                    ?: throw OnnxSpeechFallbackException("Zipformer joiner trả về rỗng")
+            val bestToken = argmax(logits)
+            if (bestToken >= 0 && bestToken != blankId && bestToken != unkId) {
                 emittedTokens.add(bestToken)
                 for (i in 0 until contextSize - 1) {
                     contextWindow[i] = contextWindow[i + 1]
                 }
                 contextWindow[contextSize - 1] = bestToken.toLong()
-                decoderOut =
-                    runDecoderStep(
-                        decoder = decoder,
-                        decInputName = decInputName,
-                        contextWindow = contextWindow,
-                        expect3D = joinerDecExpects3D,
-                    )
-                symCount += 1
+                if (t + 1 < validOutFrames) {
+                    decoderOut =
+                        runDecoderStep(
+                            decoder = decoder,
+                            decInputName = decInputName,
+                            contextWindow = contextWindow,
+                            expect3D = joinerDecExpects3D,
+                        )
+                }
             }
         }
 
@@ -254,7 +252,6 @@ internal class ZipformerOnnxAsrPipeline(
     companion object {
         const val DEFAULT_CONTEXT_SIZE = 2
         const val DEFAULT_BLANK_ID = 0
-        const val MAX_SYM_PER_FRAME = 3
 
         private val IGNORED_TOKENS = setOf("<blk>", "<sos/eos>", "<unk>", "<eps>", "<pad>", "<s>", "</s>")
         private val MULTI_SPACE_REGEX = Regex("\\s+")
@@ -263,16 +260,9 @@ internal class ZipformerOnnxAsrPipeline(
             packDirectory: File,
             resolvedFiles: ResolvedOnnxModelFiles,
         ): Boolean =
-            findModelFile(packDirectory, resolvedFiles.modelFiles, "encoder-epoch-12-avg-8.int8.onnx", "encoder") !=
-                null &&
-                findModelFile(
-                    packDirectory,
-                    resolvedFiles.modelFiles,
-                    "decoder-epoch-12-avg-8.onnx",
-                    "decoder",
-                ) != null &&
-                findModelFile(packDirectory, resolvedFiles.modelFiles, "joiner-epoch-12-avg-8.int8.onnx", "joiner") !=
-                null
+            findOnnxModelFile(packDirectory, resolvedFiles.manifest, "encoder") != null &&
+                findOnnxModelFile(packDirectory, resolvedFiles.manifest, "decoder") != null &&
+                findOnnxModelFile(packDirectory, resolvedFiles.manifest, "joiner") != null
 
         internal fun parseSentencePieceTokens(rawText: String): Map<Int, String> {
             val table = linkedMapOf<Int, String>()
@@ -311,20 +301,6 @@ internal class ZipformerOnnxAsrPipeline(
             symbol: String,
             fallback: Int,
         ): Int = tokenTable.entries.firstOrNull { it.value == symbol }?.key ?: fallback
-
-        private fun findModelFile(
-            packDirectory: File,
-            modelFiles: List<File>,
-            exactName: String,
-            roleKeyword: String,
-        ): File? {
-            val exact = File(packDirectory, exactName)
-            if (exact.isFile && exact.length() > 0L) return exact
-            return modelFiles.firstOrNull { file ->
-                file.name.equals(exactName, ignoreCase = true) ||
-                    file.name.contains(roleKeyword, ignoreCase = true)
-            }
-        }
 
         private fun argmax(values: FloatArray): Int {
             if (values.isEmpty()) return -1

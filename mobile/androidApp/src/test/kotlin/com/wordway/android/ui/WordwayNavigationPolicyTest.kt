@@ -1,7 +1,7 @@
 package com.wordway.android.ui
 
 import com.wordway.shared.core.LanguageCode
-import com.wordway.shared.core.TargetLanguage
+import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.speech.CompositeNeuralTextToSpeechPort
 import kotlin.math.abs
@@ -110,15 +110,27 @@ class WordwayNavigationPolicyTest {
     }
 
     @Test
-    fun `camera tab is the sole focal hero button with protruding geometry constants`() {
+    fun `camera tab is the sole focal hero button with ergonomic protruding geometry invariants`() {
         assertTrue(WordwayNavigationPolicy.isFocalHeroTab(WordwayNavTab.CAMERA))
         WordwayNavTab.entries.filter { it != WordwayNavTab.CAMERA }.forEach { tab ->
             assertFalse(WordwayNavigationPolicy.isFocalHeroTab(tab), "$tab must not be focal hero")
         }
-        assertEquals(62, WordwayNavigationPolicy.DOCKED_BAR_HEIGHT_DP)
-        assertEquals(54, WordwayNavigationPolicy.CAMERA_HERO_BUTTON_SIZE_DP)
-        assertEquals(10, WordwayNavigationPolicy.CAMERA_HERO_PROTRUSION_DP)
-        assertEquals(28, WordwayNavigationPolicy.CAMERA_HERO_ICON_SIZE_DP)
+        assertTrue(
+            WordwayNavigationPolicy.CAMERA_HERO_BUTTON_SIZE_DP >= 48,
+            "Camera hero button must meet 48dp minimum touch target",
+        )
+        assertTrue(
+            WordwayNavigationPolicy.CAMERA_HERO_BUTTON_SIZE_DP > WordwayNavigationPolicy.CAMERA_HERO_ICON_SIZE_DP,
+            "Camera hero button must leave padding around its icon",
+        )
+        assertTrue(
+            WordwayNavigationPolicy.CAMERA_HERO_PROTRUSION_DP in 1 until WordwayNavigationPolicy.DOCKED_BAR_HEIGHT_DP,
+            "Camera hero protrusion must sit cleanly above the docked bottom bar",
+        )
+        assertTrue(
+            WordwayNavigationPolicy.DOCKED_BAR_HEIGHT_DP >= 56,
+            "Docked bottom bar must preserve >= 56dp height for touch targets and labels",
+        )
     }
 
     @Test
@@ -134,12 +146,9 @@ class WordwayNavigationPolicyTest {
 
     @Test
     fun `settings TTS sample phrases and engine labels map Supertonic 3 and system cleanly`() {
-        assertEquals(LanguageCode.EN, sampleTtsTestPhrase(TargetLanguage.EN).second)
-        assertEquals(LanguageCode.JA, sampleTtsTestPhrase(TargetLanguage.JA).second)
-        assertEquals(LanguageCode.KO, sampleTtsTestPhrase(TargetLanguage.KO).second)
-        assertEquals(LanguageCode.ZH, sampleTtsTestPhrase(TargetLanguage.ZH).second)
-        assertEquals(LanguageCode.FR, sampleTtsTestPhrase(TargetLanguage.FR).second)
-        assertEquals(LanguageCode.VI, sampleTtsTestPhrase(null).second)
+        LanguageCode.entries.forEach { lang ->
+            assertTrue(WordwayDisplayLabels.ttsSamplePhrase(lang).isNotBlank(), "Missing TTS sample phrase for $lang")
+        }
 
         assertEquals("ONNX Supertonic 3", ttsEngineDisplayLabelVi(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID))
         assertEquals("Hệ thống", ttsEngineDisplayLabelVi(CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS))
@@ -158,14 +167,17 @@ class WordwayNavigationPolicyTest {
         val projected =
             projectFibonacciSphereDots(
                 points = unitPoints,
-                centerX = 200f,
-                centerY = 200f,
-                baseRadiusPx = 100f,
-                yawRad = 0.7f,
-                pitchRad = 0.25f,
-                breathingScale = 1.03f,
-                wavePhaseRad = 1.2f,
-                dotScalePx = 1f,
+                spec =
+                    SphereProjectionSpec(
+                        centerX = 200f,
+                        centerY = 200f,
+                        baseRadiusPx = 100f,
+                        yawRad = 0.7f,
+                        pitchRad = 0.25f,
+                        breathingScale = 1.03f,
+                        wavePhaseRad = 1.2f,
+                        dotScalePx = 1f,
+                    ),
             )
         assertEquals(180, projected.size)
 

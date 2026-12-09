@@ -98,10 +98,10 @@ internal class WhisperOnnxAsrPipeline(
         isCancelled: () -> Boolean = { false },
     ): String {
         val encoderFile =
-            findModelFile(packDirectory, resolvedFiles.modelFiles, "base-encoder.int8.onnx", "encoder")
+            findOnnxModelFile(packDirectory, resolvedFiles.manifest, "encoder")
                 ?: throw OnnxSpeechFallbackException("Whisper thiếu tệp base-encoder ONNX")
         val decoderFile =
-            findModelFile(packDirectory, resolvedFiles.modelFiles, "base-decoder.int8.onnx", "decoder")
+            findOnnxModelFile(packDirectory, resolvedFiles.manifest, "decoder")
                 ?: throw OnnxSpeechFallbackException("Whisper thiếu tệp base-decoder ONNX")
         val tokensFile =
             resolvedFiles.tokensFile
@@ -294,8 +294,8 @@ internal class WhisperOnnxAsrPipeline(
             packDirectory: File,
             resolvedFiles: ResolvedOnnxModelFiles,
         ): Boolean =
-            findModelFile(packDirectory, resolvedFiles.modelFiles, "base-encoder.int8.onnx", "encoder") != null &&
-                findModelFile(packDirectory, resolvedFiles.modelFiles, "base-decoder.int8.onnx", "decoder") != null
+            findOnnxModelFile(packDirectory, resolvedFiles.manifest, "encoder") != null &&
+                findOnnxModelFile(packDirectory, resolvedFiles.manifest, "decoder") != null
 
         internal fun parseBase64TokensFile(rawText: String): Map<Int, ByteArray> {
             val decoder = Base64.getDecoder()
@@ -328,20 +328,6 @@ internal class WhisperOnnxAsrPipeline(
             }
             val decoded = rawBytes.toString(Charsets.UTF_8.name()).trim()
             return MULTI_SPACE_REGEX.replace(decoded, " ")
-        }
-
-        private fun findModelFile(
-            packDirectory: File,
-            modelFiles: List<File>,
-            exactName: String,
-            roleKeyword: String,
-        ): File? {
-            val exact = File(packDirectory, exactName)
-            if (exact.isFile && exact.length() > 0L) return exact
-            return modelFiles.firstOrNull { file ->
-                file.name.equals(exactName, ignoreCase = true) ||
-                    file.name.contains(roleKeyword, ignoreCase = true)
-            }
         }
 
         private fun argmaxRange(

@@ -1,7 +1,12 @@
 package com.wordway.android.platform
 
 import com.wordway.shared.core.LanguageCode
+import com.wordway.shared.core.packs.ModelPackCatalog
+import com.wordway.shared.core.speech.OnnxSpeechPackManifest
+import java.io.File
+import java.nio.file.Files
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -9,18 +14,24 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class OnnxSpeechPipelinesUnitTest {
     @Test
-    fun `Supertonic 3 text processor normalizes NFKD, strips emojis, maps zh to na, chunks, and filters -1 tokens`() {
+    fun `Supertonic 3 text processor normalizes NFKD, rejects zh cleanly, chunks, and filters -1 tokens`() {
         assertEquals("vi", Supertonic3TextProcessor.mapLanguageTag(LanguageCode.VI))
         assertEquals("en", Supertonic3TextProcessor.mapLanguageTag(LanguageCode.EN))
         assertEquals("ja", Supertonic3TextProcessor.mapLanguageTag(LanguageCode.JA))
         assertEquals("ko", Supertonic3TextProcessor.mapLanguageTag(LanguageCode.KO))
         assertEquals("fr", Supertonic3TextProcessor.mapLanguageTag(LanguageCode.FR))
-        assertEquals("na", Supertonic3TextProcessor.mapLanguageTag(LanguageCode.ZH))
+        assertFailsWith<OnnxSpeechFallbackException> {
+            Supertonic3TextProcessor.mapLanguageTag(LanguageCode.ZH)
+        }
+        assertFailsWith<OnnxSpeechFallbackException> {
+            Supertonic3TextProcessor.preprocessText("你好", langTag = "zh")
+        }
 
         val processedEn =
             Supertonic3TextProcessor.preprocessText(
@@ -34,9 +45,9 @@ class OnnxSpeechPipelinesUnitTest {
         assertFalse(processedEn.contains(" !"))
         assertTrue(processedEn.endsWith("!</en>"))
 
-        // Auto-appends terminal period when punctuation is missing & wraps zh in <na>...</na>
-        val processedZh = Supertonic3TextProcessor.preprocessText("Ni hao", langTag = "na")
-        assertEquals("<na>Ni hao.</na>", processedZh)
+        // Auto-appends terminal period when punctuation is missing
+        val processedVi = Supertonic3TextProcessor.preprocessText("Xin chao", langTag = "vi")
+        assertEquals("<vi>Xin chao.</vi>", processedVi)
 
         // Chunking splits long text gracefully below 300 chars for en/vi and 120 chars for ko/ja
         val longSentence = List(35) { "Wordway offline practice." }.joinToString(" ")
@@ -63,6 +74,9 @@ class OnnxSpeechPipelinesUnitTest {
         assertTrue(encoded.textMask.data.all { it == 1f })
         assertFalse(idData.contains(-1L))
         assertTrue(encoded.mappedContentTokens >= 3, "Mapped content tokens should count a, b, !")
+        assertFailsWith<OnnxSpeechFallbackException> {
+            Supertonic3TextProcessor.encodeText("你好", LanguageCode.ZH, indexer)
+        }
     }
 
     @Test
@@ -262,5 +276,160 @@ class OnnxSpeechPipelinesUnitTest {
         assertEquals(4, customMeta.nTextLayer)
         assertEquals(384, customMeta.nTextState)
         assertEquals(50_278, customMeta.tokenIdFor(LanguageCode.VI))
+    }
+
+    @Test
+    fun `Zipformer modified RNN-T emits at most 1 symbol per encoder frame without duplicate stutter`() {
+        val packDir = Files.createTempDirectory("wordway-zipformer-modified-rnnt").toFile()
+        try {
+            val encFile = File(packDir, "encoder-epoch-12-avg-8.int8.onnx").apply { writeBytes(byteArrayOf(1, 2)) }
+            val decFile = File(packDir, "decoder-epoch-12-avg-8.onnx").apply { writeBytes(byteArrayOf(3, 4)) }
+            val joinFile = File(packDir, "joiner-epoch-12-avg-8.int8.onnx").apply { writeBytes(byteArrayOf(5, 6)) }
+            val tokensFile = File(packDir, "tokens.txt").apply { writeText("<blk> 0\n▁xin 1\n▁chào 2\n") }
+
+            val manifest =
+                OnnxSpeechPackManifest(
+                    packId = ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
+                    onnxFiles = listOf(encFile.name, decFile.name, joinFile.name),
+                    sampleRateHz = 16_000,
+                    tokensFile = tokensFile.name,
+                    entryModel = encFile.name,
+                )
+            val resolved =
+                ResolvedOnnxModelFiles(
+                    manifest = manifest,
+                    modelFiles = listOf(encFile, decFile, joinFile),
+                    tokensFile = tokensFile,
+                )
+
+            val joinerCalls = AtomicInteger(0)
+            val observedDecoderContexts = mutableListOf<List<Long>>()
+            val fakeEngine =
+                object : OnnxSessionEngine {
+                    override fun createSession(modelFile: File): OnnxSessionHandle =
+                        when (modelFile.name) {
+                            encFile.name ->
+                                object : OnnxSessionHandle {
+                                    override val modelPath: String = modelFile.absolutePath
+                                    override val inputNames: Set<String> = setOf("x", "x_lens")
+                                    override val outputNames: Set<String> = setOf("encoder_out", "encoder_out_lens")
+
+                                    override fun runInference(
+                                        floatInputs: Map<String, OnnxFloatTensor>,
+                                        int64Inputs: Map<String, OnnxInt64Tensor>,
+                                        int32Inputs: Map<String, OnnxInt32Tensor>,
+                                    ): OnnxRunResult =
+                                        OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    // 3 frames: t=0 emits "▁xin", t=1 emits <blk>, t=2 emits "▁chào"
+                                                    "encoder_out" to
+                                                        OnnxFloatTensor(
+                                                            data =
+                                                                floatArrayOf(
+                                                                    1f,
+                                                                    0f,
+                                                                    0f,
+                                                                    0f,
+                                                                    0f,
+                                                                    1f,
+                                                                    0f,
+                                                                    0f,
+                                                                    0f,
+                                                                    0f,
+                                                                    1f,
+                                                                    0f,
+                                                                ),
+                                                            shape = longArrayOf(1L, 3L, 4L),
+                                                        ),
+                                                ),
+                                            int64Outputs =
+                                                mapOf(
+                                                    "encoder_out_lens" to
+                                                        OnnxInt64Tensor(longArrayOf(3L), longArrayOf(1L)),
+                                                ),
+                                        )
+
+                                    override fun close() = Unit
+                                }
+                            decFile.name ->
+                                object : OnnxSessionHandle {
+                                    override val modelPath: String = modelFile.absolutePath
+                                    override val inputNames: Set<String> = setOf("y")
+                                    override val outputNames: Set<String> = setOf("decoder_out")
+                                    override val inputSpecs: Map<String, OnnxTensorSpec> =
+                                        mapOf("y" to OnnxTensorSpec(longArrayOf(1L, 2L), OnnxTensorType.INT64))
+
+                                    override fun runInference(
+                                        floatInputs: Map<String, OnnxFloatTensor>,
+                                        int64Inputs: Map<String, OnnxInt64Tensor>,
+                                        int32Inputs: Map<String, OnnxInt32Tensor>,
+                                    ): OnnxRunResult {
+                                        val ctx = requireNotNull(int64Inputs["y"]).data.toList()
+                                        observedDecoderContexts.add(ctx)
+                                        return OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    "decoder_out" to
+                                                        OnnxFloatTensor(
+                                                            data = FloatArray(4) { 0.5f },
+                                                            shape = longArrayOf(1L, 4L),
+                                                        ),
+                                                ),
+                                        )
+                                    }
+
+                                    override fun close() = Unit
+                                }
+                            joinFile.name ->
+                                object : OnnxSessionHandle {
+                                    override val modelPath: String = modelFile.absolutePath
+                                    override val inputNames: Set<String> = setOf("encoder_out", "decoder_out")
+                                    override val outputNames: Set<String> = setOf("logit")
+
+                                    override fun runInference(
+                                        floatInputs: Map<String, OnnxFloatTensor>,
+                                        int64Inputs: Map<String, OnnxInt64Tensor>,
+                                        int32Inputs: Map<String, OnnxInt32Tensor>,
+                                    ): OnnxRunResult {
+                                        joinerCalls.incrementAndGet()
+                                        val frame = requireNotNull(floatInputs["encoder_out"]).data
+                                        // Frame 0 always scores token 1 highest; if decoder wrongly looped within t=0 it would stutter!
+                                        val logits =
+                                            when {
+                                                frame[0] > 0.5f -> floatArrayOf(0.1f, 8.0f, 0.2f)
+                                                frame[1] > 0.5f -> floatArrayOf(8.0f, 0.1f, 0.2f)
+                                                else -> floatArrayOf(0.1f, 0.2f, 8.0f)
+                                            }
+                                        return OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    "logit" to OnnxFloatTensor(logits, longArrayOf(1L, 3L)),
+                                                ),
+                                        )
+                                    }
+
+                                    override fun close() = Unit
+                                }
+                            else -> error("Unexpected Zipformer file: ${modelFile.name}")
+                        }
+
+                    override fun close() = Unit
+                }
+
+            val pipeline = ZipformerOnnxAsrPipeline(sessionCache = OnnxSessionCache(fakeEngine))
+            val pcm = FloatArray(3_200) { i -> (0.2 * sin(2.0 * PI * 300.0 * i / 16_000.0)).toFloat() }
+            val transcript = pipeline.transcribe(packDir, resolved, pcm)
+
+            assertEquals("xin chào", transcript, "Modified RNN-T must emit 1 token per frame with zero stutter")
+            assertEquals(3, joinerCalls.get(), "Joiner must execute strictly once per encoder frame (3 frames)")
+            assertEquals(
+                listOf(listOf(0L, 0L), listOf(0L, 1L)),
+                observedDecoderContexts,
+                "Decoder refreshes context window once after non-blank frame 0 before frame 1",
+            )
+        } finally {
+            packDir.deleteRecursively()
+        }
     }
 }

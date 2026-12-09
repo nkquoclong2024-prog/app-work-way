@@ -1107,16 +1107,14 @@ private fun OnboardingAiSetupStep(
     val recommendedItem =
         modelPacksState.visibleV1Items.firstOrNull { it.descriptor.id == recommendedPackId }
             ?: modelPacksState.visibleV1Items.firstOrNull()
-    val recommendedSpeechIds =
+    val onboardingSpeechIds =
         remember(selectedLanguage) {
-            core.modelPacks.recommendedOnboardingSpeechPackIds(selectedLanguage)
+            core.modelPacks.onboardingSpeechPackIds(selectedLanguage)
         }
-    val orderedSpeechItems =
-        remember(recommendedSpeechIds, modelPacksState.speechPackItems) {
+    val onboardingSpeechItems =
+        remember(onboardingSpeechIds, modelPacksState.speechPackItems) {
             val byId = modelPacksState.speechPackItems.associateBy { it.descriptor.id }
-            val prioritized = recommendedSpeechIds.mapNotNull { byId[it] }
-            val remaining = modelPacksState.speechPackItems.filter { it.descriptor.id !in recommendedSpeechIds }
-            prioritized + remaining
+            onboardingSpeechIds.mapNotNull { byId[it] }
         }
 
     WordwayCard(
@@ -1267,7 +1265,7 @@ private fun OnboardingAiSetupStep(
         }
     }
 
-    if (orderedSpeechItems.isNotEmpty()) {
+    if (onboardingSpeechItems.isNotEmpty()) {
         WordwayCard(
             cornerRadius = 22.dp,
             containerColor = WordwayColors.SurfaceElevated,
@@ -1300,7 +1298,7 @@ private fun OnboardingAiSetupStep(
                 style = WordwayDesign.typography.bodySmall,
                 color = WordwayColors.InkSecondary,
             )
-            orderedSpeechItems.forEach { speechItem ->
+            onboardingSpeechItems.forEach { speechItem ->
                 OnboardingSpeechPackRow(
                     item = speechItem,
                     onDownload = {

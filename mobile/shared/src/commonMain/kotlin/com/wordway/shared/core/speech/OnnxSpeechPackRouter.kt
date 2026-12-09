@@ -13,14 +13,21 @@ data class ResolvedSpeechPack(
  * Shared ONNX speech pack routing policy across Android and iOS (ADR-0010, ADR-0013):
  * - TTS: honors an installed preferred pack that supports the requested language (ignoring any
  *   removed/legacy persisted pack IDs cleanly); otherwise resolves `tts-supertonic3-multilang-v1`
- *   across all 6 Wordway languages (`vi, en, ja, ko, zh, fr`), returning `null` for instant OS TTS
- *   fallback.
+ *   across its 5 supported Wordway languages (`vi, en, ja, ko, fr`), returning `null` for `zh`
+ *   or uninstalled states so Chinese and fallback requests route cleanly to OS TTS.
  * - ASR: prefers lightweight `asr-zipformer-vi-30m-v1` for VI when installed, falling back to
  *   `asr-whisper-base-multilang-v1` (and using Whisper Base for EN/JA/KO/ZH/FR), returning `null`
  *   for instant OS ASR fallback.
  */
 object OnnxSpeechPackRouter {
-    private val MULTILANG_LANGUAGES = LanguageCode.entries.toSet()
+    private val SUPERTONIC3_LANGUAGES =
+        setOf(
+            LanguageCode.VI,
+            LanguageCode.EN,
+            LanguageCode.JA,
+            LanguageCode.KO,
+            LanguageCode.FR,
+        )
 
     fun parseLanguageTag(languageTag: String): LanguageCode? {
         val primary =
@@ -51,7 +58,7 @@ object OnnxSpeechPackRouter {
                 language in descriptor.supportedLanguages
         }
         return when (packId) {
-            ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID -> language in MULTILANG_LANGUAGES
+            ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID -> language in SUPERTONIC3_LANGUAGES
             else -> false
         }
     }

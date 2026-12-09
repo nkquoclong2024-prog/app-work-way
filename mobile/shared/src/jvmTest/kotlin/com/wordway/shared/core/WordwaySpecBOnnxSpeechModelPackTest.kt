@@ -146,14 +146,20 @@ class WordwaySpecBOnnxSpeechModelPackTest {
         )
         assertEquals(3, speechDescriptors.size)
 
-        TargetLanguage.entries.forEach { targetLang ->
+        assertEquals(
+            listOf(
+                ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
+            ),
+            ModelPackCatalog.onboardingSpeechPackIds(TargetLanguage.EN),
+        )
+        listOf(TargetLanguage.JA, TargetLanguage.KO, TargetLanguage.ZH, TargetLanguage.FR).forEach { targetLang ->
             assertEquals(
                 listOf(
                     ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
-                    ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
                     ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID,
                 ),
-                ModelPackCatalog.recommendedOnboardingSpeechPackIds(targetLang),
+                ModelPackCatalog.onboardingSpeechPackIds(targetLang),
             )
         }
 
@@ -164,7 +170,10 @@ class WordwaySpecBOnnxSpeechModelPackTest {
         assertNull(supertonic.targetLanguage)
         assertEquals(ModelPackRole.SPEECH_TTS, supertonic.packRole)
         assertEquals(ModelPackArchiveFormat.MULTI_FILE_MANIFEST, supertonic.archiveFormat)
-        assertEquals(LanguageCode.entries.toSet(), supertonic.supportedLanguages)
+        assertEquals(
+            setOf(LanguageCode.VI, LanguageCode.EN, LanguageCode.JA, LanguageCode.KO, LanguageCode.FR),
+            supertonic.supportedLanguages,
+        )
         assertEquals("OpenRAIL-M", supertonic.licenseSpdx)
         assertEquals("tts-supertonic3-multilang-v1", supertonic.localFileName)
         assertEquals(398_944_996L, supertonic.sizeBytes)
@@ -737,14 +746,17 @@ class WordwaySpecBOnnxSpeechModelPackTest {
         }
 
     @Test
-    fun `CompositeNeuralTextToSpeechPort routes all 6 languages falls back on low-RAM Gemma 4 and runner error`() =
+    fun `CompositeNeuralTextToSpeechPort routes 5 Supertonic languages, sends ZH to OS TTS, and falls back on error`() =
         runTest(StandardTestDispatcher()) {
             val supertonicZip = buildZipBytes(mapOf("supertonic.onnx" to ByteArray(512) { 1 }))
+            val supertonicSupported =
+                setOf(LanguageCode.VI, LanguageCode.EN, LanguageCode.JA, LanguageCode.KO, LanguageCode.FR)
             val supertonicDesc =
                 speechZipDescriptor(
                     id = ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
                     role = ModelPackRole.SPEECH_TTS,
                     payload = supertonicZip,
+                    supportedLanguages = supertonicSupported,
                     licenseSpdx = "OpenRAIL-M",
                 )
             val storage = InMemoryModelPackStoragePort()
@@ -835,17 +847,33 @@ class WordwaySpecBOnnxSpeechModelPackTest {
                     assertEquals(CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS, core.lastTtsEngineUsed.value)
                     assertNull(core.lastOnnxTtsFallbackReason.value)
 
-                    // 2. Install Supertonic 3 -> auto-activates preferredTtsPackId and routes all 6 languages
+                    // 2. Install Supertonic 3 -> auto-activates preferredTtsPackId, routes VI/EN/JA/KO/FR, leaves ZH on OS TTS
                     assertIs<PackDownloadOutcome.Started>(core.modelPacks.downloadPack(supertonicDesc.id))
                     advanceUntilIdle()
                     assertEquals(supertonicDesc.id, core.learner.current().preferredTtsPackId)
-                    LanguageCode.entries.forEach { lang ->
+                    fallbackCalls.clear()
+                    supertonicSupported.forEach { lang ->
                         assertTrue(compositeTts.hasVoiceFor(lang))
                         tts.speakText("hello-$lang", lang)
                     }
-                    assertEquals(6, neuralCalls.size)
+                    assertEquals(5, neuralCalls.size)
                     assertTrue(neuralCalls.all { (pack, _) -> pack.packId == supertonicDesc.id })
                     assertEquals(supertonicDesc.id, core.lastTtsEngineUsed.value)
+                    assertNull(core.lastOnnxTtsFallbackReason.value)
+
+                    // Chinese (ZH) is omitted by Supertonic 3 -> resolves null and routes cleanly to OS TTS without error
+                    assertFalse(compositeTts.hasVoiceFor(LanguageCode.ZH))
+                    assertNull(
+                        OnnxSpeechPackRouter.resolveTtsPack(
+                            language = LanguageCode.ZH,
+                            preferredPackId = supertonicDesc.id,
+                            directoryLookup = { core.modelPacks.installedDirectoryPath(it) },
+                        ),
+                    )
+                    tts.speakText("你好", LanguageCode.ZH)
+                    assertEquals(listOf("你好" to LanguageCode.ZH), fallbackCalls)
+                    assertEquals(5, neuralCalls.size)
+                    assertEquals(CompositeNeuralTextToSpeechPort.ENGINE_SYSTEM_TTS, core.lastTtsEngineUsed.value)
                     assertNull(core.lastOnnxTtsFallbackReason.value)
 
                     // 3. Stale/removed persisted preferred pack ID falls back seamlessly to Supertonic 3

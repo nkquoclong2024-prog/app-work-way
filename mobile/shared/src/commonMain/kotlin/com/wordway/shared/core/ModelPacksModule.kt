@@ -190,8 +190,8 @@ class ModelPacksModule internal constructor(
 
     fun activeInstalledCoreFilePath(): String? = activeCoreDescriptor()?.id?.let(::installedFilePath)
 
-    fun recommendedOnboardingSpeechPackIds(targetLanguage: TargetLanguage): List<String> =
-        ModelPackCatalog.recommendedOnboardingSpeechPackIds(targetLanguage)
+    fun onboardingSpeechPackIds(targetLanguage: TargetLanguage): List<String> =
+        ModelPackCatalog.onboardingSpeechPackIds(targetLanguage)
 
     private fun descriptorFor(packId: String): ModelPackDescriptor? = catalogDescriptors.firstOrNull { it.id == packId }
 
@@ -620,7 +620,7 @@ class ModelPacksModule internal constructor(
                             if (existing == null || existing.status != ModelPackStatus.INSTALLED) {
                                 invalidator.batch {
                                     modelPackManager.completeDownload(descriptor.id, actualSha)
-                                    autoActivateInstalledTtsPackIfNeededLocked(descriptor)
+                                    autoActivateTtsPackLocked(descriptor)
                                 }
                             }
                             runCatching {
@@ -810,7 +810,7 @@ class ModelPacksModule internal constructor(
                                 actualChecksumSha256 = actualChecksumSha256,
                             )
                         if (completed is CoreResult.Success) {
-                            descriptorFor(packId)?.let(::autoActivateInstalledTtsPackIfNeededLocked)
+                            descriptorFor(packId)?.let(::autoActivateTtsPackLocked)
                         }
                         completed
                     }
@@ -1077,7 +1077,7 @@ class ModelPacksModule internal constructor(
                             if (committed != null) {
                                 invalidator.batch {
                                     modelPackManager.completeDownload(packId, actualSha256)
-                                    autoActivateInstalledTtsPackIfNeededLocked(descriptor)
+                                    autoActivateTtsPackLocked(descriptor)
                                 }
                                 stateLock.withLock {
                                     if (activeTransfers[packId]?.token == transferToken) {
@@ -1452,7 +1452,7 @@ class ModelPacksModule internal constructor(
                         if (committed != null) {
                             invalidator.batch {
                                 modelPackManager.completeDownload(packId, descriptor.checksumSha256)
-                                autoActivateInstalledTtsPackIfNeededLocked(descriptor)
+                                autoActivateTtsPackLocked(descriptor)
                             }
                             stateLock.withLock {
                                 if (activeTransfers[packId]?.token == transferToken) {
@@ -2312,7 +2312,7 @@ class ModelPacksModule internal constructor(
         val benchmark: BenchmarkUiState,
     )
 
-    private fun autoActivateInstalledTtsPackIfNeededLocked(descriptor: ModelPackDescriptor) {
+    private fun autoActivateTtsPackLocked(descriptor: ModelPackDescriptor) {
         if (descriptor.packRole != ModelPackRole.SPEECH_TTS || !descriptor.isDirectoryPack) return
         val currentPreferred = currentLearner().preferredTtsPackId
         val preferredDescriptor = currentPreferred?.let(::descriptorFor)

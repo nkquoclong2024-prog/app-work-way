@@ -464,14 +464,20 @@ class WordwaySpec114KmpCoreTest {
                     modelPackCatalogDescriptors = listOf(supertonicDesc, zipformerDesc),
                     sessionScope = this,
                 ).use { core ->
-                    // 1. Recommended onboarding speech pack IDs exposed consistently via ModelPacksModule
+                    // 1. Recommended onboarding speech pack IDs exposed consistently (1 TTS + 1 ASR)
                     assertEquals(
                         listOf(
                             ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
                             ModelPackCatalog.SPEECH_ASR_ZIPFORMER_VI_PACK_ID,
+                        ),
+                        core.modelPacks.onboardingSpeechPackIds(TargetLanguage.EN),
+                    )
+                    assertEquals(
+                        listOf(
+                            ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
                             ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID,
                         ),
-                        core.modelPacks.recommendedOnboardingSpeechPackIds(TargetLanguage.JA),
+                        core.modelPacks.onboardingSpeechPackIds(TargetLanguage.JA),
                     )
 
                     // 2. Downloading an ASR pack does NOT modify preferredTtsPackId
@@ -519,15 +525,33 @@ class WordwaySpec114KmpCoreTest {
                     sessionScope = this,
                 ).use { restarted ->
                     // Even before reconcile heals DB preference, router ignores legacy ID cleanly
-                    val resolvedBeforeHeal =
+                    // and routes VI/EN/JA/KO/FR to Supertonic 3 while returning null (OS TTS) for ZH
+                    listOf(
+                        LanguageCode.VI,
+                        LanguageCode.EN,
+                        LanguageCode.JA,
+                        LanguageCode.KO,
+                        LanguageCode.FR,
+                    ).forEach { supportedLang ->
+                        val resolvedBeforeHeal =
+                            OnnxSpeechPackRouter.resolveTtsPack(
+                                language = supportedLang,
+                                preferredPackId = restarted.learner.current().preferredTtsPackId,
+                                directoryLookup = { packId ->
+                                    if (packId == supertonicDesc.id) "/packs/$packId" else null
+                                },
+                            )
+                        assertEquals(supertonicDesc.id, resolvedBeforeHeal?.packId)
+                    }
+                    assertNull(
                         OnnxSpeechPackRouter.resolveTtsPack(
-                            language = LanguageCode.VI,
-                            preferredPackId = restarted.learner.current().preferredTtsPackId,
+                            language = LanguageCode.ZH,
+                            preferredPackId = supertonicDesc.id,
                             directoryLookup = { packId ->
                                 if (packId == supertonicDesc.id) "/packs/$packId" else null
                             },
-                        )
-                    assertEquals(supertonicDesc.id, resolvedBeforeHeal?.packId)
+                        ),
+                    )
 
                     // Startup reconcile promotes Supertonic 3 AND heals stale preferredTtsPackId in SQLite!
                     restarted.modelPacks.reconcileOnStartup()

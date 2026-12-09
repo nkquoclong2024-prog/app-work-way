@@ -1084,6 +1084,18 @@ internal fun generateFibonacciUnitSpherePoints(count: Int = DEFAULT_THINKING_SPH
     }
 }
 
+internal data class SphereProjectionSpec(
+    val centerX: Float,
+    val centerY: Float,
+    val baseRadiusPx: Float,
+    val yawRad: Float,
+    val pitchRad: Float,
+    val breathingScale: Float,
+    val wavePhaseRad: Float,
+    val dotScalePx: Float,
+    val focalLength: Float = DEFAULT_SPHERE_FOCAL_LENGTH,
+)
+
 /**
  * Pure perspective-projected 3D Fibonacci sphere renderer math (`ADR-0013`), sorted strictly
  * back-to-front by rotated depth `z` so closer glowing dots paint over far-hemisphere dots:
@@ -1092,27 +1104,19 @@ internal fun generateFibonacciUnitSpherePoints(count: Int = DEFAULT_THINKING_SPH
  */
 internal fun projectFibonacciSphereDots(
     points: List<UnitSpherePoint>,
-    centerX: Float,
-    centerY: Float,
-    baseRadiusPx: Float,
-    yawRad: Float,
-    pitchRad: Float,
-    breathingScale: Float,
-    wavePhaseRad: Float,
-    dotScalePx: Float,
-    focalLength: Float = DEFAULT_SPHERE_FOCAL_LENGTH,
+    spec: SphereProjectionSpec,
 ): List<ProjectedSphereDot> {
     if (points.isEmpty()) return emptyList()
-    val cosYaw = cos(yawRad.toDouble()).toFloat()
-    val sinYaw = sin(yawRad.toDouble()).toFloat()
-    val cosPitch = cos(pitchRad.toDouble()).toFloat()
-    val sinPitch = sin(pitchRad.toDouble()).toFloat()
-    val yawPhase = yawRad / (2f * PI.toFloat())
+    val cosYaw = cos(spec.yawRad.toDouble()).toFloat()
+    val sinYaw = sin(spec.yawRad.toDouble()).toFloat()
+    val cosPitch = cos(spec.pitchRad.toDouble()).toFloat()
+    val sinPitch = sin(spec.pitchRad.toDouble()).toFloat()
+    val yawPhase = spec.yawRad / (2f * PI.toFloat())
 
     val projected = ArrayList<ProjectedSphereDot>(points.size)
     for (pt in points) {
-        val surfaceWave = 1f + 0.055f * sin(wavePhaseRad + pt.y * 3.8f + pt.azimuthRad * 1.5f)
-        val radial = breathingScale * surfaceWave
+        val surfaceWave = 1f + 0.055f * sin(spec.wavePhaseRad + pt.y * 3.8f + pt.azimuthRad * 1.5f)
+        val radial = spec.breathingScale * surfaceWave
 
         // Rotate around Y (yaw) then X (pitch)
         val x1 = pt.x * cosYaw + pt.z * sinYaw
@@ -1127,9 +1131,9 @@ internal fun projectFibonacciSphereDots(
         val ry = y2 * radial
         val rz = z2 * radial
 
-        val perspective = focalLength / (focalLength - rz).coerceAtLeast(0.55f)
-        val sx = centerX + rx * baseRadiusPx * perspective
-        val sy = centerY - ry * baseRadiusPx * perspective
+        val perspective = spec.focalLength / (spec.focalLength - rz).coerceAtLeast(0.55f)
+        val sx = spec.centerX + rx * spec.baseRadiusPx * perspective
+        val sy = spec.centerY - ry * spec.baseRadiusPx * perspective
 
         val isFront = z2 >= 0f
         val radiusDp: Float
@@ -1144,7 +1148,8 @@ internal fun projectFibonacciSphereDots(
             alpha = 0.16f + 0.26f * t
         }
 
-        val rawColorFrac = pt.latitudeFraction * 0.72f + yawPhase * 0.45f + 0.14f * sin(wavePhaseRad + pt.azimuthRad)
+        val rawColorFrac =
+            pt.latitudeFraction * 0.72f + yawPhase * 0.45f + 0.14f * sin(spec.wavePhaseRad + pt.azimuthRad)
         val colorFrac = ((rawColorFrac % 1f) + 1f) % 1f
 
         projected.add(
@@ -1152,7 +1157,7 @@ internal fun projectFibonacciSphereDots(
                 screenX = sx,
                 screenY = sy,
                 depthZ = rz,
-                radiusPx = radiusDp * dotScalePx,
+                radiusPx = radiusDp * spec.dotScalePx,
                 alpha = alpha,
                 colorFraction = colorFrac,
                 isFrontHemisphere = isFront,
@@ -1258,14 +1263,17 @@ fun WordwayDottedSphereCanvas(
         val dots =
             projectFibonacciSphereDots(
                 points = unitPoints,
-                centerX = cx,
-                centerY = cy,
-                baseRadiusPx = sphereRadius,
-                yawRad = yawRad,
-                pitchRad = pitchRad,
-                breathingScale = breathingScale,
-                wavePhaseRad = wavePhaseRad,
-                dotScalePx = 1.dp.toPx(),
+                spec =
+                    SphereProjectionSpec(
+                        centerX = cx,
+                        centerY = cy,
+                        baseRadiusPx = sphereRadius,
+                        yawRad = yawRad,
+                        pitchRad = pitchRad,
+                        breathingScale = breathingScale,
+                        wavePhaseRad = wavePhaseRad,
+                        dotScalePx = 1.dp.toPx(),
+                    ),
             )
 
         for (dot in dots) {

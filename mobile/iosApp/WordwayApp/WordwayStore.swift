@@ -426,23 +426,8 @@ final class WordwayStore {
 
     func previewInstalledTtsPack(packId: String) {
         _ = core.learner.setPreferredTtsPackId(packId: packId)
-        let target = learnerState.activeTrack?.targetLanguage ?? TargetLanguageCode.en
-        let (sampleText, lang): (String, LanguageCode) = {
-            switch target {
-            case .en:
-                return ("Hello! Welcome to Wordway offline voice.", LanguageCode.en)
-            case .ja:
-                return ("こんにちは！Wordwayへようこそ。", LanguageCode.ja)
-            case .ko:
-                return ("안녕하세요! Wordway에 오신 것을 환영합니다.", LanguageCode.ko)
-            case .zh:
-                return ("你好！欢迎使用 Wordway。", LanguageCode.zh)
-            case .fr:
-                return ("Bonjour ! Bienvenue sur Wordway.", LanguageCode.fr)
-            default:
-                return ("Xin chào! Giọng đọc ngoại tuyến Wordway đã sẵn sàng.", LanguageCode.vi)
-            }
-        }()
+        let lang = learnerState.activeTrack?.targetLanguage.languageCode ?? LanguageCode.vi
+        let sampleText = WordwayDisplayLabels.shared.ttsSamplePhrase(language: lang)
         core.ask.speakText(text: sampleText, language: lang, slow: false)
     }
 

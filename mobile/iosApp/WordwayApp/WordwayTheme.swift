@@ -135,6 +135,7 @@ struct WordwayPrimaryButton: View {
                 }
                 Text(text)
                     .font(WordwayFonts.labelButton)
+                    .monospacedDigit()
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
@@ -176,6 +177,7 @@ struct WordwaySecondaryButton: View {
                 }
                 Text(text)
                     .font(WordwayFonts.labelButton)
+                    .monospacedDigit()
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
