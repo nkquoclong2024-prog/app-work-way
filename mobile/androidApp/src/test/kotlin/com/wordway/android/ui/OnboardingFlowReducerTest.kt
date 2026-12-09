@@ -191,4 +191,63 @@ class OnboardingFlowReducerTest {
             assertTrue(SoundCue.LESSON_FANFARE in soundPort.playedCues)
         }
     }
+
+    @Test
+    fun preOnboardingAuthOverlayPreservesDraftOnBackAndCompletesOnlyAfterAuthSucceeds() {
+        withFreshCore { core ->
+            // 1. Step 1 (WELCOME): opening pre-onboarding auth does NOT complete onboarding
+            var step1Draft = OnboardingDraftState(enableMoments = true)
+            step1Draft = OnboardingFlowReducer.openPreOnboardingAuth(step1Draft)
+            assertTrue(step1Draft.showPreOnboardingAuth)
+            assertFalse(core.learner.state.value.learner.onboardingCompleted)
+            assertNull(core.learner.activeTrack())
+
+            // Pressing Back restores Step 1 untouched
+            step1Draft = OnboardingFlowReducer.dismissPreOnboardingAuth(step1Draft)
+            assertFalse(step1Draft.showPreOnboardingAuth)
+            assertEquals(OnboardingStep.WELCOME, step1Draft.currentStep)
+            assertFalse(core.learner.state.value.learner.onboardingCompleted)
+
+            // 2. Step 8 (ACCOUNT_CHOICE): customize draft, open auth, press Back -> exact step & draft preserved!
+            var draft = OnboardingDraftState(enableMoments = true)
+            draft = OnboardingFlowReducer.selectLanguage(draft, TargetLanguage.JA)
+            draft = OnboardingFlowReducer.selectLevel(draft, Level.B2)
+            draft = OnboardingFlowReducer.selectPersona(draft, Persona.COACH)
+            draft = OnboardingFlowReducer.selectDailyGoal(draft, 15)
+            while (draft.currentStep != OnboardingStep.ACCOUNT_CHOICE) {
+                draft = OnboardingFlowReducer.nextStep(draft)
+            }
+            assertEquals(OnboardingStep.ACCOUNT_CHOICE, draft.currentStep)
+
+            draft = OnboardingFlowReducer.openPreOnboardingAuth(draft)
+            assertTrue(draft.showPreOnboardingAuth)
+            assertFalse(
+                core.learner.state.value.learner.onboardingCompleted,
+                "Opening Moments auth from Step 8 must NOT call completeOnboarding before auth succeeds",
+            )
+
+            draft = OnboardingFlowReducer.dismissPreOnboardingAuth(draft)
+            assertFalse(draft.showPreOnboardingAuth)
+            assertEquals(OnboardingStep.ACCOUNT_CHOICE, draft.currentStep)
+            assertEquals(TargetLanguage.JA, draft.selectedLanguage)
+            assertEquals(Level.B2, draft.selectedLevel)
+            assertEquals(Persona.COACH, draft.selectedPersona)
+            assertEquals(15, draft.dailyGoalMinutes)
+            assertFalse(core.learner.state.value.learner.onboardingCompleted)
+
+            // 3. When auth actually succeeds, completeAfterPreOnboardingAuth commits the preserved draft!
+            draft = OnboardingFlowReducer.openPreOnboardingAuth(draft)
+            val outcome = OnboardingFlowReducer.completeAfterPreOnboardingAuth(core = core, draft = draft)
+            val completed = assertIs<OnboardingCompletionOutcome.Completed>(outcome)
+            assertTrue(completed.learner.onboardingCompleted)
+            assertEquals(TargetLanguage.JA, completed.track.targetLanguage)
+            assertEquals(Level.B2, completed.track.level)
+            assertEquals(Persona.COACH, completed.learner.persona)
+            assertEquals(15, completed.learner.dailyGoalMinutes)
+
+            // 4. With enableMoments = false, openPreOnboardingAuth is safely ignored
+            val disabledDraft = OnboardingFlowReducer.openPreOnboardingAuth(OnboardingDraftState(enableMoments = false))
+            assertFalse(disabledDraft.showPreOnboardingAuth)
+        }
+    }
 }

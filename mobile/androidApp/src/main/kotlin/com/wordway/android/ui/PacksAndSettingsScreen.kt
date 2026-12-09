@@ -586,7 +586,7 @@ fun PacksAndSettingsScreen(
                                     style = WordwayDesign.typography.titleSmall,
                                 )
                                 WordwayText(
-                                    text = "Chia sẻ thẻ từ vựng với bạn bè (tùy chọn, dành cho người học từ 16 tuổi).",
+                                    text = "Chia sẻ thẻ từ vựng với vòng tròn bạn bè (tùy chọn).",
                                     style = WordwayDesign.typography.bodySmall,
                                     color = WordwayColors.InkSecondary,
                                 )

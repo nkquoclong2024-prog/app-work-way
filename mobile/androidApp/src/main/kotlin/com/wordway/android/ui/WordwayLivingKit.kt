@@ -1,5 +1,7 @@
 package com.wordway.android.ui
 
+import android.provider.Settings
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -8,6 +10,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,7 +26,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,22 +51,31 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.wordway.android.R
+import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.ask.DetectedObjectPreview
+import com.wordway.shared.core.ask.ThinkingStage
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -997,6 +1016,417 @@ fun WordwaySectionStarBadge(modifier: Modifier = Modifier) {
                 tint = WordwayColors.InkOnDark,
                 filled = true,
                 modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+private val ThinkingEdgeGlowPalette =
+    listOf(
+        Color(0xFFEA580C), // Sunset Orange
+        Color(0xFFF59E0B), // Amber Gold
+        Color(0xFF10B981), // Emerald Teal
+        Color(0xFFF43F5E), // Coral Rose
+    )
+
+private fun sampleThinkingGlowColor(fraction: Float): Color {
+    val wrapped = ((fraction % 1f) + 1f) % 1f
+    val scaled = wrapped * ThinkingEdgeGlowPalette.size
+    val idx = scaled.toInt() % ThinkingEdgeGlowPalette.size
+    val nextIdx = (idx + 1) % ThinkingEdgeGlowPalette.size
+    val localT = scaled - scaled.toInt()
+    return lerp(ThinkingEdgeGlowPalette[idx], ThinkingEdgeGlowPalette[nextIdx], localT)
+}
+
+private fun buildRotatedSweepStops(
+    phase: Float,
+    alpha: Float,
+): Array<Pair<Float, Color>> {
+    val segments = 16
+    return Array(segments + 1) { idx ->
+        val stop = idx.toFloat() / segments.toFloat()
+        stop to sampleThinkingGlowColor(stop - phase).copy(alpha = alpha)
+    }
+}
+
+@Composable
+private fun rememberSystemReduceMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            val scale =
+                Settings.Global.getFloat(
+                    context.contentResolver,
+                    Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f,
+                )
+            scale <= 0f
+        }.getOrDefault(false)
+    }
+}
+
+/**
+ * Gemini-style full-screen Wordway warm-palette edge glow wave + centered live [ThinkingStage]
+ * overlay over the frozen captured photo (`ADR-0012`).
+ *
+ * Gracefully falls back to a calm static luminous perimeter when Android animator duration scale is 0.
+ */
+@Composable
+fun WordwayThinkingEdgeGlowOverlay(
+    stage: ThinkingStage,
+    hasPhoto: Boolean,
+    detectedObject: DetectedObjectPreview?,
+    stickerBitmap: ImageBitmap?,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+    reduceMotion: Boolean = rememberSystemReduceMotion(),
+) {
+    val rotationPhase: Float
+    val waveAngle: Float
+    val orbPulse: Float
+    val stickerBobDp: Float
+    val dotPhase: Float
+    if (reduceMotion) {
+        rotationPhase = 0.12f
+        waveAngle = 0f
+        orbPulse = 1f
+        stickerBobDp = 0f
+        dotPhase = 1f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "wordwayThinkingEdgeGlow")
+        val animatedRotation by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 3600, easing = LinearEasing)),
+            label = "edgeGlowRotation",
+        )
+        val animatedWave by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 2600, easing = LinearEasing)),
+            label = "edgeGlowWave",
+        )
+        val animatedOrb by infinite.animateFloat(
+            initialValue = 0.92f,
+            targetValue = 0.92f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation =
+                        keyframes {
+                            durationMillis = 2200
+                            0.92f at 0 using FastOutSlowInEasing
+                            1.10f at 1100 using FastOutSlowInEasing
+                            0.92f at 2200
+                        },
+                ),
+            label = "thinkingOrbPulse",
+        )
+        val animatedBob by infinite.animateFloat(
+            initialValue = -5f,
+            targetValue = -5f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation =
+                        keyframes {
+                            durationMillis = 2400
+                            -5f at 0 using FastOutSlowInEasing
+                            5f at 1200 using FastOutSlowInEasing
+                            -5f at 2400
+                        },
+                ),
+            label = "thinkingStickerBob",
+        )
+        val animatedDots by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 3f,
+            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 960, easing = LinearEasing)),
+            label = "thinkingDotsPhase",
+        )
+        rotationPhase = animatedRotation
+        waveAngle = animatedWave
+        orbPulse = animatedOrb
+        stickerBobDp = animatedBob
+        dotPhase = animatedDots
+    }
+
+    val statusLine =
+        WordwayDisplayLabels.thinkingStageLabelVi(
+            stage = stage,
+            hasPhoto = hasPhoto,
+            detectedTerm = detectedObject?.term,
+        )
+
+    Box(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(Color(0xA6120E0B)),
+    ) {
+        // 1. Multi-layer 60fps screen-edge glow wave (or calm static luminous border for Reduce Motion)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val center = Offset(w * 0.5f, h * 0.5f)
+            val corner = CornerRadius(30.dp.toPx(), 30.dp.toPx())
+
+            if (reduceMotion) {
+                val outerBrush =
+                    Brush.sweepGradient(
+                        colorStops = buildRotatedSweepStops(rotationPhase, 0.28f),
+                        center = center,
+                    )
+                val coreBrush =
+                    Brush.sweepGradient(
+                        colorStops = buildRotatedSweepStops(rotationPhase, 0.80f),
+                        center = center,
+                    )
+                drawRoundRect(
+                    brush = outerBrush,
+                    topLeft = Offset(5.dp.toPx(), 5.dp.toPx()),
+                    size = Size(w - 10.dp.toPx(), h - 10.dp.toPx()),
+                    cornerRadius = corner,
+                    style = Stroke(width = 12.dp.toPx()),
+                )
+                drawRoundRect(
+                    brush = coreBrush,
+                    topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
+                    size = Size(w - 4.dp.toPx(), h - 4.dp.toPx()),
+                    cornerRadius = corner,
+                    style = Stroke(width = 3.dp.toPx()),
+                )
+            } else {
+                val waveA = 1f + 0.18f * sin(waveAngle)
+                val waveB = 1f + 0.20f * cos(waveAngle)
+
+                // Four organic traveling aura pools gliding along the 4 edges
+                val edgeOrbs =
+                    listOf(
+                        Triple(
+                            Offset(w * (0.5f + 0.34f * sin(waveAngle)), 0f),
+                            w * 0.48f,
+                            ThinkingEdgeGlowPalette[0],
+                        ),
+                        Triple(
+                            Offset(w, h * (0.5f + 0.30f * cos(waveAngle))),
+                            w * 0.44f,
+                            ThinkingEdgeGlowPalette[1],
+                        ),
+                        Triple(
+                            Offset(w * (0.5f - 0.34f * sin(waveAngle)), h),
+                            w * 0.48f,
+                            ThinkingEdgeGlowPalette[2],
+                        ),
+                        Triple(
+                            Offset(0f, h * (0.5f - 0.30f * cos(waveAngle))),
+                            w * 0.44f,
+                            ThinkingEdgeGlowPalette[3],
+                        ),
+                    )
+                edgeOrbs.forEach { (orbCenter, orbRadius, orbColor) ->
+                    drawCircle(
+                        brush =
+                            Brush.radialGradient(
+                                colors = listOf(orbColor.copy(alpha = 0.30f), Color.Transparent),
+                                center = orbCenter,
+                                radius = orbRadius,
+                            ),
+                        radius = orbRadius,
+                        center = orbCenter,
+                    )
+                }
+
+                // 5 concentric feathered perimeter glow bands
+                val glowLayers =
+                    listOf(
+                        44.dp.toPx() * waveA to 0.14f,
+                        28.dp.toPx() * waveB to 0.24f,
+                        16.dp.toPx() * waveA to 0.42f,
+                        7.dp.toPx() * waveB to 0.78f,
+                        2.5.dp.toPx() to 0.95f,
+                    )
+                glowLayers.forEach { (strokePx, layerAlpha) ->
+                    val inset = (strokePx * 0.35f).coerceAtMost(14.dp.toPx())
+                    val sweepBrush =
+                        Brush.sweepGradient(
+                            colorStops = buildRotatedSweepStops(rotationPhase, layerAlpha),
+                            center = center,
+                        )
+                    drawRoundRect(
+                        brush = sweepBrush,
+                        topLeft = Offset(inset, inset),
+                        size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
+                        cornerRadius = corner,
+                        style = Stroke(width = strokePx),
+                    )
+                }
+            }
+        }
+
+        // 2. Centered Floating Cutout / Pulse Orb + Crossfading Live ThinkingStage Text
+        Column(
+            modifier =
+                Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Box(
+                modifier = Modifier.size(124.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(116.dp)
+                            .scale(orbPulse)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    colors =
+                                        listOf(
+                                            Color(0xFFEA580C).copy(alpha = 0.42f),
+                                            Color(0xFFF59E0B).copy(alpha = 0.24f),
+                                            Color(0xFF10B981).copy(alpha = 0.12f),
+                                            Color.Transparent,
+                                        ),
+                                ),
+                            ),
+                )
+                if (stickerBitmap != null) {
+                    Image(
+                        bitmap = stickerBitmap,
+                        contentDescription = "Nhãn dán vật thể đang phân tích",
+                        contentScale = ContentScale.Fit,
+                        modifier =
+                            Modifier
+                                .size(96.dp)
+                                .offset(y = stickerBobDp.dp),
+                    )
+                } else {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        colors =
+                                            listOf(
+                                                Color(0xFFEA580C),
+                                                Color(0xFFF59E0B),
+                                                Color(0xFFF43F5E),
+                                            ),
+                                    ),
+                                ).border(2.dp, Color.White.copy(alpha = 0.42f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WordwayIcon(
+                            glyph = WordwayIconGlyph.SPARKLE,
+                            tint = Color.White,
+                            filled = true,
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
+                }
+            }
+
+            AnimatedContent(
+                targetState = statusLine,
+                transitionSpec = {
+                    (fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 4 }) togetherWith
+                        (fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 4 })
+                },
+                label = "thinkingStageHeadline",
+            ) { liveLabel ->
+                WordwayText(
+                    text = liveLabel,
+                    style = WordwayDesign.typography.headlineSmall,
+                    color = Color(0xFFFFFAF5),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            // Subtle animated shimmer dots
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                repeat(3) { index ->
+                    val active =
+                        if (reduceMotion) {
+                            0.72f
+                        } else {
+                            val dist = abs(dotPhase - index)
+                            (1f - dist.coerceAtMost(1f)).coerceIn(0.30f, 1f)
+                        }
+                    val dotColor = ThinkingEdgeGlowPalette[index % ThinkingEdgeGlowPalette.size]
+                    Box(
+                        modifier =
+                            Modifier
+                                .size((7f + active * 2.5f).dp)
+                                .offset(y = if (reduceMotion) 0.dp else (-active * 3f).dp)
+                                .clip(CircleShape)
+                                .background(dotColor.copy(alpha = active)),
+                    )
+                }
+            }
+
+            // Compact secondary line showing detected sense once object recognition hits
+            detectedObject?.senseVi?.trim()?.takeIf { it.isNotEmpty() }?.let { senseVi ->
+                val detailLine =
+                    formatSenseAndPhonetic(
+                        sense = senseVi,
+                        phonetic = detectedObject.phonetic,
+                    )
+                Box(
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xCC1E1815))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    WordwayText(
+                        text = detailLine,
+                        style = WordwayDesign.typography.bodyMedium,
+                        color = Color(0xFFFFF4E8),
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // 3. Clean Bottom Tactile Dark-Glass Cancel Action
+        Row(
+            modifier =
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 28.dp)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xCC1E1815))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.26f), RoundedCornerShape(999.dp))
+                    .semantics { contentDescription = "Hủy suy luận" }
+                    .clickable(onClick = onCancel)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WordwayIcon(
+                glyph = WordwayIconGlyph.CLOSE,
+                tint = WordwayColors.InkOnDark,
+                modifier = Modifier.size(16.dp),
+            )
+            WordwayText(
+                text = "Hủy",
+                style = WordwayDesign.typography.labelButton,
+                color = WordwayColors.InkOnDark,
             )
         }
     }

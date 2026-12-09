@@ -116,6 +116,7 @@ fun ProgressAndPlayScreen(
     core: WordwayCore,
     ttsOrchestrator: TtsOrchestrator,
     audioRecorder: AndroidAudioRecorder,
+    showStandaloneHeader: Boolean = false,
     onImmersiveChanged: (Boolean) -> Unit = {},
     onOpenScenarioConversation: () -> Unit = {},
 ) {
@@ -193,12 +194,11 @@ fun ProgressAndPlayScreen(
                     1
                 }
         completedSummary =
-            LearningSessionSummary.fromMinigame(
+            core.cards.completeMinigameRound(
                 gameTitleVi = cleanMinigameTitle(kind),
                 totalQuestions = totalQuestions,
                 correctCount = correctCount,
                 elapsedSeconds = resolvedElapsed,
-                streakDays = learnerState.streakCount,
             )
     }
 
@@ -248,7 +248,7 @@ fun ProgressAndPlayScreen(
                 PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
-                    top = 16.dp,
+                    top = if (currentRound != null || showStandaloneHeader) 16.dp else 4.dp,
                     bottom = if (pendingFeedback != null) 210.dp else 28.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -434,31 +434,33 @@ fun ProgressAndPlayScreen(
                     }
                 }
             } else {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            WordwayText(
-                                text = "Trò chơi",
-                                style = WordwayDesign.typography.headlineLarge.copy(fontSize = 28.sp),
-                                color = WordwayColors.InkPrimary,
-                            )
-                            WordwayText(
-                                text = "Luyện nhớ từ vựng qua trò chơi ngắn",
-                                style = WordwayDesign.typography.labelChip,
-                                color = WordwayColors.InkSecondary,
+                if (showStandaloneHeader) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                WordwayText(
+                                    text = "Trò chơi",
+                                    style = WordwayDesign.typography.headlineLarge.copy(fontSize = 28.sp),
+                                    color = WordwayColors.InkPrimary,
+                                )
+                                WordwayText(
+                                    text = "Luyện nhớ từ vựng qua trò chơi ngắn",
+                                    style = WordwayDesign.typography.labelChip,
+                                    color = WordwayColors.InkSecondary,
+                                )
+                            }
+                            WordwayPillTag(
+                                text = "$dailyPoints/${MinigameRound.DAILY_POINTS_CAP}",
+                                icon = WordwayIconGlyph.STAR,
+                                background = WordwayColors.SunGoldSoft,
+                                contentColor = WordwayColors.InkWarmBrown,
+                                borderColor = WordwayColors.SunGold,
                             )
                         }
-                        WordwayPillTag(
-                            text = "$dailyPoints/${MinigameRound.DAILY_POINTS_CAP}",
-                            icon = WordwayIconGlyph.STAR,
-                            background = WordwayColors.SunGoldSoft,
-                            contentColor = WordwayColors.InkWarmBrown,
-                            borderColor = WordwayColors.SunGold,
-                        )
                     }
                 }
 

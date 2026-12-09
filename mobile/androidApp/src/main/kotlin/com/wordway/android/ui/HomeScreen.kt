@@ -57,8 +57,6 @@ private enum class ProgressWindow(
 @Composable
 fun HomeScreen(
     core: WordwayCore,
-    showSettingsButton: Boolean = true,
-    onOpenSettings: () -> Unit,
     onOpenReview: () -> Unit,
     onOpenCollection: () -> Unit,
     onOpenCamera: () -> Unit,
@@ -68,7 +66,14 @@ fun HomeScreen(
     var window by remember { mutableStateOf(ProgressWindow.DAYS_7) }
 
     val snapshot =
-        remember(cardsState.activeTrackId, cardsState.revision, learnerState.streakCount) {
+        remember(
+            cardsState.activeTrackId,
+            cardsState.revision,
+            learnerState.streakCount,
+            learnerState.learner.totalXp,
+            learnerState.learner.dailyGoalMinutes,
+            learnerState.activeTrack?.level,
+        ) {
             core.cards.progressSnapshot()
         }
     val recentCards =
@@ -127,15 +132,6 @@ fun HomeScreen(
                                 text = trackLabel,
                                 style = WordwayDesign.typography.labelChip,
                                 color = WordwayColors.InkSecondary,
-                            )
-                        }
-                        if (showSettingsButton) {
-                            WordwayIconButton(
-                                glyph = WordwayIconGlyph.SETTINGS,
-                                onClick = onOpenSettings,
-                                size = 46.dp,
-                                cornerRadius = 15.dp,
-                                contentDescription = "Cài đặt",
                             )
                         }
                     }
@@ -565,6 +561,7 @@ fun HomeScreen(
             }
 
             item {
+                val xp = snapshot.xpProgress
                 WordwayCard(cornerRadius = 20.dp, contentPadding = PaddingValues(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -576,22 +573,60 @@ fun HomeScreen(
                             style = WordwayDesign.typography.titleLarge,
                         )
                         WordwayPillTag(
-                            text = snapshot.cefrEstimate.rangeLabel,
-                            background = WordwayColors.SurfaceTonal,
-                            contentColor = WordwayColors.ActionOrangeInk,
+                            text = "Cấp ${xp.level}",
+                            icon = WordwayIconGlyph.STAR,
+                            background = WordwayColors.SunGoldSoft,
+                            contentColor = WordwayColors.InkWarmBrown,
+                            borderColor = WordwayColors.SunGold,
+                            tabularNums = true,
                         )
                     }
-                    WordwayText(
-                        text = snapshot.cefrEstimate.disclaimerVi,
-                        style = WordwayDesign.typography.bodySmall,
-                        color = WordwayColors.InkSecondary,
-                    )
+
+                    // Glossy persisted XP Level card (Cấp L · X/Y XP, independent from Track.level)
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(WordwayColors.HeroPeachBg)
+                                .border(1.5.dp, WordwayColors.BorderTonal, RoundedCornerShape(16.dp))
+                                .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            WordwayText(
+                                text = "Cấp ${xp.level}",
+                                style = WordwayDesign.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.ExtraBold,
+                                color = WordwayColors.InkPrimary,
+                            )
+                            WordwayText(
+                                text = "${xp.xpIntoCurrentLevel}/${xp.xpRequiredForNextLevel} XP",
+                                style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = WordwayColors.ActionOrangeInk,
+                            )
+                        }
+                        WordwayProgressBar(
+                            progress = xp.progressFraction,
+                            fillColor = WordwayColors.BrandTangerine,
+                            height = 12.dp,
+                        )
+                        WordwayText(
+                            text = "Tổng ${xp.totalXp} XP · Trình độ mục tiêu ${snapshot.targetLevel.name}",
+                            style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
+                            color = WordwayColors.InkSecondary,
+                        )
+                    }
+
                     Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                         snapshot.milestones.forEachIndexed { idx, m ->
                             val statusColor =
                                 if (m.unlocked) WordwayColors.PamGoodInk else WordwayColors.ActionOrangeInk
-                            val targetSafe = m.targetValue.coerceAtLeast(1)
-                            val questProgress = (m.currentValue.toFloat() / targetSafe.toFloat()).coerceIn(0f, 1f)
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -654,7 +689,7 @@ fun HomeScreen(
                                     )
                                 }
                                 WordwayProgressBar(
-                                    progress = questProgress,
+                                    progress = m.progressFraction,
                                     fillColor =
                                         if (m.unlocked) {
                                             WordwayColors.ActionGreenPrimary
