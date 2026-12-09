@@ -347,8 +347,8 @@ enum IosSoundResourceCatalog {
     static let bgmResourceName: String = "ww_upbeat_bgm_loop"
     static let audioFileExtension: String = "wav"
     static let resourceSubdirectory: String = "Sounds"
-    static let activeBgmVolume: Float = 0.25
-    static let duckedBgmVolume: Float = 0.05
+    static let activeBgmVolume: Float = 0.45
+    static let duckedBgmVolume: Float = 0.10
     static let bgmDuckFadeDurationSeconds: TimeInterval = 0.12
 
     static let expectedFilenames: [String] = [
@@ -362,4 +362,117 @@ enum IosSoundResourceCatalog {
         "ww_lesson_fanfare.wav",
         "ww_upbeat_bgm_loop.wav",
     ]
+}
+
+/// Pure Foundation 3D golden-angle Fibonacci lattice unit point for the dotted-sphere thinking orb
+/// (`ADR-0013`).
+struct IosSphereUnitPoint: Equatable, Sendable {
+    let x: Double
+    let y: Double
+    let z: Double
+    let colorPhase: Double
+    let index: Int
+}
+
+/// Perspective-projected 2D particle dot sorted back-to-front by normalized `depth` (`0` far, `1` near).
+struct IosProjectedSphereDot: Equatable, Sendable {
+    let x: Double
+    let y: Double
+    let radius: Double
+    let alpha: Double
+    let colorPhase: Double
+    let depth: Double
+}
+
+/// Pure Foundation 3D Fibonacci dotted-sphere particle generator and perspective projector for
+/// `WordwayThinkingSphereOverlay` (`ADR-0013`), matching Android's 3D dotted-sphere math.
+enum IosFibonacciSphereProjector {
+    static let defaultPointCount: Int = 180
+    static let goldenAngleRadians: Double = Double.pi * (3.0 - sqrt(5.0))
+    static let cameraDistance: Double = 3.2
+
+    static func unitPoints(count: Int = defaultPointCount) -> [IosSphereUnitPoint] {
+        guard count > 0 else { return [] }
+        let total = Double(count)
+        var points: [IosSphereUnitPoint] = []
+        points.reserveCapacity(count)
+        for idx in 0..<count {
+            let fraction = (Double(idx) + 0.5) / total
+            let y = 1.0 - 2.0 * fraction
+            let ringRadius = sqrt(max(0.0, 1.0 - y * y))
+            let theta = goldenAngleRadians * Double(idx)
+            let x = cos(theta) * ringRadius
+            let z = sin(theta) * ringRadius
+            let azimuth = (atan2(z, x) / (2.0 * Double.pi) + 1.0).truncatingRemainder(dividingBy: 1.0)
+            let colorPhase = (0.55 * fraction + 0.45 * azimuth).truncatingRemainder(dividingBy: 1.0)
+            points.append(
+                IosSphereUnitPoint(
+                    x: x,
+                    y: y,
+                    z: z,
+                    colorPhase: colorPhase,
+                    index: idx
+                )
+            )
+        }
+        return points
+    }
+
+    static func project(
+        unitPoints: [IosSphereUnitPoint],
+        centerX: Double,
+        centerY: Double,
+        sphereRadius: Double,
+        elapsedSeconds: Double,
+        animateMotion: Bool = true
+    ) -> [IosProjectedSphereDot] {
+        guard !unitPoints.isEmpty, sphereRadius > 0.0 else { return [] }
+        let yaw = animateMotion ? (elapsedSeconds * 0.72) : 0.42
+        let pitch = animateMotion ? (0.28 + 0.16 * sin(elapsedSeconds * 0.55)) : 0.26
+        let wavePhase = animateMotion ? (elapsedSeconds * 2.15) : 0.0
+        let colorDrift = animateMotion ? (elapsedSeconds * 0.08) : 0.0
+
+        let cosY = cos(yaw)
+        let sinY = sin(yaw)
+        let cosP = cos(pitch)
+        let sinP = sin(pitch)
+        let radiusScale = sphereRadius / 92.0
+
+        var projected: [IosProjectedSphereDot] = []
+        projected.reserveCapacity(unitPoints.count)
+
+        for pt in unitPoints {
+            let breath = animateMotion
+                ? (1.0 + 0.065 * sin(wavePhase + pt.y * 2.8 + pt.colorPhase * Double.pi * 2.0))
+                : 1.0
+            let x1 = pt.x * cosY + pt.z * sinY
+            let z1 = -pt.x * sinY + pt.z * cosY
+            let y2 = pt.y * cosP - z1 * sinP
+            let z2 = pt.y * sinP + z1 * cosP
+
+            let denom = max(0.6, cameraDistance - z2 * breath)
+            let perspective = cameraDistance / denom
+            let screenX = centerX + x1 * breath * sphereRadius * perspective
+            let screenY = centerY + y2 * breath * sphereRadius * perspective
+            let depth = max(0.0, min(1.0, (z2 + 1.0) * 0.5))
+            let dotRadius = (1.65 + 2.65 * pow(depth, 1.35)) * radiusScale
+            let alpha = 0.18 + 0.80 * pow(depth, 1.45)
+            let shiftedPhase = (pt.colorPhase + colorDrift).truncatingRemainder(dividingBy: 1.0)
+            let normalizedPhase = shiftedPhase < 0.0 ? (shiftedPhase + 1.0) : shiftedPhase
+
+            projected.append(
+                IosProjectedSphereDot(
+                    x: screenX,
+                    y: screenY,
+                    radius: dotRadius,
+                    alpha: alpha,
+                    colorPhase: normalizedPhase,
+                    depth: depth
+                )
+            )
+        }
+
+        projected.sort { $0.depth < $1.depth }
+        return projected
+    }
 }
