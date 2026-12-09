@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wordway.shared.contracts.Mastery
+import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.cards.Card
@@ -127,11 +128,11 @@ fun HomeScreen(
                                 learnerState.activeTrack?.let {
                                     "${WordwayDisplayLabels.targetLanguageNameVi(
                                         it.targetLanguage,
-                                    )} · Trình độ ${it.level.name}"
+                                    )} · Trình độ ${WordwayDisplayLabels.levelCode(it.targetLanguage, it.level)}"
                                 } ?: "Chưa chọn ngôn ngữ học"
                             WordwayText(
                                 text = trackLabel,
-                                style = WordwayDesign.typography.labelChip,
+                                style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                                 color = WordwayColors.InkSecondary,
                             )
                         }
@@ -140,7 +141,7 @@ fun HomeScreen(
                     // Duolingo-inspired top status strip: Track badge | Streak flame + count | Daily Goal progress
                     val trackShortCode =
                         learnerState.activeTrack?.let {
-                            "${it.targetLanguage.isoCode.uppercase()} · ${it.level.name}"
+                            WordwayDisplayLabels.trackBadge(it.targetLanguage, it.level)
                         } ?: "EN · A1"
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -625,8 +626,10 @@ fun HomeScreen(
                             fillColor = WordwayColors.BrandTangerine,
                             height = 12.dp,
                         )
+                        val xpTargetLang = learnerState.activeTrack?.targetLanguage ?: TargetLanguage.EN
+                        val xpTargetLevelLabel = WordwayDisplayLabels.levelCode(xpTargetLang, snapshot.targetLevel)
                         WordwayText(
-                            text = "Tổng ${xp.totalXp} XP · Trình độ mục tiêu ${snapshot.targetLevel.name}",
+                            text = "Tổng ${xp.totalXp} XP · Trình độ mục tiêu $xpTargetLevelLabel",
                             style = WordwayDesign.typography.labelNav.copy(fontFeatureSettings = "tnum"),
                             color = WordwayColors.InkSecondary,
                         )

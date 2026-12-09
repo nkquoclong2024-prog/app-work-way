@@ -38,12 +38,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
@@ -70,9 +74,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.wordway.android.R
+import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.ask.DetectedObjectPreview
 import com.wordway.shared.core.ask.ThinkingStage
+import com.wordway.shared.core.speech.TtsOrchestrator
+import com.wordway.shared.core.speech.TtsPlaybackState
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -586,6 +593,77 @@ fun WordwayPulsingOrb(
     }
 }
 
+internal fun isTtsUtteranceActive(
+    ttsState: TtsPlaybackState,
+    text: String,
+    language: LanguageCode,
+    slow: Boolean = false,
+): Boolean {
+    if (!ttsState.isSpeaking && !ttsState.isSynthesizing) return false
+    val key = TtsOrchestrator.utteranceKey(text = text, language = language, slow = slow)
+    return ttsState.activeUtteranceKey == key
+}
+
+internal fun isTtsResponseActive(
+    ttsState: TtsPlaybackState,
+    responseId: String,
+    slow: Boolean = false,
+): Boolean {
+    if (!ttsState.isSpeaking && !ttsState.isSynthesizing) return false
+    return ttsState.activeUtteranceKey == "response|$responseId|$slow"
+}
+
+/**
+ * Draw-phase-only pulsing speaker glyph that immediately confirms synthesis/playback on tap
+ * with zero 60fps Compose recomposition (`ADR-0014`).
+ */
+@Composable
+fun WordwaySpeakerGlyph(
+    isActive: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    iconSize: Dp = 19.dp,
+) {
+    if (!isActive) {
+        WordwayIcon(
+            glyph = WordwayIconGlyph.SPEAKER,
+            tint = tint,
+            modifier = modifier.size(iconSize),
+        )
+        return
+    }
+    val infinite = rememberInfiniteTransition(label = "speakerPulse")
+    val pulseState =
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 900, easing = LinearEasing)),
+            label = "speakerPulsePhase",
+        )
+    Box(
+        modifier =
+            modifier
+                .size(iconSize + 10.dp)
+                .drawBehind {
+                    val t = pulseState.value
+                    val ringRadius = (size.minDimension * 0.34f) + (size.minDimension * 0.24f * t)
+                    val ringAlpha = (1f - t) * 0.55f
+                    drawCircle(
+                        color = tint.copy(alpha = ringAlpha),
+                        radius = ringRadius,
+                        style = Stroke(width = 2.dp.toPx()),
+                    )
+                },
+        contentAlignment = Alignment.Center,
+    ) {
+        WordwayIcon(
+            glyph = WordwayIconGlyph.SPEAKER,
+            tint = tint,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
 /**
  * Turtle `0.75x` slow-playback circular button.
  */
@@ -594,14 +672,40 @@ fun WordwayTurtleSlowButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    isActive: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
     val diameter = if (compact) 54.dp else 64.dp
+    val pulseState: State<Float>? =
+        if (isActive) {
+            val infinite = rememberInfiniteTransition(label = "turtlePulse")
+            infinite.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(animation = tween(durationMillis = 900, easing = LinearEasing)),
+                label = "turtlePulsePhase",
+            )
+        } else {
+            null
+        }
     Box(
         modifier =
             modifier
                 .size(width = diameter, height = diameter + 3.dp)
-                .semantics { contentDescription = "Đọc chậm 0.75x" }
+                .then(
+                    if (pulseState != null) {
+                        Modifier.drawBehind {
+                            val t = pulseState.value
+                            drawCircle(
+                                color = WordwayColors.ActionOrangePrimary.copy(alpha = (1f - t) * 0.45f),
+                                radius = (size.minDimension * 0.46f) + (6.dp.toPx() * t),
+                                style = Stroke(width = 2.dp.toPx()),
+                            )
+                        }
+                    } else {
+                        Modifier
+                    },
+                ).semantics { contentDescription = "Đọc chậm 0.75x" }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -617,7 +721,7 @@ fun WordwayTurtleSlowButton(
                     .size(diameter)
                     .align(Alignment.BottomCenter)
                     .clip(CircleShape)
-                    .background(WordwayColors.BorderTonal),
+                    .background(if (isActive) WordwayColors.ActionOrangeLip else WordwayColors.BorderTonal),
         )
         Column(
             modifier =
@@ -625,8 +729,12 @@ fun WordwayTurtleSlowButton(
                     .size(diameter)
                     .align(Alignment.TopCenter)
                     .clip(CircleShape)
-                    .background(WordwayColors.SurfaceTonal)
-                    .border(1.5.dp, WordwayColors.BorderTonal, CircleShape),
+                    .background(if (isActive) WordwayColors.SurfaceWarmActive else WordwayColors.SurfaceTonal)
+                    .border(
+                        width = if (isActive) 2.dp else 1.5.dp,
+                        color = if (isActive) WordwayColors.ActionOrangePrimary else WordwayColors.BorderTonal,
+                        shape = CircleShape,
+                    ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -1038,7 +1146,7 @@ private fun sampleThinkingSphereColor(fraction: Float): Color {
     return lerp(ThinkingSpherePalette[idx], ThinkingSpherePalette[nextIdx], localT)
 }
 
-internal const val DEFAULT_THINKING_SPHERE_DOT_COUNT = 180
+internal const val DEFAULT_THINKING_SPHERE_DOT_COUNT = 144
 internal const val DEFAULT_SPHERE_FOCAL_LENGTH = 2.85f
 
 internal data class UnitSpherePoint(
@@ -1059,6 +1167,24 @@ internal data class ProjectedSphereDot(
     val colorFraction: Float,
     val isFrontHemisphere: Boolean,
 )
+
+/**
+ * Pre-allocated primitive scratch buffers eliminating per-frame object/list allocations inside the
+ * 60fps draw loop (`ADR-0014`).
+ */
+internal class SphereProjectionBuffer(
+    val capacity: Int,
+) {
+    val screenX = FloatArray(capacity)
+    val screenY = FloatArray(capacity)
+    val depthZ = FloatArray(capacity)
+    val radiusPx = FloatArray(capacity)
+    val alpha = FloatArray(capacity)
+    val haloAlpha = FloatArray(capacity)
+    val colorFraction = FloatArray(capacity)
+    val isFront = BooleanArray(capacity)
+    val sortedOrder = IntArray(capacity) { it }
+}
 
 /**
  * Precomputes [count] evenly distributed 3D points on the unit sphere using the golden-angle
@@ -1098,26 +1224,36 @@ internal data class SphereProjectionSpec(
 )
 
 /**
- * Pure perspective-projected 3D Fibonacci sphere renderer math (`ADR-0013`), sorted strictly
- * back-to-front by rotated depth `z` so closer luminous pinpoint dots paint over far-hemisphere dots:
- * - Front hemisphere (`z >= 0`): pinpoint core `1.52..3.20 dp`, alpha `0.72..1.0`, halo alpha `0.06..0.22`.
- * - Back hemisphere (`z < 0`): pinpoint core `0.90..1.48 dp`, alpha `0.16..0.42`, halo alpha fading to `0.0`.
+ * Zero-allocation perspective projection into pre-allocated [buffer] with in-place insertion sort
+ * on `sortedOrder` (frame-to-frame depth order is nearly sorted -> O(N) comparisons, zero heap
+ * allocations per frame).
  */
-internal fun projectFibonacciSphereDots(
+internal fun projectFibonacciSphereInto(
     points: List<UnitSpherePoint>,
-    spec: SphereProjectionSpec,
-): List<ProjectedSphereDot> {
-    if (points.isEmpty()) return emptyList()
-    val cosYaw = cos(spec.yawRad.toDouble()).toFloat()
-    val sinYaw = sin(spec.yawRad.toDouble()).toFloat()
-    val cosPitch = cos(spec.pitchRad.toDouble()).toFloat()
-    val sinPitch = sin(spec.pitchRad.toDouble()).toFloat()
-    val yawPhase = spec.yawRad / (2f * PI.toFloat())
+    centerX: Float,
+    centerY: Float,
+    baseRadiusPx: Float,
+    yawRad: Float,
+    pitchRad: Float,
+    breathingScale: Float,
+    wavePhaseRad: Float,
+    dotScalePx: Float,
+    buffer: SphereProjectionBuffer,
+    focalLength: Float = DEFAULT_SPHERE_FOCAL_LENGTH,
+): Int {
+    val count = minOf(points.size, buffer.capacity)
+    if (count <= 0) return 0
 
-    val projected = ArrayList<ProjectedSphereDot>(points.size)
-    for (pt in points) {
-        val surfaceWave = 1f + 0.055f * sin(spec.wavePhaseRad + pt.y * 3.8f + pt.azimuthRad * 1.5f)
-        val radial = spec.breathingScale * surfaceWave
+    val cosYaw = cos(yawRad.toDouble()).toFloat()
+    val sinYaw = sin(yawRad.toDouble()).toFloat()
+    val cosPitch = cos(pitchRad.toDouble()).toFloat()
+    val sinPitch = sin(pitchRad.toDouble()).toFloat()
+    val yawPhase = yawRad / (2f * PI.toFloat())
+
+    for (i in 0 until count) {
+        val pt = points[i]
+        val surfaceWave = 1f + 0.055f * sin(wavePhaseRad + pt.y * 3.8f + pt.azimuthRad * 1.5f)
+        val radial = breathingScale * surfaceWave
 
         // Rotate around Y (yaw) then X (pitch)
         val x1 = pt.x * cosYaw + pt.z * sinYaw
@@ -1132,46 +1268,85 @@ internal fun projectFibonacciSphereDots(
         val ry = y2 * radial
         val rz = z2 * radial
 
-        val perspective = spec.focalLength / (spec.focalLength - rz).coerceAtLeast(0.55f)
-        val sx = spec.centerX + rx * spec.baseRadiusPx * perspective
-        val sy = spec.centerY - ry * spec.baseRadiusPx * perspective
+        val perspective = focalLength / (focalLength - rz).coerceAtLeast(0.55f)
+        buffer.screenX[i] = centerX + rx * baseRadiusPx * perspective
+        buffer.screenY[i] = centerY - ry * baseRadiusPx * perspective
+        buffer.depthZ[i] = rz
 
         val isFront = z2 >= 0f
-        val radiusDp: Float
-        val alpha: Float
-        val haloAlpha: Float
-        val luminancePulse = 0.94f + 0.06f * sin(spec.wavePhaseRad * 1.3f + pt.azimuthRad * 2f)
+        buffer.isFront[i] = isFront
+        val luminancePulse = 0.94f + 0.06f * sin(wavePhaseRad * 1.3f + pt.azimuthRad * 2f)
         if (isFront) {
             val t = z2.coerceIn(0f, 1f)
-            radiusDp = 1.52f + 1.68f * t
-            alpha = ((0.72f + 0.28f * t) * luminancePulse).coerceIn(0.68f, 1f)
-            haloAlpha = ((0.06f + 0.16f * t) * luminancePulse).coerceIn(0f, 0.22f)
+            buffer.radiusPx[i] = (1.52f + 1.68f * t) * dotScalePx
+            buffer.alpha[i] = ((0.72f + 0.28f * t) * luminancePulse).coerceIn(0.68f, 1f)
+            buffer.haloAlpha[i] = ((0.06f + 0.16f * t) * luminancePulse).coerceIn(0f, 0.22f)
         } else {
             val t = (z2 + 1f).coerceIn(0f, 1f)
-            radiusDp = 0.90f + 0.58f * t
-            alpha = (0.16f + 0.26f * t).coerceIn(0.14f, 0.42f)
-            haloAlpha = (0.06f * t * t).coerceIn(0f, 0.06f)
+            buffer.radiusPx[i] = (0.90f + 0.58f * t) * dotScalePx
+            buffer.alpha[i] = (0.16f + 0.26f * t).coerceIn(0.14f, 0.42f)
+            buffer.haloAlpha[i] = (0.06f * t * t).coerceIn(0f, 0.06f)
         }
 
         val rawColorFrac =
-            pt.latitudeFraction * 0.72f + yawPhase * 0.45f + 0.14f * sin(spec.wavePhaseRad + pt.azimuthRad)
-        val colorFrac = ((rawColorFrac % 1f) + 1f) % 1f
+            pt.latitudeFraction * 0.72f + yawPhase * 0.45f + 0.14f * sin(wavePhaseRad + pt.azimuthRad)
+        buffer.colorFraction[i] = ((rawColorFrac % 1f) + 1f) % 1f
+    }
 
-        projected.add(
-            ProjectedSphereDot(
-                screenX = sx,
-                screenY = sy,
-                depthZ = rz,
-                radiusPx = radiusDp * spec.dotScalePx,
-                alpha = alpha,
-                haloAlpha = haloAlpha,
-                colorFraction = colorFrac,
-                isFrontHemisphere = isFront,
-            ),
+    // In-place insertion sort of sortedOrder by depthZ (nearly-sorted between consecutive frames).
+    val order = buffer.sortedOrder
+    val depth = buffer.depthZ
+    for (k in 1 until count) {
+        val keyIdx = order[k]
+        val keyDepth = depth[keyIdx]
+        var j = k - 1
+        while (j >= 0 && depth[order[j]] > keyDepth) {
+            order[j + 1] = order[j]
+            j -= 1
+        }
+        order[j + 1] = keyIdx
+    }
+    return count
+}
+
+/**
+ * Pure perspective-projected 3D Fibonacci sphere renderer math (`ADR-0013`, `ADR-0014`), sorted
+ * strictly back-to-front by rotated depth `z` so closer luminous pinpoint dots paint over
+ * far-hemisphere dots.
+ */
+internal fun projectFibonacciSphereDots(
+    points: List<UnitSpherePoint>,
+    spec: SphereProjectionSpec,
+): List<ProjectedSphereDot> {
+    if (points.isEmpty()) return emptyList()
+    val buffer = SphereProjectionBuffer(points.size)
+    val count =
+        projectFibonacciSphereInto(
+            points = points,
+            centerX = spec.centerX,
+            centerY = spec.centerY,
+            baseRadiusPx = spec.baseRadiusPx,
+            yawRad = spec.yawRad,
+            pitchRad = spec.pitchRad,
+            breathingScale = spec.breathingScale,
+            wavePhaseRad = spec.wavePhaseRad,
+            dotScalePx = spec.dotScalePx,
+            buffer = buffer,
+            focalLength = spec.focalLength,
+        )
+    return List(count) { orderPos ->
+        val i = buffer.sortedOrder[orderPos]
+        ProjectedSphereDot(
+            screenX = buffer.screenX[i],
+            screenY = buffer.screenY[i],
+            depthZ = buffer.depthZ[i],
+            radiusPx = buffer.radiusPx[i],
+            alpha = buffer.alpha[i],
+            haloAlpha = buffer.haloAlpha[i],
+            colorFraction = buffer.colorFraction[i],
+            isFrontHemisphere = buffer.isFront[i],
         )
     }
-    projected.sortBy { it.depthZ }
-    return projected
 }
 
 @Composable
@@ -1191,9 +1366,9 @@ private fun rememberSystemReduceMotion(): Boolean {
 }
 
 /**
- * 60fps 3D Fibonacci dotted-sphere particle canvas (`ADR-0013`) with true perspective depth,
- * back-to-front Painter's sorting, warm glow halos, and a crisp static fallback when
- * [reduceMotion] is active.
+ * Draw-phase-only, zero-allocation 60fps 3D Fibonacci dotted-sphere particle canvas (`ADR-0013`,
+ * `ADR-0014`). Animation states are read strictly inside `onDrawBehind` (zero Compose
+ * recomposition per frame) with cached radial aura [Brush] and pre-allocated scratch buffers.
  */
 @Composable
 fun WordwayDottedSphereCanvas(
@@ -1201,111 +1376,128 @@ fun WordwayDottedSphereCanvas(
     modifier: Modifier = Modifier.size(276.dp),
 ) {
     val unitPoints = remember { generateFibonacciUnitSpherePoints(DEFAULT_THINKING_SPHERE_DOT_COUNT) }
+    val projectionBuffer = remember(unitPoints.size) { SphereProjectionBuffer(unitPoints.size) }
 
-    val yawRad: Float
-    val pitchRad: Float
-    val breathingScale: Float
-    val wavePhaseRad: Float
+    val yawState: State<Float>
+    val wobbleState: State<Float>
+    val breathState: State<Float>
+    val waveState: State<Float>
     if (reduceMotion) {
-        yawRad = 0.48f
-        pitchRad = 0.22f
-        breathingScale = 1f
-        wavePhaseRad = 0f
+        yawState = remember { mutableFloatStateOf(0.48f) }
+        wobbleState = remember { mutableFloatStateOf(0f) }
+        breathState = remember { mutableFloatStateOf(0f) }
+        waveState = remember { mutableFloatStateOf(0f) }
     } else {
         val infinite = rememberInfiniteTransition(label = "wordwayThinkingSphere")
-        val animatedYaw by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 7200, easing = LinearEasing)),
-            label = "sphereYaw",
-        )
-        val animatedWobble by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 5400, easing = LinearEasing)),
-            label = "spherePitchWobble",
-        )
-        val animatedBreath by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 3200, easing = LinearEasing)),
-            label = "sphereBreath",
-        )
-        val animatedWave by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(animation = tween(durationMillis = 2800, easing = LinearEasing)),
-            label = "sphereWave",
-        )
-        yawRad = animatedYaw
-        pitchRad = 0.24f * sin(animatedWobble) + 0.16f
-        breathingScale = 1.0f + 0.05f * sin(animatedBreath)
-        wavePhaseRad = animatedWave
+        yawState =
+            infinite.animateFloat(
+                initialValue = 0f,
+                targetValue = (2.0 * PI).toFloat(),
+                animationSpec = infiniteRepeatable(animation = tween(durationMillis = 7200, easing = LinearEasing)),
+                label = "sphereYaw",
+            )
+        wobbleState =
+            infinite.animateFloat(
+                initialValue = 0f,
+                targetValue = (2.0 * PI).toFloat(),
+                animationSpec = infiniteRepeatable(animation = tween(durationMillis = 5400, easing = LinearEasing)),
+                label = "spherePitchWobble",
+            )
+        breathState =
+            infinite.animateFloat(
+                initialValue = 0f,
+                targetValue = (2.0 * PI).toFloat(),
+                animationSpec = infiniteRepeatable(animation = tween(durationMillis = 3200, easing = LinearEasing)),
+                label = "sphereBreath",
+            )
+        waveState =
+            infinite.animateFloat(
+                initialValue = 0f,
+                targetValue = (2.0 * PI).toFloat(),
+                animationSpec = infiniteRepeatable(animation = tween(durationMillis = 2800, easing = LinearEasing)),
+                label = "sphereWave",
+            )
     }
 
-    Canvas(modifier = modifier) {
-        val cx = size.width * 0.5f
-        val cy = size.height * 0.5f
-        val sphereRadius = (size.minDimension * 0.377f).coerceAtMost(104.dp.toPx())
+    Box(
+        modifier =
+            modifier.drawWithCache {
+                val cx = size.width * 0.5f
+                val cy = size.height * 0.5f
+                val baseAuraRadius = (size.minDimension * 0.46f).coerceAtLeast(1f)
+                val sphereRadius = (size.minDimension * 0.377f).coerceAtMost(104.dp.toPx())
+                val dotScalePx = 1.dp.toPx()
+                val auraCenter = Offset(cx, cy)
+                val auraBrush =
+                    Brush.radialGradient(
+                        colors =
+                            listOf(
+                                Color(0xFFEA580C).copy(alpha = 0.18f),
+                                Color(0xFFF59E0B).copy(alpha = 0.09f),
+                                Color(0xFF10B981).copy(alpha = 0.04f),
+                                Color.Transparent,
+                            ),
+                        center = auraCenter,
+                        radius = baseAuraRadius,
+                    )
 
-        // Soft ambient spherical core aura
-        drawCircle(
-            brush =
-                Brush.radialGradient(
-                    colors =
-                        listOf(
-                            Color(0xFFEA580C).copy(alpha = 0.18f),
-                            Color(0xFFF59E0B).copy(alpha = 0.09f),
-                            Color(0xFF10B981).copy(alpha = 0.04f),
-                            Color.Transparent,
-                        ),
-                    center = Offset(cx, cy),
-                    radius = size.minDimension * 0.46f * breathingScale,
-                ),
-            radius = size.minDimension * 0.46f * breathingScale,
-            center = Offset(cx, cy),
-        )
+                onDrawBehind {
+                    val yawRad = yawState.value
+                    val pitchRad = if (reduceMotion) 0.22f else 0.24f * sin(wobbleState.value) + 0.16f
+                    val breathingScale = if (reduceMotion) 1f else 1.0f + 0.05f * sin(breathState.value)
+                    val wavePhaseRad = waveState.value
 
-        val dots =
-            projectFibonacciSphereDots(
-                points = unitPoints,
-                spec =
-                    SphereProjectionSpec(
-                        centerX = cx,
-                        centerY = cy,
-                        baseRadiusPx = sphereRadius,
-                        yawRad = yawRad,
-                        pitchRad = pitchRad,
-                        breathingScale = breathingScale,
-                        wavePhaseRad = wavePhaseRad,
-                        dotScalePx = 1.dp.toPx(),
-                    ),
-            )
+                    drawCircle(
+                        brush = auraBrush,
+                        radius = baseAuraRadius * breathingScale,
+                        center = auraCenter,
+                    )
 
-        for (dot in dots) {
-            val color = sampleThinkingSphereColor(dot.colorFraction)
-            val center = Offset(dot.screenX, dot.screenY)
-            if (dot.haloAlpha > 0.01f) {
-                drawCircle(
-                    color = color.copy(alpha = dot.haloAlpha),
-                    radius = dot.radiusPx * 2.0f,
-                    center = center,
-                )
-            }
-            drawCircle(
-                color = color.copy(alpha = dot.alpha),
-                radius = dot.radiusPx,
-                center = center,
-            )
-            if (dot.isFrontHemisphere) {
-                drawCircle(
-                    color = Color.White.copy(alpha = dot.alpha * 0.54f),
-                    radius = dot.radiusPx * 0.40f,
-                    center = center,
-                )
-            }
-        }
-    }
+                    val count =
+                        projectFibonacciSphereInto(
+                            points = unitPoints,
+                            centerX = cx,
+                            centerY = cy,
+                            baseRadiusPx = sphereRadius,
+                            yawRad = yawRad,
+                            pitchRad = pitchRad,
+                            breathingScale = breathingScale,
+                            wavePhaseRad = wavePhaseRad,
+                            dotScalePx = dotScalePx,
+                            buffer = projectionBuffer,
+                        )
+
+                    val order = projectionBuffer.sortedOrder
+                    for (orderPos in 0 until count) {
+                        val i = order[orderPos]
+                        val color = sampleThinkingSphereColor(projectionBuffer.colorFraction[i])
+                        val center = Offset(projectionBuffer.screenX[i], projectionBuffer.screenY[i])
+                        val radius = projectionBuffer.radiusPx[i]
+                        val dotAlpha = projectionBuffer.alpha[i]
+                        val haloAlpha = projectionBuffer.haloAlpha[i]
+                        if (haloAlpha > 0.01f) {
+                            drawCircle(
+                                color = color.copy(alpha = haloAlpha),
+                                radius = radius * 2.0f,
+                                center = center,
+                            )
+                        }
+                        drawCircle(
+                            color = color.copy(alpha = dotAlpha),
+                            radius = radius,
+                            center = center,
+                        )
+                        if (projectionBuffer.isFront[i]) {
+                            drawCircle(
+                                color = Color.White.copy(alpha = dotAlpha * 0.54f),
+                                radius = radius * 0.40f,
+                                center = center,
+                            )
+                        }
+                    }
+                }
+            },
+    )
 }
 
 /**

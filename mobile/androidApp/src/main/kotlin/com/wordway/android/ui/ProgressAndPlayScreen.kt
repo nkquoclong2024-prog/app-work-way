@@ -57,15 +57,18 @@ import com.wordway.shared.contracts.Band
 import com.wordway.shared.core.ArcadeScoreOutcome
 import com.wordway.shared.core.LanguageCode
 import com.wordway.shared.core.LearningSessionSummary
+import com.wordway.shared.core.ProcessingMode
 import com.wordway.shared.core.PronunciationEvaluationOutcome
 import com.wordway.shared.core.TargetLanguage
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
 import com.wordway.shared.core.minigame.LetterScrambleEvaluation
 import com.wordway.shared.core.minigame.MinigameKind
+import com.wordway.shared.core.minigame.MinigameLockReason
 import com.wordway.shared.core.minigame.MinigameQuestion
 import com.wordway.shared.core.minigame.MinigameRound
 import com.wordway.shared.core.minigame.MinigameRules
+import com.wordway.shared.core.packs.ModelPackCatalog
 import com.wordway.shared.core.speech.PronunciationCapability
 import com.wordway.shared.core.speech.PronunciationFeedback
 import com.wordway.shared.core.speech.SoundCue
@@ -114,11 +117,13 @@ fun ProgressAndPlayScreen(
     ttsOrchestrator: TtsOrchestrator,
     audioRecorder: AndroidAudioRecorder,
     onImmersiveChanged: (Boolean) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     val learnerState by core.learner.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
+    val modelPacksState by core.modelPacks.state.collectAsState()
     val hapticsEnabled = learnerState.learner.hapticsEnabled
     var answerNonce by remember { mutableIntStateOf(0) }
     var activeRound by remember { mutableStateOf<MinigameRound?>(null) }
@@ -194,9 +199,30 @@ fun ProgressAndPlayScreen(
             )
     }
 
+    val activeTargetLanguage = learnerState.activeTrack?.targetLanguage ?: TargetLanguage.EN
+    val targetLanguageAsrReady =
+        remember(
+            activeTargetLanguage,
+            modelPacksState.speechPackItems,
+            learnerState.processingMode,
+        ) {
+            core.speechRecognizer.isAvailable(activeTargetLanguage.languageCode)
+        }
+    val isWhisperInstalled =
+        remember(modelPacksState.speechPackItems) {
+            core.modelPacks.installedDirectoryPath(ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID) != null
+        }
     val availability =
-        remember(cardsState.activeTrackId, cardsState.revision, learnerState.processingMode) {
-            core.cards.minigameAvailability(includeObjectHunt = false)
+        remember(
+            cardsState.activeTrackId,
+            cardsState.revision,
+            learnerState.processingMode,
+            targetLanguageAsrReady,
+        ) {
+            core.cards.minigameAvailability(
+                osOfflineAsrAvailable = targetLanguageAsrReady,
+                includeObjectHunt = false,
+            )
         }
     val dailyPoints = remember(cardsState.revision, answerNonce) { core.cards.minigameDailyPoints() }
     val pronunciationCapability = cardsState.pronunciationCapability
@@ -497,6 +523,12 @@ fun ProgressAndPlayScreen(
                             )
                         }
 
+                        val needsWhisperOfflineCta =
+                            entry.kind == MinigameKind.SAY_THE_WORD &&
+                                learnerState.processingMode == ProcessingMode.OFFLINE &&
+                                !targetLanguageAsrReady &&
+                                !isWhisperInstalled
+
                         if (entry.isAvailable) {
                             WordwayPrimaryButton(
                                 text = "Chơi ngay",
@@ -508,12 +540,35 @@ fun ProgressAndPlayScreen(
                                 compact = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            if (needsWhisperOfflineCta) {
+                                WordwaySecondaryButton(
+                                    text = "Tải Whisper để luyện nói ngoại tuyến",
+                                    icon = WordwayIconGlyph.MIC,
+                                    onClick = onOpenSettings,
+                                    compact = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         } else {
                             entry.lockMessageVi?.let { reason ->
                                 WordwayText(
                                     text = reason,
                                     style = WordwayDesign.typography.labelChip,
                                     color = WordwayColors.ActionOrangeInk,
+                                )
+                            }
+                            if (needsWhisperOfflineCta ||
+                                (
+                                    entry.kind == MinigameKind.SAY_THE_WORD &&
+                                        entry.lockReason == MinigameLockReason.OFFLINE_ASR_UNAVAILABLE
+                                )
+                            ) {
+                                WordwaySecondaryButton(
+                                    text = "Tải Whisper để luyện nói ngoại tuyến",
+                                    icon = WordwayIconGlyph.MIC,
+                                    onClick = onOpenSettings,
+                                    compact = true,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                             if (entry.canTryWithDemoCards) {

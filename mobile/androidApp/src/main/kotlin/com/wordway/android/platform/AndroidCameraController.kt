@@ -15,6 +15,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -72,6 +74,9 @@ class AndroidCameraController(
     @Volatile
     private var imageCapture: ImageCapture? = null
 
+    @Volatile
+    private var boundPreviewView: PreviewView? = null
+
     fun hasCameraPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
@@ -99,6 +104,8 @@ class AndroidCameraController(
         lifecycleOwner: LifecycleOwner,
         onStatusChanged: (CameraAvailabilityState) -> Unit,
     ) {
+        applyCompatiblePreview(previewView)
+        boundPreviewView = previewView
         if (!hasCameraHardware()) {
             onStatusChanged(CameraAvailabilityState.UNAVAILABLE)
             return
@@ -231,6 +238,17 @@ class AndroidCameraController(
         }
     }
 
+    /**
+     * Captures the current rendered TextureView frame synchronously in RAM on the main thread
+     * so shutter taps show Frame 0 immediately without waiting for async disk decode (`ADR-0014`).
+     */
+    fun capturePreviewSnapshotBitmap(): ImageBitmap? {
+        val preview = boundPreviewView ?: return null
+        return runCatching {
+            preview.bitmap?.asImageBitmap()
+        }.getOrNull()
+    }
+
     fun pruneStaleCaptures() {
         TempMediaCachePruner.pruneDirectory(
             directory = File(context.cacheDir, CAMERA_CAPTURE_CACHE_DIR),
@@ -241,6 +259,7 @@ class AndroidCameraController(
     }
 
     fun unbind() {
+        boundPreviewView = null
         runCatching { cameraProvider?.unbindAll() }
         imageCapture = null
     }
@@ -269,6 +288,7 @@ fun WordwayLiveCameraPreview(
     val previewView =
         remember(context) {
             PreviewView(context).apply {
+                applyCompatiblePreview(this)
                 layoutParams =
                     ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -292,4 +312,10 @@ fun WordwayLiveCameraPreview(
         factory = { previewView },
         modifier = modifier,
     )
+}
+
+internal fun applyCompatiblePreview(previewView: PreviewView) {
+    previewView.implementationMode.declaringJavaClass.enumConstants
+        ?.firstOrNull { it.name == "COMPATIBLE" }
+        ?.let { compatible -> previewView.implementationMode = compatible }
 }

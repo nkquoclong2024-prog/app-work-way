@@ -263,7 +263,7 @@ class OnboardingFlowReducerTest {
                 ),
                 core.modelPacks.onboardingSpeechPackIds(TargetLanguage.EN),
             )
-            listOf(TargetLanguage.JA, TargetLanguage.KO, TargetLanguage.ZH, TargetLanguage.FR).forEach { target ->
+            listOf(TargetLanguage.JA, TargetLanguage.KO, TargetLanguage.FR).forEach { target ->
                 assertEquals(
                     listOf(
                         ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
@@ -271,6 +271,17 @@ class OnboardingFlowReducerTest {
                     ),
                     core.modelPacks.onboardingSpeechPackIds(target),
                 )
+            }
+            assertEquals(
+                listOf(ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID),
+                core.modelPacks.onboardingSpeechPackIds(TargetLanguage.ZH),
+            )
+            assertEquals(
+                ModelPackCatalog.SPEECH_ASR_WHISPER_BASE_PACK_ID,
+                core.modelPacks.optionalOnboardingAsrPackId(TargetLanguage.EN),
+            )
+            listOf(TargetLanguage.JA, TargetLanguage.KO, TargetLanguage.FR, TargetLanguage.ZH).forEach { target ->
+                assertEquals(null, core.modelPacks.optionalOnboardingAsrPackId(target))
             }
         }
     }

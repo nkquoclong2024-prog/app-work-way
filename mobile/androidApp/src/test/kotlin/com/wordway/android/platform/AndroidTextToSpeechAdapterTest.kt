@@ -1,5 +1,7 @@
 package com.wordway.android.platform
 
+import android.speech.tts.TextToSpeech
+import com.wordway.shared.core.LanguageCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -9,6 +11,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class AndroidTextToSpeechAdapterTest {
@@ -73,4 +76,19 @@ class AndroidTextToSpeechAdapterTest {
             }
             assertEquals(0, registry.pendingCount())
         }
+
+    @Test
+    fun `missing OS TTS locale guard rejects unavailable locales with Vietnamese Supertonic 3 guidance`() {
+        assertTrue(AndroidTextToSpeechAdapter.isLocaleReady(TextToSpeech.LANG_AVAILABLE))
+        assertTrue(AndroidTextToSpeechAdapter.isLocaleReady(TextToSpeech.LANG_COUNTRY_AVAILABLE))
+        assertFalse(AndroidTextToSpeechAdapter.isLocaleReady(TextToSpeech.LANG_MISSING_DATA))
+        assertFalse(AndroidTextToSpeechAdapter.isLocaleReady(TextToSpeech.LANG_NOT_SUPPORTED))
+
+        val jaNotice = AndroidTextToSpeechAdapter.missingLocaleMessageVi(LanguageCode.JA)
+        val koNotice = AndroidTextToSpeechAdapter.missingLocaleMessageVi(LanguageCode.KO)
+        val frNotice = AndroidTextToSpeechAdapter.missingLocaleMessageVi(LanguageCode.FR)
+        assertTrue(jaNotice.contains("Tiếng Nhật") && jaNotice.contains("Supertonic 3"))
+        assertTrue(koNotice.contains("Tiếng Hàn") && koNotice.contains("Supertonic 3"))
+        assertTrue(frNotice.contains("Tiếng Pháp") && frNotice.contains("Supertonic 3"))
+    }
 }

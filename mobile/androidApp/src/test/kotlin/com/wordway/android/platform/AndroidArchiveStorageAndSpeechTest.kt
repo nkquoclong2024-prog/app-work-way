@@ -17,6 +17,7 @@ import com.wordway.shared.core.speech.SpeechMemoryGate
 import com.wordway.shared.core.speech.SpeechRecognitionResult
 import com.wordway.shared.core.speech.SpeechRecognizerPort
 import com.wordway.shared.core.speech.TextToSpeechPort
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -400,7 +401,11 @@ class AndroidArchiveStorageAndSpeechTest {
                     fakeEngine.createdCount.get(),
                     "4 Supertonic sessions should be cached across TTS calls",
                 )
-                assertEquals(10, vectorStepCalls.get(), "5 denoising steps per utterance across 2 utterances")
+                assertEquals(
+                    6,
+                    vectorStepCalls.get(),
+                    "Short utterances (<= 25 chars) use 3 adaptive diffusion steps each (2 x 3 = 6)",
+                )
                 assertEquals(2, fakePlayer.playedClips.size)
                 assertEquals(44_100, fakePlayer.playedClips[0].second)
                 assertEquals(4_410, fakePlayer.playedClips[0].first.size, "0.1s at 44.1kHz trimmed cleanly")
@@ -409,6 +414,24 @@ class AndroidArchiveStorageAndSpeechTest {
                 assertNull(composite.lastOnnxTtsFallbackReason.value)
                 assertEquals(0, osFallback.spokenTexts.size)
                 assertEquals(0, fakeEngine.closedCount.get())
+
+                // Repeat tap on identical phrase hits PCM LRU cache -> 0 extra ONNX inference steps!
+                val stepsBeforeCacheHit = vectorStepCalls.get()
+                composite.speak("Xin chao", LanguageCode.VI, 1.0f, null)
+                assertEquals(
+                    stepsBeforeCacheHit,
+                    vectorStepCalls.get(),
+                    "Repeated utterance must hit PCM LRU cache without running ONNX synthesis",
+                )
+                assertEquals(3, fakePlayer.playedClips.size)
+
+                // Longer sentence (> 25 chars) runs full 5 diffusion steps
+                composite.speak("This is a longer example sentence for full synthesis.", LanguageCode.EN, 1.0f, null)
+                assertEquals(
+                    stepsBeforeCacheHit + 5,
+                    vectorStepCalls.get(),
+                    "Longer sentences (> 25 chars) must execute 5 diffusion steps",
+                )
 
                 // Chinese (ZH) is excluded from Supertonic 3 -> routes cleanly to OS TTS without invoking ONNX
                 val callsBeforeZh = vectorStepCalls.get()
@@ -446,7 +469,7 @@ class AndroidArchiveStorageAndSpeechTest {
                 gate.onAfterCoreInference()
                 composite.speak("Banh mi", LanguageCode.VI, 1.0f, null)
                 assertEquals(8, fakeEngine.createdCount.get())
-                assertEquals(3, fakePlayer.playedClips.size)
+                assertEquals(5, fakePlayer.playedClips.size)
                 assertEquals(ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID, composite.lastTtsEngineUsed.value)
                 assertNull(composite.lastOnnxTtsFallbackReason.value)
             } finally {
@@ -818,8 +841,19 @@ class AndroidArchiveStorageAndSpeechTest {
                 assertEquals(0, fakeEngine.closedCount.get())
 
                 gate.onBeforeCoreInference()
-                assertEquals(2, fakeEngine.closedCount.get(), "Gemma 4 gate must evict cached Whisper sessions")
+                assertEquals(
+                    0,
+                    fakeEngine.closedCount.get(),
+                    "High RAM (> 6 GB) device must retain cached ONNX sessions across core inference turns",
+                )
                 gate.onAfterCoreInference()
+
+                gate.evictAll()
+                assertEquals(
+                    2,
+                    fakeEngine.closedCount.get(),
+                    "Explicit evictAll() (e.g. Android onTrimMemory) must evict cached Whisper sessions",
+                )
 
                 val cancelledJob = async { composite.listenOnce("en-US") }
                 delay(20)
@@ -1371,6 +1405,203 @@ class AndroidArchiveStorageAndSpeechTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `AndroidOnnxTtsRunner enforces latest-wins generation cancellation and prewarm cache`(): Unit =
+        runBlocking {
+            val packDir = Files.createTempDirectory("wordway-supertonic3-gen-cache-test").toFile()
+            try {
+                createFakeSupertonic3PackDir(packDir)
+                val pack =
+                    ResolvedSpeechPack(
+                        packId = ModelPackCatalog.SPEECH_TTS_SUPERTONIC3_PACK_ID,
+                        directoryPath = packDir.absolutePath,
+                    )
+                val firstSynthesisEntered = CountDownLatch(1)
+                val releaseFirstSynthesis = CountDownLatch(1)
+                val stopTargetEntered = CountDownLatch(1)
+                val releaseStopTarget = CountDownLatch(1)
+                val pauseNextVectorCall = AtomicBoolean(false)
+                val vectorCalls = AtomicInteger(0)
+                val fakeEngine =
+                    ScriptedOnnxSessionEngine { modelFile ->
+                        when (modelFile.name) {
+                            "duration_predictor.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames = setOf("text_ids", "style_dp", "text_mask"),
+                                    outputNames = setOf("duration"),
+                                    onRun = { _, int64Inputs, _ ->
+                                        val tokenCount = requireNotNull(int64Inputs["text_ids"]).data.size
+                                        // Encode distinct durations per word length so we can assert which clip played
+                                        val durationSec = if (tokenCount > 15) 0.12f else 0.08f
+                                        OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    "duration" to
+                                                        OnnxFloatTensor(
+                                                            data = floatArrayOf(durationSec),
+                                                            shape = longArrayOf(1L),
+                                                        ),
+                                                ),
+                                        )
+                                    },
+                                )
+                            "text_encoder.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames = setOf("text_ids", "style_ttl", "text_mask"),
+                                    outputNames = setOf("text_emb"),
+                                    onRun = { _, int64Inputs, _ ->
+                                        val seqLen = requireNotNull(int64Inputs["text_ids"]).shape[1]
+                                        OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    "text_emb" to
+                                                        OnnxFloatTensor(
+                                                            data = FloatArray((4 * seqLen).toInt()) { 0.2f },
+                                                            shape = longArrayOf(1L, 4L, seqLen),
+                                                        ),
+                                                ),
+                                        )
+                                    },
+                                )
+                            "vector_estimator.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames =
+                                        setOf(
+                                            "noisy_latent",
+                                            "text_emb",
+                                            "style_ttl",
+                                            "latent_mask",
+                                            "text_mask",
+                                            "current_step",
+                                            "total_step",
+                                        ),
+                                    outputNames = setOf("denoised_latent"),
+                                    onRun = { floatInputs, _, _ ->
+                                        val callIndex = vectorCalls.incrementAndGet()
+                                        if (callIndex == 1) {
+                                            firstSynthesisEntered.countDown()
+                                            releaseFirstSynthesis.await(5, TimeUnit.SECONDS)
+                                        } else if (pauseNextVectorCall.compareAndSet(true, false)) {
+                                            stopTargetEntered.countDown()
+                                            releaseStopTarget.await(5, TimeUnit.SECONDS)
+                                        }
+                                        val latent = requireNotNull(floatInputs["noisy_latent"])
+                                        OnnxRunResult(floatOutputs = mapOf("denoised_latent" to latent))
+                                    },
+                                )
+                            "vocoder.onnx" ->
+                                ScriptedSessionConfig(
+                                    inputNames = setOf("latent"),
+                                    outputNames = setOf("wav_tts"),
+                                    onRun = { _, _, _ ->
+                                        val wav = FloatArray(8_000) { 0.15f }
+                                        OnnxRunResult(
+                                            floatOutputs =
+                                                mapOf(
+                                                    "wav_tts" to
+                                                        OnnxFloatTensor(
+                                                            data = wav,
+                                                            shape = longArrayOf(1L, wav.size.toLong()),
+                                                        ),
+                                                ),
+                                        )
+                                    },
+                                )
+                            else -> error("Unexpected model ${modelFile.name}")
+                        }
+                    }
+
+                val fakePlayer = FakePcmAudioPlayer()
+                val runner =
+                    AndroidOnnxTtsRunner(
+                        sessionEngine = fakeEngine,
+                        audioPlayer = fakePlayer,
+                    )
+
+                // 1. Rapid 2nd speak supersedes 1st in-flight synthesis -> ONLY 2nd utterance plays
+                val firstJob =
+                    async(Dispatchers.Default) {
+                        runner.speak(pack, "First long phrase", LanguageCode.EN, 1.0f, null)
+                    }
+                assertTrue(firstSynthesisEntered.await(5, TimeUnit.SECONDS))
+                val secondJob =
+                    async(Dispatchers.Default) {
+                        runner.speak(pack, "Cat", LanguageCode.EN, 1.0f, null)
+                    }
+                delay(40)
+                releaseFirstSynthesis.countDown()
+                firstJob.await()
+                secondJob.await()
+
+                assertEquals(1, fakePlayer.playedClips.size, "Superseded 1st utterance must NOT play after 2nd speak")
+                assertEquals((0.08f * 44_100f).toInt(), fakePlayer.playedClips[0].first.size)
+                assertTrue(fakePlayer.stopCount.get() >= 2)
+
+                // 2. Explicit stop() during synthesis prevents stale speak from resurrecting playback
+                pauseNextVectorCall.set(true)
+                val stoppedJob =
+                    async(Dispatchers.Default) {
+                        runner.speak(pack, "Tea time", LanguageCode.EN, 1.0f, null)
+                    }
+                assertTrue(stopTargetEntered.await(5, TimeUnit.SECONDS))
+                runner.stop()
+                releaseStopTarget.countDown()
+                stoppedJob.await()
+                assertEquals(
+                    1,
+                    fakePlayer.playedClips.size,
+                    "Explicit stop() must block stale in-flight synthesis from playing audio",
+                )
+
+                // 3. prewarm() populates LRU PCM cache silently; repeat speak hits cache with 0 ONNX calls
+                val callsBeforePrewarm = vectorCalls.get()
+                runner.prewarm(pack, "Coffee", LanguageCode.EN, 1.0f, null)
+                assertEquals(
+                    1,
+                    fakePlayer.playedClips.size,
+                    "prewarm() must populate LRU PCM cache silently without calling audioPlayer",
+                )
+                assertTrue(vectorCalls.get() > callsBeforePrewarm)
+                val callsAfterPrewarm = vectorCalls.get()
+
+                runner.speak(pack, "Coffee", LanguageCode.EN, 1.0f, null)
+                assertEquals(callsAfterPrewarm, vectorCalls.get(), "Prewarmed term must play directly from PCM cache")
+                assertEquals(2, fakePlayer.playedClips.size)
+
+                // 4. evictSessions() clears cached PCM entries & sessions
+                assertTrue(runner.cachedPcmCount() >= 2)
+                runner.evictSessions()
+                assertEquals(0, runner.cachedPcmCount())
+                assertEquals(4, fakeEngine.closedCount.get())
+            } finally {
+                packDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `TtsPcmLruCache evicts eldest entries when entry count or byte ceiling is exceeded`() {
+        val cache = TtsPcmLruCache(maxEntries = 2, maxTotalBytes = 20L)
+        val k1 = TtsCacheKey("p", "en", "", 100, "one")
+        val k2 = TtsCacheKey("p", "en", "", 100, "two")
+        val k3 = TtsCacheKey("p", "en", "", 100, "three")
+
+        cache.put(k1, CachedPcmAudio(ShortArray(4), 44_100)) // 8 bytes
+        cache.put(k2, CachedPcmAudio(ShortArray(4), 44_100)) // 8 bytes (total 16)
+        // Touch k1 so k2 becomes eldest
+        assertNotNull(cache.get(k1))
+        cache.put(k3, CachedPcmAudio(ShortArray(4), 44_100)) // 8 bytes -> evicts k2
+
+        assertEquals(2, cache.entryCount())
+        assertEquals(16L, cache.totalBytesUsed())
+        assertNotNull(cache.get(k1))
+        assertNull(cache.get(k2))
+        assertNotNull(cache.get(k3))
+
+        cache.clear()
+        assertEquals(0, cache.entryCount())
+        assertEquals(0L, cache.totalBytesUsed())
     }
 }
 

@@ -113,6 +113,7 @@ fun MomentsScreen(
     val scope = rememberCoroutineScope()
     val momentsState by core.moments.state.collectAsState()
     val cardsState by core.cards.state.collectAsState()
+    val ttsState by ttsOrchestrator.state.collectAsState()
     val account = momentsState.account
     var section by remember { mutableStateOf(MomentsSection.CIRCLE) }
     var activeSheet by remember { mutableStateOf(MomentsSheet.NONE) }
@@ -534,11 +535,18 @@ fun MomentsScreen(
                         }
                     } else {
                         items(visibleInboxMoments, key = { it.momentId }) { moment ->
+                            val momentLang = LanguageCode.fromIsoCode(moment.targetLanguage.isoCode)
                             MomentPhotoFeedCard(
                                 moment = moment,
+                                isSpeaking =
+                                    isTtsUtteranceActive(
+                                        ttsState = ttsState,
+                                        text = moment.term,
+                                        language = momentLang,
+                                        slow = false,
+                                    ),
                                 onSpeak = {
-                                    val lang = LanguageCode.fromIsoCode(moment.targetLanguage.isoCode)
-                                    scope.launch { ttsOrchestrator.speakText(moment.term, lang, slow = false) }
+                                    scope.launch { ttsOrchestrator.speakText(moment.term, momentLang, slow = false) }
                                 },
                                 onSave = {
                                     scope.launch {
@@ -635,12 +643,19 @@ fun MomentsScreen(
                     } else {
                         val topItem = momentsState.discoverFeed.first()
                         item(key = "discover-stack-${topItem.momentId}") {
+                            val topLang = LanguageCode.fromIsoCode(topItem.targetLanguage.isoCode)
                             DiscoverCardStack(
                                 item = topItem,
                                 remainingCount = momentsState.discoverFeed.size,
+                                isSpeaking =
+                                    isTtsUtteranceActive(
+                                        ttsState = ttsState,
+                                        text = topItem.term,
+                                        language = topLang,
+                                        slow = false,
+                                    ),
                                 onSpeak = {
-                                    val lang = LanguageCode.fromIsoCode(topItem.targetLanguage.isoCode)
-                                    scope.launch { ttsOrchestrator.speakText(topItem.term, lang, slow = false) }
+                                    scope.launch { ttsOrchestrator.speakText(topItem.term, topLang, slow = false) }
                                 },
                                 onSave = {
                                     scope.launch {
@@ -1123,6 +1138,7 @@ private fun FriendFilterStrip(
 @Composable
 private fun MomentPhotoFeedCard(
     moment: CachedMoment,
+    isSpeaking: Boolean = false,
     onSpeak: () -> Unit,
     onSave: () -> Unit,
     onOpenSafety: () -> Unit,
@@ -1227,10 +1243,10 @@ private fun MomentPhotoFeedCard(
                             .clickable(onClick = onSpeak),
                     contentAlignment = Alignment.Center,
                 ) {
-                    WordwayIcon(
-                        glyph = WordwayIconGlyph.SPEAKER,
+                    WordwaySpeakerGlyph(
+                        isActive = isSpeaking,
                         tint = WordwayColors.InkPrimary,
-                        modifier = Modifier.size(20.dp),
+                        iconSize = 20.dp,
                     )
                 }
             }
@@ -1995,6 +2011,7 @@ private fun MomentsAuthCanvas(
 private fun DiscoverCardStack(
     item: DiscoverMoment,
     remainingCount: Int,
+    isSpeaking: Boolean = false,
     onSpeak: () -> Unit,
     onSave: () -> Unit,
     onNext: () -> Unit,
@@ -2068,9 +2085,10 @@ private fun DiscoverCardStack(
                                 .border(1.dp, WordwayColors.CameraGlassStroke, RoundedCornerShape(16.dp))
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                     ) {
+                        val diffLabel = WordwayDisplayLabels.difficultyCode(item.targetLanguage, item.difficulty)
                         WordwayText(
-                            text = "$sourceBadge · ${item.difficulty.name}",
-                            style = WordwayDesign.typography.labelChip,
+                            text = "$sourceBadge · $diffLabel",
+                            style = WordwayDesign.typography.labelChip.copy(fontFeatureSettings = "tnum"),
                             color = WordwayColors.InkOnDark,
                         )
                     }
@@ -2144,10 +2162,10 @@ private fun DiscoverCardStack(
                                 .clickable(onClick = onSpeak),
                         contentAlignment = Alignment.Center,
                     ) {
-                        WordwayIcon(
-                            glyph = WordwayIconGlyph.SPEAKER,
+                        WordwaySpeakerGlyph(
+                            isActive = isSpeaking,
                             tint = WordwayColors.InkPrimary,
-                            modifier = Modifier.size(20.dp),
+                            iconSize = 20.dp,
                         )
                     }
                 }

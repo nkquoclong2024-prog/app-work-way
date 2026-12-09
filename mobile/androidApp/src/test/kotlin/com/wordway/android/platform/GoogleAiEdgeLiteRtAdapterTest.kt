@@ -385,4 +385,40 @@ class GoogleAiEdgeLiteRtAdapterTest {
                 )
             }
         }
+
+    @Test
+    fun liteRtBackendPolicyCapsCpuThreadsAndAvoidsWeakMidRangeGpus() {
+        assertEquals(4, LiteRtBackendPolicy.computeCpuThreadCount(availableCores = 8))
+        assertEquals(4, LiteRtBackendPolicy.computeCpuThreadCount(availableCores = 6))
+        assertEquals(2, LiteRtBackendPolicy.computeCpuThreadCount(availableCores = 4))
+        assertEquals(2, LiteRtBackendPolicy.computeCpuThreadCount(availableCores = 2))
+
+        // Vivo V2116 (MediaTek Helio G96 mt6781, Mali-G57 MC2) must bypass GPU straight to capped CPU
+        assertTrue(
+            LiteRtBackendPolicy.shouldAvoidGpuBackend(
+                hardware = "mt6781",
+                socModel = "MT6781V/CD",
+                board = "k6781v1_64",
+                hasOpenClLib = true,
+            ),
+        )
+        // Missing OpenCL library avoids GPU init regardless of SoC
+        assertTrue(
+            LiteRtBackendPolicy.shouldAvoidGpuBackend(
+                hardware = "qcom",
+                socModel = "SM8650",
+                board = "pineapple",
+                hasOpenClLib = false,
+            ),
+        )
+        // Flagship Qualcomm Adreno with OpenCL can still attempt GPU
+        assertFalse(
+            LiteRtBackendPolicy.shouldAvoidGpuBackend(
+                hardware = "qcom",
+                socModel = "SM8650",
+                board = "pineapple",
+                hasOpenClLib = true,
+            ),
+        )
+    }
 }
