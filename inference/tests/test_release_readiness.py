@@ -1229,7 +1229,9 @@ def test_guided_ux_and_audio_parity_rejects_camera_ask_input_style_regressions(
     ask_kt_text = ask_kt_text.replace("AskInputStyle", "RemovedStyle")
     ask_kt_text = ask_kt_text.replace("Hỏi ảnh mới", "Đóng ảnh")
     ask_kt_text = ask_kt_text.replace("Lưu vào Bộ thẻ", "Lưu tạm")
-    ask_kt_text = ask_kt_text.replace("WordwayThinkingEdgeGlowOverlay", "StaticThinkingBanner")
+    ask_kt_text = ask_kt_text.replace(
+        "WordwayThinkingSphereOverlay", "WordwayThinkingEdgeGlowOverlay"
+    )
     ask_kt.write_text(ask_kt_text, encoding="utf-8")
 
     ask_swift = root / "mobile/iosApp/WordwayApp/WordwayAskTabView.swift"
@@ -1238,7 +1240,7 @@ def test_guided_ux_and_audio_parity_rejects_camera_ask_input_style_regressions(
     ask_swift_text = ask_swift_text.replace("Hỏi ảnh mới", "Đóng ảnh")
     ask_swift_text = ask_swift_text.replace("Lưu vào Bộ thẻ", "Lưu tạm")
     ask_swift_text = ask_swift_text.replace(
-        "WordwayThinkingEdgeGlowOverlay", "StaticThinkingBanner"
+        "WordwayThinkingSphereOverlay", "WordwayThinkingEdgeGlowOverlay"
     )
     ask_swift_text = ask_swift_text.replace("queuedAskCount", "removedQueue")
     ask_swift.write_text(ask_swift_text, encoding="utf-8")
@@ -1247,6 +1249,9 @@ def test_guided_ux_and_audio_parity_rejects_camera_ask_input_style_regressions(
     assert any("AskScreen.kt" in err and "AskInputStyle" in err for err in errors), errors
     assert any("AskScreen.kt" in err and "Hỏi ảnh mới" in err for err in errors), errors
     assert any("AskScreen.kt" in err and "Lưu vào Bộ thẻ" in err for err in errors), errors
+    assert any("AskScreen.kt" in err and "WordwayThinkingSphereOverlay" in err for err in errors), (
+        errors
+    )
     assert any(
         "AskScreen.kt" in err and "WordwayThinkingEdgeGlowOverlay" in err for err in errors
     ), errors
@@ -1257,6 +1262,9 @@ def test_guided_ux_and_audio_parity_rejects_camera_ask_input_style_regressions(
     assert any("WordwayAskTabView.swift" in err and "Lưu vào Bộ thẻ" in err for err in errors), (
         errors
     )
+    assert any(
+        "WordwayAskTabView.swift" in err and "WordwayThinkingSphereOverlay" in err for err in errors
+    ), errors
     assert any(
         "WordwayAskTabView.swift" in err and "WordwayThinkingEdgeGlowOverlay" in err
         for err in errors
@@ -1274,10 +1282,17 @@ def _clone_onnx_speech_tree(tmp_path: Path) -> Path:
         "mobile/androidApp/build.gradle.kts",
         "mobile/androidApp/proguard-rules.pro",
         "mobile/iosApp/project.yml",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/AndroidOnnxSpeechRuntime.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/Supertonic3OnnxTtsPipeline.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/OnnxAudioFeatureExtractor.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/ZipformerOnnxAsrPipeline.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/WhisperOnnxAsrPipeline.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/OnboardingFlowScreen.kt",
         "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt",
         "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt",
         "mobile/iosApp/WordwayApp/IosOnnxSpeechRuntime.swift",
         "mobile/iosApp/WordwayApp/IosPlatformAdapters.swift",
+        "mobile/iosApp/WordwayApp/WordwayOnboardingView.swift",
         "mobile/iosApp/WordwayApp/WordwayTabsView.swift",
         "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt",
         "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/WordwayCore.kt",
@@ -1306,9 +1321,16 @@ def test_onnx_speech_compliance_passes_repo_and_fails_closed_on_missing_tree(
     assert any("libs.versions.toml" in err for err in missing_errors), missing_errors
     assert any("build.gradle.kts" in err for err in missing_errors), missing_errors
     assert any("proguard-rules.pro" in err for err in missing_errors), missing_errors
+    assert any("Supertonic3OnnxTtsPipeline.kt" in err for err in missing_errors), missing_errors
+    assert any("OnnxAudioFeatureExtractor.kt" in err for err in missing_errors), missing_errors
+    assert any("ZipformerOnnxAsrPipeline.kt" in err for err in missing_errors), missing_errors
+    assert any("WhisperOnnxAsrPipeline.kt" in err for err in missing_errors), missing_errors
+    assert any("AndroidOnnxSpeechRuntime.kt" in err for err in missing_errors), missing_errors
     assert any("project.yml" in err for err in missing_errors), missing_errors
     assert any("IosOnnxSpeechRuntime.swift" in err for err in missing_errors), missing_errors
     assert any("IosPlatformAdapters.swift" in err for err in missing_errors), missing_errors
+    assert any("OnboardingFlowScreen.kt" in err for err in missing_errors), missing_errors
+    assert any("WordwayOnboardingView.swift" in err for err in missing_errors), missing_errors
     assert any("PacksAndSettingsScreen.kt" in err for err in missing_errors), missing_errors
     assert any("WordwayTabsView.swift" in err for err in missing_errors), missing_errors
     assert any("THIRD_PARTY_NOTICE.txt" in err for err in missing_errors), missing_errors
@@ -1580,6 +1602,98 @@ def test_onnx_speech_compliance_rejects_missing_settings_speech_packs_and_licens
     assert any("third-party-licenses.md" in err and "espeak-ng" in err for err in errors), errors
 
 
+def test_onnx_speech_compliance_rejects_missing_pipes_silent_catch_and_mobile_vieneu(
+    tmp_path: Path,
+) -> None:
+    verifier = _load_verifier()
+    root = _clone_onnx_speech_tree(tmp_path)
+
+    # 1. Remove a real ONNX pipeline file and strip RmsVadEndpointDetector
+    plat_dir = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform"
+    (plat_dir / "WhisperOnnxAsrPipeline.kt").unlink()
+    feat_kt = plat_dir / "OnnxAudioFeatureExtractor.kt"
+    feat_kt.write_text(
+        feat_kt.read_text(encoding="utf-8").replace("class RmsVadEndpointDetector", "class OldVad"),
+        encoding="utf-8",
+    )
+
+    # 2. Inject silent catch (_: Throwable) into AndroidOnnxTtsRunner and AndroidOnnxAsrRunner
+    runtime_kt = plat_dir / "AndroidOnnxSpeechRuntime.kt"
+    runtime_text = runtime_kt.read_text(encoding="utf-8")
+    runtime_text = runtime_text.replace("RmsVadEndpointDetector", "RemovedVad")
+    runtime_text = runtime_text.replace("} catch (err: Throwable) {", "} catch (_: Throwable) {")
+    runtime_kt.write_text(runtime_text, encoding="utf-8")
+
+    # 3. Strip Settings "Nghe thử" & Onboarding "Giọng nói ngoại tuyến (TTS & ASR)" on both OSes
+    settings_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/PacksAndSettingsScreen.kt"
+    )
+    settings_kt.write_text(
+        settings_kt.read_text(encoding="utf-8").replace('"Nghe thử"', '"Phát"'),
+        encoding="utf-8",
+    )
+    onboarding_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/OnboardingFlowScreen.kt"
+    )
+    onboarding_kt.write_text(
+        onboarding_kt.read_text(encoding="utf-8").replace(
+            "Giọng nói ngoại tuyến (TTS & ASR)", "Âm thanh"
+        ),
+        encoding="utf-8",
+    )
+    tabs_swift = root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
+    tabs_swift.write_text(
+        tabs_swift.read_text(encoding="utf-8").replace('"Nghe thử"', '"Phát"'),
+        encoding="utf-8",
+    )
+    onboarding_swift = root / "mobile/iosApp/WordwayApp/WordwayOnboardingView.swift"
+    onboarding_swift.write_text(
+        onboarding_swift.read_text(encoding="utf-8").replace(
+            "Giọng nói ngoại tuyến (TTS & ASR)", "Âm thanh"
+        ),
+        encoding="utf-8",
+    )
+
+    # 4. Reintroduce removed mobile VieNeu-TTS notice into Android & iOS notices
+    android_notice = root / "mobile/androidApp/src/main/assets/THIRD_PARTY_NOTICE.txt"
+    android_notice.write_text(
+        android_notice.read_text(encoding="utf-8") + "\n- VieNeu-TTS v3-Nano\n",
+        encoding="utf-8",
+    )
+    ios_notice = root / "mobile/iosApp/WordwayApp/THIRD_PARTY_NOTICE.txt"
+    ios_notice.write_text(
+        ios_notice.read_text(encoding="utf-8") + "\n- tts-vieneu-v3-nano-vi-v1\n",
+        encoding="utf-8",
+    )
+
+    errors = verifier.verify_onnx_speech_compliance(root)
+    assert any("WhisperOnnxAsrPipeline.kt" in err for err in errors), errors
+    assert any(
+        "OnnxAudioFeatureExtractor.kt" in err and "RmsVadEndpointDetector" in err for err in errors
+    ), errors
+    assert any(
+        "AndroidOnnxSpeechRuntime.kt" in err and "RmsVadEndpointDetector" in err for err in errors
+    ), errors
+    assert any("AndroidOnnxTtsRunner" in err and "catch (_: Throwable)" in err for err in errors), (
+        errors
+    )
+    assert any("AndroidOnnxAsrRunner" in err and "catch (_: Throwable)" in err for err in errors), (
+        errors
+    )
+    assert any("PacksAndSettingsScreen.kt" in err and "Nghe thử" in err for err in errors), errors
+    assert any("WordwayTabsView.swift" in err and "Nghe thử" in err for err in errors), errors
+    assert any(
+        "OnboardingFlowScreen.kt" in err and "Giọng nói ngoại tuyến (TTS & ASR)" in err
+        for err in errors
+    ), errors
+    assert any(
+        "WordwayOnboardingView.swift" in err and "Giọng nói ngoại tuyến (TTS & ASR)" in err
+        for err in errors
+    ), errors
+    assert any("androidApp" in err and "VieNeu-TTS" in err for err in errors), errors
+    assert any("iosApp" in err and "VieNeu-TTS" in err for err in errors), errors
+
+
 def _clone_direct_hf_duolingo_ux_tree(tmp_path: Path) -> Path:
     """Copy all files inspected by verify_hf_audio_ux_parity into tmp_path."""
     rel_paths = [
@@ -1663,28 +1777,29 @@ def test_direct_hf_speech_packs_rejects_mirror_flag_zip_format_and_pending_check
         'licenseSpdx = "OpenRAIL-M",\n                requiresCustomMirror = true,',
         1,
     )
-    # 2. VieNeu Nano reverts archiveFormat back to ZIP_ARCHIVE
+    # 2. Zipformer VI reverts archiveFormat back to ZIP_ARCHIVE and pending- checksum placeholder
     text = text.replace(
-        "packRole = ModelPackRole.SPEECH_TTS,\n"
+        "packRole = ModelPackRole.SPEECH_ASR,\n"
         "                archiveFormat = ModelPackArchiveFormat.MULTI_FILE_MANIFEST,\n"
-        "                extractedSizeBytes = 165_496_148L,",
-        "packRole = ModelPackRole.SPEECH_TTS,\n"
+        "                extractedSizeBytes = 77_371_172L,",
+        "packRole = ModelPackRole.SPEECH_ASR,\n"
         "                archiveFormat = ModelPackArchiveFormat.ZIP_ARCHIVE,\n"
-        "                extractedSizeBytes = 165_496_148L,",
+        "                extractedSizeBytes = 77_371_172L,",
         1,
     )
-    # 3. Zipformer VI regresses to a pending- checksum placeholder
     text = text.replace(
         'checksumSha256 = "ec1df0ccc9265b95bdbe32026cd15c684cf40ec8eeb201e0ba7867b320615ab0",',
         'checksumSha256 = "pending-zipformer-vi-v1",',
         1,
     )
-    # 4. Whisper Base empties remoteFiles
+    # 3. Whisper Base empties remoteFiles
     text = text.replace(
         "remoteFiles = whisperBaseRemoteFiles,",
         "remoteFiles = listOf(),",
         1,
     )
+    # 4. Reintroducing deleted mobile VieNeu-TTS constant must fail closed
+    text += '\nprivate const val SPEECH_TTS_VIENEU_NANO_PACK_ID = "tts-vieneu-v3-nano-vi-v1"\n'
     manager_path.write_text(text, encoding="utf-8")
 
     errors = verifier.verify_hf_audio_ux_parity(bad_root)
@@ -1693,12 +1808,13 @@ def test_direct_hf_speech_packs_rejects_mirror_flag_zip_format_and_pending_check
         for err in errors
     ), errors
     assert any(
-        "tts-vieneu-v3-nano-vi-v1" in err and "MULTI_FILE_MANIFEST" in err for err in errors
+        "asr-zipformer-vi-30m-v1" in err and "MULTI_FILE_MANIFEST" in err for err in errors
     ), errors
     assert any("asr-zipformer-vi-30m-v1" in err and "pending-" in err for err in errors), errors
     assert any("asr-whisper-base-multilang-v1" in err and "remoteFiles" in err for err in errors), (
         errors
     )
+    assert any("SPEECH_TTS_VIENEU_NANO_PACK_ID" in err for err in errors), errors
 
 
 def test_gapless_bgm_and_soft_ducking_rejects_zero_ducking_mediaplayer_and_missing_lifecycle(
@@ -1713,7 +1829,13 @@ def test_gapless_bgm_and_soft_ducking_rejects_zero_ducking_mediaplayer_and_missi
     )
     android_audio.write_text(
         android_audio.read_text(encoding="utf-8")
-        .replace("DUCKED_BGM_VOLUME: Float = 0.05f", "DUCKED_BGM_VOLUME: Float = 0.0f")
+        .replace(
+            "if (track.state == AudioTrack.STATE_UNINITIALIZED)",
+            "if (track.state != AudioTrack.STATE_INITIALIZED)",
+            1,
+        )
+        .replace("DEFAULT_BGM_VOLUME: Float = 0.45f", "DEFAULT_BGM_VOLUME: Float = 0.25f")
+        .replace("DUCKED_BGM_VOLUME: Float = 0.10f", "DUCKED_BGM_VOLUME: Float = 0.0f")
         .replace("setLoopPoints", "legacyLoop")
         + "\n// MediaPlayer fallback\n",
         encoding="utf-8",
@@ -1721,10 +1843,9 @@ def test_gapless_bgm_and_soft_ducking_rejects_zero_ducking_mediaplayer_and_missi
 
     guided_swift = root / "mobile/iosApp/WordwayApp/IosGuidedUxState.swift"
     guided_swift.write_text(
-        guided_swift.read_text(encoding="utf-8").replace(
-            "duckedBgmVolume: Float = 0.05",
-            "duckedBgmVolume: Float = 0.0",
-        ),
+        guided_swift.read_text(encoding="utf-8")
+        .replace("activeBgmVolume: Float = 0.45", "activeBgmVolume: Float = 0.25")
+        .replace("duckedBgmVolume: Float = 0.10", "duckedBgmVolume: Float = 0.0"),
         encoding="utf-8",
     )
 
@@ -1750,10 +1871,14 @@ def test_gapless_bgm_and_soft_ducking_rejects_zero_ducking_mediaplayer_and_missi
     )
 
     errors = verifier.verify_hf_audio_ux_parity(root)
-    assert any("DUCKED_BGM_VOLUME = 0.05f" in err for err in errors), errors
+    assert any("STATE_UNINITIALIZED" in err for err in errors), errors
+    assert any("STATE_NO_STATIC_DATA" in err for err in errors), errors
+    assert any("DEFAULT_BGM_VOLUME = 0.45f" in err for err in errors), errors
+    assert any("DUCKED_BGM_VOLUME = 0.10f" in err for err in errors), errors
     assert any("setLoopPoints" in err for err in errors), errors
     assert any("MediaPlayer" in err for err in errors), errors
-    assert any("duckedBgmVolume: Float = 0.05" in err for err in errors), errors
+    assert any("activeBgmVolume: Float = 0.45" in err for err in errors), errors
+    assert any("duckedBgmVolume: Float = 0.10" in err for err in errors), errors
     assert any(
         "IosAudioFeedbackAdapter.swift" in err and "duckedBgmVolume" in err for err in errors
     ), errors
@@ -1854,13 +1979,17 @@ def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_c
         root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/ProgressAndPlayScreen.kt"
     )
     play_kt.write_text(
-        play_kt.read_text(encoding="utf-8").replace("Hội thoại tình huống", "Bài tập"),
+        play_kt.read_text(encoding="utf-8")
+        + '\nprivate const val LEAKED_SCENARIO = "Hội thoại tình huống"\n'
+        + "private fun ScenarioConversationOverlay() = Unit\n",
         encoding="utf-8",
     )
 
     tabs_swift = root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
     tabs_swift.write_text(
-        tabs_swift.read_text(encoding="utf-8").replace("Hội thoại tình huống", "Bài tập"),
+        tabs_swift.read_text(encoding="utf-8")
+        + '\nprivate let leakedScenario = "Hội thoại tình huống"\n'
+        + "private var showScenarioSheet = false\n",
         encoding="utf-8",
     )
 
@@ -1906,8 +2035,14 @@ def test_duolingo_ux_and_navigation_rejects_missing_google_logo_bottom_bar_and_c
         "ProgressAndPlayScreen.kt" in err and "Hội thoại tình huống" in err for err in errors
     ), errors
     assert any(
+        "ProgressAndPlayScreen.kt" in err and "ScenarioConversationOverlay" in err for err in errors
+    ), errors
+    assert any(
         "WordwayTabsView.swift" in err and "Hội thoại tình huống" in err for err in errors
     ), errors
+    assert any("WordwayTabsView.swift" in err and "showScenarioSheet" in err for err in errors), (
+        errors
+    )
 
 
 def test_moments_auth_rejects_reintroduced_age_gate_and_missing_unified_ui(tmp_path: Path) -> None:
@@ -1978,11 +2113,14 @@ def _clone_unified_ux_tree(tmp_path: Path) -> Path:
     rel_paths = [
         "server/migrations/004_moments_drop_age_gate.sql",
         "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/5.sqm",
+        "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/6.sqm",
         "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayAppShell.kt",
         "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/CollectionScreen.kt",
+        "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayPhotoCropSheet.kt",
         "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayLivingKit.kt",
         "mobile/iosApp/WordwayApp/WordwayTheme.swift",
         "mobile/iosApp/WordwayApp/WordwayTabsView.swift",
+        "mobile/iosApp/WordwayApp/WordwayPhotoCropSheet.swift",
         "mobile/iosApp/WordwayApp/IosGuidedUxState.swift",
     ]
     for rel in rel_paths:
@@ -2002,11 +2140,14 @@ def test_unified_ux_parity_passes_repo_and_fails_closed_on_missing_tree(tmp_path
     for expected_file in (
         "004_moments_drop_age_gate.sql",
         "5.sqm",
+        "6.sqm",
         "WordwayAppShell.kt",
         "CollectionScreen.kt",
+        "WordwayPhotoCropSheet.kt",
         "WordwayLivingKit.kt",
         "WordwayTheme.swift",
         "WordwayTabsView.swift",
+        "WordwayPhotoCropSheet.swift",
         "IosGuidedUxState.swift",
     ):
         assert any(expected_file in err for err in missing_errors), (expected_file, missing_errors)
@@ -2024,13 +2165,26 @@ def test_unified_ux_parity_rejects_migration_and_nav_detail_regressions(tmp_path
     (root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/5.sqm").write_text(
         "SELECT 1;\n", encoding="utf-8"
     )
+    (root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/6.sqm").write_text(
+        "SELECT 1;\n", encoding="utf-8"
+    )
+    (
+        root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/ScenarioSessions.sq"
+    ).write_text("CREATE TABLE scenario_sessions (id TEXT);\n", encoding="utf-8")
+    readded_catalog = (
+        root / "mobile/shared/src/commonMain/kotlin/com/wordway/shared/core/scenario/"
+        "CuratedScenarioCatalog.kt"
+    )
+    readded_catalog.parent.mkdir(parents=True, exist_ok=True)
+    readded_catalog.write_text("object CuratedScenarioCatalog\n", encoding="utf-8")
 
     shell_kt = root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayAppShell.kt"
     shell_kt.write_text(
         shell_kt.read_text(encoding="utf-8")
         .replace('"Học tập"', '"Ôn tập"')
         .replace('"Cài đặt"', '"Khác"')
-        .replace("BackHandler", "RemovedBack"),
+        .replace("BackHandler", "RemovedBack")
+        .replace("CAMERA_HERO_BUTTON_SIZE_DP", "LEGACY_BUTTON_DP"),
         encoding="utf-8",
     )
 
@@ -2038,7 +2192,16 @@ def test_unified_ux_parity_rejects_migration_and_nav_detail_regressions(tmp_path
     coll_kt.write_text(
         coll_kt.read_text(encoding="utf-8")
         .replace("CardPhotoZoomOverlay", "RemovedZoom")
-        .replace('"Gửi bạn"', '"Chia sẻ"'),
+        .replace('"Gửi bạn"', '"Chia sẻ"')
+        .replace('"Đổi ảnh"', '"Ảnh cũ"'),
+        encoding="utf-8",
+    )
+
+    crop_kt = (
+        root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayPhotoCropSheet.kt"
+    )
+    crop_kt.write_text(
+        crop_kt.read_text(encoding="utf-8").replace("Tách nhãn dán vật thể", "Cắt thường"),
         encoding="utf-8",
     )
 
@@ -2046,9 +2209,9 @@ def test_unified_ux_parity_rejects_migration_and_nav_detail_regressions(tmp_path
         root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/WordwayLivingKit.kt"
     )
     living_kt.write_text(
-        living_kt.read_text(encoding="utf-8").replace(
-            "fun WordwayThinkingEdgeGlowOverlay(", "fun RemovedThinkingOverlay("
-        ),
+        living_kt.read_text(encoding="utf-8")
+        .replace("fun WordwayThinkingSphereOverlay(", "fun WordwayThinkingEdgeGlowOverlay(")
+        .replace("projectFibonacciSphereDots", "removedProjectDots"),
         encoding="utf-8",
     )
 
@@ -2058,7 +2221,8 @@ def test_unified_ux_parity_rejects_migration_and_nav_detail_regressions(tmp_path
         .replace('"Học tập"', '"Ôn tập"')
         .replace('"Cài đặt"', '"Khác"')
         .replace("struct WordwayPhotoZoomLightbox", "struct RemovedLightbox")
-        .replace("struct WordwayThinkingEdgeGlowOverlay", "struct RemovedGlow"),
+        .replace("struct WordwayThinkingSphereOverlay", "struct WordwayThinkingEdgeGlowOverlay")
+        .replace("WordwayHeroCameraButtonStyle", "RemovedCameraStyle"),
         encoding="utf-8",
     )
 
@@ -2068,16 +2232,23 @@ def test_unified_ux_parity_rejects_migration_and_nav_detail_regressions(tmp_path
         .replace('"Học tập"', '"Ôn tập"')
         .replace('"Cài đặt"', '"Khác"')
         .replace('"Gửi bạn"', '"Chia sẻ"')
+        .replace('"Đổi ảnh"', '"Ảnh cũ"')
         .replace("WordwayPhotoZoomLightbox", "RemovedLightbox")
         .replace("IosPreOnboardingAuthFlow", "RemovedFlow"),
         encoding="utf-8",
     )
 
+    crop_swift = root / "mobile/iosApp/WordwayApp/WordwayPhotoCropSheet.swift"
+    crop_swift.write_text(
+        crop_swift.read_text(encoding="utf-8").replace("Tách nhãn dán vật thể", "Cắt thường"),
+        encoding="utf-8",
+    )
+
     guided_swift = root / "mobile/iosApp/WordwayApp/IosGuidedUxState.swift"
     guided_swift.write_text(
-        guided_swift.read_text(encoding="utf-8").replace(
-            "struct IosPreOnboardingAuthFlow", "struct RemovedPreOnboardingFlow"
-        ),
+        guided_swift.read_text(encoding="utf-8")
+        .replace("struct IosPreOnboardingAuthFlow", "struct RemovedPreOnboardingFlow")
+        .replace("IosFibonacciSphereProjector", "RemovedProjector"),
         encoding="utf-8",
     )
 
@@ -2085,13 +2256,29 @@ def test_unified_ux_parity_rejects_migration_and_nav_detail_regressions(tmp_path
     assert any("accounts_age_16_plus_check" in err for err in errors), errors
     assert any("date_of_birth DROP NOT NULL" in err for err in errors), errors
     assert any("5.sqm" in err and "total_xp" in err for err in errors), errors
+    assert any("6.sqm" in err and "scenario_sessions" in err for err in errors), errors
+    assert any("ScenarioSessions.sq" in err for err in errors), errors
+    assert any("CuratedScenarioCatalog.kt" in err for err in errors), errors
     assert any("WordwayAppShell.kt" in err and "Học tập" in err for err in errors), errors
     assert any("WordwayAppShell.kt" in err and "Cài đặt" in err for err in errors), errors
     assert any("WordwayAppShell.kt" in err and "BackHandler" in err for err in errors), errors
+    assert any(
+        "WordwayAppShell.kt" in err and "CAMERA_HERO_BUTTON_SIZE_DP" in err for err in errors
+    ), errors
     assert any("CollectionScreen.kt" in err and "CardPhotoZoomOverlay" in err for err in errors), (
         errors
     )
     assert any("CollectionScreen.kt" in err and "Gửi bạn" in err for err in errors), errors
+    assert any("CollectionScreen.kt" in err and "Đổi ảnh" in err for err in errors), errors
+    assert any(
+        "WordwayPhotoCropSheet.kt" in err and "Tách nhãn dán vật thể" in err for err in errors
+    ), errors
+    assert any(
+        "WordwayLivingKit.kt" in err and "WordwayThinkingSphereOverlay" in err for err in errors
+    ), errors
+    assert any(
+        "WordwayLivingKit.kt" in err and "projectFibonacciSphereDots" in err for err in errors
+    ), errors
     assert any(
         "WordwayLivingKit.kt" in err and "WordwayThinkingEdgeGlowOverlay" in err for err in errors
     ), errors
@@ -2100,12 +2287,25 @@ def test_unified_ux_parity_rejects_migration_and_nav_detail_regressions(tmp_path
         "WordwayTheme.swift" in err and "WordwayPhotoZoomLightbox" in err for err in errors
     ), errors
     assert any(
+        "WordwayTheme.swift" in err and "WordwayThinkingSphereOverlay" in err for err in errors
+    ), errors
+    assert any(
         "WordwayTheme.swift" in err and "WordwayThinkingEdgeGlowOverlay" in err for err in errors
     ), errors
+    assert any(
+        "WordwayTheme.swift" in err and "WordwayHeroCameraButtonStyle" in err for err in errors
+    ), errors
     assert any("WordwayTabsView.swift" in err and "Gửi bạn" in err for err in errors), errors
+    assert any("WordwayTabsView.swift" in err and "Đổi ảnh" in err for err in errors), errors
     assert any(
         "WordwayTabsView.swift" in err and "IosPreOnboardingAuthFlow" in err for err in errors
     ), errors
     assert any(
+        "WordwayPhotoCropSheet.swift" in err and "Tách nhãn dán vật thể" in err for err in errors
+    ), errors
+    assert any(
         "IosGuidedUxState.swift" in err and "IosPreOnboardingAuthFlow" in err for err in errors
+    ), errors
+    assert any(
+        "IosGuidedUxState.swift" in err and "IosFibonacciSphereProjector" in err for err in errors
     ), errors

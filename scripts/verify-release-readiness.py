@@ -441,6 +441,37 @@ def _extract_function_body(text: str, marker: str) -> str | None:
     return None
 
 
+def _extract_class_body(text: str, marker: str) -> str | None:
+    """Extract balanced `{...}` body for a class declaration, skipping constructor parens."""
+    start = text.find(marker)
+    if start == -1:
+        return None
+    idx = start + len(marker)
+    next_paren = text.find("(", idx)
+    next_brace = text.find("{", idx)
+    if next_brace == -1:
+        return None
+    if next_paren != -1 and next_paren < next_brace:
+        ctor_block = _extract_paren_block(text, next_paren)
+        if ctor_block is None:
+            return None
+        brace_start = text.find("{", next_paren + len(ctor_block))
+    else:
+        brace_start = next_brace
+    if brace_start == -1:
+        return None
+    depth = 0
+    for pos in range(brace_start, len(text)):
+        ch = text[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace_start : pos + 1]
+    return None
+
+
 def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
@@ -1655,9 +1686,13 @@ def _verify_camera_ask_input_style_parity(repo_root: Path, errors: list[str]) ->
         android_ask = ask_kt.read_text(encoding="utf-8")
         if "AskInputStyle" not in android_ask:
             errors.append("AskScreen.kt must reference canonical AskInputStyle 3-style selector")
-        for label in ("Hỏi ảnh mới", "Lưu vào Bộ thẻ", "WordwayThinkingEdgeGlowOverlay"):
+        for label in ("Hỏi ảnh mới", "Lưu vào Bộ thẻ", "WordwayThinkingSphereOverlay"):
             if label not in android_ask:
                 errors.append(f"AskScreen.kt missing required camera UX element: {label}")
+        if "WordwayThinkingEdgeGlowOverlay" in android_ask:
+            errors.append(
+                "AskScreen.kt must not reference deleted WordwayThinkingEdgeGlowOverlay (ADR-0013)"
+            )
 
     ask_swift = repo_root / "mobile/iosApp/WordwayApp/WordwayAskTabView.swift"
     if not ask_swift.is_file():
@@ -1670,11 +1705,16 @@ def _verify_camera_ask_input_style_parity(repo_root: Path, errors: list[str]) ->
             errors.append(
                 "WordwayAskTabView.swift must reference canonical AskInputStyle 3-style selector"
             )
-        for label in ("Hỏi ảnh mới", "Lưu vào Bộ thẻ", "WordwayThinkingEdgeGlowOverlay"):
+        for label in ("Hỏi ảnh mới", "Lưu vào Bộ thẻ", "WordwayThinkingSphereOverlay"):
             if label not in ios_ask:
                 errors.append(
                     f"WordwayAskTabView.swift missing required camera UX element: {label}"
                 )
+        if "WordwayThinkingEdgeGlowOverlay" in ios_ask:
+            errors.append(
+                "WordwayAskTabView.swift must not reference deleted "
+                "WordwayThinkingEdgeGlowOverlay (ADR-0013)"
+            )
         if "queuedAskCount" not in ios_ask:
             errors.append(
                 "WordwayAskTabView.swift must surface queuedAskCount badge for Cloud offline parity"
@@ -1756,13 +1796,27 @@ MOBILE_SCAN_IGNORED_PARTS = frozenset({"build", ".gradle", ".git", ".venv"})
 
 REQUIRED_SPEECH_NOTICE_TOKENS = (
     "Supertone/supertonic-3",
-    "VieNeu-TTS",
     "zipformer",
     "Whisper-base",
     "ONNX Runtime",
 )
 
+ANDROID_ONNX_PIPE_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "Supertonic3OnnxTtsPipeline.kt",
+        ("class Supertonic3OnnxTtsPipeline", "object Supertonic3TextProcessor"),
+    ),
+    (
+        "OnnxAudioFeatureExtractor.kt",
+        ("object OnnxAudioFeatureExtractor", "class RmsVadEndpointDetector"),
+    ),
+    ("ZipformerOnnxAsrPipeline.kt", ("class ZipformerOnnxAsrPipeline",)),
+    ("WhisperOnnxAsrPipeline.kt", ("class WhisperOnnxAsrPipeline",)),
+)
+SILENT_THROW_CATCH_RE = re.compile(r"catch\s*\(\s*_\s*:\s*Throwable\s*\)")
+
 SPEECH_SETTINGS_HEADING = "Gói giọng nói ngoại tuyến (ONNX)"
+ONBOARDING_SPEECH_HEADING = "Giọng nói ngoại tuyến (TTS & ASR)"
 
 
 def _verify_zero_mobile_espeak(repo_root: Path, errors: list[str]) -> None:
@@ -1861,6 +1915,67 @@ def _verify_android_onnx_speech(repo_root: Path, errors: list[str]) -> None:
                 "keep rule"
             )
 
+    _check_android_onnx_pipes(repo_root, errors)
+
+
+def _check_android_onnx_pipes(repo_root: Path, errors: list[str]) -> None:
+    platform_dir = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/platform"
+    for filename, required_tokens in ANDROID_ONNX_PIPE_SPECS:
+        pipe_path = platform_dir / filename
+        if not pipe_path.is_file():
+            errors.append(
+                f"Missing Android multi-model ONNX speech pipeline: "
+                f"mobile/androidApp/src/main/kotlin/com/wordway/android/platform/{filename}"
+            )
+            continue
+        pipe_text = pipe_path.read_text(encoding="utf-8")
+        for token in required_tokens:
+            if token not in pipe_text:
+                errors.append(f"{filename} missing required ONNX pipeline symbol: {token}")
+        if SILENT_THROW_CATCH_RE.search(pipe_text):
+            errors.append(
+                f"{filename} must not silently swallow errors via catch (_: Throwable) (ADR-0013)"
+            )
+
+    runtime_path = platform_dir / "AndroidOnnxSpeechRuntime.kt"
+    if not runtime_path.is_file():
+        errors.append(
+            "Missing Android ONNX speech runtime: "
+            "mobile/androidApp/src/main/kotlin/com/wordway/android/platform/"
+            "AndroidOnnxSpeechRuntime.kt"
+        )
+        return
+
+    runtime_text = runtime_path.read_text(encoding="utf-8")
+    if "RmsVadEndpointDetector" not in runtime_text:
+        errors.append(
+            "AndroidOnnxSpeechRuntime.kt must wire RmsVadEndpointDetector for ASR endpointing"
+        )
+    for runner_cls, required_refs in (
+        (
+            "class AndroidOnnxTtsRunner",
+            ("Supertonic3OnnxTtsPipeline", "logOnnxSpeechWarning("),
+        ),
+        (
+            "class AndroidOnnxAsrRunner",
+            ("ZipformerOnnxAsrPipeline", "WhisperOnnxAsrPipeline", "logOnnxSpeechWarning("),
+        ),
+    ):
+        runner_block = _extract_class_body(runtime_text, runner_cls)
+        if runner_block is None:
+            errors.append(f"AndroidOnnxSpeechRuntime.kt missing {runner_cls}")
+            continue
+        for ref in required_refs:
+            if ref not in runner_block:
+                errors.append(
+                    f"AndroidOnnxSpeechRuntime.kt {runner_cls} missing required pipeline ref: {ref}"
+                )
+        if SILENT_THROW_CATCH_RE.search(runner_block):
+            errors.append(
+                f"AndroidOnnxSpeechRuntime.kt {runner_cls} must not silently swallow "
+                "OrtException via catch (_: Throwable) (ADR-0013)"
+            )
+
 
 def _verify_ios_onnx_speech(repo_root: Path, errors: list[str]) -> None:
     project_yml = repo_root / "mobile/iosApp/project.yml"
@@ -1948,6 +2063,25 @@ def _verify_speech_packs_settings_ui_parity(repo_root: Path, errors: list[str]) 
                 f"PacksAndSettingsScreen.kt missing ONNX speech packs heading: "
                 f"{SPEECH_SETTINGS_HEADING}"
             )
+        if '"Nghe thử"' not in android_text:
+            errors.append(
+                'PacksAndSettingsScreen.kt missing Settings TTS test action: "Nghe thử" (ADR-0013)'
+            )
+
+    onboarding_kt = (
+        repo_root
+        / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/OnboardingFlowScreen.kt"
+    )
+    if not onboarding_kt.is_file():
+        errors.append(
+            "Missing Android Onboarding screen for speech packs check: "
+            "mobile/androidApp/src/main/kotlin/com/wordway/android/ui/OnboardingFlowScreen.kt"
+        )
+    elif ONBOARDING_SPEECH_HEADING not in onboarding_kt.read_text(encoding="utf-8"):
+        errors.append(
+            f"OnboardingFlowScreen.kt missing Onboarding speech heading: "
+            f"{ONBOARDING_SPEECH_HEADING} (ADR-0013)"
+        )
 
     tabs_swift = repo_root / "mobile/iosApp/WordwayApp/WordwayTabsView.swift"
     if not tabs_swift.is_file():
@@ -1970,11 +2104,27 @@ def _verify_speech_packs_settings_ui_parity(repo_root: Path, errors: list[str]) 
                 f"WordwayTabsView.swift Settings missing ONNX speech packs heading: "
                 f"{SPEECH_SETTINGS_HEADING}"
             )
+        if '"Nghe thử"' not in ios_settings_text:
+            errors.append(
+                'WordwayTabsView.swift Settings missing TTS test action: "Nghe thử" (ADR-0013)'
+            )
         if "speechRecognizer.isAvailable(" not in tabs_text:
             errors.append(
                 "WordwayTabsView.swift must query speechRecognizer.isAvailable( for composite "
                 "offline ASR availability (ADR-0010)"
             )
+
+    onboarding_swift = repo_root / "mobile/iosApp/WordwayApp/WordwayOnboardingView.swift"
+    if not onboarding_swift.is_file():
+        errors.append(
+            "Missing iOS Onboarding view for speech packs check: "
+            "mobile/iosApp/WordwayApp/WordwayOnboardingView.swift"
+        )
+    elif ONBOARDING_SPEECH_HEADING not in onboarding_swift.read_text(encoding="utf-8"):
+        errors.append(
+            f"WordwayOnboardingView.swift missing Onboarding speech heading: "
+            f"{ONBOARDING_SPEECH_HEADING} (ADR-0013)"
+        )
 
 
 def _verify_onnx_speech_licenses_and_notices(repo_root: Path, errors: list[str]) -> None:
@@ -2009,6 +2159,16 @@ def _verify_onnx_speech_licenses_and_notices(repo_root: Path, errors: list[str])
         errors.append(
             "iOS THIRD_PARTY_NOTICE.txt must not leak Android Maven coordinate onnxruntime-android"
         )
+
+    for mobile_notice_rel in (android_notice_rel, ios_notice_rel):
+        if mobile_notice_rel in texts and (
+            "vieneu-tts" in texts[mobile_notice_rel].lower()
+            or "tts-vieneu-v3-nano-vi-v1" in texts[mobile_notice_rel].lower()
+        ):
+            errors.append(
+                f"{mobile_notice_rel} must not retain removed mobile VieNeu-TTS attribution "
+                "(ADR-0013)"
+            )
 
     for cloud_doc_rel in ("THIRD_PARTY_NOTICE.txt", "docs/release/third-party-licenses.md"):
         if cloud_doc_rel not in texts:
@@ -2047,9 +2207,13 @@ def verify_onnx_speech_compliance(repo_root: Path = REPO_ROOT) -> list[str]:
 
 DIRECT_HF_SPEECH_PACKS: tuple[tuple[str, str], ...] = (
     ("tts-supertonic3-multilang-v1", "SPEECH_TTS_SUPERTONIC3_PACK_ID"),
-    ("tts-vieneu-v3-nano-vi-v1", "SPEECH_TTS_VIENEU_NANO_PACK_ID"),
     ("asr-zipformer-vi-30m-v1", "SPEECH_ASR_ZIPFORMER_VI_PACK_ID"),
     ("asr-whisper-base-multilang-v1", "SPEECH_ASR_WHISPER_BASE_PACK_ID"),
+)
+FORBIDDEN_SCENARIO_TOKENS: tuple[str, ...] = (
+    "Hội thoại tình huống",
+    "ScenarioConversationOverlay",
+    "showScenarioSheet",
 )
 HEX_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 MULTITONE_TAB_ICON_NAMES: tuple[str, ...] = (
@@ -2101,6 +2265,12 @@ def _verify_direct_hf_speech_packs(repo_root: Path, errors: list[str]) -> None:
         return
 
     text = manager_path.read_text(encoding="utf-8")
+    for removed_token in ("SPEECH_TTS_VIENEU_NANO_PACK_ID", "tts-vieneu-v3-nano-vi-v1"):
+        if removed_token in text:
+            errors.append(
+                f"ModelPackManager.kt must not reintroduce removed mobile VieNeu-TTS token: "
+                f"{removed_token} (ADR-0013)"
+            )
     hf_base_consts: dict[str, str] = {
         match.group(1): match.group(2)
         for match in re.finditer(
@@ -2229,10 +2399,44 @@ def _verify_gapless_bgm_ducking(repo_root: Path, errors: list[str]) -> None:
             errors.append(
                 "AndroidSoundEffectsAdapter.kt must use static AudioTrack instead of gapped MediaPlayer"
             )
-        if not re.search(r"\bDUCKED_BGM_VOLUME\s*(?::\s*Float\s*)?=\s*0\.05f\b", audio_text):
+        init_body = _extract_function_body(audio_text, "fun initializeAndStartStaticLoopTrack(")
+        write_idx = init_body.find("track.write(") if init_body else -1
+        if init_body is None or write_idx == -1:
             errors.append(
-                "AndroidSoundEffectsAdapter.kt must define DUCKED_BGM_VOLUME = 0.05f "
-                "(soft 20% TTS ducking, not 0.0f)"
+                "AndroidSoundEffectsAdapter.kt missing initializeAndStartStaticLoopTrack( "
+                "with static track.write( sequence (ADR-0013)"
+            )
+        else:
+            before_write = init_body[:write_idx]
+            after_write = init_body[write_idx:]
+            if "STATE_UNINITIALIZED" not in before_write:
+                errors.append(
+                    "AndroidSoundEffectsAdapter.kt must guard STATE_UNINITIALIZED before write() "
+                    "(ADR-0013)"
+                )
+            if "STATE_INITIALIZED" in before_write or "STATE_NO_STATIC_DATA" in before_write:
+                errors.append(
+                    "AndroidSoundEffectsAdapter.kt must accept STATE_NO_STATIC_DATA before write() "
+                    "and only assert STATE_INITIALIZED after writing PCM (ADR-0013)"
+                )
+            if "STATE_INITIALIZED" not in after_write:
+                errors.append(
+                    "AndroidSoundEffectsAdapter.kt must verify STATE_INITIALIZED after write() "
+                    "(ADR-0013)"
+                )
+        if "STATE_NO_STATIC_DATA" not in audio_text:
+            errors.append(
+                "AndroidSoundEffectsAdapter.kt must document AOSP STATE_NO_STATIC_DATA lifecycle "
+                "(ADR-0013)"
+            )
+        if not re.search(r"\bDEFAULT_BGM_VOLUME\s*(?::\s*Float\s*)?=\s*0\.45f\b", audio_text):
+            errors.append(
+                "AndroidSoundEffectsAdapter.kt must define DEFAULT_BGM_VOLUME = 0.45f (ADR-0013)"
+            )
+        if not re.search(r"\bDUCKED_BGM_VOLUME\s*(?::\s*Float\s*)?=\s*0\.10f\b", audio_text):
+            errors.append(
+                "AndroidSoundEffectsAdapter.kt must define DUCKED_BGM_VOLUME = 0.10f "
+                "(soft ~22% TTS ducking, not 0.0f)"
             )
 
     guided_swift = repo_root / "mobile/iosApp/WordwayApp/IosGuidedUxState.swift"
@@ -2240,10 +2444,15 @@ def _verify_gapless_bgm_ducking(repo_root: Path, errors: list[str]) -> None:
         errors.append("Missing mobile/iosApp/WordwayApp/IosGuidedUxState.swift")
     else:
         guided_text = guided_swift.read_text(encoding="utf-8")
-        if not re.search(r"\bduckedBgmVolume\s*:\s*Float\s*=\s*0\.05\b", guided_text):
+        if not re.search(r"\bactiveBgmVolume\s*:\s*Float\s*=\s*0\.45\b", guided_text):
             errors.append(
                 "IosGuidedUxState.swift IosSoundResourceCatalog must define "
-                "duckedBgmVolume: Float = 0.05 (soft 20% TTS ducking)"
+                "activeBgmVolume: Float = 0.45 (ADR-0013)"
+            )
+        if not re.search(r"\bduckedBgmVolume\s*:\s*Float\s*=\s*0\.10\b", guided_text):
+            errors.append(
+                "IosGuidedUxState.swift IosSoundResourceCatalog must define "
+                "duckedBgmVolume: Float = 0.10 (soft ~22% TTS ducking)"
             )
 
     ios_audio = repo_root / "mobile/iosApp/WordwayApp/IosAudioFeedbackAdapter.swift"
@@ -2408,14 +2617,12 @@ def _verify_duolingo_ux_parity(repo_root: Path, errors: list[str]) -> None:
             errors.append(
                 "AskScreen.kt ThreeStyleCameraDock must not include Camera 'Tình huống' picker action"
             )
-        if (
-            re.search(r'"[^"\n]*Hội thoại tình huống[^"\n]*"', ask_kt_text)
-            or "showScenarioSheet" in ask_kt_text
-        ):
-            errors.append(
-                "AskScreen.kt must not host the Camera 'Hội thoại tình huống' picker sheet "
-                "(moved to Học tập -> Trò chơi)"
-            )
+        for forbidden in FORBIDDEN_SCENARIO_TOKENS:
+            if forbidden in ask_kt_text:
+                errors.append(
+                    f"AskScreen.kt must not contain removed Scenario UI token: {forbidden} "
+                    "(ADR-0013)"
+                )
 
     ask_swift = ios_dir / "WordwayAskTabView.swift"
     if not ask_swift.is_file():
@@ -2430,32 +2637,36 @@ def _verify_duolingo_ux_parity(repo_root: Path, errors: list[str]) -> None:
                 "WordwayAskTabView.swift threeStyleControlDock must not include Camera "
                 "'Tình huống' picker action"
             )
-        if (
-            re.search(r'"[^"\n]*Hội thoại tình huống[^"\n]*"', ask_swift_text)
-            or "showScenarioSheet" in ask_swift_text
-        ):
-            errors.append(
-                "WordwayAskTabView.swift must not host the Camera 'Hội thoại tình huống' picker "
-                "sheet (moved to Học tập -> Trò chơi)"
-            )
+        for forbidden in FORBIDDEN_SCENARIO_TOKENS:
+            if forbidden in ask_swift_text:
+                errors.append(
+                    f"WordwayAskTabView.swift must not contain removed Scenario UI token: "
+                    f"{forbidden} (ADR-0013)"
+                )
 
     play_kt = android_ui / "ProgressAndPlayScreen.kt"
     if not play_kt.is_file():
         errors.append(f"Missing {play_kt.relative_to(repo_root).as_posix()}")
-    elif "Hội thoại tình huống" not in play_kt.read_text(encoding="utf-8"):
-        errors.append(
-            "ProgressAndPlayScreen.kt must host relocated 'Hội thoại tình huống' entry in "
-            "Học tập -> Trò chơi"
-        )
+    else:
+        play_kt_text = play_kt.read_text(encoding="utf-8")
+        for forbidden in FORBIDDEN_SCENARIO_TOKENS:
+            if forbidden in play_kt_text:
+                errors.append(
+                    f"ProgressAndPlayScreen.kt must not contain removed Scenario UI token: "
+                    f"{forbidden} (ADR-0013)"
+                )
 
     tabs_swift = ios_dir / "WordwayTabsView.swift"
     if not tabs_swift.is_file():
         errors.append(f"Missing {tabs_swift.relative_to(repo_root).as_posix()}")
-    elif "Hội thoại tình huống" not in tabs_swift.read_text(encoding="utf-8"):
-        errors.append(
-            "WordwayTabsView.swift must host relocated 'Hội thoại tình huống' entry in "
-            "Học tập -> Trò chơi"
-        )
+    else:
+        tabs_swift_text = tabs_swift.read_text(encoding="utf-8")
+        for forbidden in FORBIDDEN_SCENARIO_TOKENS:
+            if forbidden in tabs_swift_text:
+                errors.append(
+                    f"WordwayTabsView.swift must not contain removed Scenario UI token: "
+                    f"{forbidden} (ADR-0013)"
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -2510,6 +2721,34 @@ def _check_adr12_migrations(repo_root: Path, errors: list[str]) -> None:
             errors.append("SQLDelight 5.sqm must backfill total_xp for existing learners")
 
 
+def _check_adr13_scenario_drop(repo_root: Path, errors: list[str]) -> None:
+    db_dir = repo_root / "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db"
+    mig_6 = db_dir / "6.sqm"
+    if not mig_6.is_file():
+        errors.append(
+            "Missing SQLDelight Scenario removal migration: "
+            "mobile/shared/src/commonMain/sqldelight/com/wordway/shared/db/6.sqm (ADR-0013)"
+        )
+    else:
+        sql_6 = mig_6.read_text(encoding="utf-8")
+        if not re.search(
+            r"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?scenario_sessions\b",
+            sql_6,
+            flags=re.IGNORECASE,
+        ):
+            errors.append("SQLDelight 6.sqm must drop scenario_sessions table (ADR-0013)")
+
+    if (db_dir / "ScenarioSessions.sq").exists():
+        errors.append("Deleted SQLDelight schema ScenarioSessions.sq must not reappear (ADR-0013)")
+
+    common_main = repo_root / "mobile/shared/src/commonMain"
+    catalog_path = common_main / "kotlin/com/wordway/shared/core/scenario/CuratedScenarioCatalog.kt"
+    if catalog_path.exists() or (
+        common_main.is_dir() and any(common_main.rglob("CuratedScenarioCatalog.kt"))
+    ):
+        errors.append("Deleted KMP CuratedScenarioCatalog.kt must not reappear (ADR-0013)")
+
+
 def _check_learn_nav_and_detail(repo_root: Path, errors: list[str]) -> None:
     android_ui = repo_root / "mobile/androidApp/src/main/kotlin/com/wordway/android/ui"
     ios_dir = repo_root / "mobile/iosApp/WordwayApp"
@@ -2519,24 +2758,40 @@ def _check_learn_nav_and_detail(repo_root: Path, errors: list[str]) -> None:
         errors.append(f"Missing {shell_kt.relative_to(repo_root).as_posix()}")
     else:
         shell_text = shell_kt.read_text(encoding="utf-8")
-        for token in ('"Học tập"', '"Cài đặt"', "BackHandler"):
+        for token in ('"Học tập"', '"Cài đặt"', "BackHandler", "CAMERA_HERO_BUTTON_SIZE_DP"):
             if token not in shell_text:
-                errors.append(f"WordwayAppShell.kt missing ADR-0012 navigation token: {token}")
+                errors.append(f"WordwayAppShell.kt missing navigation token: {token}")
 
     coll_kt = android_ui / "CollectionScreen.kt"
     if not coll_kt.is_file():
         errors.append(f"Missing {coll_kt.relative_to(repo_root).as_posix()}")
     else:
         coll_text = coll_kt.read_text(encoding="utf-8")
-        for token in ("CardPhotoZoomOverlay", '"Gửi bạn"'):
+        for token in ("CardPhotoZoomOverlay", '"Gửi bạn"', '"Đổi ảnh"'):
             if token not in coll_text:
-                errors.append(f"CollectionScreen.kt missing ADR-0012 Card Detail token: {token}")
+                errors.append(f"CollectionScreen.kt missing Card Detail token: {token}")
+
+    crop_kt = android_ui / "WordwayPhotoCropSheet.kt"
+    if not crop_kt.is_file():
+        errors.append(f"Missing {crop_kt.relative_to(repo_root).as_posix()}")
+    elif "Tách nhãn dán vật thể" not in crop_kt.read_text(encoding="utf-8"):
+        errors.append(
+            'WordwayPhotoCropSheet.kt missing sticker cutout action: "Tách nhãn dán vật thể"'
+        )
 
     living_kt = android_ui / "WordwayLivingKit.kt"
     if not living_kt.is_file():
         errors.append(f"Missing {living_kt.relative_to(repo_root).as_posix()}")
-    elif "fun WordwayThinkingEdgeGlowOverlay(" not in living_kt.read_text(encoding="utf-8"):
-        errors.append("WordwayLivingKit.kt missing fun WordwayThinkingEdgeGlowOverlay(")
+    else:
+        living_text = living_kt.read_text(encoding="utf-8")
+        for token in ("fun WordwayThinkingSphereOverlay(", "projectFibonacciSphereDots"):
+            if token not in living_text:
+                errors.append(f"WordwayLivingKit.kt missing 3D sphere thinking token: {token}")
+        if "WordwayThinkingEdgeGlowOverlay" in living_text:
+            errors.append(
+                "WordwayLivingKit.kt must not retain deleted WordwayThinkingEdgeGlowOverlay "
+                "(ADR-0013)"
+            )
 
     theme_swift = ios_dir / "WordwayTheme.swift"
     if not theme_swift.is_file():
@@ -2547,10 +2802,16 @@ def _check_learn_nav_and_detail(repo_root: Path, errors: list[str]) -> None:
             '"Học tập"',
             '"Cài đặt"',
             "struct WordwayPhotoZoomLightbox",
-            "struct WordwayThinkingEdgeGlowOverlay",
+            "struct WordwayThinkingSphereOverlay",
+            "WordwayHeroCameraButtonStyle",
         ):
             if token not in theme_text:
-                errors.append(f"WordwayTheme.swift missing ADR-0012 UI token: {token}")
+                errors.append(f"WordwayTheme.swift missing UI parity token: {token}")
+        if "WordwayThinkingEdgeGlowOverlay" in theme_text:
+            errors.append(
+                "WordwayTheme.swift must not retain deleted WordwayThinkingEdgeGlowOverlay "
+                "(ADR-0013)"
+            )
 
     tabs_swift = ios_dir / "WordwayTabsView.swift"
     if not tabs_swift.is_file():
@@ -2561,11 +2822,20 @@ def _check_learn_nav_and_detail(repo_root: Path, errors: list[str]) -> None:
             '"Học tập"',
             '"Cài đặt"',
             '"Gửi bạn"',
+            '"Đổi ảnh"',
             "WordwayPhotoZoomLightbox",
             "IosPreOnboardingAuthFlow",
         ):
             if token not in tabs_text:
-                errors.append(f"WordwayTabsView.swift missing ADR-0012 parity token: {token}")
+                errors.append(f"WordwayTabsView.swift missing UI parity token: {token}")
+
+    crop_swift = ios_dir / "WordwayPhotoCropSheet.swift"
+    if not crop_swift.is_file():
+        errors.append(f"Missing {crop_swift.relative_to(repo_root).as_posix()}")
+    elif "Tách nhãn dán vật thể" not in crop_swift.read_text(encoding="utf-8"):
+        errors.append(
+            'WordwayPhotoCropSheet.swift missing sticker cutout action: "Tách nhãn dán vật thể"'
+        )
 
     guided_swift = ios_dir / "IosGuidedUxState.swift"
     if not guided_swift.is_file():
@@ -2576,17 +2846,17 @@ def _check_learn_nav_and_detail(repo_root: Path, errors: list[str]) -> None:
             "struct IosPreOnboardingAuthFlow",
             "openAuthOverlay()",
             "dismissAuthOverlay()",
+            "IosFibonacciSphereProjector",
         ):
             if token not in guided_text:
-                errors.append(
-                    f"IosGuidedUxState.swift missing ADR-0012 pre-onboarding auth token: {token}"
-                )
+                errors.append(f"IosGuidedUxState.swift missing guided UX / sphere token: {token}")
 
 
 def verify_unified_ux_parity(repo_root: Path = REPO_ROOT) -> list[str]:
-    """Verify Spec #113 (ADR-0012) migrations, Học tập/Cài đặt nav, Card Detail & thinking glow."""
+    """Verify Spec #113/#114 migrations, Học tập/Chụp hero nav, Card photo edit & 3D sphere UX."""
     errors: list[str] = []
     _check_adr12_migrations(repo_root, errors)
+    _check_adr13_scenario_drop(repo_root, errors)
     _check_learn_nav_and_detail(repo_root, errors)
     return errors
 
