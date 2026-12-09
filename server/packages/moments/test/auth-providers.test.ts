@@ -107,6 +107,7 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
     expect(verified).toEqual({
       provider: "EMAIL_OTP",
       subject: "email:lan.nguyen@wordway.app",
+      email: "lan.nguyen@wordway.app",
     });
     expect(await otpProvider.verifyToken(`lan.nguyen@wordway.app:${secondCode}`)).toBeNull();
 
@@ -175,7 +176,11 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
     ]);
     const winners = [first, second].filter((item) => item !== null);
     expect(winners).toHaveLength(1);
-    expect(winners[0]).toEqual({ provider: "EMAIL_OTP", subject: "email:race@wordway.app" });
+    expect(winners[0]).toEqual({
+      provider: "EMAIL_OTP",
+      subject: "email:race@wordway.app",
+      email: "race@wordway.app",
+    });
   });
 
   it("SmtpEmailOtpSender delivers OTP messages through injectable SMTP transport", async () => {
@@ -224,12 +229,15 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
       aud: "wordway-android.apps.googleusercontent.com",
       sub: "109876543210",
       email: "lan@gmail.com",
+      name: "Lan Nguyễn",
       email_verified: true,
       exp: nowSec + 300,
     });
     expect(await verifier.verifyIdToken(validJwt)).toEqual({
       provider: "GOOGLE",
       subject: "google:109876543210",
+      email: "lan@gmail.com",
+      name: "Lan Nguyễn",
     });
     expect(fetchCalls).toBe(1);
 
@@ -302,18 +310,20 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
       ),
     ).toBeNull();
 
-    // Key rotation: unknown kid triggers JWKS refresh and succeeds
+    // Key rotation: unknown kid triggers JWKS refresh and succeeds (given_name fallback when name omitted)
     activeJwks = [key1.jwk, key2.jwk];
     const rotatedJwt = key2.signJwt({
       iss: "accounts.google.com",
       aud: "wordway-ios.apps.googleusercontent.com",
       sub: "200000000001",
+      given_name: "Minh",
       email_verified: true,
       exp: nowSec + 300,
     });
     expect(await verifier.verifyIdToken(rotatedJwt)).toEqual({
       provider: "GOOGLE",
       subject: "google:200000000001",
+      name: "Minh",
     });
     expect(fetchCalls).toBe(2);
   });
@@ -394,11 +404,13 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
       iss: "https://appleid.apple.com",
       aud: "com.wordway.app",
       sub: "001234.abcdef123456.0789",
+      email: "learner@privaterelay.appleid.com",
       exp: nowSec + 600,
     });
     expect(await verifier.verifyIdToken(validJwt)).toEqual({
       provider: "APPLE",
       subject: "apple:001234.abcdef123456.0789",
+      email: "learner@privaterelay.appleid.com",
     });
 
     // Wrong bundleId aud rejected
@@ -509,6 +521,7 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
     expect(await combined.verify("EMAIL_OTP", `prod@wordway.app:${otpCodes[0] ?? ""}`)).toEqual({
       provider: "EMAIL_OTP",
       subject: "email:prod@wordway.app",
+      email: "prod@wordway.app",
     });
     expect(
       await combined.verify(
@@ -891,6 +904,7 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
     ).toEqual({
       provider: "EMAIL_OTP",
       subject: "email:dev-minh@gmail.com",
+      email: "dev-minh@gmail.com",
     });
 
     // Legacy "dev-minh@gmail.com:<code>" format also succeeds in production
@@ -899,6 +913,7 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
     expect(await prodVerifier.verify("EMAIL_OTP", `dev-minh@gmail.com:${secondCode}`)).toEqual({
       provider: "EMAIL_OTP",
       subject: "email:dev-minh@gmail.com",
+      email: "dev-minh@gmail.com",
     });
 
     // Synthetic non-email dev-* tokens remain blocked
@@ -1049,8 +1064,6 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
           provider_token: validGoogleJwt,
           provider_nonce: "   ",
           display_name: "Nonce User",
-          date_of_birth: "2000-01-01",
-          age_attested_16_plus: true,
         }),
       });
       expect(blankNonceRes.status).toBe(400);
@@ -1063,8 +1076,6 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
           provider_token: validGoogleJwt,
           provider_nonce: rawNonce,
           display_name: "Nonce User",
-          date_of_birth: "2000-01-01",
-          age_attested_16_plus: true,
         }),
       });
       expect(createRes.status).toBe(201);
@@ -1078,8 +1089,6 @@ describe("Seam C: Production Auth Providers (Email OTP, Google JWKS, Apple JWKS)
           provider_token: validGoogleJwt,
           provider_nonce: rawNonce,
           display_name: "Nonce User",
-          date_of_birth: "2000-01-01",
-          age_attested_16_plus: true,
         }),
       });
       expect(replayCreateRes.status).toBe(401);

@@ -9,7 +9,6 @@ import {
 import type { JsonWebKey, KeyObject } from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
-import { TZDate } from "@date-fns/tz";
 import {
   constantTimeHexEqual,
   decodeBase64UrlJson,
@@ -31,6 +30,8 @@ export type ModeratorAuthVerifier = StaffAuthVerifier;
 export interface VerifiedProviderIdentity {
   readonly provider: AuthProvider;
   readonly subject: string;
+  readonly email?: string;
+  readonly name?: string;
 }
 
 export interface ProviderTokenVerifyOptions {
@@ -87,7 +88,6 @@ export interface SmtpTransport {
   sendMail(message: SmtpMailMessage): Promise<void>;
 }
 
-const ISO_DATE_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
 const SHA256_REGEX = /^[0-9a-f]{64}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SIX_DIGIT_OTP_REGEX = /^\d{6}$/;
@@ -203,50 +203,6 @@ function hashOtpCode(
     .digest("hex");
 }
 
-const ICT_TIME_ZONE = "Asia/Ho_Chi_Minh";
-
-/**
- * Calculates completed calendar age in years at the given reference timestamp in Asia/Ho_Chi_Minh (ICT).
- * Returns null if dateOfBirth is malformed or impossible (e.g. 2010-02-30) or in the future.
- */
-export function calculateAgeYears(dateOfBirth: string, now: Date): number | null {
-  const match = ISO_DATE_REGEX.exec(dateOfBirth.trim());
-  if (!match) {
-    return null;
-  }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
-    return null;
-  }
-  if (month < 1 || month > 12 || day < 1 || day > 31) {
-    return null;
-  }
-  const parsed = new Date(Date.UTC(year, month - 1, day));
-  if (
-    parsed.getUTCFullYear() !== year ||
-    parsed.getUTCMonth() !== month - 1 ||
-    parsed.getUTCDate() !== day
-  ) {
-    return null;
-  }
-
-  const ictNow = new TZDate(now, ICT_TIME_ZONE);
-  const nowYear = ictNow.getFullYear();
-  const nowMonth = ictNow.getMonth() + 1;
-  const nowDay = ictNow.getDate();
-
-  let age = nowYear - year;
-  if (nowMonth < month || (nowMonth === month && nowDay < day)) {
-    age -= 1;
-  }
-  if (age < 0) {
-    return null;
-  }
-  return age;
-}
-
 export interface DefaultTokenVerifierOptions {
   readonly nodeEnv?: string | undefined;
   readonly wordwayEnv?: string | undefined;
@@ -272,6 +228,9 @@ export function createDefaultProviderTokenVerifier(
       return {
         provider,
         subject: `${provider.toLowerCase()}:${trimmed}`,
+        ...(provider === "EMAIL_OTP" && isValidEmailAddress(trimmed)
+          ? { email: trimmed.toLowerCase() }
+          : {}),
       };
     },
   };
@@ -724,6 +683,7 @@ export class EmailOtpProvider {
       identity: {
         provider: "EMAIL_OTP",
         subject: `email:${parsed.email}`,
+        email: parsed.email,
       },
     };
   }
@@ -758,7 +718,10 @@ interface JwtPayload {
   readonly exp?: unknown;
   readonly nbf?: unknown;
   readonly nonce?: unknown;
+  readonly email?: unknown;
   readonly email_verified?: unknown;
+  readonly name?: unknown;
+  readonly given_name?: unknown;
 }
 
 interface JwksResponseBody {
@@ -1022,9 +985,18 @@ async function verifyOidcNonceClaimAndReplay(params: {
       return null;
     }
   }
+  const rawEmail = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
+  const rawName =
+    typeof payload.name === "string" && payload.name.trim().length > 0
+      ? payload.name.trim()
+      : typeof payload.given_name === "string" && payload.given_name.trim().length > 0
+        ? payload.given_name.trim()
+        : "";
   return {
     provider: params.provider,
     subject: `${providerKey}:${payload.sub.trim()}`,
+    ...(rawEmail.length > 0 ? { email: rawEmail } : {}),
+    ...(rawName.length > 0 ? { name: rawName } : {}),
   };
 }
 

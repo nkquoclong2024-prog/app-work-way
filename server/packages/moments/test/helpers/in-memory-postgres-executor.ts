@@ -1,4 +1,3 @@
-import { calculateAgeYears } from "../../src/index.js";
 import type { SqlExecutor, SqlQueryResult } from "../../src/index.js";
 
 interface TableStore {
@@ -150,8 +149,6 @@ export function createInMemoryPostgresExecutor(
         provider,
         providerSubject,
         displayName,
-        dateOfBirth,
-        ageAttested,
         status,
         discoverEnabled,
         warningCount,
@@ -166,14 +163,10 @@ export function createInMemoryPostgresExecutor(
       if (!["EMAIL_OTP", "GOOGLE", "APPLE"].includes(prov)) {
         throw new Error(`CHECK violation: invalid provider ${prov}`);
       }
-      const dob = String(dateOfBirth);
-      const createdDate = new Date(toMs(createdAt));
-      const age = calculateAgeYears(dob, createdDate);
-      if (age === null || age < 16) {
-        throw new Error(`CHECK violation accounts_age_16_plus_check: DOB ${dob} is under 16`);
-      }
-      if (ageAttested !== true) {
-        throw new Error("CHECK violation: age_attested_16_plus must be TRUE");
+      const trimmedDisplayName = String(displayName).trim();
+      const displayNameLen = [...trimmedDisplayName].length;
+      if (displayNameLen < 1 || displayNameLen > 50) {
+        throw new Error(`CHECK violation: display_name length ${displayNameLen} out of range 1..50`);
       }
       const st = String(status);
       if (!["ACTIVE", "SUSPENDED", "DELETED"].includes(st)) {
@@ -199,8 +192,8 @@ export function createInMemoryPostgresExecutor(
         provider: prov,
         provider_subject: String(providerSubject),
         display_name: String(displayName),
-        date_of_birth: dob,
-        age_attested_16_plus: true,
+        date_of_birth: null,
+        age_attested_16_plus: null,
         status: st,
         discover_enabled: Boolean(discoverEnabled),
         warning_count: Number(warningCount),

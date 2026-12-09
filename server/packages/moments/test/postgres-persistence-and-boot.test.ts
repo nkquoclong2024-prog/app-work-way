@@ -136,8 +136,6 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
         auth_provider: "GOOGLE",
         provider_token: "dev-synthetic-token",
         display_name: "Fake",
-        date_of_birth: "2000-01-01",
-        age_attested_16_plus: true,
       }),
     });
     expect(rejectedDevRes.status).toBe(401);
@@ -160,8 +158,6 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
         auth_provider: "EMAIL_OTP",
         provider_token: `lan@wordway.app:${lanCode}`,
         display_name: "Lan",
-        date_of_birth: "2001-03-10",
-        age_attested_16_plus: true,
       }),
     });
     expect(lanRes.status).toBe(201);
@@ -182,8 +178,6 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
         auth_provider: "GOOGLE",
         provider_token: minhGoogleToken,
         display_name: "Minh",
-        date_of_birth: "2000-07-15",
-        age_attested_16_plus: true,
       }),
     });
     expect(minhRes.status).toBe(201);
@@ -203,8 +197,6 @@ describe("Seam D: HTTP PostgreSQL persistence across restarts & production boot 
         auth_provider: "APPLE",
         provider_token: hoaAppleToken,
         display_name: "Hoa",
-        date_of_birth: "1999-11-20",
-        age_attested_16_plus: true,
       }),
     });
     expect(hoaRes.status).toBe(201);

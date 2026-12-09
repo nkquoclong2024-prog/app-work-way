@@ -65,8 +65,6 @@ describe("@wordway/moments M5 Discover, Official Seeds & PublicMoments (EPIC-08)
         auth_provider: "EMAIL_OTP",
         provider_token: token,
         display_name: displayName,
-        date_of_birth: "2000-04-10",
-        age_attested_16_plus: true,
       }),
     });
     expect(res.status).toBe(201);
