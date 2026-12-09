@@ -543,10 +543,9 @@ fun MomentsScreen(
                                         ttsState = ttsState,
                                         text = moment.term,
                                         language = momentLang,
-                                        slow = false,
                                     ),
                                 onSpeak = {
-                                    scope.launch { ttsOrchestrator.speakText(moment.term, momentLang, slow = false) }
+                                    scope.launch { ttsOrchestrator.speakText(moment.term, momentLang) }
                                 },
                                 onSave = {
                                     scope.launch {
@@ -652,10 +651,9 @@ fun MomentsScreen(
                                         ttsState = ttsState,
                                         text = topItem.term,
                                         language = topLang,
-                                        slow = false,
                                     ),
                                 onSpeak = {
-                                    scope.launch { ttsOrchestrator.speakText(topItem.term, topLang, slow = false) }
+                                    scope.launch { ttsOrchestrator.speakText(topItem.term, topLang) }
                                 },
                                 onSave = {
                                     scope.launch {
@@ -1037,9 +1035,7 @@ fun MomentsScreen(
             headerTint = WordwayColors.DangerSoft,
         ) {
             WordwayText(
-                text =
-                    "Tài khoản, Vòng bạn bè và các thẻ đã gửi qua Moments sẽ bị xóa. " +
-                        "Toàn bộ thẻ từ vựng ngoại tuyến trong Bộ sưu tập của bạn không bị ảnh hưởng.",
+                text = "Xóa tài khoản và thẻ đã gửi qua Moments. Bộ thẻ trên máy không bị ảnh hưởng.",
                 style = WordwayDesign.typography.bodyMedium,
                 color = WordwayColors.InkSecondary,
             )
@@ -1394,9 +1390,7 @@ private fun DiscoverOptInEmptyCard(onEnableDiscover: () -> Unit) {
                 textAlign = TextAlign.Center,
             )
             WordwayText(
-                text =
-                    "Lướt xem thẻ ảnh từ cộng đồng Wordway, nghe phát âm và lưu về bộ thẻ. " +
-                        "Bộ thẻ của bạn luôn riêng tư trên máy.",
+                text = "Xem và lưu thẻ từ cộng đồng. Bộ thẻ của bạn luôn riêng tư.",
                 style = WordwayDesign.typography.bodySmall,
                 color = WordwayColors.InkSecondary,
                 textAlign = TextAlign.Center,
@@ -1631,7 +1625,7 @@ private fun SendMomentSheet(
             }
         } else {
             WordwayText(
-                text = "Ảnh đăng lên Khám phá luôn tự động làm mờ khuôn mặt & biển số trước khi duyệt.",
+                text = "Tự động làm mờ khuôn mặt & biển số trước khi đăng.",
                 style = WordwayDesign.typography.bodySmall,
                 color = WordwayColors.InkSecondary,
             )
@@ -1824,9 +1818,7 @@ private fun MomentsSettingsSheet(
                 onClick = onSignOut,
             )
             WordwayText(
-                text =
-                    "Đăng xuất chỉ ngắt phiên Moments trên máy này. Toàn bộ thẻ từ vựng và chuỗi ngày học " +
-                        "ngoại tuyến của bạn vẫn được giữ nguyên.",
+                text = "Chỉ đăng xuất Moments · Bộ thẻ ngoại tuyến giữ nguyên.",
                 style = WordwayDesign.typography.labelNav,
                 color = WordwayColors.InkSecondary,
             )
@@ -1996,9 +1988,7 @@ private fun MomentsAuthCanvas(
         )
 
         WordwayText(
-            text =
-                "Hệ thống tự động đăng nhập tài khoản hiện có hoặc tạo mới. " +
-                    "Bộ thẻ từ vựng và chuỗi ngày học ngoại tuyến trên máy luôn được giữ nguyên.",
+            text = "Tự đăng nhập hoặc tạo mới. Bộ thẻ trên máy luôn được giữ nguyên.",
             style = WordwayDesign.typography.labelNav,
             color = WordwayColors.InkTertiary,
             textAlign = TextAlign.Center,

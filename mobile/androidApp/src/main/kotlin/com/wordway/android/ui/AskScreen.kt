@@ -535,6 +535,11 @@ fun AskScreen(
         // 300-800ms cold-reopen black screens on "Hỏi ảnh mới" / "Hủy", and render the Frame-0
         // snapshot or decoded photo over a solid dark backdrop without ever flashing the gallery fallback.
         val canShowLiveCamera = cameraAvailability == CameraAvailabilityState.LIVE_READY
+        val pauseLivePreview =
+            AskInputFlowPolicy.shouldPauseLiveCameraPreview(
+                presentation = overlayPresentation,
+                isCapturingPhoto = isCapturingPhoto,
+            )
         val frozenBitmap = frozenFrameBitmap ?: instantSnapshotBitmap
         val hasAnyPhoto = hasAnchoredPhoto || askState.rawPhotoUri != null || askState.croppedPhotoUri != null
         val showFrozenStage =
@@ -546,6 +551,7 @@ fun AskScreen(
             WordwayLiveCameraPreview(
                 controller = cameraController,
                 onAvailabilityChanged = { next -> cameraAvailability = next },
+                isPaused = pauseLivePreview,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -682,8 +688,8 @@ fun AskScreen(
                             onEditCrop = { showCropSheet = true },
                             onDismissRuntimeFallback = { askSession.dismissRuntimeFallbackNotice() },
                             onDismissTtsWarning = { askSession.clearTtsWarnings() },
-                            onReplay = { slow -> askSession.replayResponse(slow = slow) },
-                            onSpeakWord = { text, lang, slow -> askSession.speakText(text, lang, slow = slow) },
+                            onReplay = { askSession.replayResponse() },
+                            onSpeakWord = { text, lang -> askSession.speakText(text, lang) },
                             onSaveCandidate = { candidate ->
                                 askSession.saveCandidate(candidate = candidate)
                             },
@@ -742,13 +748,13 @@ fun AskScreen(
                                     val guidanceText =
                                         when {
                                             hasAnchoredPhoto && inputStyle == AskInputStyle.VOICE ->
-                                                "Đã ghim ảnh · Bấm micro để hỏi về ảnh này"
+                                                "Đã ghim ảnh · Bấm nói để hỏi"
                                             inputStyle == AskInputStyle.PHOTO ->
-                                                "Đưa đồ vật vào giữa khung hình rồi bấm Chụp"
+                                                "Đưa vật vào khung rồi chụp"
                                             inputStyle == AskInputStyle.TEXT ->
-                                                "Đưa đồ vật vào khung hình rồi nhập câu hỏi bên dưới"
+                                                "Hướng camera rồi nhập câu hỏi"
                                             else ->
-                                                "Đưa đồ vật vào khung hình — khung hình sẽ được ghim ngay khi bạn nói"
+                                                "Hướng camera rồi bấm nói"
                                         }
                                     val reticleSize = minOf(196.dp, maxHeight - 112.dp)
                                     val showReticle = !hasAnchoredPhoto && reticleSize >= 120.dp
@@ -986,8 +992,7 @@ fun AskScreen(
         ) {
             WordwayText(
                 text =
-                    "Thẻ hiện có mang nghĩa '${dup.existingSense}'. Bạn muốn tạo thẻ riêng cho nghĩa " +
-                        "'${dup.candidate.sense}' hay thêm ảnh vào thẻ cũ?",
+                    "Nghĩa cũ: '${dup.existingSense}'. Tạo thẻ riêng cho '${dup.candidate.sense}' hay gộp vào thẻ cũ?",
                 style = WordwayDesign.typography.bodyMedium,
                 color = WordwayColors.InkSecondary,
             )
@@ -1817,8 +1822,8 @@ private fun SingleVocabAskResultOverlay(
     onEditCrop: () -> Unit,
     onDismissRuntimeFallback: () -> Unit,
     onDismissTtsWarning: () -> Unit,
-    onReplay: (Boolean) -> Unit,
-    onSpeakWord: (String, LanguageCode, Boolean) -> Unit,
+    onReplay: () -> Unit,
+    onSpeakWord: (String, LanguageCode) -> Unit,
     onSaveCandidate: (CardCandidate) -> Unit,
     onAskNewPhoto: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2025,19 +2030,11 @@ private fun SingleVocabAskResultOverlay(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(top = 2.dp),
                             ) {
-                                val wordNormalActive =
+                                val wordSpeaking =
                                     isTtsUtteranceActive(
                                         ttsState = ttsState,
                                         text = activeCandidate.term,
                                         language = targetLang,
-                                        slow = false,
-                                    )
-                                val wordSlowActive =
-                                    isTtsUtteranceActive(
-                                        ttsState = ttsState,
-                                        text = activeCandidate.term,
-                                        language = targetLang,
-                                        slow = true,
                                     )
                                 Box(
                                     modifier =
@@ -2045,15 +2042,15 @@ private fun SingleVocabAskResultOverlay(
                                             .size(44.dp)
                                             .clip(CircleShape)
                                             .background(
-                                                if (wordNormalActive) {
+                                                if (wordSpeaking) {
                                                     WordwayColors.SurfaceWarmActive
                                                 } else {
                                                     WordwayColors.HeroPeachBg
                                                 },
                                             ).border(
-                                                width = if (wordNormalActive) 2.dp else 1.5.dp,
+                                                width = if (wordSpeaking) 2.dp else 1.5.dp,
                                                 color =
-                                                    if (wordNormalActive) {
+                                                    if (wordSpeaking) {
                                                         WordwayColors.ActionOrangePrimary
                                                     } else {
                                                         WordwayColors.BorderTonal
@@ -2061,21 +2058,16 @@ private fun SingleVocabAskResultOverlay(
                                                 shape = CircleShape,
                                             ).semantics { contentDescription = "Nghe phát âm từ" }
                                             .clickable {
-                                                onSpeakWord(activeCandidate.term, targetLang, false)
+                                                onSpeakWord(activeCandidate.term, targetLang)
                                             },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     WordwaySpeakerGlyph(
-                                        isActive = wordNormalActive,
+                                        isActive = wordSpeaking,
                                         tint = WordwayColors.ActionOrangePrimary,
                                         iconSize = 19.dp,
                                     )
                                 }
-                                WordwayTurtleSlowButton(
-                                    compact = true,
-                                    isActive = wordSlowActive,
-                                    onClick = { onSpeakWord(activeCandidate.term, targetLang, true) },
-                                )
                             }
                         }
                     }
@@ -2121,7 +2113,6 @@ private fun SingleVocabAskResultOverlay(
                                 ttsState = ttsState,
                                 text = activeCandidate.example.target,
                                 language = targetLang,
-                                slow = false,
                             )
                         Box(
                             modifier =
@@ -2145,7 +2136,7 @@ private fun SingleVocabAskResultOverlay(
                                         shape = CircleShape,
                                     ).semantics { contentDescription = "Nghe câu ví dụ" }
                                     .clickable {
-                                        onSpeakWord(activeCandidate.example.target, targetLang, false)
+                                        onSpeakWord(activeCandidate.example.target, targetLang)
                                     },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -2221,17 +2212,10 @@ private fun SingleVocabAskResultOverlay(
                             style = WordwayDesign.typography.bodyLarge.copy(lineHeight = 23.sp),
                         )
                         if (completedResponse != null) {
-                            val replayNormalActive =
+                            val replayActive =
                                 isTtsResponseActive(
                                     ttsState = ttsState,
                                     responseId = completedResponse.responseId,
-                                    slow = false,
-                                )
-                            val replaySlowActive =
-                                isTtsResponseActive(
-                                    ttsState = ttsState,
-                                    responseId = completedResponse.responseId,
-                                    slow = true,
                                 )
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2243,35 +2227,30 @@ private fun SingleVocabAskResultOverlay(
                                             .size(44.dp)
                                             .clip(CircleShape)
                                             .background(
-                                                if (replayNormalActive) {
+                                                if (replayActive) {
                                                     WordwayColors.SurfaceWarmActive
                                                 } else {
                                                     WordwayColors.HeroPeachBg
                                                 },
                                             ).border(
-                                                width = if (replayNormalActive) 2.dp else 1.5.dp,
+                                                width = if (replayActive) 2.dp else 1.5.dp,
                                                 color =
-                                                    if (replayNormalActive) {
+                                                    if (replayActive) {
                                                         WordwayColors.ActionOrangePrimary
                                                     } else {
                                                         WordwayColors.BorderTonal
                                                     },
                                                 shape = CircleShape,
                                             ).semantics { contentDescription = "Nghe câu trả lời" }
-                                            .clickable { onReplay(false) },
+                                            .clickable { onReplay() },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     WordwaySpeakerGlyph(
-                                        isActive = replayNormalActive,
+                                        isActive = replayActive,
                                         tint = WordwayColors.ActionOrangePrimary,
                                         iconSize = 19.dp,
                                     )
                                 }
-                                WordwayTurtleSlowButton(
-                                    compact = true,
-                                    isActive = replaySlowActive,
-                                    onClick = { onReplay(true) },
-                                )
                             }
                         }
                     }
@@ -2444,9 +2423,7 @@ private fun FirstRunOfflineModelOnboardingCard(
             textAlign = TextAlign.Center,
         )
         WordwayText(
-            text =
-                "Tải một lần qua Wi-Fi (~$totalSizeLabel) " +
-                    "để chỉ camera hỏi từ và học mọi lúc không cần mạng.",
+            text = "Tải 1 lần qua Wi-Fi ($totalSizeLabel) để hỏi từ ngoại tuyến.",
             style = WordwayDesign.typography.bodySmall,
             color = WordwayColors.InkSecondary,
             textAlign = TextAlign.Center,

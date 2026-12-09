@@ -90,4 +90,141 @@ class AndroidMagicTouchStickerProcessorTest {
         assertFalse(MagicTouchStickerCompositor.isStickerPhotoUri("demo://photos/cup.jpg"))
         assertFalse(MagicTouchStickerCompositor.isStickerPhotoUri(null))
     }
+
+    @Test
+    fun resolveForegroundConfidenceMaskInvertsSegmentBackSingleChannelPolarity() {
+        val w = 60
+        val h = 60
+        // Simulate magic_touch.tflite `--output=segment_back`: background = 0.95f, tapped center object = 0.08f
+        val invertedMask = FloatArray(w * h) { 0.95f }
+        for (y in 20 until 40) {
+            for (x in 20 until 40) {
+                invertedMask[y * w + x] = 0.08f
+            }
+        }
+
+        val resolved =
+            MagicTouchStickerCompositor.resolveForegroundConfidenceMask(
+                rawMask = invertedMask,
+                width = w,
+                height = h,
+                tapNormalizedX = 0.5f,
+                tapNormalizedY = 0.5f,
+                channelCount = 1,
+            )
+
+        assertTrue(resolved[30 * w + 30] > 0.90f, "Tapped center must be flipped to high foreground confidence")
+        assertTrue(resolved[0] < 0.10f, "Border corners must be flipped to low background confidence")
+
+        // Normal foreground-high single-channel mask stays untouched
+        val normalMask = FloatArray(w * h) { 0.05f }
+        for (y in 20 until 40) {
+            for (x in 20 until 40) {
+                normalMask[y * w + x] = 0.92f
+            }
+        }
+        val unchanged =
+            MagicTouchStickerCompositor.resolveForegroundConfidenceMask(
+                rawMask = normalMask,
+                width = w,
+                height = h,
+                tapNormalizedX = 0.5f,
+                tapNormalizedY = 0.5f,
+                channelCount = 1,
+            )
+        assertTrue(unchanged[30 * w + 30] > 0.90f)
+        assertTrue(unchanged[0] < 0.10f)
+
+        // Multi-channel mask (channel 1 already foreground) is never inverted
+        val multiChannel =
+            MagicTouchStickerCompositor.resolveForegroundConfidenceMask(
+                rawMask = invertedMask,
+                width = w,
+                height = h,
+                tapNormalizedX = 0.5f,
+                tapNormalizedY = 0.5f,
+                channelCount = 2,
+            )
+        assertEquals(0.08f, multiChannel[30 * w + 30])
+    }
+
+    @Test
+    fun selectAndProjectSubjectMaskPicksTappedSubjectOrFallsBackToForegroundMask() {
+        val imgW = 100
+        val imgH = 100
+        val leftSubject =
+            SubjectCandidateMask(
+                startX = 5,
+                startY = 20,
+                width = 25,
+                height = 40,
+                confidenceMask = FloatArray(25 * 40) { 0.95f },
+            )
+        val rightSubject =
+            SubjectCandidateMask(
+                startX = 60,
+                startY = 25,
+                width = 30,
+                height = 45,
+                confidenceMask = FloatArray(30 * 45) { 0.92f },
+            )
+        val combinedFg = FloatArray(imgW * imgH) { 0.02f }
+        for (y in 40 until 60) {
+            for (x in 40 until 60) {
+                combinedFg[y * imgW + x] = 0.90f
+            }
+        }
+
+        // Tap inside rightSubject -> projects ONLY rightSubject into full 100x100 mask
+        val pickedRight =
+            MagicTouchStickerCompositor.selectAndProjectSubjectMask(
+                imageWidth = imgW,
+                imageHeight = imgH,
+                tapNormalizedX = 0.75f,
+                tapNormalizedY = 0.45f,
+                subjects = listOf(leftSubject, rightSubject),
+                foregroundMask = combinedFg,
+            )
+        assertNotNull(pickedRight)
+        assertTrue(pickedRight.foregroundConfidence[45 * imgW + 75] > 0.90f)
+        assertEquals(0f, pickedRight.foregroundConfidence[35 * imgW + 15])
+
+        // Tap outside both subject boxes -> falls back to full foregroundConfidenceMask
+        val pickedFallback =
+            MagicTouchStickerCompositor.selectAndProjectSubjectMask(
+                imageWidth = imgW,
+                imageHeight = imgH,
+                tapNormalizedX = 0.50f,
+                tapNormalizedY = 0.50f,
+                subjects = listOf(leftSubject, rightSubject),
+                foregroundMask = combinedFg,
+            )
+        assertNotNull(pickedFallback)
+        assertTrue(pickedFallback.foregroundConfidence[50 * imgW + 50] > 0.85f)
+    }
+
+    @Test
+    fun composeDieCutStickerAcceptsSlenderObjectsAboveWidenedMinCoverage() {
+        val w = 100
+        val h = 100
+        val pixels = IntArray(w * h) { 0xFF222222.toInt() }
+        val mask = FloatArray(w * h) { 0.02f }
+        // 8x10 slender object = 0.8% coverage (above widened 0.5% floor, previously rejected at 1.2%)
+        for (y in 45 until 55) {
+            for (x in 46 until 54) {
+                pixels[y * w + x] = 0xFFFF6D00.toInt()
+                mask[y * w + x] = 0.85f
+            }
+        }
+        val composed =
+            MagicTouchStickerCompositor.composeDieCutSticker(
+                sourcePixels = pixels,
+                sourceWidth = w,
+                sourceHeight = h,
+                mask = StickerMask(w, h, mask),
+                outputSizePx = 128,
+            )
+        assertNotNull(composed)
+        assertTrue(composed.foregroundCoverage in 0.006f..0.011f)
+    }
 }

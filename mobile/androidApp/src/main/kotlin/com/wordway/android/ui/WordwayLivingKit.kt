@@ -68,7 +68,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -597,20 +596,18 @@ internal fun isTtsUtteranceActive(
     ttsState: TtsPlaybackState,
     text: String,
     language: LanguageCode,
-    slow: Boolean = false,
 ): Boolean {
     if (!ttsState.isSpeaking && !ttsState.isSynthesizing) return false
-    val key = TtsOrchestrator.utteranceKey(text = text, language = language, slow = slow)
+    val key = TtsOrchestrator.utteranceKey(text = text, language = language)
     return ttsState.activeUtteranceKey == key
 }
 
 internal fun isTtsResponseActive(
     ttsState: TtsPlaybackState,
     responseId: String,
-    slow: Boolean = false,
 ): Boolean {
     if (!ttsState.isSpeaking && !ttsState.isSynthesizing) return false
-    return ttsState.activeUtteranceKey == "response|$responseId|$slow"
+    return ttsState.activeUtteranceKey == "response|$responseId"
 }
 
 /**
@@ -661,151 +658,6 @@ fun WordwaySpeakerGlyph(
             tint = tint,
             modifier = Modifier.size(iconSize),
         )
-    }
-}
-
-/**
- * Turtle `0.75x` slow-playback circular button.
- */
-@Composable
-fun WordwayTurtleSlowButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    compact: Boolean = false,
-    isActive: Boolean = false,
-) {
-    val haptic = LocalHapticFeedback.current
-    val diameter = if (compact) 54.dp else 64.dp
-    val pulseState: State<Float>? =
-        if (isActive) {
-            val infinite = rememberInfiniteTransition(label = "turtlePulse")
-            infinite.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(animation = tween(durationMillis = 900, easing = LinearEasing)),
-                label = "turtlePulsePhase",
-            )
-        } else {
-            null
-        }
-    Box(
-        modifier =
-            modifier
-                .size(width = diameter, height = diameter + 3.dp)
-                .then(
-                    if (pulseState != null) {
-                        Modifier.drawBehind {
-                            val t = pulseState.value
-                            drawCircle(
-                                color = WordwayColors.ActionOrangePrimary.copy(alpha = (1f - t) * 0.45f),
-                                radius = (size.minDimension * 0.46f) + (6.dp.toPx() * t),
-                                style = Stroke(width = 2.dp.toPx()),
-                            )
-                        }
-                    } else {
-                        Modifier
-                    },
-                ).semantics { contentDescription = "Đọc chậm 0.75x" }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onClick()
-                    },
-                ),
-    ) {
-        Box(
-            modifier =
-                Modifier
-                    .size(diameter)
-                    .align(Alignment.BottomCenter)
-                    .clip(CircleShape)
-                    .background(if (isActive) WordwayColors.ActionOrangeLip else WordwayColors.BorderTonal),
-        )
-        Column(
-            modifier =
-                Modifier
-                    .size(diameter)
-                    .align(Alignment.TopCenter)
-                    .clip(CircleShape)
-                    .background(if (isActive) WordwayColors.SurfaceWarmActive else WordwayColors.SurfaceTonal)
-                    .border(
-                        width = if (isActive) 2.dp else 1.5.dp,
-                        color = if (isActive) WordwayColors.ActionOrangePrimary else WordwayColors.BorderTonal,
-                        shape = CircleShape,
-                    ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Canvas(modifier = Modifier.size(width = 28.dp, height = 18.dp)) {
-                val w = size.width
-                val h = size.height
-                val brown = WordwayColors.InkWarmBrown
-                val shellGreen = WordwayColors.MeadowMid
-                // Motion dash lines behind turtle
-                drawLine(
-                    brown,
-                    Offset(w * 0.04f, h * 0.46f),
-                    Offset(w * 0.16f, h * 0.46f),
-                    1.6.dp.toPx(),
-                    StrokeCap.Round,
-                )
-                drawLine(
-                    brown,
-                    Offset(w * 0.08f, h * 0.68f),
-                    Offset(w * 0.18f, h * 0.68f),
-                    1.6.dp.toPx(),
-                    StrokeCap.Round,
-                )
-                // Dome shell
-                val shell =
-                    Path().apply {
-                        moveTo(w * 0.22f, h * 0.70f)
-                        cubicTo(w * 0.24f, h * 0.12f, w * 0.74f, h * 0.12f, w * 0.76f, h * 0.70f)
-                        close()
-                    }
-                drawPath(shell, color = shellGreen)
-                drawPath(
-                    shell,
-                    color = brown,
-                    style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-                )
-                // Cute head on right
-                drawCircle(
-                    color = WordwayColors.MeadowLight,
-                    radius = h * 0.18f,
-                    center = Offset(w * 0.85f, h * 0.54f),
-                )
-                drawCircle(
-                    color = brown,
-                    radius = h * 0.18f,
-                    center = Offset(w * 0.85f, h * 0.54f),
-                    style = Stroke(1.6.dp.toPx()),
-                )
-                // Little feet
-                drawLine(
-                    brown,
-                    Offset(w * 0.34f, h * 0.72f),
-                    Offset(w * 0.32f, h * 0.90f),
-                    2.dp.toPx(),
-                    StrokeCap.Round,
-                )
-                drawLine(
-                    brown,
-                    Offset(w * 0.64f, h * 0.72f),
-                    Offset(w * 0.66f, h * 0.90f),
-                    2.dp.toPx(),
-                    StrokeCap.Round,
-                )
-            }
-            WordwayText(
-                text = "0.75x",
-                style = WordwayDesign.typography.labelNav,
-                fontWeight = FontWeight.ExtraBold,
-                color = WordwayColors.InkWarmBrown,
-            )
-        }
     }
 }
 

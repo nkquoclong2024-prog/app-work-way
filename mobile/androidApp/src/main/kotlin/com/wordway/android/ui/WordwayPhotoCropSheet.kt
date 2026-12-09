@@ -42,7 +42,9 @@ import androidx.compose.ui.unit.dp
 import com.wordway.android.platform.AndroidBitmapLoader
 import com.wordway.android.platform.AndroidMagicTouchStickerProcessor
 import com.wordway.android.platform.AndroidPhotoCompressor
+import com.wordway.android.platform.MagicTouchStickerCompositor
 import com.wordway.android.platform.NormalizedCropRect
+import com.wordway.android.platform.ObjectCropGeometry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,9 +85,11 @@ fun WordwayPhotoCropSheet(
             }
     }
 
+    val isAlreadySticker = remember(sourcePhotoUri) { MagicTouchStickerCompositor.isStickerPhotoUri(sourcePhotoUri) }
+
     WordwayBottomSheet(
         title = "Chỉnh nhãn dán vật thể",
-        subtitle = "Đặt đồ vật vào giữa vòng tròn rồi tách nhãn dán vật thể hoặc cắt ảnh tròn",
+        subtitle = "Đưa vật vào vòng tròn để tách nhãn dán hoặc cắt ảnh",
         onDismissRequest = { if (!isSaving) onDismiss() },
         badgePose = WordwayMascotPose.CAMERA,
         headerTint = WordwayColors.HeroPeachBg,
@@ -102,18 +106,50 @@ fun WordwayPhotoCropSheet(
                         compact = true,
                         enabled = !isSaving && decodedBitmap != null,
                         onClick = {
+                            if (isAlreadySticker) {
+                                cropError =
+                                    "Ảnh này đã là nhãn dán tách nền. Hãy chọn ảnh gốc hoặc chụp ảnh mới."
+                                return@WordwayPrimaryButton
+                            }
                             val targetRect = NormalizedCropRect(centerX = centerX, centerY = centerY, zoom = zoom)
                             scope.launch {
                                 isSaving = true
                                 cropError = null
                                 val result =
                                     try {
-                                        stickerProcessor.segmentToSticker(
-                                            sourceUriString = sourcePhotoUri,
-                                            tapNormalizedX = centerX,
-                                            tapNormalizedY = centerY,
-                                            batterySaver = batterySaver,
-                                        )
+                                        val preCroppedFile =
+                                            if (targetRect.zoom > ObjectCropGeometry.ZOOM_PRECROP_THRESHOLD) {
+                                                withContext(Dispatchers.IO) {
+                                                    photoCompressor.prepareZoomedStickerSource(
+                                                        sourceUriString = sourcePhotoUri,
+                                                        rect = targetRect,
+                                                        batterySaver = batterySaver,
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            }
+                                        try {
+                                            if (preCroppedFile != null) {
+                                                stickerProcessor.segmentToSticker(
+                                                    sourceUriString = preCroppedFile.toURI().toString(),
+                                                    tapNormalizedX = 0.5f,
+                                                    tapNormalizedY = 0.5f,
+                                                    batterySaver = batterySaver,
+                                                )
+                                            } else {
+                                                stickerProcessor.segmentToSticker(
+                                                    sourceUriString = sourcePhotoUri,
+                                                    tapNormalizedX = centerX,
+                                                    tapNormalizedY = centerY,
+                                                    batterySaver = batterySaver,
+                                                )
+                                            }
+                                        } finally {
+                                            preCroppedFile?.let { file ->
+                                                withContext(Dispatchers.IO) { runCatching { file.delete() } }
+                                            }
+                                        }
                                     } finally {
                                         isSaving = false
                                     }
@@ -196,7 +232,7 @@ fun WordwayPhotoCropSheet(
                         .background(WordwayColors.CameraDark)
                         .border(2.dp, WordwayColors.BorderCrisp, cropShape)
                         .onSizeChanged { viewportSize = it }
-                        .pointerInput(Unit) {
+                        .pointerInput(decodedBitmap) {
                             detectTransformGestures { _, pan, gestureZoom, _ ->
                                 val nextZoom =
                                     (zoom * gestureZoom).coerceIn(
@@ -205,8 +241,21 @@ fun WordwayPhotoCropSheet(
                                     )
                                 zoom = nextZoom
                                 val side = viewportSize.width.coerceAtLeast(1).toFloat()
-                                centerX = (centerX - (pan.x / (side * nextZoom))).coerceIn(0.05f, 0.95f)
-                                centerY = (centerY - (pan.y / (side * nextZoom))).coerceIn(0.05f, 0.95f)
+                                val imgW = decodedBitmap?.width ?: viewportSize.width.coerceAtLeast(1)
+                                val imgH = decodedBitmap?.height ?: viewportSize.height.coerceAtLeast(1)
+                                val nextCenter =
+                                    ObjectCropGeometry.computeNormalizedCropCenter(
+                                        currentCenterX = centerX,
+                                        currentCenterY = centerY,
+                                        panDeltaX = pan.x,
+                                        panDeltaY = pan.y,
+                                        viewportSidePx = side,
+                                        imageWidth = imgW,
+                                        imageHeight = imgH,
+                                        zoom = nextZoom,
+                                    )
+                                centerX = nextCenter.centerX
+                                centerY = nextCenter.centerY
                             }
                         },
                 contentAlignment = Alignment.Center,
@@ -214,6 +263,15 @@ fun WordwayPhotoCropSheet(
                 val bmp = decodedBitmap
                 if (bmp != null) {
                     val sidePx = viewportSize.width.toFloat()
+                    val translation =
+                        ObjectCropGeometry.computePreviewTranslationPx(
+                            centerX = centerX,
+                            centerY = centerY,
+                            viewportSidePx = sidePx,
+                            imageWidth = bmp.width,
+                            imageHeight = bmp.height,
+                            zoom = zoom,
+                        )
                     Image(
                         bitmap = bmp,
                         contentDescription = "Ảnh vật thể để cắt",
@@ -224,8 +282,8 @@ fun WordwayPhotoCropSheet(
                                 .graphicsLayer {
                                     scaleX = zoom
                                     scaleY = zoom
-                                    translationX = (0.5f - centerX) * sidePx * zoom
-                                    translationY = (0.5f - centerY) * sidePx * zoom
+                                    translationX = translation.x
+                                    translationY = translation.y
                                 },
                     )
                 } else {
@@ -278,7 +336,25 @@ fun WordwayPhotoCropSheet(
                     WordwayTonalChip(
                         text = label,
                         selected = selected,
-                        onClick = { zoom = preset },
+                        onClick = {
+                            zoom = preset
+                            val bmp = decodedBitmap
+                            if (bmp != null) {
+                                val clamped =
+                                    ObjectCropGeometry.computeNormalizedCropCenter(
+                                        currentCenterX = centerX,
+                                        currentCenterY = centerY,
+                                        panDeltaX = 0f,
+                                        panDeltaY = 0f,
+                                        viewportSidePx = viewportSize.width.coerceAtLeast(1).toFloat(),
+                                        imageWidth = bmp.width,
+                                        imageHeight = bmp.height,
+                                        zoom = preset,
+                                    )
+                                centerX = clamped.centerX
+                                centerY = clamped.centerY
+                            }
+                        },
                     )
                 }
             }
