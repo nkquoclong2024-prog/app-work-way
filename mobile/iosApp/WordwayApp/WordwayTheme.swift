@@ -1321,9 +1321,22 @@ struct WordwayPhotoVisual: View {
     }
 }
 
-/// Duolingo-inspired full-width edge-to-edge docked bottom navigation bar (ADR-0011, ADR-0012):
-/// crisp 2pt top border, 5 equal columns when Moments is enabled (`Trang chủ · Học tập · Chụp · Moments · Cài đặt`)
-/// or 4 equal columns when Moments is disabled (`Trang chủ · Học tập · Chụp · Cài đặt`).
+private struct WordwayHeroCameraButtonStyle: ButtonStyle {
+    let isSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : (isSelected ? 1.04 : 1.0))
+            .offset(y: configuration.isPressed ? 2.5 : 0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.62), value: configuration.isPressed)
+            .animation(.spring(response: 0.24, dampingFraction: 0.64), value: isSelected)
+    }
+}
+
+/// Docked edge-to-edge bottom navigation bar with an elevated 54×54pt 3D burnt-orange `Chụp`
+/// focal hero button protruding 10pt above the 2pt top divider across both 5-tab
+/// (`Trang chủ · Học tập · [CHỤP] · Moments · Cài đặt`) and 4-tab (`enableMoments == false`)
+/// layouts (`ADR-0011`, `ADR-0012`, `ADR-0013`).
 struct WordwayBottomTabBar: View {
     @Binding var activeTab: WordwayNavTab
     let dueReviewCount: Int
@@ -1345,100 +1358,192 @@ struct WordwayBottomTabBar: View {
             ? Color.white.opacity(0.14)
             : WordwayColors.borderCrisp
 
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(topDividerColor)
-                .frame(height: 2)
+        ZStack(alignment: .bottom) {
+            // Sleek 62pt docked bar surface + 2pt top divider (leaves top 10pt transparent for Chụp protrusion)
+            VStack(spacing: 0) {
+                Rectangle()
+                    .fill(topDividerColor)
+                    .frame(height: 2)
+                Color.clear
+                    .frame(height: 60)
+            }
+            .frame(maxWidth: .infinity)
+            .background(barBackground.ignoresSafeArea(edges: .bottom))
 
-            HStack(spacing: 4) {
+            // Interactive tab row (total height 72pt so protruding 54×54pt Chụp hero stays 100% hit-testable)
+            HStack(alignment: .bottom, spacing: 4) {
                 ForEach(visibleTabs) { tab in
-                    let isSelected = activeTab == tab
-                    let labelColor: Color = {
-                        if isDarkStage {
-                            return isSelected ? WordwayColors.brandTangerine : Color.white.opacity(0.76)
-                        }
-                        return isSelected ? WordwayColors.actionOrangeInk : WordwayColors.inkSecondary
-                    }()
-                    let activeTileFill: Color = isDarkStage
-                        ? WordwayColors.brandTangerine.opacity(0.20)
-                        : WordwayColors.surfaceWarmActive
-                    let activeTileBorder: Color = isDarkStage
-                        ? WordwayColors.brandTangerine
-                        : WordwayColors.actionOrangePrimary
-
-                    Button {
-                        if tab == .camera {
-                            WordwayHaptics.impact(.light)
-                        } else {
-                            WordwayHaptics.selection()
-                        }
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.64)) {
-                            activeTab = tab
-                        }
-                    } label: {
-                        VStack(spacing: 3) {
-                            ZStack(alignment: .topTrailing) {
-                                tabMultiToneIcon(for: tab, selected: isSelected)
-                                    .scaleEffect(isSelected ? 1.08 : 1.0)
-                                    .animation(.spring(response: 0.24, dampingFraction: 0.60), value: isSelected)
-
-                                if tab == .learn && dueReviewCount > 0 {
-                                    Circle()
-                                        .fill(WordwayColors.actionGreenPrimary)
-                                        .frame(width: 9, height: 9)
-                                        .overlay(
-                                            Circle().stroke(
-                                                isDarkStage ? WordwayColors.cameraDark : WordwayColors.surfaceElevated,
-                                                lineWidth: 1.5
-                                            )
-                                        )
-                                        .offset(x: 4, y: -2)
-                                }
-                            }
-                            Text(tab.shortLabel)
-                                .font(.custom("Nunito-Bold", size: 11, relativeTo: .caption2))
-                                .foregroundColor(labelColor)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 54)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(isSelected ? activeTileFill : Color.clear)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(isSelected ? activeTileBorder : Color.clear, lineWidth: 2)
-                        )
-                        .contentShape(Rectangle())
+                    if tab == .camera {
+                        cameraHeroTabButton(isSelected: activeTab == .camera)
+                    } else {
+                        standardTabButton(for: tab, isSelected: activeTab == tab)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(tab.shortLabel)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 6)
-            .padding(.top, 5)
-            .padding(.bottom, 3)
-            .frame(height: 62)
+            .frame(height: 72, alignment: .bottom)
         }
         .frame(maxWidth: .infinity)
-        .background(barBackground.ignoresSafeArea(edges: .bottom))
+    }
+
+    @ViewBuilder
+    private func cameraHeroTabButton(isSelected: Bool) -> some View {
+        let ringColor: Color = isDarkStage
+            ? Color.white.opacity(isSelected ? 0.94 : 0.72)
+            : WordwayColors.surfaceElevated
+        let labelColor: Color = {
+            if isDarkStage {
+                return isSelected ? WordwayColors.brandTangerine : Color.white.opacity(0.92)
+            }
+            return isSelected ? WordwayColors.actionOrangePrimary : WordwayColors.inkPrimary
+        }()
+
+        Button {
+            WordwayHaptics.impact(.medium)
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.64)) {
+                activeTab = .camera
+            }
+        } label: {
+            VStack(spacing: 3) {
+                ZStack {
+                    // Subtle warm glow halo behind the elevated hero button
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(WordwayColors.brandTangerine.opacity(isSelected ? 0.36 : 0.22))
+                        .frame(width: 58, height: 58)
+                        .blur(radius: 7)
+
+                    // Tactile 3D bottom lip
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(WordwayColors.actionOrangeLip)
+                        .frame(width: 54, height: 54)
+                        .offset(y: 3.5)
+
+                    // Main 54×54pt burnt-orange gradient button face
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    WordwayColors.brandTangerine,
+                                    WordwayColors.actionOrangePrimary,
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 54, height: 54)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .stroke(ringColor, lineWidth: 2.5)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .stroke(
+                                    isSelected ? WordwayColors.brandTangerineBorder : Color.clear,
+                                    lineWidth: 1
+                                )
+                                .padding(-1.5)
+                        )
+
+                    WordwayIcon(
+                        glyph: .camera,
+                        tint: WordwayColors.inkOnDark,
+                        size: 28,
+                        strokeWidth: 2.4
+                    )
+                }
+                .frame(width: 54, height: 57)
+
+                Text(WordwayNavTab.camera.shortLabel)
+                    .font(.custom("Nunito-ExtraBold", size: 11, relativeTo: .caption2))
+                    .foregroundColor(labelColor)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 72, alignment: .bottom)
+            .padding(.bottom, 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WordwayHeroCameraButtonStyle(isSelected: isSelected))
+        .accessibilityLabel(WordwayNavTab.camera.shortLabel)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func standardTabButton(for tab: WordwayNavTab, isSelected: Bool) -> some View {
+        let labelColor: Color = {
+            if isDarkStage {
+                return isSelected ? WordwayColors.brandTangerine : Color.white.opacity(0.74)
+            }
+            return isSelected ? WordwayColors.actionOrangeInk : WordwayColors.inkSecondary
+        }()
+        let activeTileFill: Color = isDarkStage
+            ? WordwayColors.brandTangerine.opacity(0.18)
+            : WordwayColors.surfaceWarmActive
+        let activeTileBorder: Color = isDarkStage
+            ? WordwayColors.brandTangerine.opacity(0.88)
+            : WordwayColors.actionOrangePrimary
+
+        Button {
+            WordwayHaptics.selection()
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.64)) {
+                activeTab = tab
+            }
+        } label: {
+            VStack(spacing: 3) {
+                ZStack(alignment: .topTrailing) {
+                    tabMultiToneIcon(for: tab, selected: isSelected)
+                        .scaleEffect(isSelected ? 1.07 : 1.0)
+                        .animation(.spring(response: 0.24, dampingFraction: 0.60), value: isSelected)
+
+                    if tab == .learn && dueReviewCount > 0 {
+                        Circle()
+                            .fill(WordwayColors.actionGreenPrimary)
+                            .frame(width: 9, height: 9)
+                            .overlay(
+                                Circle().stroke(
+                                    isDarkStage ? WordwayColors.cameraDark : WordwayColors.surfaceElevated,
+                                    lineWidth: 1.5
+                                )
+                            )
+                            .offset(x: 4, y: -2)
+                    }
+                }
+                Text(tab.shortLabel)
+                    .font(.custom("Nunito-Bold", size: 11, relativeTo: .caption2))
+                    .foregroundColor(labelColor)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(isSelected ? activeTileFill : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(isSelected ? activeTileBorder : Color.clear, lineWidth: 1.8)
+            )
+            .padding(.bottom, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tab.shortLabel)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @ViewBuilder
     private func tabMultiToneIcon(for tab: WordwayNavTab, selected: Bool) -> some View {
         switch tab {
         case .home:
-            WordwayTabHomeIcon(selected: selected, isDarkStage: isDarkStage, size: 26)
+            WordwayTabHomeIcon(selected: selected, isDarkStage: isDarkStage, size: 25)
         case .learn:
-            WordwayTabReviewIcon(selected: selected, isDarkStage: isDarkStage, size: 26)
+            WordwayTabReviewIcon(selected: selected, isDarkStage: isDarkStage, size: 25)
         case .camera:
-            WordwayTabCameraIcon(selected: selected, isDarkStage: isDarkStage, size: 26)
+            WordwayTabCameraIcon(selected: selected, isDarkStage: isDarkStage, size: 25)
         case .moments:
-            WordwayTabMomentsIcon(selected: selected, isDarkStage: isDarkStage, size: 26)
+            WordwayTabMomentsIcon(selected: selected, isDarkStage: isDarkStage, size: 25)
         case .settings:
-            WordwayTabSettingsIcon(selected: selected, isDarkStage: isDarkStage, size: 26)
+            WordwayTabSettingsIcon(selected: selected, isDarkStage: isDarkStage, size: 25)
         }
     }
 }
@@ -1602,29 +1707,44 @@ struct WordwayPhotoZoomLightbox: View {
     }
 }
 
-/// Gemini-style full-screen animated edge glow wave + centered live `ThinkingStage` overlay (ADR-0012).
-/// Uses Wordway's warm signature palette (`#EA580C → #F59E0B → #10B981 → #F43F5E → #EA580C`)
-/// and falls back to a calm static luminous perimeter when Reduce Motion is enabled.
-struct WordwayThinkingEdgeGlowOverlay: View {
+/// 3D Fibonacci dotted-sphere particle thinking orb + centered live `ThinkingStage` overlay
+/// (`ADR-0013`). Projects ~180 glowing warm-palette particles (`#EA580C → #F59E0B → #10B981 → #F43F5E`)
+/// back-to-front via `IosFibonacciSphereProjector`, honoring Reduce Motion and scene-phase pausing.
+struct WordwayThinkingSphereOverlay: View {
     let stage: ThinkingStage
     let hasPhoto: Bool
     let detectedObject: DetectedObjectPreview?
-    let stickerUri: String?
     let onCancel: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    #if canImport(UIKit)
-    @State private var loadedStickerImage: UIImage? = nil
-    #endif
 
-    private static let glowPalette: [Color] = [
-        Color(hex: 0xEA580C),
-        Color(hex: 0xF59E0B),
-        Color(hex: 0x10B981),
-        Color(hex: 0xF43F5E),
-        Color(hex: 0xEA580C),
+    private static let spherePoints: [IosSphereUnitPoint] =
+        IosFibonacciSphereProjector.unitPoints(count: IosFibonacciSphereProjector.defaultPointCount)
+
+    private static let paletteStops: [(r: Double, g: Double, b: Double)] = [
+        (234.0 / 255.0, 88.0 / 255.0, 12.0 / 255.0),   // #EA580C
+        (245.0 / 255.0, 158.0 / 255.0, 11.0 / 255.0),  // #F59E0B
+        (16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0),  // #10B981
+        (244.0 / 255.0, 63.0 / 255.0, 94.0 / 255.0),   // #F43F5E
     ]
+
+    private static func paletteColor(at phase: Double) -> Color {
+        let clamped = phase - floor(phase)
+        let scaled = clamped * Double(paletteStops.count)
+        let idx0 = Int(floor(scaled)) % paletteStops.count
+        let idx1 = (idx0 + 1) % paletteStops.count
+        let frac = scaled - floor(scaled)
+        let c0 = paletteStops[idx0]
+        let c1 = paletteStops[idx1]
+        return Color(
+            .sRGB,
+            red: c0.r + (c1.r - c0.r) * frac,
+            green: c0.g + (c1.g - c0.g) * frac,
+            blue: c0.b + (c1.b - c0.b) * frac,
+            opacity: 1.0
+        )
+    }
 
     var body: some View {
         let statusLine = WordwayDisplayLabels.shared.thinkingStageLabelVi(
@@ -1637,77 +1757,99 @@ struct WordwayThinkingEdgeGlowOverlay: View {
         ZStack {
             // Soft dark scrim over frozen camera frame
             Color(red: 0.07, green: 0.055, blue: 0.043)
-                .opacity(0.65)
+                .opacity(0.70)
                 .ignoresSafeArea()
 
-            // Animated 60 fps multi-layer screen-edge glow wave (static luminous border under Reduce Motion)
-            TimelineView(.animation(paused: !shouldAnimate)) { timeline in
-                let elapsed = shouldAnimate ? timeline.date.timeIntervalSinceReferenceDate : 0.0
-                let phaseRadians = shouldAnimate ? (elapsed * 1.75) : 0.35
-                let breath = shouldAnimate ? (0.88 + 0.12 * sin(elapsed * 2.4)) : 1.0
-
-                Canvas { context, size in
-                    let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-                    let cornerRadius = min(46, min(size.width, size.height) * 0.11)
-                    let outerRect = CGRect(origin: .zero, size: size).insetBy(dx: 3, dy: 3)
-                    let perimeterPath = Path(roundedRect: outerRect, cornerRadius: cornerRadius, style: .continuous)
-                    let gradient = Gradient(colors: Self.glowPalette)
-
-                    let outerShading = GraphicsContext.Shading.conicGradient(
-                        gradient,
-                        center: center,
-                        angle: .radians(phaseRadians)
-                    )
-                    context.drawLayer { layer in
-                        layer.opacity = 0.54
-                        layer.addFilter(.blur(radius: 22))
-                        layer.stroke(
-                            perimeterPath,
-                            with: outerShading,
-                            style: StrokeStyle(lineWidth: 36 * breath, lineJoin: .round)
-                        )
-                    }
-
-                    let midShading = GraphicsContext.Shading.conicGradient(
-                        gradient,
-                        center: center,
-                        angle: .radians(phaseRadians + 0.45)
-                    )
-                    context.drawLayer { layer in
-                        layer.opacity = 0.78
-                        layer.addFilter(.blur(radius: 10))
-                        layer.stroke(
-                            perimeterPath,
-                            with: midShading,
-                            style: StrokeStyle(lineWidth: 15 * breath, lineJoin: .round)
-                        )
-                    }
-
-                    let rimShading = GraphicsContext.Shading.conicGradient(
-                        gradient,
-                        center: center,
-                        angle: .radians(phaseRadians + 0.20)
-                    )
-                    context.drawLayer { layer in
-                        layer.opacity = 0.96
-                        layer.addFilter(.blur(radius: 2.2))
-                        layer.stroke(
-                            perimeterPath,
-                            with: rimShading,
-                            style: StrokeStyle(lineWidth: 4.5, lineJoin: .round)
-                        )
-                    }
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-            }
-
-            // Centered live thinking content + bottom Cancel button
             VStack(spacing: 0) {
                 Spacer()
 
-                VStack(spacing: 16) {
-                    floatingStickerVisual(shouldAnimate: shouldAnimate)
+                VStack(spacing: 18) {
+                    TimelineView(.animation(paused: !shouldAnimate)) { timeline in
+                        let elapsed = shouldAnimate ? timeline.date.timeIntervalSinceReferenceDate : 0.0
+
+                        Canvas { context, size in
+                            let cx = Double(size.width) * 0.5
+                            let cy = Double(size.height) * 0.5
+                            let sphereRadius = min(Double(size.width), Double(size.height)) * 0.36
+
+                            // Subtle warm volumetric aura behind the 3D particle lattice
+                            let auraRect = CGRect(
+                                x: cx - sphereRadius * 1.45,
+                                y: cy - sphereRadius * 1.45,
+                                width: sphereRadius * 2.9,
+                                height: sphereRadius * 2.9
+                            )
+                            let auraGradient = Gradient(colors: [
+                                Color(hex: 0xF59E0B).opacity(0.24),
+                                Color(hex: 0xEA580C).opacity(0.11),
+                                Color.clear,
+                            ])
+                            context.fill(
+                                Path(ellipseIn: auraRect),
+                                with: .radialGradient(
+                                    auraGradient,
+                                    center: CGPoint(x: cx, y: cy),
+                                    startRadius: 4,
+                                    endRadius: sphereRadius * 1.45
+                                )
+                            )
+
+                            let projectedDots = IosFibonacciSphereProjector.project(
+                                unitPoints: Self.spherePoints,
+                                centerX: cx,
+                                centerY: cy,
+                                sphereRadius: sphereRadius,
+                                elapsedSeconds: elapsed,
+                                animateMotion: shouldAnimate
+                            )
+
+                            for dot in projectedDots {
+                                let baseColor = Self.paletteColor(at: dot.colorPhase)
+
+                                if dot.depth > 0.38 {
+                                    let haloRadius = dot.radius * 2.35
+                                    let haloRect = CGRect(
+                                        x: dot.x - haloRadius,
+                                        y: dot.y - haloRadius,
+                                        width: haloRadius * 2.0,
+                                        height: haloRadius * 2.0
+                                    )
+                                    context.fill(
+                                        Path(ellipseIn: haloRect),
+                                        with: .color(baseColor.opacity(dot.alpha * 0.24))
+                                    )
+                                }
+
+                                let coreRect = CGRect(
+                                    x: dot.x - dot.radius,
+                                    y: dot.y - dot.radius,
+                                    width: dot.radius * 2.0,
+                                    height: dot.radius * 2.0
+                                )
+                                context.fill(
+                                    Path(ellipseIn: coreRect),
+                                    with: .color(baseColor.opacity(dot.alpha))
+                                )
+
+                                if dot.depth > 0.72 {
+                                    let glintRadius = dot.radius * 0.42
+                                    let glintRect = CGRect(
+                                        x: dot.x - glintRadius,
+                                        y: dot.y - glintRadius,
+                                        width: glintRadius * 2.0,
+                                        height: glintRadius * 2.0
+                                    )
+                                    context.fill(
+                                        Path(ellipseIn: glintRect),
+                                        with: .color(Color.white.opacity(dot.alpha * 0.68))
+                                    )
+                                }
+                            }
+                        }
+                        .frame(width: 244, height: 244)
+                        .allowsHitTesting(false)
+                    }
+                    .accessibilityHidden(true)
 
                     Text(statusLine)
                         .font(WordwayFonts.titleLarge)
@@ -1725,7 +1867,7 @@ struct WordwayThinkingEdgeGlowOverlay: View {
                             : "\(detected.senseVi) · \(phoneticPart)"
                         Text(cueLine)
                             .font(WordwayFonts.bodyMedium)
-                            .foregroundColor(WordwayColors.inkOnDark.opacity(0.88))
+                            .foregroundColor(WordwayColors.inkOnDark.opacity(0.90))
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
@@ -1759,71 +1901,6 @@ struct WordwayThinkingEdgeGlowOverlay: View {
                 .accessibilityLabel("Hủy xử lý và quay lại")
                 .padding(.bottom, 28)
             }
-        }
-        #if canImport(UIKit)
-        .task(id: stickerUri) {
-            guard let stickerUri, !stickerUri.isEmpty else {
-                loadedStickerImage = nil
-                return
-            }
-            if let cached = IosAsyncImageCache.shared.cachedImage(uriString: stickerUri) {
-                loadedStickerImage = cached
-                return
-            }
-            loadedStickerImage = await IosAsyncImageCache.shared.loadImage(uriString: stickerUri)
-        }
-        #endif
-    }
-
-    @ViewBuilder
-    private func floatingStickerVisual(shouldAnimate: Bool) -> some View {
-        ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            Color(hex: 0xF59E0B).opacity(0.32),
-                            Color(hex: 0xEA580C).opacity(0.16),
-                            .clear,
-                        ],
-                        center: .center,
-                        startRadius: 8,
-                        endRadius: 58
-                    )
-                )
-                .frame(width: 116, height: 116)
-
-            #if canImport(UIKit)
-            if let sticker = loadedStickerImage ?? IosAsyncImageCache.shared.cachedImage(uriString: stickerUri) {
-                Image(uiImage: sticker)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 92, height: 92)
-                    .padding(8)
-                    .background(Color.white.opacity(0.10))
-                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .stroke(Color.white.opacity(0.24), lineWidth: 1.5)
-                    )
-            } else {
-                WordwayMascotView(
-                    pose: .thinking,
-                    height: 82,
-                    animated: shouldAnimate,
-                    showShadow: false,
-                    showSparkles: true
-                )
-            }
-            #else
-            WordwayMascotView(
-                pose: .thinking,
-                height: 82,
-                animated: shouldAnimate,
-                showShadow: false,
-                showSparkles: true
-            )
-            #endif
         }
     }
 }

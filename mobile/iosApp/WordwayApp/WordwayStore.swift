@@ -39,6 +39,10 @@ final class WordwayStore {
     @ObservationIgnored private var cardsStateTask: Task<Void, Never>?
     @ObservationIgnored private var modelPacksStateTask: Task<Void, Never>?
     @ObservationIgnored private var momentsStateTask: Task<Void, Never>?
+    @ObservationIgnored private var ttsEngineTask: Task<Void, Never>?
+    @ObservationIgnored private var ttsFallbackTask: Task<Void, Never>?
+    @ObservationIgnored private var asrEngineTask: Task<Void, Never>?
+    @ObservationIgnored private var asrFallbackTask: Task<Void, Never>?
     @ObservationIgnored private var startupReconcileTask: Task<Void, Never>?
 
     var learnerState: LearnerSlice
@@ -46,6 +50,10 @@ final class WordwayStore {
     var cardsState: CardsSlice
     var modelPacksState: ModelPacksUiState
     var momentsState: MomentsSlice
+    var lastTtsEngineUsed: String?
+    var lastOnnxTtsFallbackReason: String?
+    var lastAsrEngineUsed: String?
+    var lastOnnxAsrFallbackReason: String?
     var selectedPhotoUri: String? = nil
     var statusNotice: String?
     var lastErrorMessage: String?
@@ -124,7 +132,9 @@ final class WordwayStore {
             speechMemoryGate: nil,
             neuralTtsBridge: neuralTtsBridge,
             neuralAsrBridge: neuralAsrBridge,
-            preferredTtsPackIdProvider: { coreRef?.learner.current().preferredTtsPackId }
+            preferredTtsPackIdProvider: { coreRef?.learner.current().preferredTtsPackId },
+            onTtsFallbackDiagnostic: nil,
+            onAsrFallbackDiagnostic: nil
         )
         let core = handle.core
         coreRef = core
@@ -154,6 +164,10 @@ final class WordwayStore {
         self.cardsState = core.cards.state.value
         self.modelPacksState = core.modelPacks.state.value
         self.momentsState = core.moments.state.value
+        self.lastTtsEngineUsed = core.lastTtsEngineUsed.value
+        self.lastOnnxTtsFallbackReason = core.lastOnnxTtsFallbackReason.value
+        self.lastAsrEngineUsed = core.lastAsrEngineUsed.value
+        self.lastOnnxAsrFallbackReason = core.lastOnnxAsrFallbackReason.value
 
         if core.learner.state.value.learner.onboardingCompleted && core.learner.state.value.activeTrack == nil {
             _ = core.learner.createTrack(
@@ -177,6 +191,10 @@ final class WordwayStore {
         self.cardsState = core.cards.state.value
         self.modelPacksState = core.modelPacks.state.value
         self.momentsState = core.moments.state.value
+        self.lastTtsEngineUsed = core.lastTtsEngineUsed.value
+        self.lastOnnxTtsFallbackReason = core.lastOnnxTtsFallbackReason.value
+        self.lastAsrEngineUsed = core.lastAsrEngineUsed.value
+        self.lastOnnxAsrFallbackReason = core.lastOnnxAsrFallbackReason.value
         self.syncPlatformPreferences(from: core.learner.state.value.learner)
         self.syncWidgetCache(core.moments.state.value.latestWidgetMoment)
 
@@ -221,6 +239,30 @@ final class WordwayStore {
                 self.syncWidgetCache(nextMoments.latestWidgetMoment)
             }
         }
+        ttsEngineTask = Task { [weak self] in
+            for await engine in core.lastTtsEngineUsed {
+                guard let self else { break }
+                self.lastTtsEngineUsed = engine
+            }
+        }
+        ttsFallbackTask = Task { [weak self] in
+            for await reason in core.lastOnnxTtsFallbackReason {
+                guard let self else { break }
+                self.lastOnnxTtsFallbackReason = reason
+            }
+        }
+        asrEngineTask = Task { [weak self] in
+            for await engine in core.lastAsrEngineUsed {
+                guard let self else { break }
+                self.lastAsrEngineUsed = engine
+            }
+        }
+        asrFallbackTask = Task { [weak self] in
+            for await reason in core.lastOnnxAsrFallbackReason {
+                guard let self else { break }
+                self.lastOnnxAsrFallbackReason = reason
+            }
+        }
     }
 
     deinit {
@@ -245,6 +287,10 @@ final class WordwayStore {
         cardsStateTask?.cancel()
         modelPacksStateTask?.cancel()
         momentsStateTask?.cancel()
+        ttsEngineTask?.cancel()
+        ttsFallbackTask?.cancel()
+        asrEngineTask?.cancel()
+        asrFallbackTask?.cancel()
         core.close()
     }
 
@@ -376,6 +422,28 @@ final class WordwayStore {
         let iso = learnerState.activeTrack?.targetLanguage.isoCode ?? "en"
         let lang = LanguageCode.companion.fromIsoCode(isoCode: iso)
         core.ask.speakText(text: term, language: lang, slow: slow)
+    }
+
+    func previewInstalledTtsPack(packId: String) {
+        _ = core.learner.setPreferredTtsPackId(packId: packId)
+        let target = learnerState.activeTrack?.targetLanguage ?? TargetLanguageCode.en
+        let (sampleText, lang): (String, LanguageCode) = {
+            switch target {
+            case .en:
+                return ("Hello! Welcome to Wordway offline voice.", LanguageCode.en)
+            case .ja:
+                return ("こんにちは！Wordwayへようこそ。", LanguageCode.ja)
+            case .ko:
+                return ("안녕하세요! Wordway에 오신 것을 환영합니다.", LanguageCode.ko)
+            case .zh:
+                return ("你好！欢迎使用 Wordway。", LanguageCode.zh)
+            case .fr:
+                return ("Bonjour ! Bienvenue sur Wordway.", LanguageCode.fr)
+            default:
+                return ("Xin chào! Giọng đọc ngoại tuyến Wordway đã sẵn sàng.", LanguageCode.vi)
+            }
+        }()
+        core.ask.speakText(text: sampleText, language: lang, slow: false)
     }
 
     func setPersona(_ persona: Persona) {

@@ -27,18 +27,18 @@ final class IosSoundEffectsBridgeAdapter: NSObject, IosSoundEffectsBridge {
         player.play()
     }
 
-    func setBackgroundMusicPlaying(playing: Bool) {
+    func setBackgroundMusicPlaying(playing: Bool) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         bgmPlayingRequested = playing
-        applyBgmStateLocked()
+        return applyBgmStateLocked()
     }
 
     func duckBackgroundMusic(ducked: Bool) {
         lock.lock()
         defer { lock.unlock() }
         isDucked = ducked
-        applyBgmStateLocked()
+        _ = applyBgmStateLocked()
     }
 
     func stopAll() {
@@ -54,10 +54,11 @@ final class IosSoundEffectsBridgeAdapter: NSObject, IosSoundEffectsBridge {
         bgmPlayer?.currentTime = 0
     }
 
-    private func applyBgmStateLocked() {
+    @discardableResult
+    private func applyBgmStateLocked() -> Bool {
         if bgmPlayingRequested {
             configureAmbientPlaybackSessionIfSafe()
-            guard let player = bgmPlayerLocked() else { return }
+            guard let player = bgmPlayerLocked() else { return false }
             let targetVolume = isDucked
                 ? IosSoundResourceCatalog.duckedBgmVolume
                 : IosSoundResourceCatalog.activeBgmVolume
@@ -66,14 +67,23 @@ final class IosSoundEffectsBridgeAdapter: NSObject, IosSoundEffectsBridge {
                     targetVolume,
                     fadeDuration: IosSoundResourceCatalog.bgmDuckFadeDurationSeconds
                 )
-            } else {
-                player.volume = targetVolume
-                player.play()
+                return true
             }
+            player.volume = targetVolume
+            if player.play() && player.isPlaying {
+                return true
+            }
+            // Recreate AVAudioPlayer once if audio-session interruption invalidated the cached instance.
+            bgmPlayer = nil
+            guard let freshPlayer = bgmPlayerLocked() else { return false }
+            freshPlayer.volume = targetVolume
+            return freshPlayer.play() && freshPlayer.isPlaying
         } else {
             if let player = bgmPlayer, player.isPlaying {
                 player.pause()
+                return !player.isPlaying
             }
+            return true
         }
     }
 

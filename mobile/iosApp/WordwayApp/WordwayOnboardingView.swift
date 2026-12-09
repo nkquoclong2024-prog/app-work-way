@@ -656,6 +656,36 @@ struct WordwayOnboardingView: View {
                 .foregroundColor(WordwayColors.inkTertiary)
         }
 
+        let recommendedSpeechIds = store.core.modelPacks.recommendedOnboardingSpeechPackIds(
+            targetLanguage: draft.domainTargetLanguage
+        )
+        let speechById = Dictionary(
+            uniqueKeysWithValues: store.modelPacksState.speechPackItems.map { ($0.descriptor.id, $0) }
+        )
+        let onboardingSpeechItems = recommendedSpeechIds.compactMap { speechById[$0] }
+        let displaySpeechItems = onboardingSpeechItems.isEmpty
+            ? store.modelPacksState.speechPackItems
+            : onboardingSpeechItems
+
+        if !displaySpeechItems.isEmpty {
+            WordwayCard(cornerRadius: 22, padding: 16, showBottomLip: true) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Giọng nói ngoại tuyến (TTS & ASR)")
+                        .font(WordwayFonts.titleMedium)
+                        .foregroundColor(WordwayColors.inkPrimary)
+                    Text("Tùy chọn tải giọng đọc đa ngôn ngữ (Supertonic 3) và nhận dạng giọng nói (Zipformer / Whisper) để học không cần mạng.")
+                        .font(WordwayFonts.bodySmall)
+                        .foregroundColor(WordwayColors.inkSecondary)
+                }
+
+                VStack(spacing: 10) {
+                    ForEach(displaySpeechItems, id: \.descriptor.id) { speechItem in
+                        onboardingSpeechPackRow(item: speechItem)
+                    }
+                }
+            }
+        }
+
         if store.endpointConfig.isCloudEnabled {
             let isCloudSelected = store.learnerState.processingMode == ProcessingMode.cloud
             WordwayCard(cornerRadius: 20, padding: 14) {
@@ -695,6 +725,138 @@ struct WordwayOnboardingView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func onboardingSpeechPackRow(item: ModelPackItemUi) -> some View {
+        let desc = item.descriptor
+        let isAsr = desc.packRole == ModelPackRole.speechAsr
+        let title = WordwayDisplayLabels.shared.offlinePackFriendlyTitleVi(packId: desc.id)
+        let sizeText = WordwayDisplayLabels.shared.formatBytesVi(bytes: desc.sizeBytes)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    WordwayPillTag(
+                        text: isAsr ? "Nhận dạng ASR" : "Giọng đọc TTS",
+                        icon: isAsr ? .mic : .speaker,
+                        background: WordwayColors.heroMintBg,
+                        foreground: WordwayColors.pamGoodInk,
+                        borderColor: nil
+                    )
+                    Text(title)
+                        .font(WordwayFonts.titleSmall)
+                        .foregroundColor(WordwayColors.inkPrimary)
+                    Text(sizeText)
+                        .font(WordwayFonts.labelChip)
+                        .monospacedDigit()
+                        .foregroundColor(WordwayColors.inkSecondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                switch onEnum(of: item.stage) {
+                case .installed:
+                    WordwayPillTag(
+                        text: "Đã cài",
+                        icon: .check,
+                        background: WordwayColors.actionGreenSoft,
+                        foreground: WordwayColors.pamGoodInk,
+                        borderColor: nil
+                    )
+                case .downloading:
+                    WordwayPillTag(
+                        text: "\(item.percent)%",
+                        background: WordwayColors.surfaceTonal,
+                        foreground: WordwayColors.actionOrangeInk,
+                        borderColor: WordwayColors.borderTonal
+                    )
+                case .verifying:
+                    WordwayPillTag(
+                        text: "Xác minh",
+                        background: WordwayColors.surfaceTonal,
+                        foreground: WordwayColors.pamGoodInk,
+                        borderColor: nil
+                    )
+                case .paused:
+                    WordwayPillTag(
+                        text: "Tạm dừng",
+                        background: WordwayColors.surfaceTonal,
+                        foreground: WordwayColors.actionOrangeInk,
+                        borderColor: nil
+                    )
+                case .failed:
+                    WordwayPillTag(
+                        text: "Lỗi tải",
+                        background: WordwayColors.dangerSoft,
+                        foreground: WordwayColors.dangerInk,
+                        borderColor: nil
+                    )
+                case .notDownloaded, .mirrorUnavailable:
+                    EmptyView()
+                }
+            }
+
+            switch onEnum(of: item.stage) {
+            case .installed:
+                EmptyView()
+            case .downloading(let dl):
+                let downloaded = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.downloadedBytes)
+                let total = WordwayDisplayLabels.shared.formatBytesVi(bytes: dl.totalBytes)
+                WordwayProgressBar(
+                    progress: min(1.0, max(0.0, Double(item.progressFraction))),
+                    fillColor: WordwayColors.brandTangerine
+                )
+                HStack {
+                    Text("\(item.percent)% · \(downloaded) / \(total)")
+                        .font(WordwayFonts.labelNav)
+                        .monospacedDigit()
+                        .foregroundColor(WordwayColors.inkSecondary)
+                    Spacer()
+                    WordwayGhostButton(text: "Tạm dừng") {
+                        _ = store.core.modelPacks.pauseDownload(packId: desc.id)
+                    }
+                }
+            case .verifying:
+                WordwayProgressBar(progress: 1.0, fillColor: WordwayColors.actionGreenPrimary)
+                Text("Đang xác minh gói giọng nói...")
+                    .font(WordwayFonts.labelNav)
+                    .foregroundColor(WordwayColors.pamGoodInk)
+            case .paused(let paused):
+                let downloaded = WordwayDisplayLabels.shared.formatBytesVi(bytes: paused.downloadedBytes)
+                WordwayProgressBar(
+                    progress: min(1.0, max(0.0, Double(item.progressFraction))),
+                    fillColor: WordwayColors.brandTangerine
+                )
+                WordwaySecondaryButton(text: "Tiếp tục tải (\(downloaded))", compact: true) {
+                    store.playSoundEffect(.tap)
+                    _ = store.core.modelPacks.downloadPack(packId: desc.id, allowCellularOverride: nil)
+                }
+            case .failed(let failed):
+                Text(failed.messageVi)
+                    .font(WordwayFonts.labelNav)
+                    .foregroundColor(WordwayColors.dangerInk)
+                WordwaySecondaryButton(text: "Thử tải lại", compact: true) {
+                    store.playSoundEffect(.tap)
+                    _ = store.core.modelPacks.downloadPack(packId: desc.id, allowCellularOverride: nil)
+                }
+            case .notDownloaded:
+                WordwayPrimaryButton(text: "Tải về", tone: .tangerine, compact: true) {
+                    store.playSoundEffect(.tap)
+                    _ = store.core.modelPacks.downloadPack(packId: desc.id, allowCellularOverride: nil)
+                }
+            case .mirrorUnavailable(let unavailable):
+                Text(unavailable.noticeVi)
+                    .font(WordwayFonts.labelNav)
+                    .foregroundColor(WordwayColors.inkTertiary)
+            }
+        }
+        .padding(12)
+        .background(WordwayColors.canvasCream)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(WordwayColors.borderCrisp, lineWidth: 1.2)
+        )
     }
 
     // MARK: - Step 8: Offline vs. Moments Account Choice (only when enableMoments == true)
