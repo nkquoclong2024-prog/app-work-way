@@ -14,7 +14,6 @@ struct AskTabView: View {
     var audioRecorder: IosAudioRecorderAdapter
     var speechRecognizer: IosSpeechRecognizerAdapter
     var onOpenSettings: () -> Void = {}
-    var onDarkStageChanged: (Bool) -> Void = { _ in }
     var onResultsSheetOpenChanged: (Bool) -> Void = { _ in }
     var onKeyboardVisibleChanged: (Bool) -> Void = { _ in }
     var onSheetPresentedChanged: (Bool) -> Void = { _ in }
@@ -576,13 +575,12 @@ struct AskTabView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WordwayColors.cameraDark)
         .onAppear {
-            onDarkStageChanged(true)
             onResultsSheetOpenChanged(showResultOverlay)
             onKeyboardVisibleChanged(effectiveKeyboardVisible)
             cameraController.refreshAvailability()
             audioRecorder.refreshAvailability()
             speechRecognizer.refreshAvailability()
-            if useLiveViewfinder {
+            if cameraController.availability == .liveReady {
                 cameraController.startSession()
             }
         }
@@ -624,9 +622,9 @@ struct AskTabView: View {
             let batterySaver = store.learnerState.learner.batterySaver
             let activeStyle = askState.inputStyle
             Task {
-                var savedResult: (rawUri: String, croppedUri: String?)? = nil
+                #if canImport(UIKit)
+                var savedResult: (rawUri: String, croppedUri: String?, image: UIImage)? = nil
                 if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    #if canImport(UIKit)
                     savedResult = await Task.detached(priority: .userInitiated) {
                         guard let uiImage = UIImage(data: data),
                               let savedUrl = IosPhotoCompressor.compressAndStripExif(
@@ -643,17 +641,24 @@ struct AskTabView: View {
                             zoom: 1.45,
                             batterySaver: batterySaver
                         )?.absoluteString ?? rawUri
-                        return (rawUri: rawUri, croppedUri: cropped)
+                        return (rawUri: rawUri, croppedUri: cropped, image: uiImage)
                     }.value
-                    #endif
                 }
+                #else
+                let savedResult: (rawUri: String, croppedUri: String?)? = nil
+                #endif
                 await MainActor.run {
                     if let saved = savedResult {
+                        #if canImport(UIKit)
+                        if IosAsyncImageCache.shared.cachedImage(uriString: saved.rawUri) == nil {
+                            IosAsyncImageCache.shared.store(image: saved.image, uriString: saved.rawUri)
+                        }
+                        #endif
                         let plan = IosCameraCapturePlanner.planGallerySelection()
                         hasEphemeralLiveVoiceAnchor = false
+                        store.selectedPhotoUri = saved.rawUri
                         useLiveViewfinder = !plan.shouldSwitchToStaticBackdrop
                         includePhotoInText = true
-                        store.selectedPhotoUri = saved.rawUri
                         store.core.ask.attachCapturedPhoto(
                             rawPhotoUri: saved.rawUri,
                             croppedPhotoUri: saved.croppedUri,
@@ -683,20 +688,16 @@ struct AskTabView: View {
 
     @ViewBuilder
     private func cameraBackdrop(showLive: Bool) -> some View {
-        if showLive {
+        let liveReady = cameraController.availability == .liveReady
+
+        ZStack {
+            // Keep live AVCaptureSession preview mounted beneath overlays so "Hỏi ảnh mới"
+            // returns instantaneously without black camera reopen flicker (`ADR-0014`).
             #if canImport(UIKit)
-            IosLiveCameraPreview(controller: cameraController)
-                .ignoresSafeArea()
-            #else
-            WordwayColors.cameraDark.ignoresSafeArea()
-            #endif
-        } else {
-            AskAsyncLocalImage(uriString: anchoredPhotoUri) { image in
-                image
-                    .resizable()
-                    .scaledToFill()
+            if liveReady {
+                IosLiveCameraPreview(controller: cameraController)
                     .ignoresSafeArea()
-            } placeholder: {
+            } else {
                 RadialGradient(
                     colors: [Color(hex: 0x2B2019), Color(hex: 0x1A1410), WordwayColors.cameraDark],
                     center: UnitPoint(x: 0.5, y: 0.42),
@@ -704,6 +705,30 @@ struct AskTabView: View {
                     endRadius: 340
                 )
                 .ignoresSafeArea()
+            }
+            #else
+            WordwayColors.cameraDark.ignoresSafeArea()
+            #endif
+
+            if !showLive, let photoUri = anchoredPhotoUri {
+                AskAsyncLocalImage(uriString: photoUri) { image in
+                    image
+                        .resizable()
+                        .scaledToFill()
+                        .ignoresSafeArea()
+                } placeholder: {
+                    if liveReady {
+                        Color.clear
+                    } else {
+                        RadialGradient(
+                            colors: [Color(hex: 0x2B2019), Color(hex: 0x1A1410), WordwayColors.cameraDark],
+                            center: UnitPoint(x: 0.5, y: 0.42),
+                            startRadius: 20,
+                            endRadius: 340
+                        )
+                        .ignoresSafeArea()
+                    }
+                }
             }
         }
 
@@ -772,7 +797,10 @@ struct AskTabView: View {
 
                 Button(action: onOpenSettings) {
                     let badge = store.learnerState.activeTrack.map {
-                        "\($0.targetLanguage.isoCode.uppercased()) · \($0.level.name)"
+                        WordwayDisplayLabels.shared.trackBadge(
+                            targetLanguage: $0.targetLanguage,
+                            level: $0.level
+                        )
                     } ?? "EN · A2"
                     Text(badge)
                         .font(WordwayFonts.labelChip)
@@ -1436,7 +1464,10 @@ struct AskTabView: View {
                     borderColor: WordwayColors.borderCrisp
                 )
                 WordwayPillTag(
-                    text: candidate.difficulty.name,
+                    text: WordwayDisplayLabels.shared.difficultyCode(
+                        targetLanguage: candidate.targetLanguage,
+                        difficulty: candidate.difficulty
+                    ),
                     background: WordwayColors.heroPeachBg,
                     foreground: WordwayColors.actionOrangeInk,
                     borderColor: nil
@@ -1479,6 +1510,16 @@ struct AskTabView: View {
                         .font(WordwayFonts.titleSmall)
                         .foregroundColor(WordwayColors.actionOrangeInk)
 
+                    let isSpeakingNormal = store.isUtteranceActive(
+                        text: candidate.term,
+                        language: targetLang,
+                        slow: false
+                    )
+                    let isSpeakingSlow = store.isUtteranceActive(
+                        text: candidate.term,
+                        language: targetLang,
+                        slow: true
+                    )
                     HStack(spacing: 8) {
                         Button {
                             WordwayHaptics.selection(enabled: hapticsEnabled)
@@ -1494,7 +1535,19 @@ struct AskTabView: View {
                             .frame(minHeight: 36)
                             .background(WordwayColors.brandTangerine)
                             .clipShape(Capsule())
-                            .overlay(Capsule().stroke(WordwayColors.brandTangerineBorder, lineWidth: 1.2))
+                            .overlay(
+                                Capsule().stroke(
+                                    isSpeakingNormal ? WordwayColors.actionOrangePrimary : WordwayColors.brandTangerineBorder,
+                                    lineWidth: isSpeakingNormal ? 2 : 1.2
+                                )
+                            )
+                            .overlay(
+                                WordwayTtsPulseRing(
+                                    active: isSpeakingNormal,
+                                    shape: Capsule(),
+                                    tint: WordwayColors.actionOrangePrimary
+                                )
+                            )
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Nghe phát âm")
@@ -1512,9 +1565,21 @@ struct AskTabView: View {
                             }
                             .padding(.horizontal, 11)
                             .frame(minHeight: 36)
-                            .background(WordwayColors.surfaceTonal)
+                            .background(isSpeakingSlow ? WordwayColors.surfaceWarmActive : WordwayColors.surfaceTonal)
                             .clipShape(Capsule())
-                            .overlay(Capsule().stroke(WordwayColors.borderTonal, lineWidth: 1.2))
+                            .overlay(
+                                Capsule().stroke(
+                                    isSpeakingSlow ? WordwayColors.actionOrangePrimary : WordwayColors.borderTonal,
+                                    lineWidth: isSpeakingSlow ? 2 : 1.2
+                                )
+                            )
+                            .overlay(
+                                WordwayTtsPulseRing(
+                                    active: isSpeakingSlow,
+                                    shape: Capsule(),
+                                    tint: WordwayColors.actionOrangePrimary
+                                )
+                            )
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Nghe phát âm chậm 0.75x")
@@ -1581,7 +1646,9 @@ struct AskTabView: View {
                 .lineSpacing(4)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            if response != nil {
+            if let response {
+                let isReplayingNormal = store.isResponseReplayActive(responseId: response.responseId, slow: false)
+                let isReplayingSlow = store.isResponseReplayActive(responseId: response.responseId, slow: true)
                 HStack(spacing: 8) {
                     Button { store.core.ask.replayResponse(slow: false) } label: {
                         HStack(spacing: 5) {
@@ -1594,6 +1661,13 @@ struct AskTabView: View {
                         .padding(.vertical, 7)
                         .background(WordwayColors.brandTangerine)
                         .clipShape(Capsule())
+                        .overlay(
+                            WordwayTtsPulseRing(
+                                active: isReplayingNormal,
+                                shape: Capsule(),
+                                tint: WordwayColors.actionOrangePrimary
+                            )
+                        )
                     }
                     .buttonStyle(.plain)
 
@@ -1607,9 +1681,21 @@ struct AskTabView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(WordwayColors.surfaceTonal)
+                        .background(isReplayingSlow ? WordwayColors.surfaceWarmActive : WordwayColors.surfaceTonal)
                         .clipShape(Capsule())
-                        .overlay(Capsule().stroke(WordwayColors.borderTonal, lineWidth: 1))
+                        .overlay(
+                            Capsule().stroke(
+                                isReplayingSlow ? WordwayColors.actionOrangePrimary : WordwayColors.borderTonal,
+                                lineWidth: isReplayingSlow ? 2 : 1
+                            )
+                        )
+                        .overlay(
+                            WordwayTtsPulseRing(
+                                active: isReplayingSlow,
+                                shape: Capsule(),
+                                tint: WordwayColors.actionOrangePrimary
+                            )
+                        )
                     }
                     .buttonStyle(.plain)
 
@@ -1983,12 +2069,14 @@ private struct AskAsyncLocalImage<Content: View, Placeholder: View>: View {
 
     #if canImport(UIKit)
     @State private var loaded: UIImage? = nil
+    @State private var loadedUri: String? = nil
     #endif
 
     var body: some View {
         Group {
             #if canImport(UIKit)
-            if let img = loaded ?? IosAsyncImageCache.shared.cachedImage(uriString: uriString) {
+            if let img = IosAsyncImageCache.shared.cachedImage(uriString: uriString)
+                ?? (loadedUri == uriString ? loaded : nil) {
                 content(Image(uiImage: img))
             } else {
                 placeholder()
@@ -2001,9 +2089,12 @@ private struct AskAsyncLocalImage<Content: View, Placeholder: View>: View {
         .task(id: uriString) {
             if let cached = IosAsyncImageCache.shared.cachedImage(uriString: uriString) {
                 loaded = cached
+                loadedUri = uriString
                 return
             }
-            loaded = await IosAsyncImageCache.shared.loadImage(uriString: uriString)
+            let decoded = await IosAsyncImageCache.shared.loadImage(uriString: uriString)
+            loaded = decoded
+            loadedUri = uriString
         }
         #endif
     }

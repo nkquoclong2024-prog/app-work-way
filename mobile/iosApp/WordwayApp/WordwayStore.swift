@@ -86,10 +86,17 @@ final class WordwayStore {
         let imageResizerAdapter = IosImageResizerAdapter()
         let speechAdapter = IosSpeechRecognizerAdapter()
         let soundBridge = IosSoundEffectsBridgeAdapter()
-        let speechBridge = IosSpeechRecognizerBridgeAdapter(adapter: speechAdapter)
+        weak var coreRef: WordwayCore? = nil
+        let connectivity = self.connectivityAdapter
+        let speechBridge = IosSpeechRecognizerBridgeAdapter(
+            adapter: speechAdapter,
+            isOnlineProvider: { !connectivity.isOffline() },
+            requireOnDeviceOnlyProvider: {
+                (coreRef?.learner.state.value.processingMode ?? ProcessingMode.offline) == ProcessingMode.offline
+            }
+        )
         let neuralTtsBridge = IosNeuralTtsBridgeAdapter()
         let neuralAsrBridge = IosNeuralAsrBridgeAdapter()
-        weak var coreRef: WordwayCore? = nil
         weak var inferencePortRef: LiteRtOnDeviceInferencePort? = nil
         #if DEBUG
         let allowDemoMomentsFallback = true
@@ -418,10 +425,49 @@ final class WordwayStore {
         core.ask.clearAttachedPhoto()
     }
 
+    var ttsState: TtsPlaybackState {
+        askState.ttsState
+    }
+
+    func speakText(_ text: String, language: LanguageCode, slow: Bool = false) {
+        core.ask.speakText(text: text, language: language, slow: slow)
+    }
+
     func speakTerm(_ term: String, slow: Bool = false) {
         let iso = learnerState.activeTrack?.targetLanguage.isoCode ?? "en"
         let lang = LanguageCode.companion.fromIsoCode(isoCode: iso)
         core.ask.speakText(text: term, language: lang, slow: slow)
+    }
+
+    func isUtteranceActive(text: String, language: LanguageCode, slow: Bool = false) -> Bool {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return false }
+        let state = askState.ttsState
+        guard state.isSpeaking || state.isSynthesizing else { return false }
+        let key = TtsOrchestrator.companion.utteranceKey(
+            text: cleaned,
+            language: language,
+            slow: slow
+        )
+        return state.activeUtteranceKey == key
+    }
+
+    func isTermSpeaking(_ term: String, slow: Bool = false) -> Bool {
+        let iso = learnerState.activeTrack?.targetLanguage.isoCode ?? "en"
+        let lang = LanguageCode.companion.fromIsoCode(isoCode: iso)
+        return isUtteranceActive(text: term, language: lang, slow: slow)
+    }
+
+    func isResponseReplayActive(responseId: String, slow: Bool = false) -> Bool {
+        let state = askState.ttsState
+        guard state.isSpeaking || state.isSynthesizing else { return false }
+        return state.activeUtteranceKey == "response|\(responseId)|\(slow)"
+    }
+
+    func isPreviewTtsActive() -> Bool {
+        let lang = learnerState.activeTrack?.targetLanguage.languageCode ?? LanguageCode.vi
+        let sampleText = WordwayDisplayLabels.shared.ttsSamplePhrase(language: lang)
+        return isUtteranceActive(text: sampleText, language: lang, slow: false)
     }
 
     func previewInstalledTtsPack(packId: String) {

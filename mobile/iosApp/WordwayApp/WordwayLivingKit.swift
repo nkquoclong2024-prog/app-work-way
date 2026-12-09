@@ -388,6 +388,7 @@ struct WordwayTurtleGlyph: View {
 /// Turtle `0.75x` slow-playback circular button.
 struct WordwayTurtleSlowButton: View {
     var compact: Bool = false
+    var isActive: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -410,9 +411,21 @@ struct WordwayTurtleSlowButton: View {
                         .foregroundColor(WordwayColors.inkWarmBrown)
                 }
                 .frame(width: d, height: d)
-                .background(WordwayColors.surfaceTonal)
+                .background(isActive ? WordwayColors.surfaceWarmActive : WordwayColors.surfaceTonal)
                 .clipShape(Circle())
-                .overlay(Circle().stroke(WordwayColors.borderTonal, lineWidth: 1.5))
+                .overlay(
+                    Circle().stroke(
+                        isActive ? WordwayColors.actionOrangePrimary : WordwayColors.borderTonal,
+                        lineWidth: isActive ? 2 : 1.5
+                    )
+                )
+                .overlay(
+                    WordwayTtsPulseRing(
+                        active: isActive,
+                        shape: Circle(),
+                        tint: WordwayColors.actionOrangePrimary
+                    )
+                )
             }
             .frame(width: d, height: d + 3)
         }
