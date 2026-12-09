@@ -101,7 +101,11 @@ class WordwayMomentWidgetProvider : AppWidgetProvider() {
             appWidgetIds.forEach { widgetId ->
                 val views = RemoteViews(context.packageName, R.layout.widget_wordway_moment)
                 if (cached != null) {
-                    views.setTextViewText(R.id.widget_sender, "Từ ${cached.senderDisplayName}")
+                    views.setTextViewText(
+                        R.id.widget_sender,
+                        cached.senderDisplayName.trim().takeIf { it.isNotEmpty() }?.let { "Từ $it" }
+                            ?: "Wordway Moments",
+                    )
                     views.setTextViewText(R.id.widget_term, cached.term)
                     views.setTextViewText(
                         R.id.widget_sense,

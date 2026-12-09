@@ -428,42 +428,57 @@ struct WordwayOrangeCardBack: View {
 }
 
 /// Celebratory sparkle burst triggered whenever `triggerKey` increments.
+/// Progress is derived from a start timestamp inside `TimelineView` (a `@State` value set to `0` and
+/// animated to `1` in the same update never renders the intermediate frames). Skipped under Reduce Motion.
 struct WordwayCelebrationBurst: View {
     let triggerKey: Int
-    @State private var progress: Double = 1.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var startedAt: Date? = nil
+
+    private static let durationSeconds: Double = 0.75
 
     var body: some View {
         Group {
-            if triggerKey > 0 && progress < 1.0 {
-                Canvas { ctx, size in
-                    let cx = size.width * 0.5
-                    let cy = size.height * 0.36
-                    let maxDist = min(size.width, size.height) * 0.42
-                    let fade = max(0, 1.0 - progress)
-                    let colors = [
-                        WordwayColors.brandTangerine,
-                        WordwayColors.actionGreenPrimary,
-                        WordwayColors.sunGold,
-                        WordwayColors.accentBlueInk,
-                        WordwayColors.actionOrangePrimary,
-                    ]
-                    for i in 0..<16 {
-                        let angle = (2.0 * Double.pi * Double(i) / 16.0) + (i % 2 == 0 ? 0.14 : -0.1)
-                        let speed = 0.65 + Double(i % 3) * 0.18
-                        let dist = maxDist * speed * (1.0 - pow(1.0 - progress, 2))
-                        let px = cx + CGFloat(cos(angle) * dist)
-                        let py = cy + CGFloat(sin(angle) * dist) + CGFloat(46.0 * progress * progress)
-                        let col = colors[i % colors.count].opacity(fade)
-                        drawFourPointStar(ctx: &ctx, center: CGPoint(x: px, y: py), radius: CGFloat(max(2.0, 7.0 * fade)), color: col)
+            if let startedAt, triggerKey > 0, !reduceMotion {
+                TimelineView(.animation) { timeline in
+                    let progress = min(1.0, max(0.0, timeline.date.timeIntervalSince(startedAt) / Self.durationSeconds))
+                    if progress < 1.0 {
+                        Canvas { ctx, size in
+                            let cx = size.width * 0.5
+                            let cy = size.height * 0.36
+                            let maxDist = min(size.width, size.height) * 0.42
+                            let fade = max(0, 1.0 - progress)
+                            let colors = [
+                                WordwayColors.brandTangerine,
+                                WordwayColors.actionGreenPrimary,
+                                WordwayColors.sunGold,
+                                WordwayColors.accentBlueInk,
+                                WordwayColors.actionOrangePrimary,
+                            ]
+                            for i in 0..<16 {
+                                let angle = (2.0 * Double.pi * Double(i) / 16.0) + (i % 2 == 0 ? 0.14 : -0.1)
+                                let speed = 0.65 + Double(i % 3) * 0.18
+                                let dist = maxDist * speed * (1.0 - pow(1.0 - progress, 2))
+                                let px = cx + CGFloat(cos(angle) * dist)
+                                let py = cy + CGFloat(sin(angle) * dist) + CGFloat(46.0 * progress * progress)
+                                let col = colors[i % colors.count].opacity(fade)
+                                drawFourPointStar(ctx: &ctx, center: CGPoint(x: px, y: py), radius: CGFloat(max(2.0, 7.0 * fade)), color: col)
+                            }
+                        }
+                        .allowsHitTesting(false)
                     }
                 }
                 .allowsHitTesting(false)
             }
         }
         .onChange(of: triggerKey) { _, _ in
-            progress = 0.0
-            withAnimation(.linear(duration: 0.75)) {
-                progress = 1.0
+            startedAt = Date()
+        }
+        .task(id: startedAt) {
+            guard startedAt != nil else { return }
+            try? await Task.sleep(for: .milliseconds(800))
+            if !Task.isCancelled {
+                startedAt = nil
             }
         }
     }

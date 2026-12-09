@@ -156,6 +156,10 @@ const ALLOWED_TTLS: Readonly<Record<DirectMomentTtl, number>> = {
   "7d": 7 * 24 * 60 * 60 * 1000,
   "30d": 30 * 24 * 60 * 60 * 1000,
 };
+function isDirectMomentTtl(value: unknown): value is DirectMomentTtl {
+  return typeof value === "string" && Object.hasOwn(ALLOWED_TTLS, value);
+}
+
 const ALLOWED_REPORT_REASONS: ReadonlySet<string> = new Set<ReportReasonCode>([
   "SPAM_OR_SCAM",
   "INAPPROPRIATE_IMAGE",
@@ -361,7 +365,7 @@ function decodeCursor(cursor: string | null | undefined): number {
   }
   const decoded = Buffer.from(cursor, "base64url").toString("utf8");
   const parsed = Number.parseInt(decoded, 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
 }
 
 function toMomentSummary(record: PersistedMomentRecord): MomentSummary {
@@ -1315,8 +1319,8 @@ export class MomentsService {
           );
         }
       }
-      const ttl: DirectMomentTtl = req.ttl ?? "7d";
-      if (!(ttl in ALLOWED_TTLS)) {
+      const ttl = req.ttl ?? "7d";
+      if (!isDirectMomentTtl(ttl)) {
         return fail(400, "BAD_REQUEST", "ttl must be 24h, 7d, or 30d");
       }
       recipientIds = uniqueRecipients;
@@ -1447,10 +1451,10 @@ export class MomentsService {
       return fail(400, "BAD_REQUEST", "Request body must be a JSON object");
     }
     const req = payload as Partial<UpdateMomentRequest>;
-    if (typeof req.ttl !== "string" || !(req.ttl in ALLOWED_TTLS)) {
+    if (!isDirectMomentTtl(req.ttl)) {
       return fail(400, "BAD_REQUEST", "ttl must be 24h, 7d, or 30d");
     }
-    const ttl = req.ttl as DirectMomentTtl;
+    const ttl = req.ttl;
     const nextExpiresAtMs = record.createdAtMs + ALLOWED_TTLS[ttl];
     await this.repository.updateMomentExpiry(record.momentId, nextExpiresAtMs);
     return {

@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
@@ -1507,20 +1506,21 @@ private fun CompactInlineTextComposer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (includePhoto) {
-                Box(modifier = Modifier.size(48.dp)) {
+                Box(modifier = Modifier.size(60.dp)) {
                     if (!anchoredPhotoUri.isNullOrBlank()) {
                         WordwayPhotoVisual(
                             photoUri = anchoredPhotoUri,
                             label = "Ảnh đính kèm",
                             cornerRadius = 12.dp,
                             containerColor = Color(0xFF28211C),
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.size(48.dp).align(Alignment.BottomStart),
                         )
                     } else {
                         Box(
                             modifier =
                                 Modifier
-                                    .fillMaxSize()
+                                    .size(48.dp)
+                                    .align(Alignment.BottomStart)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Color.White.copy(alpha = 0.10f))
                                     .border(
@@ -1537,24 +1537,31 @@ private fun CompactInlineTextComposer(
                             )
                         }
                     }
+                    // 44dp touch target around a 22dp visual badge (tap target floor from the UI kit).
                     Box(
                         modifier =
                             Modifier
-                                .size(20.dp)
+                                .size(44.dp)
                                 .align(Alignment.TopEnd)
-                                .offset(x = 4.dp, y = (-4).dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF2B231E))
-                                .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
                                 .semantics { contentDescription = "Gỡ ảnh đính kèm" }
                                 .clickable(onClick = onDetachPhoto),
                         contentAlignment = Alignment.Center,
                     ) {
-                        WordwayIcon(
-                            glyph = WordwayIconGlyph.CLOSE,
-                            tint = warmCreamInk,
-                            modifier = Modifier.size(10.dp),
-                        )
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF2B231E))
+                                    .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            WordwayIcon(
+                                glyph = WordwayIconGlyph.CLOSE,
+                                tint = warmCreamInk,
+                                modifier = Modifier.size(11.dp),
+                            )
+                        }
                     }
                 }
 

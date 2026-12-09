@@ -147,7 +147,17 @@ struct WordwayPhotoCropSheet: View {
                     Text("Thu phóng")
                         .font(WordwayFonts.labelChip)
                         .foregroundColor(WordwayColors.inkOnDark.opacity(0.85))
-                    WordwayZoomControl(value: $zoom, range: 1.0...3.5)
+                    WordwayZoomControl(
+                        // Keep the pinch baseline in sync so a pinch after using the track does not jump back.
+                        value: Binding(
+                            get: { zoom },
+                            set: { newZoom in
+                                zoom = newZoom
+                                lastZoom = newZoom
+                            }
+                        ),
+                        range: 1.0...3.5
+                    )
                     Text(String(format: "%.1fx", zoom))
                         .font(WordwayFonts.labelChip)
                         .monospacedDigit()

@@ -43,7 +43,7 @@ export interface AppAttestationVerifier {
   ): Promise<AttestationVerificationResult> | AttestationVerificationResult;
 }
 
-const SEMVER_REGEX = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/;
+const SEMVER_REGEX = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 
 export function isValidSemver(value: string): boolean {
   return SEMVER_REGEX.test(value.trim());
@@ -65,7 +65,30 @@ export function compareSemver(current: string, minimum: string): number {
       return a < b ? -1 : 1;
     }
   }
-  return 0;
+  return comparePrerelease(curMatch[4], minMatch[4]);
+}
+
+/**
+ * SemVer 2.0 §11 precedence of pre-release tags: a release outranks any pre-release of the
+ * same core version (so `1.0.0-rc.1` does not satisfy `min_app_version` `1.0.0`).
+ */
+function comparePrerelease(current: string | undefined, minimum: string | undefined): number {
+  if (current === minimum) return 0;
+  if (current === undefined) return 1;
+  if (minimum === undefined) return -1;
+  const a = current.split(".");
+  const b = minimum.split(".");
+  for (let i = 0; i < Math.min(a.length, b.length); i += 1) {
+    const x = a[i] ?? "";
+    const y = b[i] ?? "";
+    if (x === y) continue;
+    const xNumeric = /^\d+$/.test(x);
+    const yNumeric = /^\d+$/.test(y);
+    if (xNumeric && yNumeric) return Number(x) < Number(y) ? -1 : 1;
+    if (xNumeric !== yNumeric) return xNumeric ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
 }
 
 export function signTestAttestationToken(deviceId: string, secret: string): string {

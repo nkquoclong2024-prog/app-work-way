@@ -426,7 +426,7 @@ struct WordwayTextField: View {
         VStack(alignment: .leading, spacing: 6) {
             if !label.isEmpty {
                 Text(label)
-                    .font(WordwayFonts.labelChip)
+                    .font(.custom("BeVietnamPro-SemiBold", size: 13, relativeTo: .footnote))
                     .foregroundColor(isFocused ? WordwayColors.actionOrangePrimary : WordwayColors.inkSecondary)
             }
             HStack(spacing: 10) {
@@ -454,7 +454,8 @@ struct WordwayTextField: View {
                 }
             }
             .padding(.horizontal, centered ? 10 : 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 4)
+            .frame(minHeight: 52)
             .background(isFocused ? WordwayColors.surfaceTonal.opacity(0.45) : WordwayColors.surfaceElevated)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
@@ -849,11 +850,11 @@ struct WordwayDialogOverlay: View {
 
     var body: some View {
         ZStack {
-            Color(hex: 0x1F1610).opacity(0.50)
+            WordwayColors.cameraDark.opacity(0.52)
                 .ignoresSafeArea()
                 .onTapGesture(perform: onDismiss)
 
-            let cardShape = RoundedRectangle(cornerRadius: 30, style: .continuous)
+            let cardShape = RoundedRectangle(cornerRadius: 28, style: .continuous)
             VStack(spacing: 0) {
                 ZStack(alignment: .topTrailing) {
                     VStack(spacing: 10) {
@@ -945,7 +946,7 @@ struct WordwayDialogOverlay: View {
             }
             .background(WordwayColors.surfaceElevated)
             .clipShape(cardShape)
-            .overlay(cardShape.stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
+            .overlay(cardShape.stroke(WordwayColors.borderCrisp, lineWidth: 2))
             .background(cardShape.fill(WordwayColors.lipNeutral).offset(y: 5))
             .padding(.bottom, 5)
             .padding(.horizontal, 22)
@@ -1442,7 +1443,7 @@ struct WordwayBottomTabBar: View {
     var isDarkStage: Bool = false
 
     private let labelRowHeight: CGFloat = 14
-    private let labelBottomInset: CGFloat = 7
+    private let labelBottomInset: CGFloat = 9
 
     private var visibleTabs: [WordwayNavTab] {
         if enableMoments {
@@ -1485,6 +1486,8 @@ struct WordwayBottomTabBar: View {
             .frame(height: 82, alignment: .bottom)
         }
         .frame(maxWidth: .infinity)
+        // Fixed 14pt label rows + 64pt bar geometry: cap Dynamic Type so labels never clip or overlap.
+        .dynamicTypeSize(...DynamicTypeSize.large)
     }
 
     @ViewBuilder
@@ -1505,7 +1508,7 @@ struct WordwayBottomTabBar: View {
                 activeTab = .camera
             }
         } label: {
-            VStack(spacing: 2) {
+            VStack(spacing: 2.5) {
                 ZStack {
                     // Subtle warm glow halo behind the elevated hero button
                     RoundedRectangle(cornerRadius: 22, style: .continuous)

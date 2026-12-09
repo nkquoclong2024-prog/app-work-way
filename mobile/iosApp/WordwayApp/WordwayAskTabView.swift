@@ -263,6 +263,8 @@ struct AskTabView: View {
                         }
                     }
                 } catch {
+                    // A cancelled listen (tab left / style switched / stop) must not open the mic fallback.
+                    guard !Task.isCancelled else { return }
                     await MainActor.run {
                         isVoiceSessionActive = false
                         livePartialTranscript = ""
@@ -766,6 +768,8 @@ struct AskTabView: View {
                     .background(WordwayColors.cameraGlass)
                     .clipShape(Capsule())
                     .overlay(Capsule().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
@@ -785,6 +789,8 @@ struct AskTabView: View {
                     .background(WordwayColors.cameraGlass)
                     .clipShape(Capsule())
                     .overlay(Capsule().stroke(WordwayColors.brandTangerine.opacity(0.6), lineWidth: 1))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
@@ -805,6 +811,8 @@ struct AskTabView: View {
                         .background(WordwayColors.cameraGlass)
                         .clipShape(Capsule())
                         .overlay(Capsule().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -828,6 +836,8 @@ struct AskTabView: View {
                     .background(WordwayColors.cameraGlass)
                     .clipShape(Capsule())
                     .overlay(Capsule().stroke(WordwayColors.brandTangerine.opacity(0.8), lineWidth: 1.2))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -850,6 +860,8 @@ struct AskTabView: View {
                         .background(WordwayColors.cameraGlass)
                         .clipShape(Capsule())
                         .overlay(Capsule().stroke(WordwayColors.cameraGlassStroke, lineWidth: 1))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
@@ -864,6 +876,8 @@ struct AskTabView: View {
                         .padding(.vertical, 7)
                         .background(WordwayColors.brandTangerine)
                         .clipShape(Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -1207,7 +1221,7 @@ struct AskTabView: View {
 
                 PhotosPicker(selection: $pickedPhotoItem, matching: .images, photoLibrary: .shared()) {
                     WordwayIcon(glyph: .photo, tint: WordwayColors.canvasCream, size: 18)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .background(Color.white.opacity(0.10))
                         .clipShape(Circle())
                         .overlay(
@@ -1246,7 +1260,7 @@ struct AskTabView: View {
                         tint: hasText ? WordwayColors.inkOnDark : WordwayColors.canvasCream.opacity(0.45),
                         size: 18
                     )
-                    .frame(width: 42, height: 42)
+                    .frame(width: 44, height: 44)
                     .background(hasText ? WordwayColors.actionOrangePrimary : Color.white.opacity(0.12))
                     .clipShape(Circle())
                 }
@@ -1987,6 +2001,8 @@ private struct ExpandableAskNoteView: View {
                         )
                     }
                     .padding(.vertical, 2)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }

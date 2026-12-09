@@ -522,11 +522,7 @@ export function createHttpWorkerBackend(
           }),
         });
         if (!res.ok) {
-          throw new CloudInferenceError(
-            res.status >= 500 ? 503 : res.status,
-            res.status >= 500 ? "SERVICE_UNAVAILABLE" : "BAD_REQUEST",
-            `Inference worker returned HTTP ${res.status}`,
-          );
+          throw await parseWorkerError(res, `Inference worker returned HTTP ${res.status}`);
         }
         const payload = (await res.json()) as {
           response: unknown;
@@ -561,11 +557,7 @@ export function createHttpWorkerBackend(
           }),
         });
         if (!res.ok) {
-          throw new CloudInferenceError(
-            res.status >= 500 ? 503 : res.status,
-            res.status === 422 ? "LANGUAGE_NOT_CALIBRATED" : "SERVICE_UNAVAILABLE",
-            `PAM inference worker returned HTTP ${res.status}`,
-          );
+          throw await parseWorkerError(res, `PAM inference worker returned HTTP ${res.status}`);
         }
         const payload = (await res.json()) as {
           assessment: unknown;

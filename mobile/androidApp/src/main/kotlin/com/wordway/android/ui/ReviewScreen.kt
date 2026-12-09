@@ -95,7 +95,6 @@ fun ReviewScreen(
     var passedInSession by remember { mutableIntStateOf(0) }
     var consecutiveCorrectStreak by remember { mutableIntStateOf(0) }
     var completedSummary by remember { mutableStateOf<LearningSessionSummary?>(null) }
-    var revealed by remember { mutableStateOf(false) }
     var showOfflineWordCheck by remember { mutableStateOf(false) }
     var activePhotoCue by remember { mutableStateOf<CardPhoto?>(null) }
     var spokenWordCheck by remember { mutableStateOf("") }
@@ -237,6 +236,8 @@ fun ReviewScreen(
             core.cards.reviewQueue()
         }
     val currentCard = queue.firstOrNull()
+    // Keyed so the next card never renders with the previous card's answer still revealed.
+    var revealed by remember(currentCard?.id, reviewedInSession) { mutableStateOf(false) }
     val totalInSession = (reviewedInSession + queue.size).coerceAtLeast(1)
     val isCelebrating = currentCard == null && completedSummary != null
     val isActiveReviewLesson = currentCard != null && completedSummary == null

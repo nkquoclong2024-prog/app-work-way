@@ -670,7 +670,7 @@ async function parseAskPayload(contentType: string, raw: Buffer) {
       nativeLanguage,
       targetLanguage,
       level,
-      batterySaver: Boolean(obj["battery_saver"]),
+      batterySaver: obj["battery_saver"] === true,
     };
     if (typeof obj["question_text"] === "string") result.questionText = obj["question_text"];
     if (typeof obj["session_context"] === "string") result.sessionContext = obj["session_context"];

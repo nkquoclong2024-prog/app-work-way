@@ -557,6 +557,8 @@ struct HomeTabView: View {
                             .background(WordwayColors.surfaceElevated)
                             .clipShape(Capsule())
                             .overlay(Capsule().stroke(WordwayColors.borderCrisp, lineWidth: 1.5))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
 
@@ -730,6 +732,7 @@ struct HomeTabView: View {
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 10)
+                                .frame(minHeight: 44)
                                 .background(WordwayColors.surfaceWarmActive)
                                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
@@ -2776,6 +2779,8 @@ struct ProgressPlayTabView: View {
                     }
                 }
             } catch {
+                // Cancellation (round exit / mic stop) is not a recognition failure.
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     isSayWordAsrListening = false
                     sayWordAsrPartial = ""

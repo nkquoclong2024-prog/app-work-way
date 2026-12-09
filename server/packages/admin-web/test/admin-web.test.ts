@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStaticStaffBearerVerifier } from "@wordway/server-auth";
@@ -11,6 +12,8 @@ import {
 
 const ADMIN_TOKEN = "internal-admin-sso-token";
 const MODERATOR_TOKEN = "internal-mod-sso-token";
+const CSP_WITH_STYLE_HASH =
+  /^default-src 'none'; style-src 'sha256-[A-Za-z0-9+/]+={0,2}'; frame-ancestors 'none'$/;
 
 describe("@wordway/admin-web internal Cloud Ops console (F-42)", () => {
   const openServers: Array<{ close: () => Promise<void> }> = [];
@@ -257,9 +260,7 @@ describe("@wordway/admin-web internal Cloud Ops console (F-42)", () => {
       headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
     });
     expect(adminRes.status).toBe(200);
-    expect(adminRes.headers.get("content-security-policy")).toBe(
-      "default-src 'none'; frame-ancestors 'none'",
-    );
+    expect(adminRes.headers.get("content-security-policy")).toMatch(CSP_WITH_STYLE_HASH);
     expect(adminRes.headers.get("x-frame-options")).toBe("DENY");
     expect(adminRes.headers.get("x-content-type-options")).toBe("nosniff");
     expect(seenRanges[0]?.toDate).toBe("2026-12-06");
@@ -274,9 +275,7 @@ describe("@wordway/admin-web internal Cloud Ops console (F-42)", () => {
       headers: { authorization: `Bearer ${MODERATOR_TOKEN}` },
     });
     expect(modRes.status).toBe(200);
-    expect(modRes.headers.get("content-security-policy")).toBe(
-      "default-src 'none'; frame-ancestors 'none'",
-    );
+    expect(modRes.headers.get("content-security-policy")).toMatch(CSP_WITH_STYLE_HASH);
     expect(modRes.headers.get("x-frame-options")).toBe("DENY");
     expect(modRes.headers.get("x-content-type-options")).toBe("nosniff");
 
@@ -379,5 +378,134 @@ describe("@wordway/admin-web internal Cloud Ops console (F-42)", () => {
       status: "not_ready",
       checks: { cloud_redis: true, moments_db: false },
     });
+  });
+
+  it("pins the inline stylesheet to its CSP sha256 hash and keeps a skip link, labelled scroll regions, and no inline event handlers", async () => {
+    const { baseUrl } = await startAdminServer();
+    const res = await fetch(`${baseUrl}/admin`, {
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+    });
+    const csp = res.headers.get("content-security-policy") ?? "";
+    const html = await res.text();
+    const styleMatch = /<style>([\s\S]*?)<\/style>/.exec(html);
+    expect(styleMatch?.[1]).toBeTruthy();
+    const hash = createHash("sha256")
+      .update(styleMatch?.[1] ?? "", "utf8")
+      .digest("base64");
+    expect(csp).toContain(`style-src 'sha256-${hash}'`);
+    expect(html).toContain('<a class="skip" href="#main">');
+    expect(html).toContain('<main id="main">');
+    expect(html).toContain('role="region" aria-labelledby="metrics-heading" tabindex="0"');
+    expect(html).not.toMatch(/\son[a-z]+=/i);
+    expect(html).not.toContain("style=");
+  });
+
+  it("shows empty states for no model packs / metrics and never prints NaN for non-finite numbers", () => {
+    const cloudService = new CloudService();
+    const base = cloudService.getCurrentRuntimeConfig();
+    const html = renderAdminDashboardHtml(
+      { ...base, config: { ...base.config, model_packs: [] } },
+      {
+        buckets: [
+          {
+            date: "2026-12-05",
+            endpoint: "/asks",
+            model_version: "m",
+            app_version: null,
+            total_requests: Number.NaN,
+            error_rate: Number.NaN,
+            p50_latency_ms: 1,
+            p90_latency_ms: 2,
+            estimated_cost_per_request_usd: Number.POSITIVE_INFINITY,
+          },
+        ],
+      },
+    );
+    expect(html).toContain("No model pack manifests configured.");
+    expect(html).not.toContain("NaN");
+    expect(html).not.toContain("Infinity");
+    const empty = renderAdminDashboardHtml(
+      { ...base, config: { ...base.config, model_packs: [] } },
+      { buckets: [] },
+    );
+    expect(empty).toContain("No anonymous operational metrics recorded for selected range.");
+  });
+
+  it("does not claim the moderator audit log is empty when it failed to load, and marks snapshot languages and queue paging", () => {
+    const html = renderModerationDashboardHtml(
+      {
+        items: [
+          {
+            case_id: "c<1>",
+            moment_id: "m1",
+            sender_account_id: "s1",
+            status: "OPEN",
+            report_count: 2,
+            decision: null,
+            public_reason: null,
+            created_at_utc: "2026-12-05T00:00:00Z",
+            resolved_at_utc: null,
+          },
+        ],
+        has_more: true,
+        next_cursor: "MjU",
+      },
+      [],
+      new Map([
+        [
+          "m1",
+          {
+            moment_id: "m1",
+            sender_account_id: "s1",
+            sender_display_name: "Người học",
+            visibility: "PUBLIC",
+            term: "cup",
+            sense: "cái cốc <b>",
+            part_of_speech: "noun",
+            phonetic: "/kʌp/",
+            topic: "Dining",
+            difficulty: "A1",
+            target_language: "en",
+            native_language: "vi",
+            photo_url: "https://cdn.example/x.webp",
+            moderation_status: "PENDING",
+            rejection_reason: null,
+            is_official_seed: false,
+            created_at_utc: "2026-12-05T00:00:00Z",
+            expires_at_utc: null,
+          },
+        ],
+      ]),
+      "OPEN",
+      { auditLogError: "HTTP 503" },
+    );
+    expect(html).toContain("Moderator audit log could not be loaded: HTTP 503");
+    expect(html).toContain("Audit log unavailable.");
+    expect(html).not.toContain("No moderator audit actions recorded yet.");
+    expect(html).toContain('<span lang="en">cup</span>');
+    expect(html).toContain('<span lang="vi">cái cốc &lt;b&gt;</span>');
+    expect(html).toContain("c&lt;1&gt;");
+    expect(html).toContain('href="?status=OPEN&amp;cursor=MjU"');
+    expect(html).toContain('aria-current="page">OPEN</a>');
+  });
+
+  it("forwards the moderation queue cursor so queues longer than one page stay reachable", async () => {
+    const momentsService = new MomentsService({
+      moderatorAuthVerifier: createStaticStaffBearerVerifier({
+        [MODERATOR_TOKEN]: { subject: "mod@wordway.app", role: "MODERATOR" },
+      }),
+    });
+    const seenCursors: Array<string | null | undefined> = [];
+    const origList = momentsService.listModerationCases.bind(momentsService);
+    momentsService.listModerationCases = async (auth, params) => {
+      seenCursors.push(params?.cursor);
+      return origList(auth, params);
+    };
+    const { baseUrl } = await startAdminServer({ momentsService });
+    const res = await fetch(`${baseUrl}/moderation?status=OPEN&cursor=MjU`, {
+      headers: { authorization: `Bearer ${MODERATOR_TOKEN}` },
+    });
+    expect(res.status).toBe(200);
+    expect(seenCursors).toEqual(["MjU"]);
   });
 });

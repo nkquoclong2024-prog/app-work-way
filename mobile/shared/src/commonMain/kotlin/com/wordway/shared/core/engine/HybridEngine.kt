@@ -17,6 +17,11 @@ class HybridEngine(
     private val routeLock = SessionLock()
     private val activeRequestRoutes = mutableMapOf<String, ProcessingMode>()
 
+    // Bounded memory of routes for requests that already finished, so a late cancel (e.g. after the stream
+    // job was cancelled) still reaches only the engine that served the request and never leaks an
+    // Offline request's id to Cloud (Offline purity, EC-27).
+    private val recentRoutes = LinkedHashMap<String, ProcessingMode>()
+
     override fun streamAsk(request: EngineAskRequest): Flow<EngineAskEvent> {
         val target = engineFor(request.processingMode)
         return target
@@ -27,7 +32,7 @@ class HybridEngine(
                 }
             }.onCompletion {
                 routeLock.withLock {
-                    activeRequestRoutes.remove(request.askId)
+                    finishRouteLocked(request.askId)
                 }
             }
     }
@@ -40,13 +45,13 @@ class HybridEngine(
             engineFor(request.processingMode).submitAsk(request)
         } finally {
             routeLock.withLock {
-                activeRequestRoutes.remove(request.askId)
+                finishRouteLocked(request.askId)
             }
         }
     }
 
     override suspend fun cancelAsk(askId: String) {
-        val routed = routeLock.withLock { activeRequestRoutes.remove(askId) }
+        val routed = routeLock.withLock { activeRequestRoutes[askId] ?: recentRoutes[askId] }
         when (routed) {
             ProcessingMode.OFFLINE -> localEngine.cancelAsk(askId)
             ProcessingMode.CLOUD -> cloudEngine.cancelAsk(askId)
@@ -65,13 +70,13 @@ class HybridEngine(
             engineFor(request.processingMode).assessPronunciation(request)
         } finally {
             routeLock.withLock {
-                activeRequestRoutes.remove(request.attemptId)
+                finishRouteLocked(request.attemptId)
             }
         }
     }
 
     override suspend fun cancelPronunciation(attemptId: String) {
-        val routed = routeLock.withLock { activeRequestRoutes.remove(attemptId) }
+        val routed = routeLock.withLock { activeRequestRoutes[attemptId] ?: recentRoutes[attemptId] }
         when (routed) {
             ProcessingMode.OFFLINE -> localEngine.cancelPronunciation(attemptId)
             ProcessingMode.CLOUD -> cloudEngine.cancelPronunciation(attemptId)
@@ -87,9 +92,23 @@ class HybridEngine(
         cloudEngine.resetFollowUpSessions()
     }
 
+    private fun finishRouteLocked(requestId: String) {
+        val mode = activeRequestRoutes.remove(requestId) ?: return
+        recentRoutes.remove(requestId)
+        recentRoutes[requestId] = mode
+        while (recentRoutes.size > MAX_RECENT_ROUTES) {
+            val oldest = recentRoutes.keys.firstOrNull() ?: break
+            recentRoutes.remove(oldest)
+        }
+    }
+
     private fun engineFor(processingMode: ProcessingMode): StreamingEngine =
         when (processingMode) {
             ProcessingMode.OFFLINE -> localEngine
             ProcessingMode.CLOUD -> cloudEngine
         }
+
+    private companion object {
+        const val MAX_RECENT_ROUTES = 256
+    }
 }

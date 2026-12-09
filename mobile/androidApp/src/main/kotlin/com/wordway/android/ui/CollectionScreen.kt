@@ -84,6 +84,7 @@ import com.wordway.shared.core.Track
 import com.wordway.shared.core.TripMutationOutcome
 import com.wordway.shared.core.WordwayCore
 import com.wordway.shared.core.WordwayDisplayLabels
+import com.wordway.shared.core.WordwayUiTextFormatters
 import com.wordway.shared.core.cards.Card
 import com.wordway.shared.core.cards.CardCompleteness
 import com.wordway.shared.core.cards.CollectionFilter
@@ -778,12 +779,7 @@ private fun VocabularyCardRow(
                     cornerRadius = 14.dp,
                 )
             } else {
-                val initial =
-                    card.term
-                        .trim()
-                        .firstOrNull()
-                        ?.uppercaseChar()
-                        ?.toString() ?: "W"
+                val initial = WordwayUiTextFormatters.monogramInitialFor(card.term)
                 val tileBg =
                     if (card.mastery ==
                         Mastery.MASTERED
@@ -803,7 +799,7 @@ private fun VocabularyCardRow(
                 Box(
                     modifier =
                         Modifier
-                            .size(56.dp)
+                            .size(62.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(tileBg)
                             .border(1.dp, WordwayColors.BorderTonal, RoundedCornerShape(14.dp)),
@@ -965,12 +961,7 @@ private fun CardDetailSheet(
                         )
                     }
                 } else {
-                    val initial =
-                        card.term
-                            .trim()
-                            .firstOrNull()
-                            ?.uppercaseChar()
-                            ?.toString() ?: "W"
+                    val initial = WordwayUiTextFormatters.monogramInitialFor(card.term)
                     val tileBg =
                         if (card.mastery == Mastery.MASTERED) {
                             WordwayColors.ActionGreenSoft

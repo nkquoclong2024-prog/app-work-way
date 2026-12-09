@@ -126,7 +126,7 @@ fun WordwayMascotView(
     val bobY: Float
     val swayDeg: Float
     val sparklePulse: Float
-    if (animated) {
+    if (animated && !rememberSystemReduceMotion()) {
         val infinite = rememberInfiniteTransition(label = "mascotLife")
         val animatedBob by infinite.animateFloat(
             initialValue = 0f,
@@ -252,7 +252,7 @@ fun WordwaySceneryBackdrop(
 ) {
     val twinkle: Float
     val sproutSway: Float
-    if (animated && (showSparkles || showMeadowHills)) {
+    if (animated && !rememberSystemReduceMotion() && (showSparkles || showMeadowHills)) {
         val infinite = rememberInfiniteTransition(label = "sceneryAmbient")
         twinkle =
             if (showSparkles) {
@@ -496,7 +496,7 @@ fun WordwayPulsingOrb(
 ) {
     val haptic = LocalHapticFeedback.current
     val ringScale: Float =
-        if (isPulsing && enabled) {
+        if (isPulsing && enabled && !rememberSystemReduceMotion()) {
             val infinite = rememberInfiniteTransition(label = "orbPulse")
             val animatedScale by infinite.animateFloat(
                 initialValue = 0.96f,

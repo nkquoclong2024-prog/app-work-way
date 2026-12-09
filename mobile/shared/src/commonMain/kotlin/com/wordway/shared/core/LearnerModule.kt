@@ -619,6 +619,15 @@ class LearnerModule internal constructor(
             invalidator.invalidate(DomainChange.CONSENTS)
         }
 
+        // Second sweep after the withdrawn consent is published: a Cloud request that registered its handle
+        // between the first snapshot and the consent slice refresh could otherwise slip through (EC-27).
+        val allCancelledHandles =
+            if (isCloudWithdrawal) {
+                (cancelledHandles + askCoordinator.cancelInFlightCloudHandlesSync()).distinct()
+            } else {
+                cancelledHandles
+            }
+
         val record =
             ConsentRecord(
                 id = recordId,
@@ -628,7 +637,7 @@ class LearnerModule internal constructor(
                 recordedAtUtcMs = now,
                 recordedTzOffsetMinutes = tzOffset,
             )
-        return record to cancelledHandles
+        return record to allCancelledHandles
     }
 
     private fun loadLearnerProfile(): Learner =
