@@ -1,6 +1,6 @@
 # Stateless Python ASGI Inference Worker container (ADR-0001, ADR-0006).
 # Zero learner media is persisted to disk; all media buffers are zeroed after each request.
-FROM python:3.12-slim AS builder
+FROM python:3.15-slim AS builder
 
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -16,7 +16,7 @@ COPY inference/src ./inference/src
 RUN pip install --no-cache-dir --requirement ./inference/requirements.lock \
   && pip install --no-cache-dir --no-deps ./inference
 
-FROM python:3.12-slim AS runner
+FROM python:3.15-slim AS runner
 
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
